@@ -1,4 +1,6 @@
-import { addFeedEntries, commentEntry } from "./collaboration-feed-fixture";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -271,9 +273,15 @@ function renderPopoverRouter(
   onFilterMenuOpenChange: (open: boolean) => void,
 ): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider router={buildPopoverRouter(onFilterMenuOpenChange)} />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider router={buildPopoverRouter(onFilterMenuOpenChange)} />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -438,6 +446,8 @@ function resetStores(): void {
         collaboratorsAvailable: true,
       });
     }
+    if (method === "host.notifications.cloudFeed.markRead")
+      return Promise.resolve({ status: "applied", version: 2 });
     if (
       method === "host.notifications.markRead" ||
       method === "host.notifications.markAllRead"
@@ -475,9 +485,10 @@ function resetStores(): void {
 
 describe("notification desktop-pass design corrections", () => {
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     resetStores();
     // The collaboration rows below are cloud-held, and marking one read is a
-    // Notifications-room write - gated on the session's cloud verdict, so
+    // cloud feed write - gated on the session's cloud verdict, so
     // this suite runs signed in. The host rows need no verdict.
     useAuthStore
       .getState()
@@ -590,9 +601,8 @@ describe("notification desktop-pass design corrections", () => {
     });
 
     it("removes the rail after mark-as-read without changing the row class contract", async () => {
-      renderPopoverRouter(noopFilterMenuOpenChange);
       act(() => {
-        addFeedEntries([
+        publishCloudRows([
           commentEntry({
             id: "collab-unread",
             updatedAt: Date.now() - 60_000,
@@ -602,6 +612,7 @@ describe("notification desktop-pass design corrections", () => {
           }),
         ]);
       });
+      renderPopoverRouter(noopFilterMenuOpenChange);
 
       const row = await screen.findByTestId("notification-entry");
       const classBefore = row.className;
@@ -920,9 +931,8 @@ describe("notification desktop-pass design corrections", () => {
 
     it("mounts no title tooltip when the title fits, including Collaboration rows", async () => {
       const restore = stubTitleTruncation(false);
-      renderPopoverRouter(noopFilterMenuOpenChange);
       act(() => {
-        addFeedEntries([
+        publishCloudRows([
           commentEntry({
             id: "collab-fit",
             updatedAt: Date.now() - 30_000,
@@ -932,6 +942,7 @@ describe("notification desktop-pass design corrections", () => {
           }),
         ]);
       });
+      renderPopoverRouter(noopFilterMenuOpenChange);
 
       const title = await screen.findByTestId("notification-title");
       fireEvent.pointerMove(title);

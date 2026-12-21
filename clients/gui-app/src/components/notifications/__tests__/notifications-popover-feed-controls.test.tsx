@@ -1,4 +1,6 @@
-import { addFeedEntries, commentEntry } from "./collaboration-feed-fixture";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -345,13 +347,19 @@ function buildRouter(component: () => ReactNode): AnyRouter {
 
 function renderPopover(): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider
-        router={buildRouter(() => (
-          <PopoverShell />
-        ))}
-      />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider
+          router={buildRouter(() => (
+            <PopoverShell />
+          ))}
+        />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -467,6 +475,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
   let getBoundingClientRectSpy: { mockRestore: () => void } | null = null;
 
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     hostRequestMock.mockReset();
     hostBindingState.current = null;
     window.localStorage.clear();
@@ -548,7 +557,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         message: "Worktree failed",
         detail: null,
       });
-      addFeedEntries([
+      publishCloudRows([
         commentEntry({
           id: "collab",
           updatedAt: 60,
@@ -577,7 +586,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         attentionAlways,
       );
       expect(new Set(defaultIds.slice(attentionAlways.length))).toEqual(
-        new Set(["host:task-unread", "host:task-read", "host:collab"]),
+        new Set(["host:task-unread", "host:task-read", "cloud:collab"]),
       );
 
       // Drive the full filter matrix through the store (same state the menu
@@ -595,7 +604,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
         expect(ids).not.toContain("host:task-read");
         expect(ids).toContain("host:task-unread");
-        expect(ids).toContain("host:collab");
+        expect(ids).toContain("cloud:collab");
       });
 
       act(() => {
@@ -611,7 +620,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
         // Task Recent rows drop; collab remains; Attention unchanged.
         expect(ids).not.toContain("host:task-unread");
-        expect(ids).toContain("host:collab");
+        expect(ids).toContain("cloud:collab");
       });
 
       act(() => {
@@ -1319,7 +1328,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         recentCursor: null,
         attentionCursor: null,
       });
-      addFeedEntries([
+      publishCloudRows([
         commentEntry({
           id: "collab-pre",
           updatedAt: 50,
@@ -1375,7 +1384,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       await waitFor(() => {
         expect(
           notificationIds(screen.getAllByTestId("notification-entry")),
-        ).toContain("host:collab-pre");
+        ).toContain("cloud:collab-pre");
       });
       expect(
         screen.getByTestId("notifications-new-arrivals").textContent,

@@ -1,4 +1,6 @@
-import { addFeedEntries, commentEntry } from "./collaboration-feed-fixture";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -312,9 +314,15 @@ function createTestQueryClient(): QueryClient {
 
 function renderRouter(router: AnyRouter): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -641,6 +649,7 @@ describe("bounded notification rows", () => {
   let restoreInnerWidth: (() => void) | null = null;
 
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     restoreOffsetHeight = installScrollportOffsetHeight();
     useAuthStore
       .getState()
@@ -957,7 +966,8 @@ describe("bounded notification rows", () => {
     const router = buildRouterWithCapture(captured, onNavigate);
 
     bindHostClient();
-    addFeedEntries([
+    hostRequestMock.mockResolvedValue({ status: "applied", version: 2 });
+    publishCloudRows([
       commentEntry({
         id: "route-1",
         updatedAt: 1,
@@ -985,7 +995,7 @@ describe("bounded notification rows", () => {
     expect(captured.focusThreadId).toBe("thread-9");
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(
-      useHostNotificationsStore.getState().byId["route-1"]?.readAt,
+      useCloudNotificationsStore.getState().rows["cloud:route-1"]?.entry.readAt,
     ).toBeTypeOf("number");
   });
 });

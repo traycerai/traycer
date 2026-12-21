@@ -1,5 +1,13 @@
+import {
+  useMergedNotificationRows,
+  useMergedNotificationUnreadCount,
+  useNotificationBellState,
+  useMergedNotificationsActions,
+} from "@/stores/notifications/merged-notifications";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
-import { addFeedEntries, commentEntry } from "./collaboration-feed-fixture";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -7,6 +15,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -834,6 +843,12 @@ function seedUnreadAppLocal(id: string): void {
 }
 
 function defaultHostRequest(method: string): Promise<unknown> {
+  if (
+    method === "host.notifications.cloudFeed.markRead" ||
+    method === "host.notifications.cloudFeed.markAllRead"
+  ) {
+    return Promise.resolve({ status: "applied", version: 2 });
+  }
   if (method === "host.notifications.markRead") {
     return Promise.resolve({ ok: true });
   }
@@ -1136,6 +1151,181 @@ describe("NotificationsPopover", () => {
     const empty = await screen.findByTestId("notifications-empty");
     expect(empty.textContent).toContain("You're all caught up");
     expect(screen.queryByTestId("notifications-feed-status")).toBeNull();
+  });
+
+  it("keeps a carried invitation, mention and reply once across local clear and reconnect", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    const initialSettings = useSettingsStore.getState().notificationNotify;
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
+    const invite = collabInviteRow({
+      entryId: "carried",
+      epicId: "epic-1",
+      readAt: null,
+    });
+    const reply = commentEntry({
+      id: "reply",
+      epicId: "epic-1",
+      artifactId: "art",
+      threadId: "thread",
+      updatedAt: 40,
+    });
+    const mention: HostNotificationsCloudFeedRowV112 = {
+      ...reply,
+      entryId: "mention",
+      coalesceKey: "collab:comment:threadCreated:thread",
+      entry: {
+        id: "collab:comment:threadCreated:thread",
+        updatedAt: 30,
+        readAt: null,
+        sourceRef: null,
+        epicId: "epic-1",
+        chatId: null,
+        severity: "info",
+        outcome: "completed",
+        kind: "collab.thread.created",
+        payload: {
+          kind: "collab_thread_created",
+          actorName: "Bob",
+          epicId: "epic-1",
+          artifactId: "art",
+          threadId: "thread",
+          artifactType: "ticket",
+        },
+      },
+    };
+    let local = [hostDone("local", 10, null)];
+    let cloudRows: HostNotificationsCloudFeedRowV112[] = [invite];
+    let version = 1;
+    const receiveCloud = (): void => {
+      const unread = cloudRows.filter((row) => row.entry.readAt === null);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: cloudRows,
+        version,
+        summary: {
+          totalCount: cloudRows.length,
+          unreadCount: unread.length,
+          attentionCount: unread.filter(
+            (row) => row.entry.severity === "needs_action",
+          ).length,
+        },
+      });
+    };
+    const receiveHost = (): void => {
+      applyHostSnapshot(local, {
+        unreadCount: local.length,
+        attentionCount: 0,
+      });
+    };
+    hostRequestMock.mockImplementation(async (method, params) => {
+      if (
+        method === "host.notifications.cloudFeed.markRead" &&
+        isRecord(params)
+      ) {
+        cloudRows = cloudRows.map((row) =>
+          row.entryId === params.entryId
+            ? { ...row, entry: { ...row.entry, readAt: 50 } }
+            : row,
+        );
+        version += 1;
+        return { status: "applied", version };
+      }
+      if (
+        method === "host.notifications.clearAll" &&
+        isRecord(params) &&
+        params.home === "local"
+      ) {
+        const cutoff = params.beforeUpdatedAt;
+        if (typeof cutoff === "number")
+          local = local.filter((row) => row.updatedAt > cutoff);
+        return { ok: true };
+      }
+      return defaultHostRequest(method);
+    });
+    try {
+      receiveHost();
+      receiveCloud();
+      const queryClient = createTestQueryClient();
+      const { result } = renderHook(
+        () => ({
+          actions: useMergedNotificationsActions(),
+          rows: useMergedNotificationRows(),
+          count: useMergedNotificationUnreadCount(),
+          bell: useNotificationBellState(),
+        }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={queryClient}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+      expect(result.current.count).toBe(2);
+      cloudRows = [reply, mention, invite];
+      version += 1;
+      act(receiveCloud);
+      expect(result.current.count).toBe(4);
+      expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+      const captured: TargetCapture = {
+        epicId: null,
+        tabId: null,
+        focusArtifactId: null,
+        focusThreadId: null,
+      };
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+      const carried = (await screen.findAllByTestId("notification-entry")).find(
+        (row) => row.dataset.notificationId === "cloud:carried",
+      );
+      if (!carried) throw new Error("missing carried invitation");
+      fireEvent.click(activateButtonFor(carried));
+      await waitFor(() =>
+        expect(hostRequestMock).toHaveBeenCalledWith(
+          "host.notifications.cloudFeed.markRead",
+          { entryId: "carried" },
+        ),
+      );
+      expect(result.current.count).toBe(3);
+      expect(result.current.bell).toEqual({ kind: "quietDot" });
+      // A replacement cloud session has the painted rows but no observed
+      // version yet. Only the available host partition can be cleared.
+      act(() =>
+        useCloudNotificationsStore.getState().retainRowsForNewSession(),
+      );
+      act(() => result.current.actions.clearAll());
+      await waitFor(() => {
+        expect(hostRequestMock).toHaveBeenCalledWith(
+          "host.notifications.clearAll",
+          { home: "local", ...clearAllCallParams() },
+        );
+        expect(
+          useHostNotificationsStore.getState().byId["local"],
+        ).toBeUndefined();
+      });
+      expect(
+        hostRequestMock.mock.calls.some(
+          ([method]) => method === "host.notifications.cloudFeed.clearAll",
+        ),
+      ).toBe(false);
+      act(() => {
+        receiveHost();
+        receiveCloud();
+      });
+      expect(result.current.rows.map((row) => [row.feedId, row.title])).toEqual(
+        [
+          [cloudNotificationFeedId("reply"), "Roadmap"],
+          [cloudNotificationFeedId("mention"), "Roadmap"],
+          [cloudNotificationFeedId("carried"), "Roadmap"],
+        ],
+      );
+      expect(result.current.count).toBe(2);
+      expect(result.current.bell).toEqual({ kind: "quietDot" });
+    } finally {
+      useSettingsStore.setState({ notificationNotify: initialSettings });
+    }
   });
 
   it("routes a cloud row through its activation button to the owning chat", async () => {
@@ -2000,15 +2190,14 @@ describe("NotificationsPopover", () => {
     const { router } = buildRouterWithCapture(captured, () => undefined);
 
     bindHostClient();
-    addFeedEntries([
-      {
-        ...collabInviteRow({
-          entryId: "ts-row",
-          epicId: "epic-alpha",
-          readAt: null,
-        }).entry,
-        updatedAt: twoMinutesAgo,
-      },
+    notificationFeedMode.value = "cloud";
+    const invite = collabInviteRow({
+      entryId: "ts-row",
+      epicId: "epic-alpha",
+      readAt: null,
+    });
+    publishCloudRows([
+      { ...invite, entry: { ...invite.entry, updatedAt: twoMinutesAgo } },
     ]);
 
     renderRouter(router);
@@ -2246,7 +2435,8 @@ describe("NotificationsPopover", () => {
 
   it("renders navigable unread rows with one primary button and sibling mark-read, never nested buttons", async () => {
     bindHostClient();
-    addFeedEntries([
+    notificationFeedMode.value = "cloud";
+    publishCloudRows([
       commentEntry({
         id: "route-1",
         updatedAt: 1,
@@ -2276,7 +2466,8 @@ describe("NotificationsPopover", () => {
     fireEvent.click(within(row).getByTestId("notification-mark-read"));
     await waitFor(() => {
       expect(
-        useHostNotificationsStore.getState().byId["route-1"]?.readAt,
+        useCloudNotificationsStore.getState().rows["cloud:route-1"]?.entry
+          .readAt,
       ).toBeTypeOf("number");
     });
     expect(within(row).queryByTestId("notification-mark-read")).toBeNull();
@@ -2293,7 +2484,8 @@ describe("NotificationsPopover", () => {
       { unreadCount: 2, attentionCount: 1 },
     );
     bindHostClient();
-    addFeedEntries([
+    notificationFeedMode.value = "cloud";
+    publishCloudRows([
       commentEntry({
         id: "collab",
         updatedAt: 60,
@@ -2326,7 +2518,7 @@ describe("NotificationsPopover", () => {
 
     await waitFor(() => {
       const ids = notificationIds(screen.getAllByTestId("notification-entry"));
-      expect(ids).toEqual(["host:prompt", "host:done-unread", "host:collab"]);
+      expect(ids).toEqual(["host:prompt", "host:done-unread", "cloud:collab"]);
     });
 
     fireEvent.click(
@@ -2335,7 +2527,7 @@ describe("NotificationsPopover", () => {
 
     await waitFor(() => {
       const ids = notificationIds(screen.getAllByTestId("notification-entry"));
-      expect(ids).toEqual(["host:prompt", "host:collab"]);
+      expect(ids).toEqual(["host:prompt", "cloud:collab"]);
     });
     expect(screen.getByText("Needs attention")).not.toBeNull();
   });
@@ -2539,7 +2731,8 @@ describe("NotificationsPopover", () => {
     const { router } = buildRouterWithCapture(captured, onNavigate);
 
     bindHostClient();
-    addFeedEntries([
+    notificationFeedMode.value = "cloud";
+    publishCloudRows([
       commentEntry({
         id: "route-1",
         updatedAt: 1,
@@ -2567,7 +2760,7 @@ describe("NotificationsPopover", () => {
     expect(captured.focusThreadId).toBe("thread-9");
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(
-      useHostNotificationsStore.getState().byId["route-1"]?.readAt,
+      useCloudNotificationsStore.getState().rows["cloud:route-1"]?.entry.readAt,
     ).toBeTypeOf("number");
   });
 
@@ -2582,7 +2775,8 @@ describe("NotificationsPopover", () => {
     const { router } = buildRouterWithCapture(captured, onNavigate);
 
     bindHostClient();
-    addFeedEntries([
+    notificationFeedMode.value = "cloud";
+    publishCloudRows([
       commentEntry({
         id: "route-key",
         updatedAt: 1,
@@ -2712,7 +2906,8 @@ describe("NotificationsPopover", () => {
     const { router } = buildRouterWithCapture(captured, () => undefined);
 
     bindHostClient();
-    addFeedEntries([
+    notificationFeedMode.value = "cloud";
+    publishCloudRows([
       commentEntry({
         id: "all-1",
         updatedAt: 1,
@@ -2734,9 +2929,13 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-mark-all-read"));
 
     await waitFor(() => {
-      const rows = Object.values(useHostNotificationsStore.getState().byId);
+      expect(hostRequestMock).toHaveBeenCalledWith(
+        "host.notifications.cloudFeed.markAllRead",
+        { observedVersion: 1 },
+      );
+      const rows = Object.values(useCloudNotificationsStore.getState().rows);
       expect(rows).toHaveLength(2);
-      expect(rows.every((entry) => entry.readAt !== null)).toBe(true);
+      for (const row of rows) expect(row?.entry.readAt).toBeTypeOf("number");
     });
   });
 
@@ -2831,7 +3030,8 @@ describe("NotificationsPopover", () => {
   it("on activation success closes the center, marks read, and analytics stay category-only", async () => {
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     bindHostClient();
-    addFeedEntries([
+    notificationFeedMode.value = "cloud";
+    publishCloudRows([
       commentEntry({
         id: "route-success",
         updatedAt: 1,
@@ -2859,8 +3059,14 @@ describe("NotificationsPopover", () => {
     });
 
     expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(hostRequestMock).toHaveBeenCalledWith(
+      "host.notifications.cloudFeed.markRead",
+      { entryId: "route-success" },
+    );
     expect(
-      useHostNotificationsStore.getState().byId["route-success"]?.readAt,
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("route-success")
+      ]?.entry.readAt,
     ).toBeTypeOf("number");
 
     const activatedCalls = trackSpy.mock.calls.filter(

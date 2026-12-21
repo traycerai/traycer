@@ -75,7 +75,10 @@ import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-clien
 import type { NotificationShow } from "@/hooks/notifications/use-notifications";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
 
 interface HostState {
@@ -3901,6 +3904,63 @@ describe("<NotificationsSessionProvider />", () => {
       firstClient.sessionFor("host.notifications.feed.subscribe").closeCount,
     ).toBe(1);
   });
+
+  it.each(["below floor", "renegotiating"] as const)(
+    "withholds automatic entity reads on focus and arrival while the peer is %s",
+    async (peer) => {
+      const dispatch = vi.spyOn(MockHostMessenger.prototype, "request");
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { markReadCalls, streamClient } =
+        await renderHostNotificationsProvider();
+      const hostId = mockLocalHostEntry.hostId;
+      const arrive = (id: string): void => {
+        streamClient.session.emitServerFrame({
+          kind: "upserted",
+          hasBinaryPayload: false,
+          entry: hostEntry({
+            id,
+            epicId: "epic-a",
+            chatId: "chat-a",
+            severity: "done",
+          }),
+          removedIds: [],
+          summary: { unreadCount: 1, attentionCount: 0 },
+        });
+      };
+      act(() => {
+        if (peer === "renegotiating") resetNegotiatedManifests();
+        else
+          recordNegotiatedHostManifest(hostId, {
+            "host.notifications.markAllRead": { major: 1, minor: 0 },
+          });
+      });
+      await act(async () => {
+        setFocusedChat("epic-a", "chat-a");
+        focus.mockReturnValue(true);
+        sendPresence();
+        arrive("withheld");
+        await Promise.resolve();
+      });
+      expect(
+        useHostNotificationsStore.getState().byId["withheld"]?.readAt,
+      ).toBeNull();
+      expect(markReadCalls).toEqual([]);
+      act(() => stageNotificationPartitionFloors());
+      act(() => arrive("supported"));
+      await waitFor(() =>
+        expect(markReadCalls).toEqual([
+          { kind: "entity", entity: { epicId: "epic-a", chatId: "chat-a" } },
+        ]),
+      );
+      const sent = dispatch.mock.calls.find(
+        ([method]) => method === "host.notifications.markRead",
+      );
+      expect(sent?.[2].requiredHostMethodVersion).toEqual({
+        method: "host.notifications.markAllRead",
+        version: { major: 1, minor: 1 },
+      });
+    },
+  );
 
   it("consumes an active entity once when a done row is present", async () => {
     const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);

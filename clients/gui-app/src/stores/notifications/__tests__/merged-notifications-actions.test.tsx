@@ -1209,27 +1209,84 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       ["Mark all read", "host.notifications.markAllRead"],
       ["Clear all", "host.notifications.clearAll"],
     ] as const)(
-      "re-asks that host's indicator cache after %s",
+      "%s reaches both delta origins while a second device keeps the account lane serving",
       async (gesture, method) => {
         const { queryClient, originKey, wrapper } = seedOriginOutage();
-
+        const host = useHostNotificationsStore.getState();
+        useHostNotificationsStore.setState({
+          copyReport: 7,
+          deltaReader: true,
+        });
+        let accepted = 0;
+        const redeliver = (): void => {
+          const rows = (id: string) => {
+            if (accepted === 2 && gesture === "Clear all") return [];
+            return [hostDone(id, 100, accepted === 2 ? 200 : null)];
+          };
+          const delta = { patches: [], hiddenIds: [], copyVersion: 7 };
+          host.applyCopyDelta({ ...delta, rows: rows("a-done") });
+          host.applyOriginCopyDelta(ORIGIN, { ...delta, rows: rows("b-done") });
+        };
+        redeliver();
+        // A serving sibling makes home=local empty on both hosts. A scoped
+        // request succeeds but writes nothing to the copy delta.
+        hostRequestMock.mockImplementation((name, params) => {
+          if (
+            name === method &&
+            isRecord(params) &&
+            !("home" in params) &&
+            typeof params.beforeUpdatedAt === "number" &&
+            params.beforeUpdatedAt >= 100
+          ) {
+            accepted += 1;
+          }
+          return defaultHostRequest(name);
+        });
         const { result } = renderHook(() => useMergedNotificationsActions(), {
           wrapper,
         });
-
-        act(() => {
+        const press = () => {
           if (gesture === "Mark all read") result.current.markAllAsRead();
           else result.current.clearAll();
-        });
+        };
+        const floor = { method, version: { major: 1, minor: 1 } };
+        negotiatedMinors.byMethod.set(method, 0);
+        act(press);
+        await waitFor(() =>
+          expect(floorsRequested.calls).toEqual([floor, floor]),
+        );
+        expect(
+          hostRequestMock.mock.calls.filter(([name]) => name === method),
+        ).toEqual([]);
+        expect(
+          useHostNotificationsStore.getState().byId["a-done"]?.readAt,
+        ).toBeNull();
+        expect(
+          useHostNotificationsStore.getState().otherOrigins[ORIGIN].byId[
+            "b-done"
+          ]?.readAt,
+        ).toBeNull();
 
+        negotiatedMinors.byMethod.set(method, 1);
+        act(press);
         await waitFor(() => {
-          expect(
-            hostRequestMock.mock.calls.filter((call) => call[0] === method),
-          ).toHaveLength(2);
           expect(queryClient.getQueryState(originKey)?.isInvalidated).toBe(
             true,
           );
+          expect(
+            hostRequestMock.mock.calls.filter(([name]) => name === method),
+          ).toHaveLength(2);
         });
+        expect(floorsRequested.calls).toEqual([floor, floor, floor, floor]);
+        act(redeliver);
+        const current = useHostNotificationsStore.getState();
+        const after = [
+          current.byId["a-done"],
+          current.otherOrigins[ORIGIN].byId["b-done"],
+        ];
+        if (gesture === "Clear all")
+          expect(after).toEqual([undefined, undefined]);
+        else expect(after.map((row) => row.readAt)).toEqual([200, 200]);
       },
     );
   });

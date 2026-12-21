@@ -1,7 +1,6 @@
-import {
-  useHostNotificationsStore,
-  type HostNotificationFeedEntry,
-} from "@/stores/notifications/host-notifications-store";
+import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 export function commentEntry({
   id,
@@ -15,40 +14,52 @@ export function commentEntry({
   readonly epicId: string;
   readonly artifactId: string;
   readonly threadId: string;
-}): HostNotificationFeedEntry {
+}): HostNotificationsCloudFeedRowV112 {
   return {
-    id,
-    updatedAt,
-    epicId,
-    readAt: null,
-    chatId: null,
-    sourceRef: null,
-    kind: "collab.comment.added",
-    severity: "info",
-    outcome: "completed",
-    payload: {
-      kind: "collab_comment_added",
+    entryId: id,
+    originHostId: "00000000-0000-0000-0000-000000000000",
+    coalesceKey: `collab:comment:commentAdded:${threadId}`,
+    presentation: { epicTitle: "Roadmap", chatTitle: null },
+    entry: {
+      id: `collab:comment:commentAdded:${threadId}`,
+      updatedAt,
       epicId,
-      artifactId,
-      threadId,
-      artifactType: "ticket",
-      actorName: "Alice",
+      readAt: null,
+      chatId: null,
+      sourceRef: null,
+      kind: "collab.comment.added",
+      severity: "info",
+      outcome: "completed",
+      payload: {
+        kind: "collab_comment_added",
+        epicId,
+        artifactId,
+        threadId,
+        artifactType: "ticket",
+        actorName: "Alice",
+      },
     },
   };
 }
 
-export function addFeedEntries(
-  entries: readonly HostNotificationFeedEntry[],
+export function publishCloudRows(
+  rows: readonly HostNotificationsCloudFeedRowV112[],
 ): void {
-  const store = useHostNotificationsStore.getState();
-  const rows = [...Object.values(store.byId), ...entries];
-  const unread = rows.filter((row) => row.readAt === null);
+  useCloudNotificationsStore.setState({
+    accountId: useAuthStore.getState().contextMetadata?.userId ?? null,
+  });
+  const unread = rows.filter((row) => row.entry.readAt === null);
   const attention = unread.filter(
-    (row) => row.severity === "needs_action" || row.severity === "failure",
+    (row) =>
+      row.entry.severity === "needs_action" || row.entry.severity === "failure",
   );
-  store.applySnapshot({
-    attention: { entries: attention, nextCursor: null },
-    recent: { entries: rows, nextCursor: null },
-    summary: { unreadCount: unread.length, attentionCount: attention.length },
+  useCloudNotificationsStore.getState().applySnapshot({
+    rows,
+    summary: {
+      totalCount: rows.length,
+      unreadCount: unread.length,
+      attentionCount: attention.length,
+    },
+    version: 1,
   });
 }

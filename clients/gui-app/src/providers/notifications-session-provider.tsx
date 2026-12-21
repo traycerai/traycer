@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,7 +37,9 @@ import {
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
+  canMarkNotificationEntityRead,
   servesCloudNotificationPartition,
+  useNotificationFeedModeSettling,
   useHeldNotificationFeedMode,
   useNotificationFeedModeFor,
   type NotificationFeedMode,
@@ -536,6 +539,12 @@ function NotificationsSessionBody(
   const previousFeedModeRef = useRef<NotificationFeedMode | null>(null);
   const [fallbackWindowId] = useState(createFallbackNotificationsWindowId);
   const windowId = windowsBridge?.windowId ?? fallbackWindowId;
+  // An open stream can keep the same frame callback through renegotiation.
+  const feedModeSettling = useNotificationFeedModeSettling();
+  const settlingRef = useRef(feedModeSettling);
+  useLayoutEffect(() => {
+    settlingRef.current = feedModeSettling;
+  }, [feedModeSettling]);
   const markEntityReadMutation =
     useNotificationMarkEntityRead(servingHostClient);
   const markEntityRead = markEntityReadMutation.mutate;
@@ -661,6 +670,9 @@ function NotificationsSessionBody(
       // (`hostOriginWriteAuthorized` in `merged-notifications.ts`).
       if (
         hasServingHostClient &&
+        servingHostId !== null &&
+        !settlingRef.current &&
+        canMarkNotificationEntityRead(servingHostId) &&
         (acknowledgementScope.originHostId === null ||
           acknowledgementScope.originHostId === servingHostId) &&
         authorizesCloudCapability(useAuthStore.getState().status)

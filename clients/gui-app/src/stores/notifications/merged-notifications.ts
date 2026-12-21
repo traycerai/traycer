@@ -101,7 +101,7 @@ import {
   NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR,
   NOTIFICATIONS_PARTITIONED_LIST_MAJOR,
   NOTIFICATIONS_PARTITIONED_LIST_MINOR,
-  NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR,
+  markAllReadFloor,
   useNotificationFeedMode,
   useNotificationFeedModeSettling,
   type NotificationFeedMode,
@@ -304,15 +304,18 @@ interface CloudFeedClearAllVariables extends CloudFeedBulkVariables {
 interface HostFeedBulkVariables {
   readonly beforeUpdatedAt: number;
   readonly feed: NotificationFeedDispatchContext;
+  readonly deltaReader: boolean;
 }
 
-// An older transport strips home before sending. The handshake on the actual
-// connection must admit the selector even if this render saw a newer host.
-function markAllReadFloor(): RequiredHostMethodVersion {
-  return {
-    method: "host.notifications.markAllRead",
-    version: { major: 1, minor: NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR },
-  };
+// Another device may keep the account's cloud partition serving while this
+// connection sees a copy delta. Only an origin write reaches that delta.
+function hostBulkParams({
+  beforeUpdatedAt,
+  deltaReader,
+}: HostFeedBulkVariables) {
+  return deltaReader
+    ? { beforeUpdatedAt }
+    : { beforeUpdatedAt, home: "local" as const };
 }
 
 function clearAllFloor(): RequiredHostMethodVersion {
@@ -2115,15 +2118,14 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     mapVariables: (variables) => {
       requireCurrentFeed(variables.feed, "host.notifications.markAllRead");
       if (
-        (liveFeedMode.current !== "cloud" ||
-          useHostNotificationsStore.getState().deltaReader) &&
+        (liveFeedMode.current !== "cloud" || variables.deltaReader) &&
         !hostOriginWriteAuthorized()
       ) {
         throw new NotificationFeedChangedError(
           "host.notifications.markAllRead",
         );
       }
-      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
+      return hostBulkParams(variables);
     },
     requiredHostMethodVersion: markAllReadFloor,
     options: {
@@ -2169,7 +2171,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       if (!hostOriginWriteAuthorized()) {
         throw new NotificationFeedChangedError("host.notifications.clearAll");
       }
-      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
+      return hostBulkParams(variables);
     },
     requiredHostMethodVersion: clearAllFloor,
     options: {
@@ -2212,7 +2214,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           "host.notifications.markAllRead",
         );
       }
-      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
+      return { beforeUpdatedAt: variables.beforeUpdatedAt };
     },
     requiredHostMethodVersion: markAllReadFloor,
     options: {
@@ -2253,7 +2255,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       if (liveFeedMode.current !== "cloud" || !hostOriginWriteAuthorized()) {
         throw new NotificationFeedChangedError("host.notifications.clearAll");
       }
-      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
+      return { beforeUpdatedAt: variables.beforeUpdatedAt };
     },
     requiredHostMethodVersion: clearAllFloor,
     options: {
@@ -2273,8 +2275,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     },
   });
 
-  // Every other origin whose delta the list shows, through its own host: its
-  // local partition receives the same scoped action as the serving host.
+  // Listed secondary origins always serve a delta on their own connection.
   const otherOriginMarkAllReadMutate = otherOriginMarkAllRead.mutate;
   const markOtherOriginsAllRead = useCallback(
     (beforeUpdatedAt: number, feed: NotificationFeedDispatchContext): void => {
@@ -2495,7 +2496,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           // independence reason: the host plane is a separate origin store
           // whose liveness is the notification host's, not the relay's. A
           // mark-all issued while the cloud is reconnecting must still clear
-          // the live host's `home: local` partition, or those rows stay
+          // the live host's visible rows, or those rows stay
           // unread behind an enabled button. Marking read never resolves the
           // underlying question or permission request.
           const beforeUpdatedAt = Date.now();
@@ -2503,6 +2504,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             markHostAllRead.mutate({
               beforeUpdatedAt,
               feed: renderedFeed,
+              deltaReader: useHostNotificationsStore.getState().deltaReader,
             });
           }
           markOtherOriginsAllRead(beforeUpdatedAt, renderedFeed);
@@ -2610,6 +2612,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           markHostAllRead.mutate({
             beforeUpdatedAt: Date.now(),
             feed: renderedFeed,
+            deltaReader: false,
           });
         }
       },
@@ -2658,6 +2661,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           clearHostAll.mutate({
             beforeUpdatedAt,
             feed: renderedFeed,
+            deltaReader:
+              feedMode === "cloud" &&
+              useHostNotificationsStore.getState().deltaReader,
           });
         }
         if (feedMode === "cloud") {
