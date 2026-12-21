@@ -98,8 +98,8 @@ test("pasting a bot chip into its own box keeps the label as text", async () => 
   await expect
     .poll(() => page.evaluate(() => window.__atMenuProbe?.mentions()))
     .toEqual([RELEASE_BOT]);
-  await page.keyboard.press("Control+A");
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+C");
 
   await page.evaluate(
     (chatId) => window.__atMenuProbe?.select(chatId),
@@ -111,7 +111,7 @@ test("pasting a bot chip into its own box keeps the label as text", async () => 
   );
   await expect(botField).toBeVisible();
   await botField.click();
-  await page.keyboard.press("Control+V");
+  await page.keyboard.press("ControlOrMeta+V");
 
   await expect(botField).toContainText("Release helper");
   const draft = await page.evaluate(() => window.__atMenuProbe?.draft());
@@ -142,8 +142,8 @@ test("pasting a thread chip into its own box and pressing Enter keeps its label 
   await expect
     .poll(() => page.evaluate(() => window.__atMenuProbe?.mentions()))
     .toEqual([THREAD]);
-  await page.keyboard.press("Control+A");
-  await page.keyboard.press("Control+C");
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("ControlOrMeta+C");
 
   await page.evaluate((chatId) => window.__atMenuProbe?.select(chatId), THREAD);
   await page.evaluate(() => window.__atMenuProbe?.reset());
@@ -153,7 +153,7 @@ test("pasting a thread chip into its own box and pressing Enter keeps its label 
   );
   await expect(threadField).toBeVisible();
   await threadField.click();
-  await page.keyboard.press("Control+V");
+  await page.keyboard.press("ControlOrMeta+V");
   await page.keyboard.press("Enter");
 
   await expect(threadField).toContainText("Release thread one");
