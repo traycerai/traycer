@@ -1203,6 +1203,8 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
  */
 export interface SandboxRefusalBody {
   readonly code: string;
+  /** A busy manual Suspend may be explicitly confirmed. The server rechecks safety. */
+  readonly forceSuspendSupported?: true;
   readonly reason?: string | null;
   /** The provider failure recorded on the sandbox after a failed operation. */
   readonly failureCode?: string | null;
@@ -1221,6 +1223,7 @@ export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
   lazySchema(() =>
     z.object({
       code: z.string().min(1),
+      forceSuspendSupported: z.literal(true).optional(),
       reason: z.string().nullable().optional(),
       failureCode: z.string().nullable().optional(),
       shortfallMc: z.number().nullable().optional(),
@@ -1295,6 +1298,8 @@ export const SANDBOX_ANSWER_ONCE_RECORDED_KEY = "answerOnceRecorded";
  */
 export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
+  /** Explicit manual Suspend after a busy refusal. Older servers ignore it. */
+  readonly force?: true;
   /** Start and Resume only, when both ends support observation and cancellation. */
   readonly waitForCapacity?: true;
   /**
