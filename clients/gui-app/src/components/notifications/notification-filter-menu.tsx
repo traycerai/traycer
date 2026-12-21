@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ListFilter } from "lucide-react";
+import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -14,6 +15,11 @@ import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
+import {
+  ALL_NOTIFICATION_SEVERITIES,
+  NOTIFICATION_SEVERITIES,
+  NOTIFICATION_SEVERITY_LABELS,
+} from "@/lib/notifications/notification-severity";
 
 // A `Record` gives every category exactly one label, and TypeScript rejects
 // the object if a category is ever added without one - unlike a hand-listed
@@ -26,8 +32,10 @@ const CATEGORY_LABEL: Readonly<Record<NotificationCategory, string>> = {
 
 interface NotificationFilterMenuProps {
   readonly unreadOnly: boolean;
+  readonly severities: ReadonlySet<HostNotificationSeverity>;
   readonly categories: ReadonlySet<NotificationCategory>;
   readonly onUnreadOnlyChange: (next: boolean) => void;
+  readonly onToggleSeverity: (severity: HostNotificationSeverity) => void;
   readonly onToggleCategory: (category: NotificationCategory) => void;
   /** Fires on every Radix-driven open/close transition, including the menu's
    * own outside-pointerdown self-dismissal - never on a call the ancestor
@@ -44,13 +52,15 @@ interface NotificationFilterMenuProps {
 }
 
 /**
- * Recent-activity-only filter menu: an independent Unread-only toggle plus
- * multi-select source categories. Never affects Attention. Checkbox items
- * suppress their default select-to-close behavior so multiple filters can be
- * toggled in one open. Stays modal (default) and uncontrolled: an earlier
- * attempt to control `open` from the ancestor Popover left Radix's exit
- * animation permanently stuck at `data-state="closed"` + `opacity:1` (even
- * for Escape) - a real Presence bug under controlled mode in this Radix
+ * Whole-feed filter menu: an independent Unread-only toggle, multi-select
+ * notification kinds matching Settings → Alerts (Needs action, Failure, Done,
+ * Info), and multi-select source categories (Task activity, Collaboration,
+ * System issues). Applies across Needs attention and Recent activity. Checkbox
+ * items suppress their default select-to-close behavior so multiple filters
+ * can be toggled in one open. Stays modal (default) and uncontrolled: an
+ * earlier attempt to control `open` from the ancestor Popover left Radix's
+ * exit animation permanently stuck at `data-state="closed"` + `opacity:1`
+ * (even for Escape) - a real Presence bug under controlled mode in this Radix
  * version, verified live. `onOpenChange` is observation-only (no `open` prop
  * passed back in), so Radix still owns `open` internally and that Presence
  * bug does not reappear. The ancestor Popover's onFocusOutside guard (in
@@ -65,6 +75,7 @@ export function NotificationFilterMenu(
 ): ReactNode {
   const isDefault =
     !props.unreadOnly &&
+    props.severities.size === ALL_NOTIFICATION_SEVERITIES.size &&
     props.categories.size === ALL_NOTIFICATION_CATEGORIES.size;
 
   return (
@@ -107,6 +118,19 @@ export function NotificationFilterMenu(
         >
           Unread only
         </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Kind</DropdownMenuLabel>
+        {NOTIFICATION_SEVERITIES.map((severity) => (
+          <DropdownMenuCheckboxItem
+            key={severity}
+            checked={props.severities.has(severity)}
+            onCheckedChange={() => props.onToggleSeverity(severity)}
+            onSelect={(event) => event.preventDefault()}
+            data-testid={`notifications-filter-kind-${severity}`}
+          >
+            {NOTIFICATION_SEVERITY_LABELS[severity]}
+          </DropdownMenuCheckboxItem>
+        ))}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Categories</DropdownMenuLabel>
         {[...ALL_NOTIFICATION_CATEGORIES].map((category) => (

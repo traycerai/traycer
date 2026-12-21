@@ -70,6 +70,7 @@ import type {
   HostNotificationsChronologicalCursor,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useNotificationCenterGeometry } from "@/hooks/notifications/use-notification-center-geometry";
@@ -326,6 +327,7 @@ function resetPopoverFilters(): void {
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
   });
 }
@@ -629,9 +631,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       renderPopover();
 
       await screen.findByText("Needs attention");
-      // Unread app-local failures are Attention (not Recent), so filters
-      // never hide them - same invariance as host prompts/failures.
-      const attentionAlways = [
+      const attentionAll = [
         "host:prompt",
         "host:fail-unread",
         "app-local:sys-1",
@@ -641,26 +641,24 @@ describe("NotificationsPopover feed controls (T05)", () => {
       const defaultIds = notificationIds(
         screen.getAllByTestId("notification-entry"),
       );
-      expect(defaultIds.slice(0, attentionAlways.length)).toEqual(
-        attentionAlways,
-      );
-      expect(new Set(defaultIds.slice(attentionAlways.length))).toEqual(
+      expect(defaultIds.slice(0, attentionAll.length)).toEqual(attentionAll);
+      expect(new Set(defaultIds.slice(attentionAll.length))).toEqual(
         new Set(["host:task-unread", "host:task-read", "global:collab"]),
       );
 
       // Drive the full filter matrix through the store (same state the menu
-      // mutates). Filters apply to Recent only.
+      // mutates). Filters apply across both Attention and Recent.
       act(() => {
         useNotificationsPopoverStore.setState({
           unreadOnly: true,
-          categories: ALL_NOTIFICATION_CATEGORIES,
+          severities: ALL_NOTIFICATION_SEVERITIES,
         });
       });
       await waitFor(() => {
         const ids = notificationIds(
           screen.getAllByTestId("notification-entry"),
         );
-        expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
+        expect(ids.slice(0, attentionAll.length)).toEqual(attentionAll);
         expect(ids).not.toContain("host:task-read");
         expect(ids).toContain("host:task-unread");
         expect(ids).toContain("global:collab");
@@ -669,46 +667,80 @@ describe("NotificationsPopover feed controls (T05)", () => {
       act(() => {
         useNotificationsPopoverStore.setState({
           unreadOnly: true,
-          categories: new Set(["collaboration"]),
+          severities: new Set(["failure", "info"]),
         });
       });
       await waitFor(() => {
         const ids = notificationIds(
           screen.getAllByTestId("notification-entry"),
         );
-        expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
-        // Task Recent rows drop; collab remains; Attention unchanged.
-        expect(ids).not.toContain("host:task-unread");
-        expect(ids).toContain("global:collab");
+        // Needs action (prompt) and Done (task-unread) drop; Failures and Info remain.
+        expect(ids).toEqual([
+          "host:fail-unread",
+          "app-local:sys-1",
+          "global:collab",
+        ]);
       });
 
       act(() => {
         useNotificationsPopoverStore.setState({
           unreadOnly: true,
-          categories: new Set(),
+          severities: new Set(),
         });
       });
       await waitFor(() => {
-        // Recent fully filtered out; Attention (including app-local) still present.
-        expect(
-          notificationIds(screen.getAllByTestId("notification-entry")),
-        ).toEqual(attentionAlways);
-        expect(screen.getByText("Needs attention")).not.toBeNull();
+        // Whole feed filtered out: Attention hides and Reset filters appears.
+        expect(screen.queryAllByTestId("notification-entry")).toEqual([]);
+        expect(screen.queryByText("Needs attention")).toBeNull();
         expect(screen.getByTestId("notifications-filter-empty")).not.toBeNull();
       });
 
-      // Filter-empty Reset filters recovers Recent without closing the center.
+      // Filter-empty Reset filters recovers the whole feed without closing the center.
       fireEvent.click(screen.getByTestId("notifications-filter-reset"));
       await waitFor(() => {
         expect(screen.queryByTestId("notifications-filter-empty")).toBeNull();
         expect(
           notificationIds(screen.getAllByTestId("notification-entry")).length,
-        ).toBeGreaterThan(attentionAlways.length);
+        ).toBeGreaterThan(attentionAll.length);
       });
       expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(false);
       expect(
+        [...useNotificationsPopoverStore.getState().severities].sort(),
+      ).toEqual([...ALL_NOTIFICATION_SEVERITIES].sort());
+      expect(
         [...useNotificationsPopoverStore.getState().categories].sort(),
       ).toEqual([...ALL_NOTIFICATION_CATEGORIES].sort());
+    });
+
+    it("hides Needs attention and its Load more control when Needs action and Failure are both unchecked", async () => {
+      bindHostClient();
+      applyHostSnapshot({
+        entries: [hostPrompt("prompt-a", 100), hostDone("done-a", 90, null)],
+        summary: { unreadCount: 2, attentionCount: 1 },
+        recentCursor: null,
+        attentionCursor: attentionCursor(100, "prompt-a"),
+      });
+
+      renderPopover();
+      expect(
+        await screen.findByTestId("notifications-load-more-attention"),
+      ).not.toBeNull();
+
+      act(() => {
+        useNotificationsPopoverStore.setState({
+          severities: new Set(["done", "info"]),
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText("Needs attention")).toBeNull();
+        expect(
+          screen.queryByTestId("notifications-load-more-attention"),
+        ).toBeNull();
+      });
+      expect(
+        notificationIds(screen.getAllByTestId("notification-entry")),
+      ).toEqual(["host:done-a"]);
     });
   });
 
@@ -1393,7 +1425,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       renderPopover();
       await screen.findByText("Recent activity");
 
-      // Hide collaboration while at top so it is part of the full baseline.
+      // Hide info while at top so it is part of the full baseline.
       fireEvent.pointerDown(
         screen.getByTestId("notifications-filter-trigger"),
         {
@@ -1401,9 +1433,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         },
       );
       fireEvent.click(
-        await screen.findByTestId(
-          "notifications-filter-category-collaboration",
-        ),
+        await screen.findByTestId("notifications-filter-kind-info"),
       );
       await waitFor(() => {
         expect(
@@ -1427,11 +1457,9 @@ describe("NotificationsPopover feed controls (T05)", () => {
         (await screen.findByTestId("notifications-new-arrivals")).textContent,
       ).toMatch(/1 new notification$/);
 
-      // Re-enable collaboration: the pre-baseline collab row must not bump N.
+      // Re-enable info: the pre-baseline collab row must not bump N.
       fireEvent.click(
-        await screen.findByTestId(
-          "notifications-filter-category-collaboration",
-        ),
+        await screen.findByTestId("notifications-filter-kind-info"),
       );
       await waitFor(() => {
         expect(
@@ -2677,6 +2705,22 @@ describe("NotificationsPopover feed controls (T05)", () => {
           useNotificationsPopoverStore.setState({ unreadOnly: false }),
       },
       {
+        filter: "Needs action off",
+        keeps: [],
+        turnOn: () =>
+          useNotificationsPopoverStore.setState({
+            severities: new Set(
+              [...ALL_NOTIFICATION_SEVERITIES].filter(
+                (severity) => severity !== "needs_action",
+              ),
+            ),
+          }),
+        turnOff: () =>
+          useNotificationsPopoverStore.setState({
+            severities: ALL_NOTIFICATION_SEVERITIES,
+          }),
+      },
+      {
         filter: "Collaboration off",
         keeps: [],
         turnOn: () =>
@@ -2815,16 +2859,16 @@ describe("NotificationsPopover feed controls (T05)", () => {
       ]);
     });
 
-    it("hides the line under a category filter without collaboration and shows the filter-empty state, then shows it again", async () => {
+    it("hides the line under a kind filter without info and shows the filter-empty state, then shows it again", async () => {
       signInUserA();
       useSkillChangeLinesStore.setState({
         userId: "user-a",
         lines: [changedWithoutApprovalLine(0, Date.now() - 120_000)],
       });
       useNotificationsPopoverStore.setState({
-        categories: new Set(
-          [...ALL_NOTIFICATION_CATEGORIES].filter(
-            (category) => category !== "collaboration",
+        severities: new Set(
+          [...ALL_NOTIFICATION_SEVERITIES].filter(
+            (severity) => severity !== "info",
           ),
         ),
       });
@@ -2839,7 +2883,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
       act(() => {
         useNotificationsPopoverStore.setState({
-          categories: ALL_NOTIFICATION_CATEGORIES,
+          severities: ALL_NOTIFICATION_SEVERITIES,
         });
       });
 
