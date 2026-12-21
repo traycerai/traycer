@@ -163,6 +163,102 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
     }
   });
 
+  it("round-trips a watcher save as a system revision", () => {
+    const envelope = withManifest({
+      author: { kind: "system", source: "watcher" },
+      editorSessionId: null,
+    });
+
+    const bytes = encodeMarkdownRevision(envelope);
+    expect(decodeMarkdownRevision(bytes)).toEqual(envelope);
+    expect(
+      Array.from(encodeMarkdownRevision(decodeMarkdownRevision(bytes))),
+    ).toEqual(Array.from(bytes));
+  });
+
+  it("keeps historical system revision bytes unchanged without a source", () => {
+    const envelope = withManifest({
+      author: { kind: "system" },
+      editorSessionId: null,
+    });
+    const expected =
+      `{"document":{"content":[{"content":[{"text":"hello","type":"text"}],"type":"paragraph"}],"type":"doc"},` +
+      `"format":1,"kind":"markdown","manifest":{"artifactId":"artifact-1","author":{"kind":"system"},` +
+      `"createdAt":1700000000000,"editorSessionId":null,"hostId":"host-1","merge":null,"parent":"${HASH_A}",` +
+      `"transient":false},"markdown":"hello\\n","scalars":{"assignee":"alice","kind":"ticket","status":0,"title":"Ticket"}}`;
+
+    expect(decoder.decode(encodeMarkdownRevision(envelope))).toBe(expected);
+    expect(decodeMarkdownRevision(encoder.encode(expected))).toEqual(envelope);
+  });
+
+  it("strictly refuses watcher metadata on births, other sources, other authors, merges, or editors", () => {
+    const watcher = withManifest({
+      author: { kind: "system", source: "watcher" },
+      editorSessionId: null,
+    });
+    expectInvalid(
+      () =>
+        encodeMarkdownRevision(
+          withManifest({
+            author: { kind: "system", source: "watcher" },
+            parent: null,
+            editorSessionId: null,
+          }),
+        ),
+      /a watcher save updates tracked Markdown outside an editor session/u,
+    );
+    expectInvalid(
+      () =>
+        encodeMarkdownRevision(
+          withManifest({
+            author: { kind: "system", source: "watcher" },
+            merge: { base: HASH_B, superseded: [] },
+            editorSessionId: null,
+          }),
+        ),
+      /a watcher save updates tracked Markdown outside an editor session/u,
+    );
+    expectInvalid(
+      () =>
+        encodeMarkdownRevision(
+          withManifest({
+            author: { kind: "system", source: "watcher" },
+            editorSessionId: "session-1",
+          }),
+        ),
+      /a watcher save updates tracked Markdown outside an editor session/u,
+    );
+
+    const invalidAuthors: readonly unknown[] = [
+      {
+        ...watcher,
+        manifest: {
+          ...watcher.manifest,
+          author: { kind: "system", source: "external" },
+        },
+      },
+      {
+        ...watcher,
+        manifest: {
+          ...watcher.manifest,
+          author: { kind: "person", userId: "user-1", source: "watcher" },
+        },
+      },
+      {
+        ...watcher,
+        manifest: {
+          ...watcher.manifest,
+          author: { kind: "agent", chatId: "chat-1", source: "watcher" },
+        },
+      },
+    ];
+    for (const candidate of invalidAuthors) {
+      expect(markdownRevisionEnvelopeSchema.safeParse(candidate).success).toBe(
+        false,
+      );
+    }
+  });
+
   it("round-trips spec and review scalars, which carry only kind and title", () => {
     for (const kind of ["spec", "review"] as const) {
       const envelope: MarkdownRevisionEnvelope = {
