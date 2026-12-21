@@ -2313,16 +2313,39 @@ function desktopProviderNav(hidden: boolean): HTMLElement {
   return desktop;
 }
 
-function phoneProviderLabels(): readonly string[] {
-  return Array.from(
-    document.querySelectorAll<HTMLButtonElement>("[data-settings-provider-id]"),
-  )
-    .filter((button) => button.closest('[class*="md:hidden"]') !== null)
-    .map((button) => {
-      const title = button.querySelector(":scope > span > span");
-      return title instanceof HTMLElement ? visibleButtonText(title) : "";
-    })
-    .filter((label) => label.length > 0);
+/**
+ * The phone's provider list, read after narrowing the window to a phone: the
+ * list is built only at a phone width. Narrowing keeps the open provider's
+ * detail in view, so Back opens the list.
+ */
+function phoneProviderLabelsAfterNarrowing(): readonly string[] {
+  const previousWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 390,
+  });
+  try {
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    fireEvent.click(screen.getByTestId("providers-phone-back"));
+    return Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        "[data-settings-provider-id]",
+      ),
+    )
+      .filter((button) => button.closest('[class*="md:hidden"]') !== null)
+      .map((button) => {
+        const title = button.querySelector(":scope > span > span");
+        return title instanceof HTMLElement ? visibleButtonText(title) : "";
+      })
+      .filter((label) => label.length > 0);
+  } finally {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: previousWidth,
+    });
+  }
 }
 
 function isRailChrome(button: HTMLElement): boolean {
@@ -5408,7 +5431,7 @@ describe("<ProvidersSettingsPanel />", () => {
       "Kilo Code local sign-in",
       "Qwen Code local sign-in",
     ]);
-    expect(phoneProviderLabels()).toEqual([
+    expect(phoneProviderLabelsAfterNarrowing()).toEqual([
       "Codex",
       "Claude Code",
       "OpenRouter",
@@ -6431,16 +6454,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       within(railProviderRow(/^Claude Code/, false)).getByText("local sign-in"),
     ).toBeDefined();
-    expect(phoneProviderLabels()).toEqual([
-      "Codex",
-      "Claude Code",
-      "Traycer",
-      "OpenRouter",
-      "Cursor",
-      "Kimi",
-      "Qwen Code",
-    ]);
-
     expect(visibleButtonText(railProviderRow(/^Qwen Code/, false))).toBe(
       "Qwen Code not checked",
     );
@@ -6454,9 +6467,17 @@ describe("<ProvidersSettingsPanel />", () => {
       },
     );
     expect(railProviderNames()).toEqual(["Qwen Code not checked"]);
-    expect(phoneProviderLabels()).toContain("Codex");
-    expect(phoneProviderLabels()).toContain("Qwen Code");
     expect(screen.getByText("OpenAI's Codex CLI.")).toBeDefined();
+    // Search narrows only the desktop rail: a phone still lists every provider.
+    expect(phoneProviderLabelsAfterNarrowing()).toEqual([
+      "Codex",
+      "Claude Code",
+      "Traycer",
+      "OpenRouter",
+      "Cursor",
+      "Kimi",
+      "Qwen Code",
+    ]);
   });
 
   it("reads Profiles & Limits on every provider's usage tab, including one with no managed profiles", () => {

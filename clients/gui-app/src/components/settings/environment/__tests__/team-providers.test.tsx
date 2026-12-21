@@ -864,36 +864,49 @@ describe("Provider settings for an environment", () => {
   });
 
   it("lists every provider on the phone before opening its detail", async () => {
-    const harness = mountTeamPage(
-      poolSource("editor"),
-      handlers(() => []),
-    );
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    // The phone's provider list is built only at a phone width.
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    });
+    try {
+      const harness = mountTeamPage(
+        poolSource("editor"),
+        handlers(() => []),
+      );
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await screen.findByRole("navigation", { name: "Providers" });
-    expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
-    const phoneClaude = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
-        '[data-settings-provider-id="claude-code"]',
-      ),
-    ).find((button) => button.closest('[class*="md:hidden"]') !== null);
-    if (phoneClaude === undefined) {
-      throw new Error("Claude Code is missing from the phone provider list");
+      await screen.findByRole("navigation", { name: "Providers" });
+      expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
+      const phoneClaude = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[data-settings-provider-id="claude-code"]',
+        ),
+      ).find((button) => button.closest('[class*="md:hidden"]') !== null);
+      if (phoneClaude === undefined) {
+        throw new Error("Claude Code is missing from the phone provider list");
+      }
+      const phoneCommandCode = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[data-settings-provider-id="commandcode"]',
+        ),
+      ).find((button) => button.closest('[class*="md:hidden"]') !== null);
+      if (phoneCommandCode === undefined) {
+        throw new Error("Command Code is missing from the phone provider list");
+      }
+      await userEvent.click(phoneClaude);
+      const back = await screen.findByTestId("providers-phone-back");
+      expect(back.parentElement?.textContent).toContain("Claude Code");
+      expect(
+        harness.paramsOf("environment.configuration.items").length,
+      ).toBeGreaterThan(0);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: previousWidth,
+      });
     }
-    const phoneCommandCode = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
-        '[data-settings-provider-id="commandcode"]',
-      ),
-    ).find((button) => button.closest('[class*="md:hidden"]') !== null);
-    if (phoneCommandCode === undefined) {
-      throw new Error("Command Code is missing from the phone provider list");
-    }
-    await userEvent.click(phoneClaude);
-    const back = await screen.findByTestId("providers-phone-back");
-    expect(back.parentElement?.textContent).toContain("Claude Code");
-    expect(
-      harness.paramsOf("environment.configuration.items").length,
-    ).toBeGreaterThan(0);
   });
 
   it("keeps a manual provider pick while a linked sign-in waits for hosts", async () => {

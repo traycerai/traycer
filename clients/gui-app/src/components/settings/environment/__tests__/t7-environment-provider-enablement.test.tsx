@@ -174,7 +174,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     act(() => hosts.resolve({ hosts: [] }));
     expect(
       await screen.findByText(
-        "This host isn’t available in this environment. Choose another host or select Environment.",
+        "This host isn’t available. Choose another host.",
       ),
     ).toBeTruthy();
     expect(screen.queryByTestId("editable-host-content")).toBeNull();
@@ -211,9 +211,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(
       screen.getByRole("button", { name: "Pick removed host" }),
     );
-    expect(
-      await screen.findByText("Couldn’t load this environment’s hosts."),
-    ).toBeTruthy();
+    expect(await screen.findByText("Couldn’t load the hosts.")).toBeTruthy();
     expect(screen.queryByTestId("editable-host-content")).toBeNull();
     expect(screen.queryByText(/Changes apply only to/)).toBeNull();
     view.unmount();
