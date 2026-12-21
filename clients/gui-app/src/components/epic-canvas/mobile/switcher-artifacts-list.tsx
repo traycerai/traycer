@@ -6,6 +6,10 @@ import {
   SwitcherListRow,
 } from "@/components/epic-canvas/mobile/switcher-list-row";
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
+import {
+  SwitcherRowMenuPress,
+  type SwitcherRowMenuHandle,
+} from "@/components/epic-canvas/mobile/switcher-row-menu-press";
 import { SwitcherNewArtifactMenu } from "@/components/epic-canvas/mobile/switcher-create-actions";
 import { useSwitcherActivate } from "@/components/epic-canvas/mobile/use-switcher-activate";
 import { useNarrowedSwitcherRecords } from "@/components/epic-canvas/mobile/switcher-record-order";
@@ -22,6 +26,7 @@ import {
   useArtifactSearchResults,
   type ArtifactSearchResults,
 } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -514,6 +519,9 @@ function SwitcherArtifactsEmpty(props: {
  * read on the desktop. It is padding on a wrapper, not on the row, which keeps
  * the row itself the shared `SwitcherListRow` every other category renders -
  * indentation narrows the row, and cannot shorten it below its 44px minimum.
+ *
+ * On a touch device a long press on the row opens its menu and no "…" is drawn;
+ * with a mouse the "…" is the menu's button.
  */
 function SwitcherArtifactRow(props: {
   readonly record: EpicTreeRecord;
@@ -525,6 +533,8 @@ function SwitcherArtifactRow(props: {
 }) {
   const { record, depth, active, epicId, tabId, onClose } = props;
   const activate = useSwitcherActivate(tabId, onClose);
+  const pressOpensMenu = useCoarsePointer();
+  const menuRef = useRef<SwitcherRowMenuHandle | null>(null);
 
   const onSelect = useCallback(() => {
     const type = record.type;
@@ -550,32 +560,35 @@ function SwitcherArtifactRow(props: {
       data-testid={`switcher-artifact-node-${record.id}`}
       style={{ paddingLeft: `${depth * INDENT_PX}px` }}
     >
-      <SwitcherListRow
-        disabled={false}
-        icon={
-          <SwitcherArtifactIcon
-            epicId={epicId}
-            id={record.id}
-            type={record.type}
-            status={record.status}
-          />
-        }
-        label={record.name}
-        secondaryLabel={null}
-        badge={null}
-        active={active}
-        onSelect={onSelect}
-        selectTestId={`switcher-artifact-row-${record.id}`}
-        actions={
-          <SwitcherRowActions
-            epicId={epicId}
-            tabId={tabId}
-            kind="artifact"
-            nodeId={record.id}
-            name={record.name}
-          />
-        }
-      />
+      <SwitcherRowMenuPress menuRef={pressOpensMenu ? menuRef : null}>
+        <SwitcherListRow
+          disabled={false}
+          icon={
+            <SwitcherArtifactIcon
+              epicId={epicId}
+              id={record.id}
+              type={record.type}
+              status={record.status}
+            />
+          }
+          label={record.name}
+          secondaryLabel={null}
+          badge={null}
+          active={active}
+          onSelect={onSelect}
+          selectTestId={`switcher-artifact-row-${record.id}`}
+          actions={
+            <SwitcherRowActions
+              epicId={epicId}
+              tabId={tabId}
+              kind="artifact"
+              nodeId={record.id}
+              name={record.name}
+              pressHandle={pressOpensMenu ? menuRef : null}
+            />
+          }
+        />
+      </SwitcherRowMenuPress>
     </div>
   );
 }

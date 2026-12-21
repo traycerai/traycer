@@ -37,14 +37,15 @@ export function useSidebarRowDropdownMount(disabled: boolean) {
       }),
     );
   }, [mounted]);
-  const openFirstTime = (): void => {
+  /** Opens the menu with no gesture on the trigger; open already, a no-op. */
+  const openMenu = (): void => {
     setMounted(true);
     setOpen(true);
   };
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>): void => {
     if (mounted || event.button !== 0 || event.ctrlKey) return;
     event.preventDefault();
-    openFirstTime();
+    openMenu();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
     if (mounted || !["Enter", " ", "ArrowDown"].includes(event.key)) return;
@@ -57,12 +58,13 @@ export function useSidebarRowDropdownMount(disabled: boolean) {
     // press does. Assistive technology does not send one: Chromium's
     // accessibility press dispatches a primary-button pointerdown first, so
     // it takes `onPointerDown`, the path Radix's own trigger takes.
-    if (!mounted) openFirstTime();
+    if (!mounted) openMenu();
   };
   return {
     mounted,
     open,
     setOpen,
+    openMenu,
     // Spread onto the trigger. Radix's trigger sets its own id once mounted,
     // and the menu's aria-labelledby names that one. Slot lets a child prop
     // win, so ours - even an `id: undefined` - would replace it: it is absent.
