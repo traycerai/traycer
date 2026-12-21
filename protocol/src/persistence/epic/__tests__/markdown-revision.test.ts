@@ -8,6 +8,10 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  canonicalJsonStringify,
+  isJsonValue,
+} from "@traycer/protocol/persistence/chat-sync/json";
+import {
   decodeMarkdownRevision,
   encodeMarkdownRevision,
   InvalidMarkdownRevisionError,
@@ -71,6 +75,11 @@ function withManifest(
 
 async function hashOf(envelope: MarkdownRevisionEnvelope): Promise<string> {
   return markdownRevisionHash(encodeMarkdownRevision(envelope));
+}
+
+function rawRevisionBytes(value: unknown): Uint8Array {
+  if (!isJsonValue(value)) throw new Error("Expected JSON revision data");
+  return encoder.encode(canonicalJsonStringify(value));
 }
 
 function expectInvalid(run: () => unknown, reason: RegExp): void {
@@ -159,6 +168,153 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
       const envelope = withManifest(patch);
       expect(decodeMarkdownRevision(encodeMarkdownRevision(envelope))).toEqual(
         envelope,
+      );
+    }
+  });
+
+  it("round-trips a watcher save as a system revision", () => {
+    const envelope = withManifest({
+      author: { kind: "system", source: "watcher" },
+      editorSessionId: null,
+    });
+
+    const bytes = encodeMarkdownRevision(envelope);
+    expect(decodeMarkdownRevision(bytes)).toEqual(envelope);
+    expect(
+      Array.from(encodeMarkdownRevision(decodeMarkdownRevision(bytes))),
+    ).toEqual(Array.from(bytes));
+  });
+
+  it("keeps historical system revision bytes unchanged without a source", () => {
+    const envelope = withManifest({
+      author: { kind: "system" },
+      editorSessionId: null,
+    });
+    const expected =
+      `{"document":{"content":[{"content":[{"text":"hello","type":"text"}],"type":"paragraph"}],"type":"doc"},` +
+      `"format":1,"kind":"markdown","manifest":{"artifactId":"artifact-1","author":{"kind":"system"},` +
+      `"createdAt":1700000000000,"editorSessionId":null,"hostId":"host-1","merge":null,"parent":"${HASH_A}",` +
+      `"transient":false},"markdown":"hello\\n","scalars":{"assignee":"alice","kind":"ticket","status":0,"title":"Ticket"}}`;
+
+    expect(decoder.decode(encodeMarkdownRevision(envelope))).toBe(expected);
+    expect(decodeMarkdownRevision(encoder.encode(expected))).toEqual(envelope);
+  });
+
+  it("retains watcher origin and the shared base when two computers edit different paragraphs", () => {
+    const envelope = withManifest({
+      author: { kind: "system", source: "watcher" },
+      editorSessionId: null,
+      parent: HASH_C,
+      merge: { base: HASH_B, superseded: [] },
+    });
+    const bytes = encodeMarkdownRevision(envelope);
+    const decoded = decodeMarkdownRevision(bytes);
+    expect(decoded.manifest).toEqual(envelope.manifest);
+    expect(encodeMarkdownRevision(decoded)).toEqual(bytes);
+  });
+
+  it("decodes a valid watcher from canonical raw fixture bytes", () => {
+    const watcher = withManifest({
+      author: { kind: "system", source: "watcher" },
+      editorSessionId: null,
+    });
+    const bytes = rawRevisionBytes(watcher);
+    expect(bytes).toEqual(encodeMarkdownRevision(watcher));
+    expect(decodeMarkdownRevision(bytes)).toEqual(watcher);
+  });
+
+  it("strictly refuses watcher metadata on births, other sources, other authors, dropped hunks, or editors", () => {
+    const watcher = withManifest({
+      author: { kind: "system", source: "watcher" },
+      editorSessionId: null,
+    });
+    expectInvalid(
+      () =>
+        encodeMarkdownRevision(
+          withManifest({
+            author: { kind: "system", source: "watcher" },
+            parent: null,
+            editorSessionId: null,
+          }),
+        ),
+      /a watcher save updates tracked Markdown outside an editor session/u,
+    );
+    expectInvalid(
+      () =>
+        encodeMarkdownRevision(
+          withManifest({
+            author: { kind: "system", source: "watcher" },
+            merge: { base: HASH_B, superseded: [HASH_C] },
+            editorSessionId: null,
+          }),
+        ),
+      /a watcher save updates tracked Markdown outside an editor session/u,
+    );
+    expectInvalid(
+      () =>
+        encodeMarkdownRevision(
+          withManifest({
+            author: { kind: "system", source: "watcher" },
+            editorSessionId: "session-1",
+          }),
+        ),
+      /a watcher save updates tracked Markdown outside an editor session/u,
+    );
+
+    const transient = withManifest({ ...watcher.manifest, transient: true });
+    expectInvalid(() => encodeMarkdownRevision(transient), /transient/u);
+    const tracked =
+      /a watcher save updates tracked Markdown outside an editor session/u;
+    const unexpectedSource =
+      /unrecognized_keys[\s\S]*?"source"[\s\S]*?"manifest",\s*"author"/u;
+    const authorWithSource = (author: unknown) => ({
+      ...watcher,
+      manifest: { ...watcher.manifest, author },
+    });
+    const invalid: readonly [unknown, RegExp][] = [
+      [transient, /only a person's editor revision is transient/u],
+      [withManifest({ ...watcher.manifest, parent: null }), tracked],
+      [
+        withManifest({ ...watcher.manifest, editorSessionId: "session-1" }),
+        tracked,
+      ],
+      [
+        withManifest({
+          ...watcher.manifest,
+          merge: { base: HASH_B, superseded: [HASH_C] },
+        }),
+        tracked,
+      ],
+      [
+        authorWithSource({ kind: "migration", source: "watcher" }),
+        unexpectedSource,
+      ],
+      [
+        authorWithSource({ kind: "system", source: "external" }),
+        /"manifest",\s*"author",\s*"source"/u,
+      ],
+      [
+        authorWithSource({
+          kind: "person",
+          userId: "user-1",
+          source: "watcher",
+        }),
+        unexpectedSource,
+      ],
+      [
+        authorWithSource({
+          kind: "agent",
+          chatId: "chat-1",
+          source: "watcher",
+        }),
+        unexpectedSource,
+      ],
+    ];
+    for (const [candidate, reason] of invalid) {
+      const bytes = rawRevisionBytes(candidate);
+      expectInvalid(() => decodeMarkdownRevision(bytes), reason);
+      expect(markdownRevisionEnvelopeSchema.safeParse(candidate).success).toBe(
+        false,
       );
     }
   });
