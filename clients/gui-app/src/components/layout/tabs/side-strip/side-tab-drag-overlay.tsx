@@ -32,7 +32,10 @@ import { railBadgeOf } from "./rail-badge-kind";
 import { sideTabTileOf, sideTabTitleIconOf } from "../tab-identity";
 import { cn } from "@/lib/utils";
 import { SideSplitIcon, SideSplitRow } from "./side-split-row";
-import { SIDE_SPLIT_HALF_EMPTY_CLASS } from "./side-strip-tokens";
+import {
+  NO_TILE_COUNTS,
+  SIDE_SPLIT_HALF_EMPTY_CLASS,
+} from "./side-strip-tokens";
 import {
   SideTabRow,
   type SideTabRowShape,
@@ -216,6 +219,7 @@ function OverlayMember(props: {
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}
       badge={null}
+      counts={NO_TILE_COUNTS}
       agents={NO_LIVE_AGENTS}
       status={null}
       section={null}
@@ -286,6 +290,10 @@ function OverlayTabRow(props: {
   const liveNeedsYou = useTaskNeedsYouReading(epicId, indicatorState);
   const [needsYou] = useState(liveNeedsYou);
   const row = useOverlayStripRow(epicId, indicatorState, agents, props.variant);
+  // The dragged copy draws the drag's captured flag, not a second read.
+  const failed = hasUnreadNonTerminalFailure(indicatorState)
+    ? FLAGGED_FAILURE
+    : null;
   const leading = (
     <TabLeadingIcon
       icon={tab.icon}
@@ -310,6 +318,7 @@ function OverlayTabRow(props: {
         fallback: leading,
       })}
       badge={railBadgeOf(indicatorState)}
+      counts={{ needsYou, failed }}
       agents={agents}
       status={taskStatusOf({
         row,
@@ -317,10 +326,7 @@ function OverlayTabRow(props: {
         indicator: indicatorState,
         agents,
         needsYou,
-        // The dragged copy draws the drag's captured flag, not a second read.
-        failed: hasUnreadNonTerminalFailure(indicatorState)
-          ? FLAGGED_FAILURE
-          : null,
+        failed,
         activityStatus,
         titleGenerating,
         group: null,

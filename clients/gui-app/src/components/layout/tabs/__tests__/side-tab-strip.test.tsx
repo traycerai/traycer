@@ -796,12 +796,12 @@ async function renderStrip(
   return screen.findByTestId("side-tab-strip");
 }
 
-async function renderCloudPhoneStrip(): Promise<HTMLElement> {
+async function renderCloudPhoneStrip(
+  strip: StripOptions,
+): Promise<HTMLElement> {
   render(
     <NotificationFeedModeContext.Provider value="cloud">
-      <RouterProvider
-        router={buildRouter("/elsewhere", PHONE_EXPANDED_STRIP, undefined)}
-      />
+      <RouterProvider router={buildRouter("/elsewhere", strip, undefined)} />
     </NotificationFeedModeContext.Provider>,
   );
   return screen.findByTestId("side-tab-strip");
@@ -1332,7 +1332,7 @@ describe("<SideTabStrip />", () => {
         pendingApprovals: [],
       });
       try {
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
         const row = screen.getByTestId("tab-epic-e-alpha");
         expect(within(row).queryByTestId("side-tab-needs-you-ping")).toBeNull();
       } finally {
@@ -4549,7 +4549,7 @@ describe("<SideTabStrip />", () => {
         ]);
       });
 
-      it("draws a needs-you pill, a failed pill, both, and none on the phone strip's rows", async () => {
+      it("draws the same needs-you and failed counts on collapsed phone tiles", async () => {
         openEpicTabs(["Alpha", "Beta", "Gamma", "Delta"]);
         useCloudNotificationsStore.getState().reset();
         const rows = [
@@ -4580,7 +4580,7 @@ describe("<SideTabStrip />", () => {
           chats: {},
         };
 
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
         const pills = (id: string) => {
           const row = screen.getByTestId(`tab-epic-${id}`);
           const read = (testId: string) => {
@@ -4610,6 +4610,27 @@ describe("<SideTabStrip />", () => {
           failed: ["1", "Failed"],
         });
         expect(pills("e-delta")).toEqual({ needs: null, failed: null });
+
+        cleanup();
+        await renderCloudPhoneStrip(PHONE_RAIL_STRIP);
+        const gammaTile = screen.getByTestId("tab-epic-e-gamma");
+        expect(
+          within(gammaTile).getByTestId("side-tab-tile-needs-you-ping").dataset[
+            "pingCount"
+          ],
+        ).toBe("1");
+        expect(
+          within(gammaTile).getByTestId("side-tab-tile-failed-ping").dataset[
+            "pingCount"
+          ],
+        ).toBe("1");
+        const deltaTile = screen.getByTestId("tab-epic-e-delta");
+        expect(
+          within(deltaTile).queryByTestId("side-tab-tile-needs-you-ping"),
+        ).toBeNull();
+        expect(
+          within(deltaTile).queryByTestId("side-tab-tile-failed-ping"),
+        ).toBeNull();
       });
 
       it("leaves a late waiting bit out of a phone row's glyph and meter", async () => {
@@ -4654,7 +4675,7 @@ describe("<SideTabStrip />", () => {
         );
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const alpha = screen.getByTestId("tab-epic-e-alpha");
           expect(
             within(alpha).queryByTestId("side-tab-needs-you-ping"),
@@ -4714,7 +4735,7 @@ describe("<SideTabStrip />", () => {
         };
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const ping = within(
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
@@ -4748,7 +4769,7 @@ describe("<SideTabStrip />", () => {
         };
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const ping = within(
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
@@ -4841,7 +4862,7 @@ describe("<SideTabStrip />", () => {
         });
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const group = screen.getByTestId("strip-agent-group");
           const answeredAgent = within(group).getByTestId(
             "strip-agent-chat-live-a",
@@ -4902,7 +4923,7 @@ describe("<SideTabStrip />", () => {
         };
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const alpha = screen.getByTestId("tab-epic-e-alpha");
           expect(
             within(alpha).queryByTestId("side-tab-failed-ping"),
@@ -4998,7 +5019,7 @@ describe("<SideTabStrip />", () => {
         });
         useCloudNotificationsStore.setState({ connectionState: "connected" });
 
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
 
         try {
           const alpha = screen.getByTestId("tab-epic-e-alpha");
@@ -5036,7 +5057,7 @@ describe("<SideTabStrip />", () => {
         needsYouRenderProbe.rowCalls = {};
         needsYouRenderProbe.countMapCalls = 0;
 
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
         const alpha = screen.getByTestId("tab-epic-e-alpha");
         const beta = screen.getByTestId("tab-epic-e-beta");
         const betaPing = within(beta).getByTestId("side-tab-needs-you-ping");
@@ -5713,7 +5734,7 @@ describe("<SideTabStrip />", () => {
       });
     });
 
-    it("has a rail tile say what its task needs with the corner badge alone, its meter counting agents", async () => {
+    it("marks an unread rail tile with bold monogram letters while its meter counts agents", async () => {
       setBeta({ ...NONE, flags: { unreadDone: true }, turn: 1, background: 1 });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
@@ -5721,11 +5742,11 @@ describe("<SideTabStrip />", () => {
         useSideTabStripStore.setState({ collapsed: true });
       });
       const tile = screen.getByTestId("tab-epic-e-beta");
-      expect(
-        within(tile)
-          .getByTestId("side-tab-rail-badge")
-          .getAttribute("data-kind"),
-      ).toBe("unread");
+      const unreadLetters = within(tile).getByTestId(
+        "side-tab-monogram-chip",
+      ).firstElementChild;
+      expect(unreadLetters?.classList.contains("font-bold")).toBe(true);
+      expect(unreadLetters?.classList.contains("text-foreground")).toBe(true);
       expect(pipsOf(tile)).toEqual(["turn", "background"]);
 
       vi.useFakeTimers({ shouldAdvanceTime: true });

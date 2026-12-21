@@ -16,6 +16,7 @@ test.use({ viewport: { width: 900, height: 900 } });
 
 const RAIL = `${fixture("side-tab-strip")}?edge=left&scene=sections&rail=1`;
 const RAIL_OF_TWENTY = `${RAIL}&tasks=20`;
+const MARKS_RAIL = `${fixture("side-tab-strip")}?edge=left&tasks=marks&rail=1`;
 const PHONE_LIST = `${fixture("side-tab-strip")}?edge=left&scene=sections&form=expanded`;
 
 async function openRail(page: Page, url: string): Promise<void> {
@@ -32,6 +33,54 @@ async function boxOf(locator: Locator) {
 
 const tile = (page: Page, id: string): Locator =>
   page.getByTestId(`tab-epic-fixture-${id}`);
+
+async function expectPaintedTilePing(
+  page: Page,
+  task: Locator,
+  kind: "needs-you" | "failed",
+): Promise<void> {
+  const ping = task.getByTestId(`side-tab-tile-${kind}-ping`);
+  await expect(ping).toBeVisible();
+  const pill = ping.locator("[aria-hidden]");
+  await expect(pill).toBeVisible();
+  const painted = await pill.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return {
+      width: rect.width,
+      height: rect.height,
+      backgroundColor: getComputedStyle(element).backgroundColor,
+    };
+  });
+  expect(painted.width).toBeGreaterThanOrEqual(16);
+  expect(painted.height).toBeGreaterThanOrEqual(16);
+  const tokenClass = kind === "needs-you" ? "bg-warning" : "bg-destructive";
+  const tokenColor = await page.evaluate((className) => {
+    const sample = document.createElement("span");
+    sample.className = className;
+    document.body.append(sample);
+    const color = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return color;
+  }, tokenClass);
+  expect(painted.backgroundColor).toBe(tokenColor);
+
+  const monogramText = task
+    .getByTestId("side-tab-monogram-chip")
+    .locator("span");
+  const [pillBox, monogramBox] = await Promise.all([
+    pill.boundingBox(),
+    monogramText.boundingBox(),
+  ]);
+  if (pillBox === null || monogramBox === null) {
+    throw new Error("the tile ping or monogram text has no layout box");
+  }
+  const overlapsMonogram =
+    pillBox.x < monogramBox.x + monogramBox.width &&
+    pillBox.x + pillBox.width > monogramBox.x &&
+    pillBox.y < monogramBox.y + monogramBox.height &&
+    pillBox.y + pillBox.height > monogramBox.y;
+  expect(overlapsMonogram).toBe(false);
+}
 
 /** The Activity-view section a tile is drawn in. */
 const laneOf = (locator: Locator): Promise<string | null> =>
@@ -280,13 +329,37 @@ test("keeps the tile under the pointer in its section until the pointer leaves",
 
   await moveTask(page, "watcher", "to-review");
 
-  // It has not moved, and its section still counts it.
-  await expect(watcher.getByTestId("side-tab-rail-badge")).toBeVisible();
+  // It has not moved, and the completed unread task stays bold while held.
+  await expect(
+    watcher.getByTestId("side-tab-monogram-chip").locator("span"),
+  ).toHaveCSS("font-weight", "700");
   expect(await laneOf(watcher)).toBe("working");
 
   await page.mouse.move(700, 450);
 
   await expect.poll(() => laneOf(watcher)).toBe("to-review");
+});
+
+test("stacks both painted count pings above the monogram on the rail tile", async ({
+  page,
+}) => {
+  await openRail(page, MARKS_RAIL);
+  const everything = tile(page, "everything");
+  const needsYou = everything.getByTestId("side-tab-tile-needs-you-ping");
+  const failed = everything.getByTestId("side-tab-tile-failed-ping");
+
+  await expectPaintedTilePing(page, everything, "needs-you");
+  await expectPaintedTilePing(page, everything, "failed");
+  const [needsYouBox, failedBox] = await Promise.all([
+    needsYou.boundingBox(),
+    failed.boundingBox(),
+  ]);
+  if (needsYouBox === null || failedBox === null) {
+    throw new Error("the tile's count pings have no layout boxes");
+  }
+  expect(failedBox.y).toBeGreaterThanOrEqual(
+    needsYouBox.y + needsYouBox.height,
+  );
 });
 
 test("reorders a dragged tile among its own section's tiles and lands it at that section's end when dropped far below", async ({

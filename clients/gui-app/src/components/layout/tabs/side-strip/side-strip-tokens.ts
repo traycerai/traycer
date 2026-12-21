@@ -4,7 +4,7 @@ import {
   type ReadingPlacement,
 } from "@/lib/layout/reading-density";
 import { cn } from "@/lib/utils";
-import type { SideTabRowVariant } from "./side-tab-row";
+import type { SideTabRowProps, SideTabRowVariant } from "./side-tab-row";
 
 /**
  * The vertical tab strip's visual constants, and their only home.
@@ -296,15 +296,17 @@ export const STRIP_AGENT_TRAILING_CLASS = "shrink-0 tabular-nums";
 export const STRIP_AGENT_FADE_IN_CLASS =
   "animate-in fade-in-0 duration-120 ease-out motion-reduce:animate-none";
 /**
- * The rail tile's badge: a 14px disc of the strip's ground holding a 12px
- * status glyph, at the tile's top-right, 1px above and 1px in.
+ * The rail tile's count pings: a column at its top-right, 4px above it and
+ * reaching 8px past its right edge, so a second ping sits beside the
+ * monogram rather than over it.
  */
-export const SIDE_TAB_RAIL_BADGE_CLASS = cn(
-  "size-3.5",
-  SIDE_STRIP_GROUND_FILL_CLASS,
-);
-export const SIDE_TAB_RAIL_BADGE_GLYPH_CLASS = "size-3";
-export const SIDE_TAB_RAIL_BADGE_POSITION_CLASS = "absolute -top-px right-px";
+/** The counts of a row that is not a task's: none. */
+export const NO_TILE_COUNTS: SideTabRowProps["counts"] = {
+  needsYou: null,
+  failed: null,
+};
+export const SIDE_TAB_TILE_PINGS_POSITION_CLASS =
+  "absolute -top-1 -right-2 flex flex-col items-end gap-0.5";
 /**
  * The meter: a tile's 3px pips under the monogram, a row's 6px dots 3px
  * apart. A row's pips are round: two tall ones read as a pause icon.

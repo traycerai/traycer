@@ -71,11 +71,7 @@ export function SideStripTabRow(props: {
   const titleGenerating = useRegisteredEpicTitleGenerating(epicId);
   const pairPreview = useTopLevelStripPairPreview(tab.kind, tab.id);
   const agents = useSideTabLiveAgents(epicId);
-  // A collapsed tile draws no pills, so it counts nothing.
-  const needsYou = useTaskNeedsYouReading(
-    props.variant === "collapsed" ? null : epicId,
-    item.indicatorState,
-  );
+  const needsYou = useTaskNeedsYouReading(epicId, item.indicatorState);
   // The Activity view shows a task's agents and state in the strip itself, so
   // its card is only the full title of a name the row cuts short.
   const titleOnlyCard = useLiveAgentsInStrip();
@@ -150,6 +146,7 @@ export function SideStripTabRow(props: {
                 })
           }
           badge={badge}
+          counts={{ needsYou, failed }}
           agents={agents}
           status={statusFor(failed)}
           section={section}
@@ -223,10 +220,9 @@ export function SideStripTabRow(props: {
     </StripTabContextMenu>
   );
   const flagged = hasUnreadNonTerminalFailure(item.indicatorState);
-  // One failure reading for the row, as the desktop task row reads it: an
-  // open task counts its failed bots, any other row has the tab's flag. A
-  // collapsed tile draws no pills, so it reads nothing.
-  if (epicId === null || props.variant === "collapsed") {
+  // One failure reading for the row or tile, as the desktop task row reads
+  // it: an open task counts its failed bots, any other row has the tab's flag.
+  if (epicId === null) {
     return rowFor(flagged ? FLAGGED_FAILURE : null);
   }
   return (

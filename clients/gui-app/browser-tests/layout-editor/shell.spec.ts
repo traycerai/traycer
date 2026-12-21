@@ -137,7 +137,7 @@ import { nextFrames } from "../support/fixtures.ts";
 // Not here, because a jsdom test decides it: the panel and canvas frames'
 // borders, radii, margins and pseudo-elements, and the seam suppression
 // (`app-column-frame.test.tsx`, `epic-shell.test.tsx`); the rail's 60px width
-// (`sides.spec.ts`) and its badge kinds (`side-tab-rail-badge.test.tsx`); the
+// (`sides.spec.ts`) and its count pings (`side-tab-strip.test.tsx`); the
 // vertical order of the top block (`side-tab-strip.test.tsx`); New Task's fill
 // (`side-strip-nav-rows.test.tsx`); the sample workspace never joining
 // (`side-tab-join.test.tsx`); which side an overlay opens on
@@ -1088,8 +1088,7 @@ interface StripTopRead {
     readonly rect: Box;
     readonly chip: Box | null;
     readonly meter: Box | null;
-    readonly badge: Box | null;
-    readonly badgeRadius: string | null;
+    readonly pings: ReadonlyArray<Box>;
   }>;
 }
 
@@ -1103,15 +1102,18 @@ const STRIP_TOP_PROBE = `(() => {
   const q = (selector) => strip.querySelector(selector);
   const titleRow = q('[data-testid="side-strip-title-row"]');
   const tiles = [...strip.querySelectorAll('[data-testid="header-tab-strip-scroll"] [data-side-tab="collapsed"]')].map((tile) => {
-    const badge = tile.querySelector('[data-testid="side-tab-rail-badge"]');
+    const pings = [
+      ...tile.querySelectorAll(
+        '[data-testid^="side-tab-tile-"][data-testid$="-ping"]',
+      ),
+    ];
     return {
       text: (tile.querySelector('[data-testid="side-tab-monogram-chip"]')?.textContent ?? "").trim(),
       joined: tile.hasAttribute("data-side-tab-joined"),
       rect: box(tile),
       chip: box(tile.querySelector('[data-testid="side-tab-monogram-chip"]')),
       meter: box(tile.querySelector('[data-testid="side-tab-meter"]')),
-      badge: box(badge),
-      badgeRadius: badge === null ? null : getComputedStyle(badge).borderTopLeftRadius,
+      pings: pings.map(box).filter((ping) => ping !== null),
     };
   });
   const HOLDERS = ["side-strip-list-controls", "side-strip-title-band-controls"];
@@ -1169,8 +1171,6 @@ const STRIP_TOP_PROBE = `(() => {
 
 /** The rail's nav tiles (the toggle, the avatar): 32px squares (`size-8`). */
 const STRIP_NAV_TILE = 32;
-/** The rail tile's badge: a 14px disc of the strip's ground (`SIDE_TAB_RAIL_BADGE_CLASS`, D5). */
-const SIDE_TAB_RAIL_BADGE = 14;
 /** A hairline has to stand off the ground by at least this much to be seen. */
 const RAIL_DIVIDER_CONTRAST_FLOOR = 1.15;
 
@@ -1328,37 +1328,30 @@ function rhythmProblems(read: StripTopRead): string[] {
   return problems;
 }
 
-/** No badge spills past its tile, and each is the 14px disc (D5). */
-function badgeProblems(read: StripTopRead): string[] {
+/** Count pings sit at the tile's upper-right edge and stack without overlap. */
+function tilePingProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   for (const tile of read.tiles) {
-    if (tile.badge === null || tile.chip === null) continue;
+    if (tile.pings.length === 0 || tile.chip === null) continue;
     const t = tile.joined
       ? { ...tile.rect, x: tile.chip.x + tile.chip.width / 2 - 20, width: 40 }
       : tile.rect;
-    if (
-      tile.badge.x + tile.badge.width > t.x + t.width + 0.5 ||
-      tile.badge.y < t.y - 1.5
-    ) {
-      problems.push(
-        `the ${tile.text} badge ${boxText(tile.badge)} spills past its tile ${boxText(t)}`,
-      );
+    for (const ping of tile.pings) {
+      if (
+        Math.abs(ping.x + ping.width - (t.x + t.width + 8)) > 2 ||
+        Math.abs(ping.y - (t.y - 4)) > 2
+      ) {
+        problems.push(
+          `the ${tile.text} ping ${boxText(ping)} is not at the upper-right of its tile ${boxText(t)}`,
+        );
+      }
     }
-    if (
-      Math.abs(tile.badge.width - SIDE_TAB_RAIL_BADGE) > 0.5 ||
-      Math.abs(tile.badge.height - SIDE_TAB_RAIL_BADGE) > 0.5
-    ) {
-      problems.push(
-        `the ${tile.text} badge is ${boxText(tile.badge)}, not a ${String(SIDE_TAB_RAIL_BADGE)}px disc`,
-      );
-    }
-    if (
-      tile.badgeRadius !== null &&
-      Number.parseFloat(tile.badgeRadius) < SIDE_TAB_RAIL_BADGE / 2
-    ) {
-      problems.push(
-        `the ${tile.text} badge's radius is ${tile.badgeRadius}, so it is not a disc`,
-      );
+    for (let index = 1; index < tile.pings.length; index += 1) {
+      const previous = tile.pings[index - 1];
+      const current = tile.pings[index];
+      if (current.y < previous.y + previous.height) {
+        problems.push(`the ${tile.text} tile's count pings overlap`);
+      }
     }
   }
   return problems;
@@ -1405,7 +1398,7 @@ function titleBandProblems(read: StripTopRead, collapsed: boolean): string[] {
  * The rail is one column - every part centred on the rail's axis, the toggle
  * and avatar 32px, the bell and History one size and evenly apart, History
  * spaced from the first item as the items are from each other, the bell's
- * mark clear of History and no badge spilling past its 14px disc's tile.
+ * mark clear of History and each tile's count pings at its upper-right edge.
  * (Their order top to bottom is `side-tab-strip.test.tsx`'s.)
  */
 function railColumnProblems(read: StripTopRead): string[] {
@@ -1414,7 +1407,7 @@ function railColumnProblems(read: StripTopRead): string[] {
     ...navTileProblems(read),
     ...bellMarkProblems(read, true),
     ...rhythmProblems(read),
-    ...badgeProblems(read),
+    ...tilePingProblems(read),
     ...titleBandProblems(read, true),
   ];
 }
