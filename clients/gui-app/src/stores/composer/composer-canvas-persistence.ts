@@ -1,4 +1,3 @@
-import { movedDraftKey } from "@/lib/persist/phase-draft-key";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   COMPOSER_DRAFTS_KEY,
@@ -28,7 +27,6 @@ import {
   currentDraftOwner,
   draftOwnerLifetimeCurrent,
   ensurePhoneComposerClaim,
-  mayMigratePhoneDrafts,
   isDraftOwnerResetting,
   ownerScopedEntries,
   type DraftOwnerLifetime,
@@ -414,46 +412,6 @@ export function saveBoundCanvasAnnotations(
 /** An annotation-only row has no draft ID yet. The first keystroke
  * assigns one before its storage grant. Preserve the previous cards for
  * a reload of the ID-less row, never for a sibling with its own ID. */
-// A slash-prefixed card belongs to exactly one draft ID. Move only
-// the address suffix inside this owner's current window.
-function movedCard(location: string) {
-  const split = location.startsWith("/") ? location.indexOf("/", 1) + 1 : 0;
-  const move = movedDraftKey(location.slice(split), false);
-  return move ? location.slice(0, split) + move.target : null;
-}
-
-function storedWindowCards(
-  storage: Storage,
-  slot: string,
-  owner: string,
-  claimed: Record<string, unknown>,
-) {
-  const current = ownerScopedEntries(claimed, owner);
-  if (!Object.keys(current).some((key) => movedCard(key))) return current;
-  if (mayMigratePhoneDrafts(COMPOSER_DRAFTS_KEY)) {
-    const next = new Map(Object.entries(claimed));
-    for (const [source, value] of Object.entries(current)) {
-      const target = movedCard(source);
-      if (!target) continue;
-      const to = stampDraftKey(owner, target);
-      if (!next.has(to)) next.set(to, value);
-      next.delete(stampDraftKey(owner, source));
-    }
-    try {
-      storage.setItem(slot, JSON.stringify(Object.fromEntries(next)));
-    } catch {
-      // Keep the original for a later load. Never project a refused move.
-    }
-  }
-  const saved = ownerScopedEntries(
-    parseRawCanvasRecord(storage.getItem(slot)),
-    owner,
-  );
-  return Object.fromEntries(
-    Object.entries(saved).filter(([key]) => !movedCard(key)),
-  );
-}
-
 function previousCanvasLocation(
   rawKey: string,
   owner: string,
@@ -462,7 +420,6 @@ function previousCanvasLocation(
   const stamp = parseStampedDraftKey(rawKey);
   if (stamp?.owner !== owner) return rawKey;
   const { key } = stamp;
-  if (movedCard(key)) return rawKey;
   if (key.startsWith("/"))
     return canvasDraftKey(key, drafts) === null ? rawKey : null;
   // A sibling's draft can hide the tab's original card, never discard it.
@@ -552,9 +509,7 @@ export function readWindowCanvasRecords(): CanvasAnnotationsByDraft {
       rawRecord,
       owner,
     );
-    return canvasAnnotationsOf(
-      storedWindowCards(target.storage, target.key, owner, claimed),
-    );
+    return canvasAnnotationsOf(ownerScopedEntries(claimed, owner));
   } catch {
     return {};
   }

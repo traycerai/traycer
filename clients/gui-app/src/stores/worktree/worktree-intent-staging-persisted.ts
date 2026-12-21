@@ -1,4 +1,3 @@
-import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { z } from "zod";
 import {
   worktreeIntentSchema,
@@ -343,72 +342,10 @@ const stagingRecordStateSchema = z.object({
 export function stagingContentsOfRecordState(state: unknown): StagingContents {
   const parsed = stagingRecordStateSchema.safeParse(state);
   if (!parsed.success) return EMPTY_STAGING_CONTENTS;
-  const { intentByKey, consumeIdBySlot = {} } = parsed.data;
-  return { intentByKey, consumeIdBySlot };
-}
-
-// Run at import or the local storage boundary, before the store sees a key.
-export function movedStagingKeys(state: unknown): PreferenceFieldRecord | null {
-  return phaseSlots(state, true);
-}
-
-// After a refused write, keep only picks that already have a saved address.
-// A later edit of this one bucket must never serialize a discarded loser.
-export function withoutLosingPicks(state: unknown) {
-  return phaseSlots(state, false);
-}
-
-function phaseSlotTarget(key: string) {
-  const [surface, host, task, kind, id, ...rest] = key.split(":");
-  if (
-    surface !== "owner" ||
-    kind !== "chat" ||
-    rest.length ||
-    id !== `${task}-phase-conversation`
-  )
-    return null;
-  return `owner:${host}:${task}:chat:${cloudChatIdOf(id)}`;
-}
-
-function phaseSlots(
-  state: unknown,
-  move: boolean,
-): PreferenceFieldRecord | null {
-  if (!isFieldRecord(state) || !isFieldRecord(state.intentByKey)) return null;
-  const intentByKey = { ...state.intentByKey };
-  const consumeIdBySlot = isFieldRecord(state.consumeIdBySlot)
-    ? { ...state.consumeIdBySlot }
-    : {};
-  let changed = false;
-  // The pick and its dispatch guard address the same chat on the same host.
-  // A pick already staged under the new address wins as a unit.
-  for (const key of new Set([
-    ...Object.keys(intentByKey),
-    ...Object.keys(consumeIdBySlot),
-  ])) {
-    const target = phaseSlotTarget(key);
-    if (target === null || target === key) continue;
-    if (
-      !Object.hasOwn(intentByKey, target) &&
-      !Object.hasOwn(consumeIdBySlot, target)
-    ) {
-      if (!move) continue;
-      if (Object.hasOwn(intentByKey, key))
-        intentByKey[target] = intentByKey[key];
-      if (Object.hasOwn(consumeIdBySlot, key))
-        consumeIdBySlot[target] = consumeIdBySlot[key];
-    }
-    changed = true;
-    delete intentByKey[key];
-    delete consumeIdBySlot[key];
-  }
-  return changed
-    ? {
-        ...state,
-        intentByKey,
-        ...(Object.hasOwn(state, "consumeIdBySlot") && { consumeIdBySlot }),
-      }
-    : null;
+  return {
+    intentByKey: parsed.data.intentByKey,
+    consumeIdBySlot: parsed.data.consumeIdBySlot ?? {},
+  };
 }
 
 function fieldValue(value: unknown): PreferenceFieldValue | undefined {

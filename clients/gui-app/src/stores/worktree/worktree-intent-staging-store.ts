@@ -9,7 +9,6 @@ import {
 } from "@traycer/protocol/host/worktree-schemas";
 import {
   accountPreferenceStorage,
-  accountPreferencesServedByMainProcess,
   applyAccountWrite,
   withPreferenceOperation,
   withPreferenceOperationOutcome,
@@ -34,8 +33,6 @@ import {
   QUEUE_EDIT_OWNER_PREFIX,
   serializedStagingKeyHostSegment,
   stagingContentsOfRecordState,
-  movedStagingKeys,
-  withoutLosingPicks,
   stagingKeyHostSegment,
   withStagingHostOf,
   WORKTREE_INTENT_STAGING_VERSION,
@@ -1484,42 +1481,6 @@ function mergeServedStaging(
   };
 }
 
-// Main moves desktop keys in its import transaction. On the phone this
-// bucket is a single write. A held or refused write must not create a pick.
-function readStagingBucket(name: string) {
-  const raw = accountPreferenceStorage.getItem(name);
-  if (
-    accountPreferencesServedByMainProcess() ||
-    !raw?.includes("-phase-conversation")
-  )
-    return raw;
-  try {
-    const bucket: unknown = JSON.parse(raw);
-    if (
-      !bucket ||
-      typeof bucket !== "object" ||
-      !("state" in bucket) ||
-      !("version" in bucket) ||
-      bucket.version !== WORKTREE_INTENT_STAGING_VERSION
-    )
-      return raw;
-    const state = movedStagingKeys(bucket.state);
-    if (!state) return raw;
-    const next = JSON.stringify({ ...bucket, state });
-    try {
-      accountPreferenceStorage.setItem(name, next);
-      const saved = accountPreferenceStorage.getItem(name);
-      if (saved !== raw) return saved;
-    } catch {
-      // The next successful write will retire both losing fields.
-    }
-    const kept = withoutLosingPicks(bucket.state);
-    return kept ? JSON.stringify({ ...bucket, state: kept }) : raw;
-  } catch {
-    return raw;
-  }
-}
-
 export const useWorktreeIntentStagingStore =
   create<WorktreeIntentStagingStore>()(
     persistRouted<WorktreeIntentStagingStore, [], [], StagingContents>(
@@ -1910,10 +1871,7 @@ export const useWorktreeIntentStagingStore =
       {
         ...basePersistOptions(worktreeIntentStagingKey(null)),
         version: WORKTREE_INTENT_STAGING_VERSION,
-        storage: createJSONStorage(() => ({
-          ...accountPreferenceStorage,
-          getItem: readStagingBucket,
-        })),
+        storage: createJSONStorage(() => accountPreferenceStorage),
         partialize: (state) => splitStaging(stagingContentsOf(state)).persisted,
         merge: mergeServedStaging,
         // v1 -> v2 added the host segment to every serialized key. A v1 key

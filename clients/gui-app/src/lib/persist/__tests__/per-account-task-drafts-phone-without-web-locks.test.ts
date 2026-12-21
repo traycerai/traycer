@@ -4,7 +4,6 @@ import {
   recordMapStorageKey,
   composerCanvasAnnotationsKey,
   interviewDraftKey,
-  interviewDraftKeyPrefix,
 } from "@/lib/persist/keys";
 import {
   installPhoneDraftFixture,
@@ -189,64 +188,6 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     );
     signInVerified(next.useAuthStore, ACCT_B, EMAIL_B);
     expect(next.composerMod.readStoredComposerDraftContent(other)).toBeNull();
-  });
-
-  it("reads a registered store's phase answers and composer from their committed keys without Web Locks", async () => {
-    withoutWebLocks();
-    const { useAuthStore, interviewMod, composerMod } =
-      await loadPhoneModules();
-    signInVerified(useAuthStore, ACCT_A, EMAIL_A);
-    const { withAccountStorageLock } = await import("../account-storage-lock");
-    await withAccountStorageLock(() => undefined);
-    const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
-    const { phoneDraftRowKey } = await import("../phone-draft-journal");
-    const old = {
-      ...ADDRESS,
-      chatId: "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
-    };
-    const current = {
-      ...ADDRESS,
-      chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
-    };
-    const prefix = interviewDraftKeyPrefix();
-    const answerKey = (chatId: string) =>
-      prefix +
-      stampedKey(
-        ACCT_A,
-        interviewDraftKey(EPIC_ID, chatId, BLOCK_ID).slice(prefix.length),
-      );
-    const answer = JSON.stringify({
-      pageIndex: 0,
-      draftId: "answer",
-      answers: [{ selected: ["Alpha"], otherText: "", otherSelected: false }],
-    });
-    localStorage.setItem(answerKey(old.chatId), answer);
-    interviewMod.rehydrateInterviewDraftsFromStorage();
-    expect(localStorage.getItem(answerKey(current.chatId))).toBe(answer);
-    expect(localStorage.getItem(answerKey(old.chatId))).toBeNull();
-    expect(
-      interviewMod.readInterviewDraftSnapshot(current, BLOCK_ID)?.draftId,
-    ).toBe("answer");
-    await withAccountStorageLock(() => undefined);
-    const key = (a: typeof old) => stampedKey(ACCT_A, chatDraftKey(a));
-    const id = (a: typeof old) =>
-      phoneDraftRowKey(COMPOSER_KEY, ACCT_A, "drafts", key(a));
-    localStorage.setItem(
-      id(old),
-      JSON.stringify({
-        state: { drafts: { [key(old)]: rawComposerRow("phase", "saved") } },
-      }),
-    );
-    await composerMod.useComposerDraftStore.persist.rehydrate();
-    expect(localStorage.getItem(id(old))).toBeNull();
-    expect(
-      composerMod.useComposerDraftStore.getState().drafts[chatDraftKey(current)]
-        ?.content,
-    ).toEqual(typed("saved"));
-    expect(localStorage.getItem(id(current))).toContain("saved");
-    expect(composerMod.readStoredComposerDraftContent(current)).toEqual(
-      typed("saved"),
-    );
   });
 
   it("claims an interview during its first store read after sign-in without Web Locks", async () => {

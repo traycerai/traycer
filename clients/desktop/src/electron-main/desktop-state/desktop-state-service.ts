@@ -55,10 +55,7 @@ import {
   type LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
 import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
-import {
-  landingStagingSlot,
-  movedStagingKeys,
-} from "@/stores/worktree/worktree-intent-staging-persisted";
+import { landingStagingSlot } from "@/stores/worktree/worktree-intent-staging-persisted";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
@@ -3300,9 +3297,7 @@ export class DesktopStateService {
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
-      // A migrated pick cannot be used until its account file is durable.
-      if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE)
-        this.emitRecord(request.requestId, unit);
+      this.emitRecord(request.requestId, unit);
       imported.push(unit);
     }
     if (declined.length > 0) {
@@ -3335,7 +3330,7 @@ export class DesktopStateService {
       ) ?? 0,
     );
     if (generation < cutoff) return null;
-    return { ...value, state: movedStagingKeys(kept) ?? kept };
+    return { ...value, state: kept };
   }
 
   /**
@@ -3534,11 +3529,6 @@ export class DesktopStateService {
     unit.dirty = false;
     unit.unlinkOwed = false;
     unit.checkUnlink = false;
-    if (
-      unit.route.file === WORKTREE_INTENT_STAGING_FILE &&
-      unit.importPending !== null
-    )
-      this.emitRecord(null, unit);
     this.settleDurable(unit, seq);
     if (write.value !== null && !unit.blocked)
       await this.retireAfterCommit(unit, marked);
@@ -4337,13 +4327,6 @@ export class DesktopStateService {
     unit: RecordUnit,
     record: DesktopStateRecord,
   ): DesktopStateRecord {
-    // The account load can time out before the import write. The same
-    // rule covers a notice or edit response while that write awaits retry.
-    if (
-      unit.route.file === WORKTREE_INTENT_STAGING_FILE &&
-      unit.importPending !== null
-    )
-      return unit.durable;
     if (
       unit.route.file === WORKSPACE_FOLDERS_FILE &&
       (this.reconcilingWorkspaceFolders || this.holdsEdits(unit))

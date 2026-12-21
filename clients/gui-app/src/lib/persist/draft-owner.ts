@@ -1,4 +1,3 @@
-import { movedDraftKey } from "./phase-draft-key";
 import {
   PhoneDraftJournal,
   phoneDraftLifetimeKey,
@@ -503,7 +502,6 @@ interface ComposerRecovery {
 }
 
 export interface PhoneDraftStorage extends StateStorage {
-  readonly withheldChat: (key: string) => boolean;
   readonly keepUnsaved: () => boolean;
   readonly projectionOwner: () => string | null;
   readonly hydrated: (
@@ -539,7 +537,6 @@ export function phoneDraftStorage(
   let active: DraftOwnerLifetime | null = null;
   let journal: PhoneDraftJournal | null = null;
   let heldAtRead = false;
-  const withheldChats = new Set<string>();
   let projectionCount = 0;
   let projectionEpoch = ownerTransitionEpoch;
 
@@ -614,40 +611,6 @@ export function phoneDraftStorage(
     return rows;
   }
 
-  function restorePhoneChatKeys(
-    rows: Map<string, string>,
-    owner: string,
-    storage: PhoneDraftJournal,
-  ) {
-    withheldChats.clear();
-    if (recordKey !== COMPOSER_DRAFTS_KEY) return rows;
-    const moves = [];
-    for (const [id, raw] of rows) {
-      for (const key of Object.keys(
-        phoneEntries(parsePhoneRecord(raw), "drafts", owner),
-      )) {
-        if (id !== phoneDraftRowKey(recordKey, owner, "drafts", key)) continue;
-        const move = movedDraftKey(key, false);
-        if (move) moves.push({ key, target: move.target, id });
-      }
-    }
-    if (!moves.length) return rows;
-    if (mayMigratePhoneDrafts(recordKey)) {
-      for (const { key, target } of moves) storage.moveChatDraft(key, target);
-    }
-    // A nested claim may have run inline. Project only the durable
-    // destination, leaving a refused source untouched for a later read.
-    const saved = readRows(owner);
-    // A surviving source can refill a cleared destination. Neither key
-    // participates in this projection until one storage grant resolves it.
-    for (const { id, target } of moves) {
-      if (!saved.delete(id)) continue;
-      withheldChats.add(target);
-      saved.delete(phoneDraftRowKey(recordKey, owner, "drafts", target));
-    }
-    return saved;
-  }
-
   function changedEntries(current: Map<string, SavedEntry>) {
     const changes = [];
     for (const [id, entry] of current) {
@@ -710,10 +673,6 @@ export function phoneDraftStorage(
       return epoch === ownerTransitionEpoch ? owner : null;
     },
     // An ungranted read must not replace an in-memory edit with older bytes.
-    withheldChat: (key) =>
-      active !== null &&
-      active === readDraftOwnerLifetimeSnapshot() &&
-      withheldChats.has(stampDraftKey(active.owner, key)),
     keepUnsaved: () =>
       heldAtRead && active === readDraftOwnerLifetimeSnapshot(),
     getItem: () => {
@@ -731,7 +690,7 @@ export function phoneDraftStorage(
         (queued && claimingPhoneDrafts)
       )
         rows = readRows(owner);
-      rows = restorePhoneChatKeys(rows, owner, storage);
+      lastRead = rows;
       const maps = new Map(
         fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
       );
@@ -741,12 +700,11 @@ export function phoneDraftStorage(
           for (const [key, value] of Object.entries(
             phoneEntries(row, field, owner),
           )) {
-            if (id !== phoneDraftRowKey(recordKey, owner, field, key)) continue;
-            map.set(key, value);
+            if (id === phoneDraftRowKey(recordKey, owner, field, key))
+              map.set(key, value);
           }
         }
       }
-      lastRead = rows;
       const state = Object.fromEntries(
         [...maps].map(([field, rows]) => [field, Object.fromEntries(rows)]),
       );
