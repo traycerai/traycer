@@ -988,7 +988,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "permissionAllows.list": "target-host",
   "permissionAllows.remove": "target-host",
   "permissionAllows.removeRule": "target-host",
-  "phase.migrateToEpic": "target-host",
   "portForward.cutLease": "target-host",
   "portForward.listForHost": "target-host",
   "portForward.stop": "target-host",

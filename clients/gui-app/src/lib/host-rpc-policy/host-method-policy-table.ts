@@ -1138,12 +1138,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Migrating a phase changes the epic's persisted workflow state.
-  "phase.migrateToEpic": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // A pure read of whether an import run is in flight. `latest` because only
   // the newest answer means anything to the surface that shows it, and no
   // fixed poll: the wizard subscribes to `sessionImport.run` while it is open,

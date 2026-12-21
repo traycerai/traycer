@@ -1366,10 +1366,7 @@ import {
   speechGetModelStatusV10,
 } from "@traycer/protocol/host/speech/contracts";
 import { speechDictateV10 } from "@traycer/protocol/host/speech/subscribe";
-import {
-  migrationRunV10,
-  phaseMigrateToEpicV10,
-} from "@traycer/protocol/host/migration/contracts";
+import { migrationRunV10 } from "@traycer/protocol/host/migration/run";
 import {
   sessionImportScanV10,
   sessionImportScanV11,
@@ -9550,19 +9547,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         1: {
           contract: agentArchiveV11,
           upgradeFromPreviousVersion: agentArchiveUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "phase.migrateToEpic": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: phaseMigrateToEpicV10,
-          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
