@@ -3,6 +3,42 @@ import type {
   StreamMethodVersionRegistry,
   VersionedStreamRpcRegistry,
 } from "../../framework/versioned-stream-rpc";
+import { offeredStreamVersion } from "../../framework/capability-manifest";
+import type { ManifestMethodEntry } from "../../framework/ws-protocol";
+
+const EPIC_STATE_STREAM = "epic.state.subscribe";
+export const STATE_STREAM_VERSION_UNAVAILABLE =
+  "STATE_STREAM_VERSION_UNAVAILABLE";
+
+interface StateSubscribeLine {
+  readonly client: SchemaVersion;
+  readonly host: SchemaVersion;
+}
+
+/**
+ * Chooses the line of an explicit state subscribe from the effective offers.
+ * Both maxima must be attested, and the lesser minor must be installed.
+ */
+export function selectStateSubscribeLine(
+  registry: VersionedStreamRpcRegistry,
+  clientOffer: ManifestMethodEntry | undefined,
+  hostOffer: ManifestMethodEntry | undefined,
+  required: SchemaVersion,
+): StateSubscribeLine | null {
+  if (clientOffer === undefined || hostOffer === undefined) return null;
+  const client = offeredStreamVersion(clientOffer, required.major);
+  const host = offeredStreamVersion(hostOffer, required.major);
+  if (client === null || host === null) return null;
+  const minor = Math.min(client.minor, host.minor);
+  const line = registry[EPIC_STATE_STREAM]?.[required.major];
+  if (
+    minor < required.minor ||
+    line === undefined ||
+    !Object.hasOwn(line.versions, minor)
+  )
+    return null;
+  return { client, host };
+}
 
 export type ParamsOf<
   Registry extends VersionedStreamRpcRegistry,

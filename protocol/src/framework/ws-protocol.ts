@@ -40,7 +40,8 @@ import { lazySchema } from "./lazy-schema";
  *
  * Each side advertises, per known method, its canonical (highest installed)
  * `{ major, minor }` plus every installed major. An omitted `supportedMajors`
- * is reserved for legacy peers that predate this additive field.
+ * names only the canonical major. A dual-major epic.state.subscribe offer also
+ * describes the maximum minor it can serve on the other line.
  */
 export type ConnectionManifest = Readonly<Record<string, ManifestMethodEntry>>;
 
@@ -558,6 +559,11 @@ export const schemaVersionSchema = z.object({
  */
 export const manifestMethodEntrySchema = schemaVersionSchema.extend({
   supportedMajors: z.array(z.number().int().nonnegative()).min(1).optional(),
+  // Invalid alternate evidence cannot take the canonical line offline.
+  nonCanonicalVersions: z
+    .array(schemaVersionSchema)
+    .optional()
+    .catch(undefined),
 });
 
 export type ManifestMethodEntry = z.infer<typeof manifestMethodEntrySchema>;

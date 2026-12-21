@@ -3316,34 +3316,53 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
 
     const theirManifest = ackParse.data.manifest;
+    const myOffer = buildStreamManifest(
+      this.config.registry,
+      CLIENT_SERVED_STREAM_MAJORS,
+    );
     const selectedManifest = selectConnectionManifestForPeer(
       this.config.registry,
-      buildStreamManifest(this.config.registry, CLIENT_SERVED_STREAM_MAJORS),
+      myOffer,
       theirManifest,
     );
     const requiredVersion = this.config.requiredSchemaVersion;
     const theirVersion = theirManifest[this.config.method];
-    const pinnedVersionSupported =
-      requiredVersion === null ||
-      (theirVersion !== undefined &&
-        theirVersion.major === requiredVersion.major &&
-        theirVersion.minor >= requiredVersion.minor);
-    const compat = pinnedVersionSupported
-      ? checkStreamMethodCompatibility(
+    const explicitState =
+      this.config.method === "epic.state.subscribe" && requiredVersion !== null;
+    const stateLine = explicitState
+      ? selectStateSubscribeLine(
           this.config.registry,
-          selectedManifest,
-          theirManifest,
-          "client",
-          this.config.method,
+          myOffer[this.config.method],
+          theirVersion,
+          requiredVersion,
         )
-      : {
-          ok: false as const,
-          details: incompatiblePinnedStreamDetails(
-            this.config.method,
-            requiredVersion,
-            theirVersion,
-          ),
-        };
+      : null;
+    const pinnedVersionSupported = explicitState
+      ? stateLine !== null
+      : requiredVersion === null ||
+        (theirVersion !== undefined &&
+          theirVersion.major === requiredVersion.major &&
+          theirVersion.minor >= requiredVersion.minor);
+    const ordinaryCompatibility = checkStreamMethodCompatibility(
+      this.config.registry,
+      selectedManifest,
+      theirManifest,
+      "client",
+      this.config.method,
+    );
+    const compat =
+      stateLine !== null
+        ? { ok: true as const }
+        : pinnedVersionSupported || requiredVersion === null
+          ? ordinaryCompatibility
+          : {
+              ok: false as const,
+              details: incompatiblePinnedStreamDetails(
+                this.config.method,
+                requiredVersion,
+                theirVersion,
+              ),
+            };
 
     const socket = this.activeSocket;
     if (socket === null) {
@@ -3366,14 +3385,17 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.config.onManifest(
         theirManifest,
         this.config.method,
-        "unsupported",
+        explicitState && ordinaryCompatibility.ok ? "supported" : "unsupported",
         this.openFrameHostId,
         this.socketOwner,
         this.socketEndpointUrl,
       );
+      const details = explicitState
+        ? { ...compat.details, code: STATE_STREAM_VERSION_UNAVAILABLE }
+        : compat.details;
       const terminalFrame: ClientStreamFatalErrorFrame = {
         kind: "fatalError",
-        details: compat.details,
+        details,
       };
       this.sendControlText(socket, terminalFrame);
       if (!this.disposeSession()) {
@@ -3383,7 +3405,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.teardownSocket(1000, "mirror-incompatible");
       this.transitionTo(
         "closed",
-        { kind: "fatalError", details: compat.details, signInVerdict: null },
+        { kind: "fatalError", details, signInVerdict: null },
         null,
       );
       return;
@@ -3394,8 +3416,9 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // negotiated. `prepareStreamSubscribeRequest` re-derives the same answer
     // from the same pair, so the payload can never be declared at a version
     // its provider was not told about.
-    const myCanonical = selectedManifest[this.config.method];
-    const theirCanonical = theirManifest[this.config.method];
+    const myCanonical =
+      stateLine?.client ?? selectedManifest[this.config.method];
+    const theirCanonical = stateLine?.host ?? theirManifest[this.config.method];
     const prepared = prepareStreamSubscribeRequest(
       this.config.registry,
       this.config.method,
@@ -5161,7 +5184,11 @@ export function prepareStreamSubscribeRequest(
   };
 }
 
-import { selectStreamSubscribeVersion } from "@traycer/protocol/host-transport/remote/stream-codec";
+import {
+  selectStateSubscribeLine,
+  selectStreamSubscribeVersion,
+  STATE_STREAM_VERSION_UNAVAILABLE,
+} from "@traycer/protocol/host-transport/remote/stream-codec";
 export { selectStreamSubscribeVersion };
 
 type SessionPhase = "idle" | "dialing" | "awaitingOpenAck" | "subscribed";
