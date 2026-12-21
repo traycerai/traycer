@@ -58,6 +58,7 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
   useIsMobileSwitcherOpen,
   useMobileSwitcherStore,
@@ -406,7 +407,9 @@ function PrimaryTileTrailing(props: {
  * The first slot's open is the switcher's own flag, so a comment thread that
  * asks the switcher to open opens this, and the phone's header trigger reads
  * the same flag in the `bar` form, where the shell mounts the sheet instead;
- * the second slot's is its own, so the two never open together.
+ * the second slot's is its own, so the two never open together. Neither is
+ * open while the task's drawer is: opening a sheet closes the drawer, and
+ * opening the drawer closes the first slot's flag (`useMobileTaskPanelStore`).
  */
 function useTileSheet(
   tabId: string,
@@ -417,15 +420,22 @@ function useTileSheet(
 } {
   const switcherOpen = useIsMobileSwitcherOpen(tabId);
   const setSwitcherOpen = useMobileSwitcherStore((s) => s.setOpen);
+  const drawerOpen = useMobileTaskPanelStore(
+    (state) => state.openTabId === tabId,
+  );
   const [secondaryOpen, setSecondaryOpen] = useState(false);
   const setOpen = useCallback(
     (next: boolean) => {
+      if (next) useMobileTaskPanelStore.getState().setOpen(tabId, false);
       if (slot === "primary") setSwitcherOpen(tabId, next);
       else setSecondaryOpen(next);
     },
     [setSwitcherOpen, slot, tabId],
   );
-  return { open: slot === "primary" ? switcherOpen : secondaryOpen, setOpen };
+  return {
+    open: !drawerOpen && (slot === "primary" ? switcherOpen : secondaryOpen),
+    setOpen,
+  };
 }
 
 /** What an open from inside each slot's tile lands in: the other one. */
@@ -473,12 +483,6 @@ function MobileTilePane(props: {
   const sheet = useTileSheet(tabId, slot);
   const { setOpen: setSheetOpen } = sheet;
   const openSheet = useCallback(() => setSheetOpen(true), [setSheetOpen]);
-  const paneVisible = usePaneVisible();
-  const registerSwipeOpen = useMobileSwitcherStore((s) => s.registerSwipeOpen);
-  useEffect(() => {
-    if (form !== "pane" || !engaged || !paneVisible) return;
-    return registerSwipeOpen(tabId, openSheet);
-  }, [engaged, form, openSheet, paneVisible, registerSwipeOpen, tabId]);
   return (
     <div
       className={cn(

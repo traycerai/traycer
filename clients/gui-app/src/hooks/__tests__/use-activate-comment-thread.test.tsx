@@ -101,9 +101,11 @@ describe("useActivateCommentThread", () => {
     );
   });
 
-  it("opens the tile's own sheet, not the drawer, where each tile carries its own header", () => {
+  it("closes the drawer and opens the tile's own sheet in the pane form", () => {
     const shell = installShellForm(SHELL_WIDTH_COLUMN_256);
     try {
+      useMobileTaskPanelStore.getState().setOpen(TAB_ID, true);
+
       activate(undefined, null);
 
       expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);

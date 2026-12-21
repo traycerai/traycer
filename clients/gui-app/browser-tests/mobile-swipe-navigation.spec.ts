@@ -5,7 +5,6 @@ import { fixture } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __mobileHistoryPath?: () => string;
-    __primarySwitcherOpen?: () => boolean;
   }
 }
 
@@ -50,31 +49,74 @@ test("panel default and history alternative respect the canvas", async ({
   await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
 });
 
-test("the selector swipe preserves the pane engaged before edge contact", async ({
+test("the right-edge swipe opens the task drawer with the second split pane engaged", async ({
   page,
-}, testInfo) => {
-  await page.setViewportSize({ width: 900, height: 400 });
+}) => {
+  await page.setViewportSize({ width: 844, height: 390 });
   await page.goto(fixture("mobile-swipe-split"));
   const primary = page.getByTestId("mobile-epic-tile-view");
   const secondary = page.getByTestId("mobile-epic-second-tile");
   await expect(primary).toBeVisible();
   await expect(secondary).toBeVisible();
-  await primary.click({ position: { x: 80, y: 15 } });
-  await swipeHorizontally(page, 892, 790, 15);
-  await expect(page.getByTestId("mobile-tab-switcher-sheet")).toBeVisible();
-  await expect
-    .poll(() => page.evaluate(() => window.__primarySwitcherOpen?.()))
-    .toBe(true);
-  const panel = page.getByTestId("mobile-tab-switcher-sheet");
-  const panelBox = await panel.boundingBox();
-  if (panelBox === null) throw new Error("selector has no box");
+  await secondary.click({ position: { x: 80, y: 150 } });
+  await swipeHorizontally(page, 836, 734, 15);
+  await expect(page.getByTestId("mobile-task-panel-drawer")).toBeVisible();
+  await expect(page.getByTestId("mobile-tab-switcher-sheet")).toHaveCount(0);
+});
+
+test("the right-edge swipe opens the task drawer with one tile showing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 720, height: 540 });
+  await page.goto(fixture("mobile-swipe-split"));
+  await expect(page.getByTestId("mobile-epic-tile-view")).toBeVisible();
+  await expect(page.getByTestId("mobile-epic-second-tile")).toHaveCount(0);
+
+  await swipeHorizontally(page, 712, 610, 15);
+
+  await expect(page.getByTestId("mobile-task-panel-drawer")).toBeVisible();
+  await expect(page.getByTestId("mobile-tab-switcher-sheet")).toHaveCount(0);
+});
+
+test("the drawer and the Switch tab sheet open in turn, the sheet within its width cap, and release their body locks", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto(fixture("mobile-swipe-split"));
+  await expect(page.getByTestId("mobile-epic-second-tile")).toBeVisible();
+
+  const drawer = page.getByTestId("mobile-task-panel-drawer");
+  const sheet = page.getByTestId("mobile-tab-switcher-sheet");
+  await swipeHorizontally(page, 836, 734, 15);
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+
+  await page
+    .getByTestId("mobile-epic-tile-view")
+    .getByRole("button", { name: "Switch tab" })
+    .click();
+  await expect(sheet).toBeVisible();
+  await expect(drawer).toBeHidden();
+  const sheetBox = await sheet.boundingBox();
+  if (sheetBox === null) throw new Error("sheet has no box");
   const maxWidth = await page.evaluate(
     () =>
       24 *
       Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
   );
-  expect(panelBox.width).toBeLessThanOrEqual(maxWidth);
-  await page.screenshot({ path: testInfo.outputPath("split-selector.png") });
+  expect(sheetBox.width).toBeLessThanOrEqual(maxWidth);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(drawer).toBeHidden();
+  await expect
+    .poll(() =>
+      page.locator("body").evaluate((body) => body.style.pointerEvents),
+    )
+    .not.toBe("none");
+  await expect
+    .poll(() => page.locator("body").getAttribute("data-scroll-locked"))
+    .toBeNull();
 });
 
 test("Bots picked in the drawer leaves the wider sheet on one selected tab and one body, and the drawer shows it again", async ({
