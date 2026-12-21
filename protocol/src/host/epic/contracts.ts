@@ -88,8 +88,10 @@ import {
   listEpicCollaboratorsResponseSchemaPre11,
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
+  getTaskContextsResponseSchemaPre16,
   listTasksRequestSchema,
   listTasksResponseSchema,
+  listTasksResponseSchemaPre112,
   prepareArtifactImageRequestSchema,
   prepareArtifactImageResponseSchema,
   removeEpicRepoRequestSchema,
@@ -273,6 +275,7 @@ import {
 import {
   localHistoryReadRequestSchema,
   localHistoryReadResponseSchema,
+  localHistoryReadResponseSchemaPre11,
 } from "@traycer/protocol/host/epic/local-history";
 
 // The History page. The line starts at 1.11, the minor every peer that passes
@@ -281,7 +284,24 @@ export const epicListTasksV111 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 11 } as const,
   requestSchema: listTasksRequestSchema,
+  responseSchema: listTasksResponseSchemaPre112,
+});
+
+export const epicListTasksV112 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  requestSchema: listTasksRequestSchema,
   responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV111ToV112 = defineUpgradePath<
+  typeof epicListTasksV111,
+  typeof epicListTasksV112
+>({
+  from: epicListTasksV111.schemaVersion,
+  to: epicListTasksV112.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Personal cloud preference. Optional/non-floor so clients retain the released
@@ -361,7 +381,24 @@ export const epicGetTaskContextsV15 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 5 } as const,
   requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaPre16,
+});
+
+export const epicGetTaskContextsV16 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: getTaskContextsRequestSchema,
   responseSchema: getTaskContextsResponseSchema,
+});
+
+export const epicGetTaskContextsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicGetTaskContextsV15,
+  typeof epicGetTaskContextsV16
+>({
+  from: epicGetTaskContextsV15.schemaVersion,
+  to: epicGetTaskContextsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // `epic.create@1.0` - host-side entry point for the CloudData epic create
@@ -1002,7 +1039,24 @@ export const epicLocalHistoryReadV10 = defineRpcContract({
   method: "epic.localHistory.read",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: localHistoryReadRequestSchema,
+  responseSchema: localHistoryReadResponseSchemaPre11,
+});
+
+export const epicLocalHistoryReadV11 = defineRpcContract({
+  method: "epic.localHistory.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: localHistoryReadRequestSchema,
   responseSchema: localHistoryReadResponseSchema,
+});
+
+export const epicLocalHistoryReadUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicLocalHistoryReadV10,
+  typeof epicLocalHistoryReadV11
+>({
+  from: epicLocalHistoryReadV10.schemaVersion,
+  to: epicLocalHistoryReadV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicPrepareArtifactImageV10 = defineRpcContract({

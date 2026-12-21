@@ -3,6 +3,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
   getTaskContextsRequestSchema,
+  getTaskContextsResponseSchemaPre16,
   getTaskContextsResponseSchema,
   type ListTaskLight,
   listTaskLightSchema,
@@ -42,17 +43,31 @@ describe("epic.getTaskContexts", () => {
   const line = hostRpcRegistry["epic.getTaskContexts"][1];
   const v15Contract = line.versions[5].contract;
 
-  it("registers @1.5 only as an optional unsupported-degrade method", () => {
+  it("registers @1.5 as an optional unsupported-degrade method", () => {
     expect(v15Contract.method).toBe("epic.getTaskContexts");
     expect(v15Contract.schemaVersion).toEqual({ major: 1, minor: 5 });
-    expect(line.latestMinor).toBe(5);
-    expect(Object.keys(line.versions)).toEqual(["5"]);
+    expect(line.latestMinor).toBe(6);
+    expect(Object.keys(line.versions)).toEqual(["5", "6"]);
     expect(line.versions[5].upgradeFromPreviousVersion).toBeNull();
+    expect(line.versions[6].upgradeFromPreviousVersion).not.toBeNull();
     expect(hostRpcRegistry["epic.getTaskContexts"].degrade).toEqual({
       kind: "unsupported",
     });
     expect(v15Contract.requestSchema).toBe(getTaskContextsRequestSchema);
-    expect(v15Contract.responseSchema).toBe(getTaskContextsResponseSchema);
+    expect(v15Contract.responseSchema).toBe(getTaskContextsResponseSchemaPre16);
+    expect(line.versions[6]?.contract.responseSchema).toBe(
+      getTaskContextsResponseSchema,
+    );
+  });
+
+  it("adds pending ids at @1.6 and leaves the frozen @1.5 response unchanged", () => {
+    const response = { tasks: {}, syncPendingTaskIds: ["task-a"] };
+    expect(v15Contract.responseSchema.parse(response)).not.toHaveProperty(
+      "syncPendingTaskIds",
+    );
+    expect(
+      getTaskContextsResponseSchema.parse(response).syncPendingTaskIds,
+    ).toEqual(["task-a"]);
   });
 
   it("accepts optional `localHomedTaskIds`, `recentAtByTaskId`, and `taskKindByTaskId`", () => {
