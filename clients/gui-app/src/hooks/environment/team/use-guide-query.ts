@@ -165,13 +165,26 @@ export function useGuideWriteAndRead() {
     });
     await cache.get(entryHash)?.cancel({ revert: true });
     const before = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
+    const failedRead = (error: unknown) => {
+      const stale = cache.get(entryHash);
+      // A second page can already be reading this key. Do not cancel its
+      // request or discard an answer that has since advanced the entry.
+      if (stale !== undefined && stale.state.dataUpdateCount <= before)
+        stale.setState({
+          data: undefined,
+          error: toHostRpcError(error, GET),
+          status: "error",
+          fetchStatus: "idle",
+        });
+      return { answer, guide: undefined };
+    };
+    if (
+      entry === undefined ||
+      typeof request !== "function" ||
+      writePressEnded(origin)
+    )
+      return failedRead(new Error("Guide read unavailable"));
     try {
-      if (
-        entry === undefined ||
-        typeof request !== "function" ||
-        writePressEnded(origin)
-      )
-        throw new Error("Guide read unavailable");
       const guide = await withGuideDeadline(READ_BOUND_MS, (signal) =>
         queries.fetchQuery(
           queryOptions({
@@ -190,20 +203,10 @@ export function useGuideWriteAndRead() {
         (cache.get(entryHash)?.state.dataUpdateCount ?? 0) <= before ||
         writePressEnded(origin)
       )
-        throw new Error("Guide read did not refresh");
+        return failedRead(new Error("Guide read did not refresh"));
       return { answer, guide };
     } catch (error) {
-      const stale = cache.get(entryHash);
-      // A second page can already be reading this key. Do not cancel its
-      // request or discard an answer that has since advanced the entry.
-      if (stale !== undefined && stale.state.dataUpdateCount <= before)
-        stale.setState({
-          data: undefined,
-          error: toHostRpcError(error, GET),
-          status: "error",
-          fetchStatus: "idle",
-        });
-      return { answer, guide: undefined };
+      return failedRead(error);
     }
   };
 }
