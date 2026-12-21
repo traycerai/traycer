@@ -336,6 +336,14 @@ describe("the line about unpushed work", () => {
     expect(sub([folder("/code/web", false, "pending")])).toBe("Setting up web");
   });
 
+  it("waits for the source to pack the folder before saying work comes", () => {
+    expect(sub([folder("/code/web", true, "pending")])).toBe("Setting up web");
+    expect(sub([folder("/code/web", true, "ready")])).toBe(
+      "Setting up web and bringing your unpushed work",
+    );
+    expect(sub([folder("/code/web", false, "packed")])).toBe("Setting up web");
+  });
+
   it("shows once a folder that is not skipped or failed brings work", () => {
     expect(
       sub([

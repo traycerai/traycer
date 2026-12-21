@@ -178,7 +178,11 @@ function saved(chat: TaskMove["chats"][number]): boolean {
 function prepSub(folders: TaskMove["folders"]): string {
   const names = listWords(folders.map(moveFolderName));
   const bringsWork = folders.some(
-    (folder) => folder.bring && folder.state !== "failed",
+    (folder) =>
+      folder.bring &&
+      folder.state !== "pending" &&
+      folder.state !== "skipped" &&
+      folder.state !== "failed",
   );
   return bringsWork
     ? `Setting up ${names} and bringing your unpushed work`
