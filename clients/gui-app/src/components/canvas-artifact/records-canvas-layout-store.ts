@@ -318,6 +318,9 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     this.cursorPublished = false;
     this.activeDragPage = null;
     this.clearRemotePresence();
+    // Connecting may already have made the store read-only. The surface
+    // still needs the terminal close to offer a new subscription.
+    if (!this.ready && this.state.readOnly) this.notify();
     this.syncReadOnly();
   }
 
@@ -358,6 +361,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     this.sendRaw(frame);
   }
 
+  readonly hasOpenFailed = (): boolean => !this.ready && this.streamClosed;
   readonly isReady = (): boolean => this.ready;
   readonly isActive = (): boolean => !this.disposed;
   readonly getSnapshot = (): CanvasLayoutState => this.state;
