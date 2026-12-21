@@ -42,6 +42,11 @@ import type {
   SystemModalActive,
   SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
+import {
+  computerWorktreeEntryAt16,
+  computerWorktreePageAt17,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { listingQueryKeyFor } from "@/components/settings/panels/worktrees-listing-query";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -112,6 +117,13 @@ const runnerHost = new MockRunnerHost({
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+
+queryClient.setQueryData(listingQueryKeyFor(FIXTURE_LOCAL_HOST.hostId), {
+  pages: [
+    computerWorktreePageAt17([computerWorktreeEntryAt16("studio", "feature")]),
+  ],
+  pageParams: [null],
 });
 
 const cursor = providerState("cursor", ["global"]);

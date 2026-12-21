@@ -71,7 +71,16 @@ function renderMention(
 ): ReactNode {
   const mention = mentionAttachmentFromAttrs(node.attrs);
   if (mention === null) {
-    return <span key={key}>{mentionPlainTextFromAttrs(node.attrs)}</span>;
+    return (
+      <span
+        key={key}
+        className={
+          node.attrs?.contextType === "user" ? "comment-mention" : undefined
+        }
+      >
+        {mentionPlainTextFromAttrs(node.attrs)}
+      </span>
+    );
   }
   return (
     <ComposerMentionDecorator

@@ -354,6 +354,26 @@ function hookOwned(
   };
 }
 
+/** A workspace refresh may hold the previous query's rows, but never a
+ * withdrawn teammate. Keep the original query stamp on the remaining rows. */
+export function pruneHeldTeamMentions(
+  store: ComposerPickerStore,
+  sessionId: number,
+  members: ReadonlyArray<{ readonly userId: string | null }>,
+): void {
+  const previous = store.getState();
+  if (previous.sessionId !== sessionId || previous.step.kind !== "root") return;
+  const items = previous.items.filter((item) => {
+    if (item.kind !== "mention") return true;
+    const action = item.entry.action;
+    if (action.kind !== "mention-user") return true;
+    return members.some((member) => member.userId === action.userId);
+  });
+  if (items.length !== previous.items.length) {
+    store.setState({ items, activeIndex: carriedActiveIndex(previous, items) });
+  }
+}
+
 /**
  * A commit that puts something in the prompt. Category rows and Back only
  * move between steps, and recording those would nudge a category row the
@@ -361,7 +381,11 @@ function hookOwned(
  */
 function isMentionPick(entry: MentionMenuEntry): boolean {
   const kind = entry.action.kind;
-  return kind === "complete" || kind === "attach-tab-preview";
+  return (
+    kind === "complete" ||
+    kind === "mention-user" ||
+    kind === "attach-tab-preview"
+  );
 }
 
 function stepIdOf(step: MentionFlowStep): string {

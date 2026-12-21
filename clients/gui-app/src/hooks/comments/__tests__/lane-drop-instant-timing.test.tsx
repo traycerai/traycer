@@ -37,7 +37,7 @@
  * lane).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
@@ -140,6 +140,58 @@ describe("the lane-drop instant is stamped at the TRANSITION", () => {
         pollRequestedAt,
       }),
     ).toEqual({ threads: pollThreads, source: "poll" });
+  });
+
+  it("hands a surface mounted after the drop and a post-drop poll the same instant as one already mounted", async () => {
+    // The pin numbers on a canvas and the comments sidebar beside it each read
+    // this hook. The sidebar mounts when the person opens it, long after the
+    // drop and after a poll that answered post-drop. A stamp taken at ITS mount
+    // would be later than that poll, so the sidebar would keep the retained
+    // lane rows while the canvas had already moved to the poll's: two answers
+    // to one question, and different pin numbers for the same thread.
+    const { handle, setStatus } = makeHandle("open");
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <Probe />
+      </EpicSessionContext.Provider>,
+    );
+    setStatus("closed");
+    const pollRequestedAt = tick(5);
+    tick(195);
+    await act(async () => {});
+
+    const laterSurface = renderHook(
+      () => useEpicLaneCommentThreadsDroppedAt(),
+      {
+        wrapper: (props) => (
+          <EpicSessionContext.Provider value={handle}>
+            {props.children}
+          </EpicSessionContext.Provider>
+        ),
+      },
+    );
+
+    const alreadyMounted = observed.at(-1) ?? null;
+    expect(alreadyMounted).toBe(1_000);
+    expect(laterSurface.result.current).toBe(alreadyMounted);
+    expect(laterSurface.result.current).toBeLessThan(pollRequestedAt);
+
+    const retainedLane = [threadFixture("stale-lane-row")];
+    const pollThreads = [threadFixture("fresh-poll-row")];
+    const resolveAt = (laneDroppedAt: number | null) =>
+      resolveArtifactCommentThreads({
+        laneThreads: [...retainedLane, ...pollThreads],
+        pollThreads,
+        laneDroppedAt,
+        pollRequestedAt,
+      });
+    expect(resolveAt(laterSurface.result.current)).toEqual({
+      threads: pollThreads,
+      source: "poll",
+    });
+    expect(resolveAt(alreadyMounted)).toEqual(
+      resolveAt(laterSurface.result.current),
+    );
   });
 
   it("does not re-stamp on a later store change while the lane stays closed", () => {

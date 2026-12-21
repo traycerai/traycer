@@ -1,6 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -26,7 +26,6 @@ import {
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
-import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 import { isMac } from "@/lib/keybindings/platform";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
@@ -234,18 +233,6 @@ function armedTileAttributeName(): string {
   throw new Error("expected armed tile attribute");
 }
 
-function historyRouter(): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: ["/"] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
-}
-
 function settingsChord(): KeyboardEventInit {
   if (isMac()) {
     return { code: "Comma", key: ",", metaKey: true, ctrlKey: false };
@@ -424,7 +411,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     });
     try {
       renderPeekTile(
-        <KeybindingProvider router={historyRouter()}>
+        <KeybindingProvider router={buildProviderRouterSource("/")}>
           <BrowserPeekTile
             scope={{ kind: "epic", epicId: "epic-1" }}
             visible={hookState.visible}

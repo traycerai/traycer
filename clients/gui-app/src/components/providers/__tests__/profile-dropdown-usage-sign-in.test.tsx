@@ -71,6 +71,7 @@ function renderDropdown(input: {
       <ProfileDropdownWithOpenHandle
         openHandle={null}
         onManageProfiles={vi.fn()}
+        onSignInProfile={null}
         providerLabel="Antigravity"
         profiles={profiles}
         pin={resolveProfilePin(profiles, [], null)}

@@ -8,7 +8,7 @@ import {
   screen,
   type RenderResult,
 } from "@testing-library/react";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -188,20 +188,6 @@ function pastePlainText(target: HTMLElement, text: string): void {
       getData: (type: string) => (type === "text/plain" ? text : ""),
     },
   });
-}
-
-function buildProviderRouterSource(
-  initialPathname: string,
-): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: [initialPathname] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
 }
 
 /**

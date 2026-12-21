@@ -2,6 +2,11 @@ import {
   SidebarChatSharingContext,
   useChatSharingValue,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
+import { PrivateChatMark } from "@/components/task-bots/bot-privacy";
+import {
+  useBotPrivacy,
+  type BotPrivacy,
+} from "@/components/task-bots/use-bot-privacy-control";
 import {
   createContext,
   use,
@@ -39,7 +44,10 @@ import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row
 import { ContextMenuContent } from "@/components/ui/context-menu";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
+import {
+  OverlayAnchorHoldContext,
+  useOverlayAnchorHold,
+} from "@/components/ui/overlay-anchor-hold";
 import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
@@ -1354,6 +1362,7 @@ function TaskBotRow(props: {
   const bindMenuRow = useCallback((element: HTMLDivElement | null) => {
     menuRow.current = element;
   }, []);
+  const privacy = useTaskBotRowPrivacy(epicId, bot.chat, setAside);
   const menuTarget: BotRowMenuTarget = {
     epicId,
     sessionHostId: props.sessionHostId,
@@ -1367,6 +1376,7 @@ function TaskBotRow(props: {
       menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
       null,
     holdAnchor,
+    privacy: privacy.control,
   };
   const {
     setNodeRef: dragRef,
@@ -1385,117 +1395,152 @@ function TaskBotRow(props: {
   });
   useBotOrderCancelClaim(isDragging, movable);
   return (
-    <SidebarRowMenuHost
-      containerRef={bindMenuRow}
-      testId={`task-panel-bot-menu-host-${bot.chat.id}`}
-      contextMenu={
-        setAside ? null : (
-          <BotRowMenuContent
-            target={menuTarget}
-            render={(entries) => (
-              <ContextMenuContent>
-                <SidebarContextMenuItems entries={entries} />
-              </ContextMenuContent>
-            )}
-          />
-        )
-      }
-      className="min-w-0 [-webkit-touch-callout:none]"
-    >
-      <div
-        ref={dragRef}
-        onPointerDown={onPointerDown}
-        data-testid="task-panel-bot-row"
-        data-chat-id={bot.chat.id}
-        data-chat-powers={powers}
-        data-sidebar-node-id={bot.chat.id}
-        className={cn(
-          "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
-          SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-          props.filled && "bg-foreground/6",
-          cursorClass,
-          isDragging && "opacity-60",
-        )}
-      >
-        <BotMascot
-          chatId={bot.chat.id}
-          appearance={bot.chat.appearance ?? null}
-          size="sm"
-        />
-        <div
-          className={cn(
-            "flex min-w-0 flex-1 flex-col gap-px",
-            botControlsInset(controlsShown, revealed),
-          )}
-        >
-          <div className="flex min-w-0 items-center gap-1.5">
-            {powers === "set-aside" ? (
-              <span
-                className={cn(
-                  "min-w-0 truncate text-ui-sm text-foreground",
-                  props.unread && UNREAD_NAME_CLASS,
-                )}
-              >
-                {title}
-                {props.unread ? <UnreadWord /> : null}
-              </span>
-            ) : (
-              <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
-                <button
-                  type="button"
-                  className={cn(
-                    "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-                    props.unread && UNREAD_NAME_CLASS,
-                    cursorClass,
-                  )}
-                  onClick={() => {
-                    openBotTab(epicId, bot.chat, props.sessionHostId);
-                  }}
-                >
-                  {title}
-                  {props.unread ? <UnreadWord /> : null}
-                </button>
-              </NeedsYouRowTooltip>
-            )}
-          </div>
-          <TaskBotRowLine epicId={epicId} bot={bot} powers={powers} />
-        </div>
-        {/* Shown by opacity, never by display: a dialog its menu opens gives
-            focus back to the "…" on close, which a hidden "…" cannot take. */}
-        <span
-          className="absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center"
-          onPointerDown={stopRowDrag}
-        >
-          {setAside ? (
-            <ReportIssueAction
-              context={setAsideReportContext("bot")}
-              presentation="icon"
-              variant="muted"
-              className={undefined}
-            />
-          ) : (
+    <>
+      <SidebarRowMenuHost
+        containerRef={bindMenuRow}
+        testId={`task-panel-bot-menu-host-${bot.chat.id}`}
+        contextMenu={
+          setAside ? null : (
             <BotRowMenuContent
               target={menuTarget}
               render={(entries) => (
-                <SidebarRowMoreMenu
-                  nodeId={bot.chat.id}
-                  label={`Bot actions for ${title}`}
-                  size={phone ? "icon-sm-touch" : rowControlSize(touch)}
-                  entries={entries}
-                  className={cn(
-                    "transition-opacity",
-                    touch
-                      ? "opacity-100"
-                      : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
-                  )}
-                />
+                <ContextMenuContent>
+                  <SidebarContextMenuItems entries={entries} />
+                </ContextMenuContent>
               )}
             />
+          )
+        }
+        className="min-w-0 [-webkit-touch-callout:none]"
+      >
+        <div
+          ref={dragRef}
+          onPointerDown={onPointerDown}
+          data-testid="task-panel-bot-row"
+          data-chat-id={bot.chat.id}
+          data-chat-powers={powers}
+          data-sidebar-node-id={bot.chat.id}
+          className={cn(
+            "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
+            SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+            props.filled && "bg-foreground/6",
+            cursorClass,
+            isDragging && "opacity-60",
           )}
-        </span>
-      </div>
-    </SidebarRowMenuHost>
+        >
+          <BotMascot
+            chatId={bot.chat.id}
+            appearance={bot.chat.appearance ?? null}
+            size="sm"
+          />
+          <div
+            className={cn(
+              "flex min-w-0 flex-1 flex-col gap-px",
+              botControlsInset(controlsShown, revealed),
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              {powers === "set-aside" ? (
+                <span
+                  className={cn(
+                    "min-w-0 truncate text-ui-sm text-foreground",
+                    props.unread && UNREAD_NAME_CLASS,
+                  )}
+                >
+                  {title}
+                  {props.unread ? <UnreadWord /> : null}
+                </span>
+              ) : (
+                <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
+                  <button
+                    type="button"
+                    className={cn(
+                      "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                      props.unread && UNREAD_NAME_CLASS,
+                      cursorClass,
+                    )}
+                    onClick={() => {
+                      openBotTab(epicId, bot.chat, props.sessionHostId);
+                    }}
+                  >
+                    {title}
+                    {props.unread ? <UnreadWord /> : null}
+                  </button>
+                </NeedsYouRowTooltip>
+              )}
+              <PrivateChatMark chatId={bot.chat.id} rowKind="bot" />
+            </div>
+            <TaskBotRowLine epicId={epicId} bot={bot} powers={powers} />
+          </div>
+          {/* Shown by opacity, never by display: a dialog its menu opens gives
+            focus back to the "…" on close, which a hidden "…" cannot take. */}
+          <span
+            className="absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center"
+            onPointerDown={stopRowDrag}
+          >
+            {setAside ? (
+              <ReportIssueAction
+                context={setAsideReportContext("bot")}
+                presentation="icon"
+                variant="muted"
+                className={undefined}
+              />
+            ) : (
+              <BotRowMenuContent
+                target={menuTarget}
+                render={(entries) => (
+                  <SidebarRowMoreMenu
+                    nodeId={bot.chat.id}
+                    label={`Bot actions for ${title}`}
+                    size={phone ? "icon-sm-touch" : rowControlSize(touch)}
+                    entries={entries}
+                    className={cn(
+                      "transition-opacity",
+                      touch
+                        ? "opacity-100"
+                        : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
+                    )}
+                  />
+                )}
+              />
+            )}
+          </span>
+        </div>
+      </SidebarRowMenuHost>
+      {privacy.confirm}
+    </>
   );
+}
+
+/**
+ * A bot row's Make private or Share with task, for its owner on a task they
+ * can edit, and its confirm, which keeps the row in the list until focus is
+ * back on the row's "…".
+ */
+function useTaskBotRowPrivacy(
+  epicId: string,
+  bot: TaskChatRow,
+  setAside: boolean,
+): BotPrivacy {
+  const holdAnchor = use(OverlayAnchorHoldContext);
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  const hold = useRef<(() => void) | null>(null);
+  const privacy = useBotPrivacy({
+    epicId,
+    sharing: use(SidebarChatSharingContext),
+    botId: bot.id,
+    botTitle: bot.title,
+    mayManage: bot.ownedByViewer && canEditTask && !setAside,
+    onConfirmPresent: () => {
+      if (hold.current === null) hold.current = holdAnchor?.() ?? null;
+    },
+    onConfirmFocusReturned: () => {
+      hold.current?.();
+      hold.current = null;
+    },
+  });
+  useOverlayAnchorHold(privacy.confirmOpen);
+  return privacy;
 }
 
 /**
@@ -1687,6 +1732,7 @@ function TaskThreadRow(props: {
         )}
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
         {props.unread ? <UnreadWord /> : null}
         {powers === "full" ? (
           <ThreadRowStateMarks thread={thread} unread={props.unread} />

@@ -118,6 +118,9 @@ export interface CommentThreadCardProps {
   readonly artifactType: CommentArtifactKind;
   readonly artifactId: string;
   readonly thread: CommentThreadWire;
+  /** On-canvas / on-page pin number for anchored canvas & HTML threads, or
+   *  `null` for whole-artifact threads and non-pin artifact types. */
+  readonly pinNumber: number | null;
   /** Logged-in user id; resolved upstream from the auth profile against the
    *  collaborators list. `null` while unresolved (rare; the sidebar should
    *  hide actions until it lands). */
@@ -153,6 +156,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
     artifactType,
     artifactId,
     thread,
+    pinNumber,
     currentUserId,
     canModerate,
     isExpanded,
@@ -295,8 +299,8 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
       data-resolved={thread.resolved ? "true" : undefined}
       data-expanded={isExpanded ? "true" : undefined}
       className={cn(
-        "flex flex-col gap-2 rounded-md border border-border bg-card p-3 transition-colors",
-        "data-[resolved=true]:opacity-70",
+        "group flex flex-col gap-2 rounded-md border border-border bg-card p-3 transition-colors",
+        "data-[resolved=true]:border-border/70",
         isExpanded ? "ring-1 ring-ring/40" : "hover:bg-foreground/5",
       )}
     >
@@ -310,15 +314,30 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
         onClick={handleHeaderClick}
         aria-expanded={isExpanded}
         aria-controls={`comment-thread-body-${thread.threadId}`}
-        className="flex w-full items-start gap-2 text-left"
+        className={cn(
+          "flex w-full gap-2 text-left",
+          quotedText.length > 0 ? "items-start" : "items-center",
+        )}
       >
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        {pinNumber !== null ? (
+          <>
+            <span className="sr-only">Pin {pinNumber}, </span>
+            <span
+              data-slot="comment-thread-pin"
+              aria-hidden="true"
+              className="inline-flex aspect-square min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-ui-xs leading-none font-medium text-primary-foreground tabular-nums"
+            >
+              {pinNumber}
+            </span>
+          </>
+        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col gap-1 group-data-[resolved=true]:opacity-70">
           {quotedText.length > 0 ? (
             <span className="line-clamp-3 border-l-2 border-muted-foreground/40 pl-2 text-ui-xs text-muted-foreground italic">
               {quotedText}
             </span>
           ) : null}
-          <div className="flex items-center gap-2 text-ui-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
             <span>
               {thread.comments.length} comment
               {thread.comments.length === 1 ? "" : "s"}
@@ -340,7 +359,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
       {isExpanded ? (
         <div
           id={`comment-thread-body-${thread.threadId}`}
-          className="flex flex-col gap-3"
+          className="flex flex-col gap-3 group-data-[resolved=true]:opacity-70"
         >
           <ul className="flex flex-col gap-3">
             {thread.comments.map((comment) => (

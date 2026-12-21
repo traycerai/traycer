@@ -21,8 +21,14 @@ import { ConnectorMark } from "./connector-mark";
 
 export function GithubFeedback({
   connection,
+  relink,
 }: {
   readonly connection: GithubConnection;
+  /**
+   * Marks the relink press as this surface's person press, or null where the
+   * surface may not offer the relink recovery.
+   */
+  readonly relink: (() => void) | null;
 }) {
   const controls = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -40,12 +46,38 @@ export function GithubFeedback({
         opener.focus();
     };
   }, [connection.waiting, connection.opener]);
+  const github = connection.row?.github;
+  // A connected row already offers Link my account.
+  const offerLink =
+    relink !== null &&
+    connection.install?.relink === true &&
+    github !== undefined &&
+    !github.personLinked &&
+    !github.accounts.some((account) => account.status === "connected");
   if (!connection.install && !connection.person && !connection.message)
     return null;
   return (
     <div ref={controls} tabIndex={-1} className="flex flex-col gap-2">
       {connection.install ? (
         <ConnectorReturnControls view={connection.install} />
+      ) : null}
+      {offerLink ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start"
+          // The failed Connect refreshes the services read; a person link
+          // admitted against the read it replaces would be refused.
+          disabled={connection.busy || connection.isFetching}
+          onClick={() => {
+            if (connection.busy || connection.isFetching) return;
+            relink();
+            connection.link();
+          }}
+        >
+          {COPY.link}
+        </Button>
       ) : null}
       {connection.person ? (
         <ConnectorReturnControls view={connection.person} />
@@ -184,6 +216,12 @@ function GithubPerson({
   const [confirm, setConfirm] = useState<string | null>(null);
   const github = connection.row?.github;
   if (!github) return null;
+  // Link my account belongs to a connected row.
+  if (
+    !github.personLinked &&
+    !github.accounts.some((account) => account.status === "connected")
+  )
+    return null;
   return (
     <>
       <Button
@@ -338,7 +376,10 @@ export function GithubConnectorRow({
             ))}
           </ul>
         ) : null}
-        <GithubFeedback connection={connection} />
+        <GithubFeedback
+          connection={connection}
+          relink={canEdit && !focused ? () => setPressed("person") : null}
+        />
         {children}
       </div>
     </div>

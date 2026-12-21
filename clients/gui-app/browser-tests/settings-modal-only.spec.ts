@@ -218,6 +218,7 @@ test.describe("desktop window", () => {
         .getByRole("tabpanel", { name: "Worktrees", exact: true })
         .getByRole("button", { name: "Refresh worktrees" }),
     ).toBeVisible();
+    await expect(modal.getByTestId("worktree-row")).toBeInViewport();
     await page.screenshot({
       path: test.info().outputPath("settings-section-worktrees.png"),
     });

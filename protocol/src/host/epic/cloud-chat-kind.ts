@@ -9,6 +9,7 @@ import {
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   cloudChatSummarySchema,
+  cloudChatVisibilitySchema,
   resolveCloudChatHeadOutcomeSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
 
@@ -92,6 +93,60 @@ export const listCloudChatsResponseV15Schema = lazySchema(() =>
 );
 export type ListCloudChatsResponseV15 = z.infer<
   typeof listCloudChatsResponseV15Schema
+>;
+
+/**
+ * The `@1.6` cloud chat summary: the `@1.5` summary plus `ownVisibility`, the
+ * chat's own sharing choice, apart from the privacy it takes from a private
+ * bot or thread above it. `visibility` stays the effective value every
+ * reader enforces.
+ *
+ * Present only from a server that keeps each chat's own choice, so its
+ * presence on a row is the sign that the server cascades privacy from a bot
+ * to its threads and workers. Absent is not a choice and is never read as one.
+ */
+export const cloudChatSummaryV16Schema = lazySchema(() =>
+  cloudChatSummaryV15Schema.safeExtend({
+    ownVisibility: cloudChatVisibilitySchema.optional(),
+  }),
+);
+export type CloudChatSummaryV16 = z.infer<typeof cloudChatSummaryV16Schema>;
+
+/**
+ * `sharingDefault`: the viewer's own sharing preference for the task, the
+ * visibility their new bots take. Present only from a server that cascades
+ * privacy on this task, and on an empty list too; absent is not a
+ * preference and is never read as one.
+ */
+export const listCloudChatsResponseV16Schema = lazySchema(() =>
+  z.object({
+    chats: z.array(cloudChatSummaryV16Schema),
+    sharingDefault: cloudChatVisibilitySchema.optional(),
+  }),
+);
+export type ListCloudChatsResponseV16 = z.infer<
+  typeof listCloudChatsResponseV16Schema
+>;
+
+/**
+ * `epic.setCloudChatVisibility@1.2`: the flipped chat as a list row, plus
+ * every chat whose effective visibility the flip changed.
+ *
+ * - `chat`: the target, in the `@1.6` list row's shape, so it can replace
+ *   the cached list row whole.
+ * - `changedChats`: the target when its effective visibility moved, and each
+ *   thread and worker under it that moved with it. Absent when the server
+ *   does not report them (it predates cascading privacy, or has it off); the
+ *   flip then changed `chat` alone, if anything.
+ */
+export const setCloudChatVisibilityResponseV12Schema = lazySchema(() =>
+  z.object({
+    chat: cloudChatSummaryV16Schema,
+    changedChats: z.array(cloudChatSummaryV16Schema).optional(),
+  }),
+);
+export type SetCloudChatVisibilityResponseV12 = z.infer<
+  typeof setCloudChatVisibilityResponseV12Schema
 >;
 
 export const resolveCloudChatHeadResponseV13Schema = lazySchema(() =>
