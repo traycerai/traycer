@@ -383,7 +383,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function createAppLocalNotificationsStore(initialName: string) {
   return create<AppLocalNotificationsState>()(
-    persist(
+    persist<AppLocalNotificationsState, [], [], unknown>(
       (set, get) => ({
         ...appLocalInitialState(),
 
@@ -840,8 +840,16 @@ export function createAppLocalNotificationsStore(initialName: string) {
           orderedIds: state.orderedIds,
           unreadCount: state.unreadCount,
         }),
-        migrate: (persisted) =>
-          migrateAppLocalNotificationsPersistedState(persisted),
+        migrate: (persisted) => persisted,
+        // A released v4 bucket already has this version. Its routes still
+        // cross the same decoder as a foreground notification.
+        merge: (persisted, current) =>
+          persisted === undefined
+            ? current
+            : {
+                ...current,
+                ...migrateAppLocalNotificationsPersistedState(persisted),
+              },
       },
     ),
   );

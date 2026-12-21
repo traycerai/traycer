@@ -6,6 +6,7 @@ import {
 } from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { PoolDraft } from "./pool-drafts";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -229,7 +230,10 @@ function poolChatRow(
     ...fields,
     kind: "chat",
     ...commonFields(draftId, portable.content, lastTouchedAt, chatTitle),
-    open: input.openChatDraftKeys.has(key),
+    // The tile follows the migrated chat. Titles and deletes use the stored draft address.
+    open: input.openChatDraftKeys.has(
+      chatDraftKey({ epicId, chatId: cloudChatIdOf(chatId) }),
+    ),
     chatId,
     chatTitle,
     epicTitle: titles?.epicTitle ?? EPIC_TITLE_FALLBACK,

@@ -184,7 +184,7 @@ const testState = vi.hoisted<TestState>(() => ({
   nestedFocusEnabled: false,
   useRealCanvasStore: false,
   useRealResolver: false,
-  routerPathname: "/epics/route-sync-epic/route-sync-tab",
+  routerPathname: "/epics/0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90/route-sync-tab",
   // `useNavigate()` returns a function returning a PROMISE; callers attach
   // rejection handlers to it. A bare `vi.fn()` answers `undefined` and makes
   // those call sites throw here for a reason the real API never would.
@@ -531,7 +531,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
   };
 });
 
-const EPIC_ID = "route-sync-epic";
+const EPIC_ID = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90";
 const TAB_ID = "route-sync-tab";
 const THREAD_FOCUS_INTENT: EpicRouteFocusIntent = {
   epicId: EPIC_ID,
@@ -3275,6 +3275,32 @@ describe("useEpicRouteSynchronization", () => {
       focusedAt,
     };
   }
+
+  it.each(["history", "preference"])(
+    "restores a saved phase chat from %s",
+    async (origin) => {
+      await withRealCanvas("Phase", async ({ store, tabId, mount }) => {
+        testState.useRealResolver = true;
+        const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+        const saved = `${EPIC_ID}-phase-conversation`;
+        act(() => {
+          store.getState().ensureEmptyPaneInTab(tabId);
+          store.getState().retireSeededOpenerPane(tabId);
+        });
+        testState.records = [
+          landingRecord("other", "chat"),
+          landingRecord(chatId, "chat"),
+        ];
+        if (origin === "preference") testState.lastFocusedNodeId = saved;
+        mount(
+          origin === "history"
+            ? coldFocusIntent(tabId, saved, 41)
+            : routeIntent(tabId, undefined, undefined),
+        );
+        await waitFor(() => expect(openedTileIds()).toEqual([chatId]));
+      });
+    },
+  );
 
   it("opens the chat an optional focus names once the late list includes it", async () => {
     await withRealCanvas("Optional arrives", async ({ tabId, mount }) => {

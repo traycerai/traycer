@@ -38,6 +38,7 @@ import {
   selectCloudEntityReadTargets,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
+import { selectCloudNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { collabInviteRow } from "./collab-invite-row-fixture";
@@ -363,6 +364,88 @@ describe("cloud notifications store", () => {
         "host-a",
       ),
     ).toEqual(["failure-a"]);
+  });
+
+  it("keeps the migrated chat badge and read targets scoped to the focused host", () => {
+    const sourceChatId =
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const canonicalChatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const phaseFailure = (
+      entryId: string,
+      originHostId: string,
+      updatedAt: number,
+    ): HostNotificationsCloudFeedRow => {
+      const base = cloudFailureRow(entryId, updatedAt);
+      return {
+        ...base,
+        originHostId,
+        coalesceKey: `agent.stopped:${sourceChatId}`,
+        entry: {
+          ...base.entry,
+          chatId: sourceChatId,
+          payload: {
+            kind: "chat",
+            epicId: "epic-1",
+            chatId: sourceChatId,
+            agentName: "Build agent",
+            outcome: "errored",
+          },
+        },
+      };
+    };
+    const store = useCloudNotificationsStore.getState();
+    const feed = {
+      rows: [
+        phaseFailure("phase-failure-host-a", "host-a", 1),
+        phaseFailure("phase-failure-host-b", "host-b", 2),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+    };
+    store.seedFromReplica({
+      ...feed,
+      accountId: "user-a",
+      sourceGeneration: 1,
+    });
+    const seed = useCloudNotificationsStore.getState();
+    expect(seed.paintedFrom).toBe("replica");
+    expect(
+      selectCloudNotificationIndicators(seed.rows, [], [canonicalChatId]).chats[
+        canonicalChatId
+      ]?.unreadCount,
+    ).toBe(2);
+    store.applySnapshot({ ...feed, version: 2 });
+    const current = useCloudNotificationsStore.getState();
+    const indicator = selectCloudNotificationIndicators(
+      current.rows,
+      [],
+      [canonicalChatId],
+    );
+    expect(indicator.chats[canonicalChatId]?.unreadCount).toBe(2);
+    expect(current.rawSnapshot?.rowList.map((row) => row.entry.chatId)).toEqual(
+      [canonicalChatId, canonicalChatId],
+    );
+
+    const targets = selectCloudEntityReadTargets(
+      current,
+      { epicId: "epic-1", chatId: canonicalChatId },
+      "host-a",
+    );
+    expect(targets).toEqual(["phase-failure-host-a"]);
+    current.beginEntityRead(targets, 20);
+
+    const afterRead = useCloudNotificationsStore.getState();
+    expect(
+      afterRead.rows[cloudNotificationFeedId("phase-failure-host-a")]?.entry
+        .readAt,
+    ).toBe(20);
+    expect(
+      afterRead.rows[cloudNotificationFeedId("phase-failure-host-b")]?.entry
+        .readAt,
+    ).toBeNull();
+    expect(
+      selectCloudNotificationIndicators(afterRead.rows, [], [canonicalChatId])
+        .chats[canonicalChatId]?.unreadCount,
+    ).toBe(1);
   });
 
   it("does not target an unread info row that shares a chat with a failure", () => {

@@ -39,6 +39,7 @@ import type {
   HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  acceptedNotificationEntity,
   notificationEntityFromHostEntry,
   notificationEntityFromPayload,
   notificationEntityMatchesPresence,
@@ -671,7 +672,7 @@ export async function displayCloudSnapshotArrivals(
     if (feedDisplayReceipts.has(key) || entry.entry.readAt !== null) {
       continue;
     }
-    const entity = notificationEntityFromHostEntry(entry.entry);
+    const entity = acceptedNotificationEntity(entry.entry);
     if (
       focused !== null &&
       notificationOriginMatchesFocus(
