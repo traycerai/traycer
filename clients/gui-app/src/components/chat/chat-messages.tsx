@@ -290,6 +290,11 @@ import {
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
+import {
+  createCourierOmittedRowMemory,
+  extendVisibleOrdinalRangeForHydratedOmittedTail,
+  type CourierOmittedRowMemory,
+} from "@/components/courier/courier-omitted-row-memory";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import {
   RequestAnswerPlacementsContext,
@@ -564,6 +569,8 @@ function useBotTailStart(
   return boundary;
 }
 
+const EMPTY_DEPENDENT_OMITTED_ROW_IDS: ReadonlySet<string> = new Set();
+
 /**
  * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
  * and the index's word on a row not loaded yet. An old chat's old part is
@@ -576,6 +583,8 @@ function courierRowView({
   transcript,
   tailStart,
   saved,
+  exchangePeers,
+  omittedRowMemory,
 }: {
   readonly messages: readonly ChatMessageModel[];
   readonly drawn: readonly ChatMessageModel[];
@@ -583,6 +592,8 @@ function courierRowView({
   readonly transcript: TranscriptWindow | null;
   readonly tailStart: number;
   readonly saved: SavedChatTabScrollState | null;
+  readonly exchangePeers: CourierExchangePeers;
+  readonly omittedRowMemory: CourierOmittedRowMemory;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
@@ -617,8 +628,11 @@ function courierRowView({
     entry === null ||
     (entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
+  const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
+    omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
   const hidesIndexedRow = (entry: RowSkeletonEntry): boolean =>
-    canHide(entry) && courierHidesUnloadedRow(entry);
+    canHide(entry) &&
+    (courierHidesUnloadedRow(entry) || rememberedOmitted(entry));
   return {
     withheldRowIds,
     hidesIndexedRow,
@@ -632,7 +646,9 @@ function courierRowView({
       ) {
         return !holdsSavedPlace(entry);
       }
-      return entry !== null && hidesIndexedRow(entry);
+      if (entry === null) return false;
+      if (courierHidesUnloadedRow(entry)) return true;
+      return !holdsSavedPlace(entry) && rememberedOmitted(entry);
     },
   };
 }
@@ -3290,7 +3306,39 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
+  const [omittedRowMemory] = useState<CourierOmittedRowMemory>(() =>
+    createCourierOmittedRowMemory(),
+  );
   const projectBotRows = courierSkin && oldHistoryCutNow?.kind !== "whole";
+  useLayoutEffect(() => {
+    if (!projectBotRows) return;
+    omittedRowMemory.observe({
+      transcript: transcriptWindow,
+      messages,
+      keptBeforeJoin: viewMessages,
+      exchangePeers,
+      cut: oldHistoryCutNow,
+    });
+  }, [
+    exchangePeers,
+    messages,
+    oldHistoryCutNow,
+    omittedRowMemory,
+    projectBotRows,
+    transcriptWindow,
+    viewMessages,
+  ]);
+  const dependentOmittedRowIds = useMemo((): ReadonlySet<string> => {
+    if (!projectBotRows || renderedMessages.length === viewMessages.length) {
+      return EMPTY_DEPENDENT_OMITTED_ROW_IDS;
+    }
+    const drawnIds = new Set(renderedMessages.map((message) => message.id));
+    const omitted = new Set<string>();
+    for (const message of viewMessages) {
+      if (!drawnIds.has(message.id)) omitted.add(message.id);
+    }
+    return omitted.size === 0 ? EMPTY_DEPENDENT_OMITTED_ROW_IDS : omitted;
+  }, [projectBotRows, renderedMessages, viewMessages]);
   const tailStart = useBotTailStart(
     projectBotRows ? transcriptWindow : null,
     renderedMessages.length > 0,
@@ -3305,12 +3353,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             transcript: transcriptWindow,
             tailStart,
             saved: savedForView,
+            exchangePeers,
+            omittedRowMemory,
           })
         : null,
     [
+      exchangePeers,
       projectBotRows,
       messages,
       oldHistoryCutNow,
+      omittedRowMemory,
       renderedMessages,
       savedForView,
       tailStart,
@@ -5169,6 +5221,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
   }, [messages, transcriptWindow]);
 
+  const visibleTailTranscriptRef = useRef(transcriptWindow);
+  const dependentOmittedRowIdsRef = useRef(dependentOmittedRowIds);
+
   useInsertionEffect(() => {
     renderedMessagesRef.current = renderedMessages;
     listRowsRef.current = listRows;
@@ -5176,12 +5231,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     chatRowsRef.current = chatRows;
     resolvedRowSliceRef.current = resolvedRowSlice;
     listStartRef.current = resolvedRowSlice.start;
+    visibleTailTranscriptRef.current = transcriptWindow;
+    dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
   }, [
     chatRows,
+    dependentOmittedRowIds,
     listRows,
     onListStartVisibleChange,
     renderedMessages,
     resolvedRowSlice,
+    transcriptWindow,
   ]);
 
   useLayoutEffect(() => {
@@ -8341,8 +8400,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // callback in the commit, while the stable callback avoids the slot race.
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
+      const currentRows = listRowsRef.current;
       onVisibleOrdinalRangeChange(
-        visibleOrdinalRange(listRowsRef.current, fromIndex, toIndex),
+        extendVisibleOrdinalRangeForHydratedOmittedTail({
+          range: visibleOrdinalRange(currentRows, fromIndex, toIndex),
+          reachesListEnd:
+            toIndex >= currentRows.length &&
+            resolvedRowSliceRef.current.touchesTail,
+          transcript: visibleTailTranscriptRef.current,
+          dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
+        }),
       );
       // The first row of the whole list, not of a rendered slice of it.
       onListStartVisibleChangeRef.current?.(

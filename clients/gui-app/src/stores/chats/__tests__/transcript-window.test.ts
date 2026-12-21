@@ -4507,6 +4507,107 @@ describe("the record ledger", () => {
     expect(evicted.evictionTerminal).toBe("alias-group-unbreakable");
   });
 
+  it("keeps a shared-turn sibling carrying rowContext alive when its alias closure reaches a protected span", () => {
+    // Real spans carry `rowContext` (~700 B). That structural byte count must
+    // not bypass `aliasClosure` and punch holes in a split turn whose records
+    // remain pinned in RAM by a protected sibling (such as the tail or a
+    // visible row).
+    const shared = "x".repeat(TRANSCRIPT_WINDOW_MAX_BYTES + 4096);
+    const window = applyRangeResponse(
+      applyRangeResponse(
+        windowWithSkeleton(6),
+        rangeResponse({
+          epoch: 1,
+          fromOrdinal: 4,
+          rowIds: ["row-4", "row-5"],
+          messages: [messageWithText(userMessage("m-shared-ctx", 4), shared)],
+        }),
+        null,
+        null,
+      ),
+      {
+        ...rangeResponse({
+          epoch: 1,
+          fromOrdinal: 0,
+          rowIds: ["row-0", "row-1"],
+          messages: [messageWithText(userMessage("m-shared-ctx", 0), shared)],
+        }),
+        rowContext: { "row-0": { legacyRowAnchorAt: 4321 } },
+      },
+      null,
+      null,
+    );
+    const coldSpan = window.spans.find((span) => span.fromOrdinal === 0);
+    expect(coldSpan?.contextBytes).toBeGreaterThan(0);
+
+    const evicted = evictTranscriptWindowToBudget(
+      window,
+      TRANSCRIPT_WINDOW_MAX_BYTES,
+      null,
+      [],
+    );
+    expect(evicted.spans.map((span) => span.fromOrdinal)).toEqual([0, 4]);
+    expect(evicted.evictionTerminal).toBe("alias-group-unbreakable");
+  });
+
+  it("evicts an unprotected shared-turn alias closure carrying rowContext as one unit", () => {
+    const shared = "x".repeat(Math.ceil(TRANSCRIPT_WINDOW_MAX_BYTES * 1.1));
+    const sharedMessage = messageWithText(
+      userMessage("m-shared-ctx2", 0),
+      shared,
+    );
+    let window = windowWithSkeleton(20);
+    window = applyRangeResponse(
+      window,
+      {
+        ...rangeResponse({
+          epoch: 1,
+          fromOrdinal: 0,
+          rowIds: ["row-0", "row-1"],
+          messages: [sharedMessage],
+        }),
+        rowContext: { "row-0": { legacyRowAnchorAt: 100 } },
+      },
+      null,
+      null,
+    );
+    window = applyRangeResponse(
+      window,
+      {
+        ...rangeResponse({
+          epoch: 1,
+          fromOrdinal: 8,
+          rowIds: ["row-8", "row-9"],
+          messages: [{ ...sharedMessage, messageId: "m-shared-ctx2" }],
+        }),
+        rowContext: { "row-8": { legacyRowAnchorAt: 200 } },
+      },
+      null,
+      null,
+    );
+    window = applyRangeResponse(
+      window,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 18,
+        rowIds: ["row-18", "row-19"],
+        messages: [userMessage("row-18", 18)],
+      }),
+      null,
+      null,
+    );
+
+    const evicted = evictTranscriptWindowToBudget(
+      window,
+      TRANSCRIPT_WINDOW_MAX_BYTES,
+      null,
+      [],
+    );
+    expect(evicted.spans.map((span) => span.fromOrdinal)).toEqual([18]);
+    expect(evicted.records.messages.has("m-shared-ctx2")).toBe(false);
+    expect(evicted.evictionTerminal).toBe("none");
+  });
+
   it("evicts an alias closure of two unprotected spans as one unit, and prunes the shared record only once both are gone", () => {
     // Neither cold span has a positive marginal saving alone - each holds
     // ONLY the record they share, so evicting either alone frees nothing

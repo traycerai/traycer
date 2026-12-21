@@ -1,0 +1,281 @@
+import { describe, expect, it } from "vitest";
+import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  createCourierOmittedRowMemory,
+  extendVisibleOrdinalRangeForHydratedOmittedTail,
+} from "@/components/courier/courier-omitted-row-memory";
+import {
+  NO_EXCHANGE_PEERS,
+  type CourierExchangePeers,
+} from "@/components/courier/courier-bot-exchanges";
+import {
+  model,
+  skeletonEntry,
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+
+function assistantSkeleton(
+  rowId: string,
+  bodyDigest: string,
+  createdAt: number,
+): RowSkeletonEntry {
+  return {
+    ...skeletonEntry(rowId),
+    createdAt,
+    bodyDigest,
+  };
+}
+
+function settledAssistant(id: string, createdAt: number): ChatMessage {
+  return {
+    ...model(id),
+    role: "assistant",
+    createdAt,
+    completedAt: createdAt + 1,
+    runState: null,
+    persistentMessageId: null,
+  };
+}
+
+describe("createCourierOmittedRowMemory", () => {
+  it("remembers a settled self-empty fresh row after eviction and forgets it on digest, epoch, fence, or peer changes", () => {
+    const memory = createCourierOmittedRowMemory();
+    const visible = settledAssistant("row-0", 10);
+    const hidden = settledAssistant("row-1", 20);
+    const tail = settledAssistant("row-2", 30);
+    const entry1 = assistantSkeleton("row-1", "digest-a", 20);
+    const skeleton = [
+      assistantSkeleton("row-0", "digest-0", 10),
+      entry1,
+      assistantSkeleton("row-2", "digest-2", 30),
+    ];
+    const hydratedWindow = windowOf({
+      rowCount: 3,
+      spans: [span(0, ["row-0"]), span(1, ["row-1"]), span(2, ["row-2"])],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    memory.observe({
+      transcript: hydratedWindow,
+      messages: [visible, hidden, tail],
+      keptBeforeJoin: [visible],
+      exchangePeers: NO_EXCHANGE_PEERS,
+      cut: null,
+    });
+
+    // After eviction drops span 1, the unchanged skeleton entry stays omitted.
+    const evictedWindow = windowOf({
+      rowCount: 3,
+      spans: [span(0, ["row-0"]), span(2, ["row-2"])],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    expect(
+      memory.isOmitted({
+        entry: entry1,
+        transcript: evictedWindow,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(true);
+
+    // Body or context mutation changes bodyDigest -> must reload.
+    expect(
+      memory.isOmitted({
+        entry: { ...entry1, bodyDigest: "digest-b" },
+        transcript: evictedWindow,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+
+    // Passive follow body fence -> must reload.
+    const fencedWindow = {
+      ...evictedWindow,
+      passiveFollowBodyFences: new Map([[1, "row-1"]]),
+    };
+    expect(
+      memory.isOmitted({
+        entry: entry1,
+        transcript: fencedWindow,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+
+    // Epoch bump or invalidation -> must reload.
+    expect(
+      memory.isOmitted({
+        entry: entry1,
+        transcript: { ...evictedWindow, epoch: 2 },
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+    expect(
+      memory.isOmitted({
+        entry: entry1,
+        transcript: { ...evictedWindow, invalidated: true },
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+
+    // A changed bot/thread peer map invalidates cached omissions immediately.
+    const nextPeers: CourierExchangePeers = new Map([["bot-2", "Peer"]]);
+    expect(
+      memory.isOmitted({
+        entry: entry1,
+        transcript: evictedWindow,
+        exchangePeers: nextPeers,
+      }),
+    ).toBe(false);
+  });
+
+  it("does not remember running turns, rows with undecided approvals, or greeting-turn rows", () => {
+    const memory = createCourierOmittedRowMemory();
+    const greetingId = botGreetingMessageId("chat-1");
+    const greeting: ChatMessage = {
+      ...model(greetingId),
+      role: "user",
+      agentSenderInfo: {
+        agentId: "traycer:system",
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const greetingAssistant = settledAssistant("row-1", 20);
+    const userAfterGreeting: ChatMessage = {
+      ...model("row-2"),
+      role: "user",
+      createdAt: 30,
+    };
+    const runningTurn: ChatMessage = {
+      ...settledAssistant("row-3", 40),
+      runState: "running",
+      completedAt: null,
+    };
+    const pendingApprovalTurn: ChatMessage = {
+      ...settledAssistant("row-4", 50),
+      segments: [
+        {
+          id: "approval-1",
+          kind: "approval",
+          toolName: "bash",
+          description: "Run test",
+          inputSummary: "bun test",
+          inputDetail: null,
+          decision: null,
+        },
+      ],
+    };
+    const settledEmpty = settledAssistant("row-5", 60);
+
+    const skeleton: RowSkeletonEntry[] = [
+      { ...skeletonEntry(greetingId), role: "user", createdAt: 10 },
+      assistantSkeleton("row-1", "d-1", 20),
+      { ...skeletonEntry("row-2"), role: "user", createdAt: 30 },
+      assistantSkeleton("row-3", "d-3", 40),
+      assistantSkeleton("row-4", "d-4", 50),
+      assistantSkeleton("row-5", "d-5", 60),
+    ];
+    const window = windowOf({
+      rowCount: skeleton.length,
+      spans: [
+        span(
+          0,
+          skeleton.map((entry) => entry.rowId),
+        ),
+      ],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    memory.observe({
+      transcript: window,
+      messages: [
+        greeting,
+        greetingAssistant,
+        userAfterGreeting,
+        runningTurn,
+        pendingApprovalTurn,
+        settledEmpty,
+      ],
+      keptBeforeJoin: [userAfterGreeting],
+      exchangePeers: NO_EXCHANGE_PEERS,
+      cut: null,
+    });
+
+    expect(
+      memory.isOmitted({
+        entry: skeleton[1],
+        transcript: window,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+    expect(
+      memory.isOmitted({
+        entry: skeleton[3],
+        transcript: window,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+    expect(
+      memory.isOmitted({
+        entry: skeleton[4],
+        transcript: window,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+    expect(
+      memory.isOmitted({
+        entry: skeleton[5],
+        transcript: window,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("extendVisibleOrdinalRangeForHydratedOmittedTail", () => {
+  it("extends the visible range through contiguous hydrated dependent-omitted rows and stops before unhydrated rows", () => {
+    const skeleton: RowSkeletonEntry[] = [
+      assistantSkeleton("row-0", "d-0", 10),
+      assistantSkeleton("row-1", "d-1", 20),
+      assistantSkeleton("row-2", "d-2", 30),
+      { ...skeletonEntry("row-3"), role: "user", sentByAgent: true },
+      assistantSkeleton("row-4", "d-4", 50),
+    ];
+    const transcript = windowOf({
+      rowCount: 5,
+      spans: [span(0, ["row-0", "row-1", "row-2"]), span(4, ["row-4"])],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    // row-1 is self-empty, row-2 collapsed into row-0, row-3 is an unhydrated
+    // agent message: extend through row-2 only so row-3 is never hydrated.
+    expect(
+      extendVisibleOrdinalRangeForHydratedOmittedTail({
+        range: { fromOrdinal: 0, toOrdinal: 1 },
+        reachesListEnd: true,
+        transcript,
+        dependentOmittedRowIds: new Set(["row-2", "row-4"]),
+      }),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+
+    // When scrolled away from the end of the list, leave the range alone.
+    expect(
+      extendVisibleOrdinalRangeForHydratedOmittedTail({
+        range: { fromOrdinal: 0, toOrdinal: 1 },
+        reachesListEnd: false,
+        transcript,
+        dependentOmittedRowIds: new Set(["row-2"]),
+      }),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+  });
+});
