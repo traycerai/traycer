@@ -442,6 +442,212 @@ test.describe("fullscreen sizing", () => {
   });
 });
 
+// Board full view carries the artifact's own Expand, which raises the canvas
+// over the whole window IN PLACE. Where the raise puts the page's top layer,
+// where a label can open at the surface's top edge, and which element holds
+// the keyboard when it comes back down are what jsdom cannot decide.
+test.describe("board full view expanded over the window", () => {
+  const fullscreenAttribute = "data-canvas-fullscreen";
+  const expandButton = (page: Page) =>
+    page.getByRole("button", { name: "Expand", exact: true });
+  const expandedCanvas = (page: Page) =>
+    page.getByRole("dialog", { name: "Canvas", exact: true });
+  const tooltip = (page: Page) => page.locator('[data-slot="tooltip-content"]');
+
+  async function openFullView(page: Page): Promise<void> {
+    await open(page);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(canvasSurface(page)).toHaveAttribute(
+      fullscreenAttribute,
+      "true",
+    );
+  }
+
+  /**
+   * Whether the raised canvas is the browser's modal top layer. Collapsed, the
+   * same `<dialog>` is open too - `open` cannot tell the two apart - but only
+   * a `showModal()` dialog matches `:modal`.
+   */
+  function isModal(page: Page): Promise<boolean> {
+    return expandedCanvas(page).evaluate((node) => node.matches(":modal"));
+  }
+
+  /**
+   * Narrows the tile to what a split pane leaves it, at a window that is
+   * still wide enough for the desktop layout (the phone layout has no Expand).
+   * The fixture's tile is the flex child of the full-window row.
+   */
+  async function narrowTile(page: Page, width: number): Promise<void> {
+    await canvasSurface(page).evaluate((surface, tileWidth) => {
+      let tile = surface.parentElement;
+      while (tile !== null && tile.parentElement?.style.width !== "100vw")
+        tile = tile.parentElement;
+      if (tile === null) throw new Error("the fixture's tile is gone");
+      tile.style.flex = "none";
+      tile.style.width = `${tileWidth}px`;
+    }, width);
+    await expect
+      .poll(async () => (await canvasSurface(page).boundingBox())?.width)
+      .toBe(width);
+  }
+
+  /** Raises the canvas from full view and lowers it again with Close. */
+  async function raiseAndClose(page: Page): Promise<void> {
+    await expandButton(page).click();
+    await expect(expandedCanvas(page)).toBeVisible();
+    await expandedCanvas(page).getByRole("button", { name: "Close" }).click();
+    await expect(expandedCanvas(page)).toBeHidden();
+  }
+
+  test("Expand's tooltip opens fully inside the window under the header's top edge", async ({
+    page,
+  }) => {
+    await openFullView(page);
+
+    await expandButton(page).hover();
+    await expect(tooltip(page)).toContainText("Expand");
+    // The open animation scales and slides the label, so it is measured once
+    // it has settled.
+    await expect
+      .poll(() =>
+        tooltip(page).evaluate((label) => label.getAnimations().length),
+      )
+      .toBe(0);
+
+    const label = await tooltip(page).boundingBox();
+    const trigger = await expandButton(page).boundingBox();
+    const viewport = page.viewportSize();
+    if (label === null || trigger === null || viewport === null)
+      throw new Error("the label, its button or the viewport has no box");
+    expect(label.y).toBeGreaterThanOrEqual(0);
+    expect(label.x).toBeGreaterThanOrEqual(0);
+    expect(label.x + label.width).toBeLessThanOrEqual(viewport.width);
+    expect(label.y + label.height).toBeLessThanOrEqual(viewport.height);
+    // `side="top"` has no room above the header, so the label flips below it
+    // instead of covering the button it names.
+    expect(label.y).toBeGreaterThanOrEqual(trigger.y + trigger.height);
+  });
+
+  test("Expand raises the canvas in place, keeping board full view, Fill width and the running board", async ({
+    page,
+  }) => {
+    await openFullView(page);
+    const fillWidth = page.getByRole("button", { name: "Fill width" });
+    await fillWidth.click();
+    await expect(fillWidth).toHaveAttribute("aria-pressed", "true");
+    const before = await tokenOf(page, "A");
+
+    await expandButton(page).click();
+
+    await expect(expandedCanvas(page)).toBeVisible();
+    expect(await isModal(page)).toBe(true);
+    await expect(canvasSurface(page)).toHaveAttribute(
+      fullscreenAttribute,
+      "true",
+    );
+    await expect(fillWidth).toHaveAttribute("aria-pressed", "true");
+    await expect(expandButton(page)).toBeHidden();
+    expect(await tokenOf(page, "A")).toBe(before);
+  });
+
+  test("Close returns to board full view in the tile, the same board running, with Expand holding focus", async ({
+    page,
+  }) => {
+    await openFullView(page);
+    const before = await tokenOf(page, "A");
+
+    await raiseAndClose(page);
+
+    await expect(canvasSurface(page)).toHaveAttribute(
+      fullscreenAttribute,
+      "true",
+    );
+    await expect(expandButton(page)).toBeFocused();
+    expect(await tokenOf(page, "A")).toBe(before);
+  });
+
+  test("after Close the arrows still step through the boards", async ({
+    page,
+  }) => {
+    await openFullView(page);
+    await raiseAndClose(page);
+
+    await page.keyboard.press("ArrowRight");
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+    await page.keyboard.press("ArrowLeft");
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+  });
+
+  test("Escape leaves board full view on its first press while Expand's tooltip is open", async ({
+    page,
+  }) => {
+    await openFullView(page);
+    await raiseAndClose(page);
+    // The premise: focus coming back to the button has opened its label.
+    await expect(tooltip(page)).toContainText("Expand");
+
+    await page.keyboard.press("Escape");
+
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      fullscreenAttribute,
+      "true",
+    );
+  });
+
+  // The board menu is non-modal, so a header label can open while it is up -
+  // and Radix gives Escape to the newest layer, which is then the label.
+  test("the first Escape closes the open board menu although Expand's tooltip opened after it, and the second leaves board full view", async ({
+    page,
+  }) => {
+    await openFullView(page);
+    await fullscreenBoardChoice(page).click();
+    const otherBoard = page.getByRole("menuitem", { name: "B", exact: true });
+    await expect(otherBoard).toBeVisible();
+    await expandButton(page).hover();
+    await expect(tooltip(page)).toContainText("Expand");
+
+    await page.keyboard.press("Escape");
+    await expect(otherBoard).toBeHidden();
+    await expect(canvasSurface(page)).toHaveAttribute(
+      fullscreenAttribute,
+      "true",
+    );
+
+    await page.keyboard.press("Escape");
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      fullscreenAttribute,
+      "true",
+    );
+  });
+
+  // A split pane leaves the tile far narrower than the window, and the
+  // header's trailing controls - sizing, Comments, Expand - used to run off
+  // its right edge, where the surface clips them.
+  for (const width of [390, 240]) {
+    test(`Expand stays inside a ${width}px tile and raises the canvas from there`, async ({
+      page,
+    }) => {
+      await openFullView(page);
+      await narrowTile(page, width);
+      await expect(commentsToggle(page)).toBeVisible();
+
+      const tile = await canvasSurface(page).boundingBox();
+      const trigger = await expandButton(page).boundingBox();
+      if (tile === null || trigger === null)
+        throw new Error("the tile or its Expand button has no box");
+      expect(trigger.x).toBeGreaterThanOrEqual(tile.x);
+      expect(trigger.x + trigger.width).toBeLessThanOrEqual(
+        tile.x + tile.width,
+      );
+
+      await expandButton(page).click();
+
+      await expect(expandedCanvas(page)).toBeVisible();
+      expect(await isModal(page)).toBe(true);
+    });
+  }
+});
+
 /** `matrix(scaleX, 0, 0, scaleY, translateX, translateY)`, xyflow's own shape. */
 function readViewportTransform(matrix: string): {
   readonly scale: number;
@@ -1740,6 +1946,33 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
 
     await page.keyboard.press("Escape");
     await expectFullscreen(page, false);
+  });
+
+  test("expanded over the window in full view, Escape closes the popup, then leaves full view, then lowers the canvas", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await page.getByRole("button", { name: "Expand", exact: true }).click();
+    const expanded = page.getByRole("dialog", { name: "Canvas", exact: true });
+    await expect(expanded).toBeVisible();
+    // Raising the canvas lays the board out again, and the key must come
+    // from inside it.
+    await focusBoard(page);
+    await startMock(page, "open-popup");
+    await expect(popup(page)).toHaveClass(/open/);
+
+    await page.keyboard.press("Escape");
+    await expect(popup(page)).not.toHaveClass(/open/);
+    await nextFrames(page, 5);
+    await expectFullscreen(page, true);
+    await expect(expanded).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expectFullscreen(page, false);
+    await expect(expanded).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(expanded).toBeHidden();
   });
 
   test("in full view a popup that hides without cancelling closes and leaves on one Escape", async ({
