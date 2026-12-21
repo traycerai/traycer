@@ -133,6 +133,12 @@ export interface ReturnView {
   readonly exhausted: boolean;
   readonly copyLimit: boolean;
   readonly line: string | null;
+  /**
+   * GitHub refused this Connect's claim because the person's own sign-in,
+   * no longer linked, is another GitHub user. Only an explicit Link my
+   * account can replace it.
+   */
+  readonly relink: boolean;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -560,6 +566,7 @@ class Connection {
   private checking: number | null = null;
   private restored = false;
   private previewing: number | null = null;
+  private relink = false;
   private readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
 
@@ -581,6 +588,7 @@ class Connection {
       state: { kind: "starting" },
       busy: true,
       line: null,
+      relink: false,
     };
   }
   live(): boolean {
@@ -597,6 +605,7 @@ class Connection {
       state,
       busy,
       line,
+      relink: state.kind === "failed" && this.relink,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
     publish();
@@ -1107,6 +1116,16 @@ class Connection {
         await this.connected(attempt, result);
         return;
       case "refused":
+        // Only a claim keeps the typed refusal whole: status and cancel
+        // answers drop the linked login, so its absence there proves nothing.
+        this.relink =
+          this.github !== null &&
+          source !== "start" &&
+          source !== "status" &&
+          source !== "cancel" &&
+          purposeByPart[attempt.selection.part] === "install" &&
+          result.code === "github_identity_mismatch" &&
+          result.linkedLogin === undefined;
         this.fail(result, attempt.selection.serverId);
         return;
       case "cancelled":

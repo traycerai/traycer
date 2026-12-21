@@ -21,8 +21,11 @@ import { ConnectorMark } from "./connector-mark";
 
 export function GithubFeedback({
   connection,
+  relink,
 }: {
   readonly connection: GithubConnection;
+  /** Whether this surface may offer the relink recovery. */
+  readonly relink: boolean;
 }) {
   const controls = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -40,12 +43,34 @@ export function GithubFeedback({
         opener.focus();
     };
   }, [connection.waiting, connection.opener]);
+  const github = connection.row?.github;
+  // A connected row already offers Link my account.
+  const offerLink =
+    relink &&
+    connection.install?.relink === true &&
+    github !== undefined &&
+    !github.personLinked &&
+    !github.accounts.some((account) => account.status === "connected");
   if (!connection.install && !connection.person && !connection.message)
     return null;
   return (
     <div ref={controls} tabIndex={-1} className="flex flex-col gap-2">
       {connection.install ? (
         <ConnectorReturnControls view={connection.install} />
+      ) : null}
+      {offerLink ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start"
+          disabled={connection.busy}
+          onClick={() => {
+            if (!connection.busy) connection.link();
+          }}
+        >
+          {COPY.link}
+        </Button>
       ) : null}
       {connection.person ? (
         <ConnectorReturnControls view={connection.person} />
@@ -184,6 +209,12 @@ function GithubPerson({
   const [confirm, setConfirm] = useState<string | null>(null);
   const github = connection.row?.github;
   if (!github) return null;
+  // Link my account belongs to a connected row.
+  if (
+    !github.personLinked &&
+    !github.accounts.some((account) => account.status === "connected")
+  )
+    return null;
   return (
     <>
       <Button
@@ -338,7 +369,10 @@ export function GithubConnectorRow({
             ))}
           </ul>
         ) : null}
-        <GithubFeedback connection={connection} />
+        <GithubFeedback
+          connection={connection}
+          relink={canEdit ? !focused : false}
+        />
         {children}
       </div>
     </div>

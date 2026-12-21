@@ -2,7 +2,7 @@ import { createElement } from "react";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -26,6 +26,7 @@ import {
   GITHUB_CAPABILITY_HEADER,
   GITHUB_SELECTION_VERSION,
   MCP_SERVERS_PATH,
+  githubAccount,
   githubRow,
   releasedGithubRow,
 } from "./environment-connectors-support";
@@ -54,6 +55,22 @@ export function spinningButtons(scope: HTMLElement): HTMLElement[] {
     .getAllByRole("button")
     .filter((button) => button.querySelector(SPINNER) !== null);
 }
+
+/** One account GitHub has not connected yet: a request waiting for an owner. */
+export const WAITING_ACCOUNT = githubAccount(1, {
+  status: "awaiting_approval",
+  statusReason: "github_install_requested",
+});
+/** One account a GitHub owner approved, not yet connected here. */
+export const APPROVED_ACCOUNT = githubAccount(1, {
+  status: "awaiting_approval",
+  statusReason: "github_install_approved",
+});
+/** One account that was connected and is not now. */
+export const DISCONNECTED_ACCOUNT = githubAccount(1, {
+  status: "disconnected",
+  statusReason: "github_reproving",
+});
 
 export const MOVED_SELECTION_VERSION = "6".repeat(64);
 // The approved lines of the wording page (#6861 lands them before T13C).
@@ -252,6 +269,21 @@ export function renderPage(harness: TeamPageHarness): void {
   render(createElement(EnvironmentMcpServersPage), {
     wrapper: harness.Wrapper,
   });
+}
+
+/** The same page as a focused Connect visit of GitHub in env-a. */
+export function renderVisit(harness: TeamPageHarness): void {
+  render(
+    createElement(EnvironmentMcpServersPage, {
+      visit: {
+        environmentId: "env-a",
+        catalogueId: "github",
+        onReturn: vi.fn<(connected: boolean) => void>(),
+        onConnected: vi.fn<(key: string | null) => void>(),
+      },
+    }),
+    { wrapper: harness.Wrapper },
+  );
 }
 
 /** Answers env-b's connector-services read from `world` and counts its reads. */

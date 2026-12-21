@@ -36,6 +36,7 @@ import {
   beginConnector,
   connectorKey,
   deliverConnectorReturn,
+  dismissFailedReturn,
   githubPersonKey,
   refreshConnectorReturns,
   restoreConnectorReturns,
@@ -45,6 +46,7 @@ import {
   returnView,
   type ConnectorPress,
   type ConnectorRuntime,
+  type ReturnView,
 } from "../connector-return-broker";
 import { ConnectorReturnControls } from "../connector-return-controls";
 import type { GithubChoice } from "../connector-selection";
@@ -134,6 +136,8 @@ interface HarnessOptions {
   readonly previewErrorCount: number;
   readonly previewGate: Promise<void>;
   readonly cancelFails: boolean;
+  /** What a cancel answers; null cancels the attempt. */
+  readonly cancelResult: unknown;
   readonly redemptionGate: Promise<void>;
   readonly mcpServerName: string;
   readonly createdServerId: string;
@@ -427,7 +431,11 @@ const routeCancel: WireRoute = ({ path }, state) => {
   if (!path.endsWith(`/${state.attemptId}/cancel`)) return null;
   if (state.options.cancelFails)
     return { status: 503, text: JSON.stringify({ code: "server_error" }) };
-  return envelope(state, { kind: "cancelled" }, state.phaseId);
+  return envelope(
+    state,
+    state.options.cancelResult ?? { kind: "cancelled" },
+    state.phaseId,
+  );
 };
 
 const routeRelaunch: WireRoute = ({ path }, state) => {
@@ -2010,6 +2018,192 @@ describe("GitHub through the unified return broker", () => {
     expect(posts(test, "/status")).toHaveLength(reads);
     expect(posts(test, "/redeem")).toHaveLength(1);
     expect(test.store.records.size).toBe(0);
+  });
+
+  describe("the relink offer on a failed install view", () => {
+    const MISMATCH = {
+      kind: "refused",
+      code: "github_identity_mismatch",
+      reason: null,
+    } as const;
+    const RECEIPT = "E".repeat(43);
+    const GENERIC_LINE = "Couldn't connect";
+
+    /** The view of `ownerKey` once its attempt has failed. */
+    async function failedView(ownerKey: string): Promise<ReturnView> {
+      await vi.waitFor(() =>
+        expect(returnView(ownerKey)?.state.kind).toBe("failed"),
+      );
+      const view = returnView(ownerKey);
+      if (view === null) throw new Error("The press owns no view.");
+      return view;
+    }
+
+    /** Hands the browser's receipt to the one attempt the press owns. */
+    function claim() {
+      const attemptId = ownedAttempts().at(0) ?? "";
+      expect(deliverConnectorReturn({ attemptId, receipt: RECEIPT })).toBe(
+        true,
+      );
+    }
+
+    it("offers it after a claim refused as an identity mismatch without a linked login, and starts nothing else", async () => {
+      const test = githubHarness({ redeemResult: MISMATCH });
+      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+
+      claim();
+
+      const view = await failedView(INSTALL_KEY);
+      expect(view.relink).toBe(true);
+      expect(view.line).toBe(GENERIC_LINE);
+      expect(posts(test, "/prepare")).toHaveLength(1);
+      expect(posts(test, "/start")).toHaveLength(1);
+    });
+
+    /** A way the same mismatch reaches the view, and what the test does to get it there. */
+    interface MismatchAnswer {
+      readonly source: string;
+      readonly options: Partial<HarnessOptions>;
+      readonly reach: () => void;
+    }
+
+    const ANSWERS: readonly MismatchAnswer[] = [
+      {
+        source: "a start",
+        options: { startResult: MISMATCH },
+        reach: (): void => undefined,
+      },
+      {
+        source: "a status read",
+        options: { statusResult: MISMATCH },
+        reach: (): void => {
+          act(() => {
+            refreshConnectorReturns();
+          });
+        },
+      },
+      {
+        source: "a cancel",
+        options: { cancelResult: MISMATCH },
+        reach: (): void => {
+          const view = returnView(INSTALL_KEY);
+          if (view === null) throw new Error("The press owns no view.");
+          act(() => {
+            returnActions(view).cancel();
+          });
+        },
+      },
+    ];
+
+    it.each(ANSWERS)(
+      "does not offer it when $source answers the same mismatch",
+      async ({ options, reach }) => {
+        const test = githubHarness(options);
+        await beginConnector(
+          githubPress(test, "install", vi.fn()),
+          test.runtime,
+        );
+
+        reach();
+
+        const view = await failedView(INSTALL_KEY);
+        expect(view.line).toBe(GENERIC_LINE);
+        expect(view.relink).toBe(false);
+      },
+    );
+
+    it("does not offer it for a person link refused the same way", async () => {
+      const test = githubHarness({ redeemResult: MISMATCH });
+      await beginConnector(
+        githubPress(test, "person-link", vi.fn()),
+        test.runtime,
+      );
+
+      claim();
+
+      const view = await failedView(PERSON_KEY);
+      expect(view.line).toBe(GENERIC_LINE);
+      expect(view.relink).toBe(false);
+    });
+
+    it("does not offer it when the refusal names the linked login", async () => {
+      const test = githubHarness({
+        redeemResult: { ...MISMATCH, linkedLogin: "octo-1" },
+      });
+      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+
+      claim();
+
+      const view = await failedView(INSTALL_KEY);
+      expect(view.line).toBe(
+        "You're signed in to GitHub as a different user. Sign in as octo-1 and press Connect again.",
+      );
+      expect(view.relink).toBe(false);
+    });
+
+    it("does not offer it for another refusal code or for the mismatch code on a failed prepare", async () => {
+      const owner = githubHarness({
+        redeemResult: {
+          kind: "refused",
+          code: "github_owner_required",
+          reason: null,
+        },
+      });
+      await beginConnector(
+        githubPress(owner, "install", vi.fn()),
+        owner.runtime,
+      );
+      claim();
+      const ownerView = await failedView(INSTALL_KEY);
+      expect(ownerView.line).toBe(
+        "Only an owner of this account on GitHub can connect it here.",
+      );
+      expect(ownerView.relink).toBe(false);
+      dismissFailedReturn(ownerView);
+
+      const prepare = githubHarness({
+        prepareAnswer: {
+          status: 409,
+          body: {
+            statusCode: 409,
+            error: "refused",
+            code: "github_identity_mismatch",
+          },
+        },
+      });
+      await beginConnector(
+        githubPress(prepare, "install", vi.fn()),
+        prepare.runtime,
+      );
+      const prepareView = await failedView(INSTALL_KEY);
+      expect(posts(prepare, "/start")).toEqual([]);
+      expect(prepareView.line).toBe(GENERIC_LINE);
+      expect(prepareView.relink).toBe(false);
+    });
+
+    it("starts a new press without it, and drops it with the view when it is dismissed", async () => {
+      const test = githubHarness({ redeemResult: MISMATCH });
+      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+      claim();
+      const failed = await failedView(INSTALL_KEY);
+      expect(failed.relink).toBe(true);
+
+      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+
+      expect(posts(test, "/prepare")).toHaveLength(2);
+      expect(returnView(INSTALL_KEY)).toMatchObject({
+        state: { kind: "waiting", copied: false },
+        relink: false,
+      });
+      claim();
+      expect((await failedView(INSTALL_KEY)).relink).toBe(true);
+      const again = returnView(INSTALL_KEY);
+      if (again === null) throw new Error("The press owns no view.");
+
+      dismissFailedReturn(again);
+
+      expect(returnView(INSTALL_KEY)).toBeNull();
+    });
   });
 
   it("never starts a native GitHub row through the generic service path", async () => {
