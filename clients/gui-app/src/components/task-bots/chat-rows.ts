@@ -5,22 +5,21 @@ import {
   sameChatIdentity,
   taskChatIdentity,
   threadListedUnderBot,
+  threadWritten,
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import {
   botsForPane,
-  censusOf,
   classifiableChat,
   isSettledBot,
   settledTaskChatRole,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   taskChatCensus,
-  uncheckedTaskChatIds,
+  type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
 
 export function chatRow(
@@ -43,31 +42,12 @@ export function threadParentId(chat: ChatProjection | null): string | null {
  * holds no such chat.
  */
 export function taskChatRole(
-  s: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  s: TaskChatCensusState,
   chatId: string,
 ): TaskChatRole | null {
   if (!Object.hasOwn(s.chats.byId, chatId)) return null;
   const chat = s.chats.byId[chatId];
-  const parentId = chat.parentId;
-  // Classification reads the census only for this chat's parent, so a
-  // census of that one id answers as the whole task's would.
-  const census = censusOf({
-    chatIds:
-      parentId !== null && Object.hasOwn(s.chats.byId, parentId)
-        ? [parentId]
-        : [],
-    artifactIds:
-      parentId !== null &&
-      (Object.hasOwn(s.artifacts.byId, parentId) ||
-        Object.hasOwn(s.deletedArtifacts.byId, parentId))
-        ? [parentId]
-        : [],
-    uncheckedChatIds: uncheckedTaskChatIds(s).includes(chatId) ? [chatId] : [],
-  });
-  return settledTaskChatRole(classifiableChat(chat), census);
+  return settledTaskChatRole(classifiableChat(chat), taskChatCensus(s));
 }
 
 /**
@@ -78,10 +58,7 @@ export function taskChatRole(
 export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
 export function taskPanelChatList(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
   chatId: string,
 ): TaskPanelChatList {
   const chat = chatRow(state.chats.byId, chatId);
@@ -123,10 +100,7 @@ export function taskPanelChatList(
  * only in the chips above a composer.
  */
 export function isTaskBotOrThread(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
   chatId: string,
 ): boolean {
   const list = taskPanelChatList(state, chatId);
@@ -143,14 +117,11 @@ export interface PanelBotOrThread {
 
 /**
  * The task panel's Bots list: each bot in the order it was added, followed by
- * the threads listed under it, in the order the
+ * the threads listed under it that someone has written in, in the order the
  * panel lists them ({@link compareNewestStarted}).
  */
 export function taskPanelBotsAndThreads(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
 ): ReadonlyArray<PanelBotOrThread> {
   const chats = state.chats.allIds.flatMap((id) => {
     const chat = chatRow(state.chats.byId, id);
@@ -159,7 +130,11 @@ export function taskPanelBotsAndThreads(
   const threadsByBot = new Map<string, ChatProjection[]>();
   for (const chat of chats) {
     const botId = threadParentId(chat);
-    if (botId === null || taskPanelChatList(state, chat.id) !== "threads")
+    if (
+      botId === null ||
+      taskPanelChatList(state, chat.id) !== "threads" ||
+      !threadWritten(chat)
+    )
       continue;
     const threads = threadsByBot.get(botId);
     if (threads === undefined) threadsByBot.set(botId, [chat]);
@@ -217,7 +192,7 @@ export interface PanelRowRef extends ChatIdentity {
 
 /**
  * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
- * lists; a thread,
+ * lists; a thread someone has written in,
  * which Bots lists under its bot (every thread under All threads), unless
  * it is set aside (`threadSetAside`): its row offers Report alone and carries
  * no node a reveal finds. No panel lists a worker. The row must be the one
@@ -225,10 +200,7 @@ export interface PanelRowRef extends ChatIdentity {
  * the person's own, has no row here.
  */
 export function revealableTaskChat(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: TaskChatCensusState,
   row: ChatIdentity,
   sessionHostId: string | null,
   threadSetAside: (chat: {
@@ -245,7 +217,9 @@ export function revealableTaskChat(
   const list = taskPanelChatList(state, row.id);
   if (list === "bots") return true;
   if (list !== "threads") return false;
-  return !threadSetAside({ id: chat.id, hostId: chat.hostId });
+  return (
+    threadWritten(chat) && !threadSetAside({ id: chat.id, hostId: chat.hostId })
+  );
 }
 
 /**

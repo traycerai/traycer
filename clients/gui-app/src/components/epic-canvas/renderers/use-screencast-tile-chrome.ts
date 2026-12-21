@@ -1,5 +1,10 @@
+import {
+  refuseGuestTransport,
+  CONNECTOR_GUEST_REFUSAL,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import type { SyntheticEvent } from "react";
+import { use, type SyntheticEvent } from "react";
 import type {
   BrowserNavState,
   BrowserScreencastUnsupportedFeature,
@@ -89,6 +94,7 @@ export function useScreencastTileChrome(
   } = args;
   const liveUrl = navState.url.length > 0 ? navState.url : initialUrl;
   const draft = useAddressDraft(liveUrl, navigationsEnded);
+  const runner = use(RunnerHostContext);
   const addressValue = draft.addressValue;
   const reload = (): void => {
     // The page reloads where it is, so the field shows that page rather than
@@ -98,6 +104,11 @@ export function useScreencastTileChrome(
   };
   /** False when the tile refused the address: the field keeps it as typed. */
   const navigateToUrl = (url: string): boolean => {
+    if (refuseGuestTransport(url, runner)) {
+      draft.onAddressRevert?.();
+      toast(CONNECTOR_GUEST_REFUSAL);
+      return false;
+    }
     if (
       url ===
       normalizeBrowserAddressInput(

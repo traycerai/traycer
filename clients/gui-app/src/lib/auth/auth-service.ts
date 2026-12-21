@@ -108,6 +108,7 @@ import type {
   SandboxCostFetchResult,
   SandboxFetchResult,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxListFetchResult,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -4975,7 +4976,7 @@ export class AuthService
 
   async destroySandbox(
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     const bearer = this.cloudBearer();
@@ -5082,7 +5083,18 @@ export class AuthService
       (verb === "start" || verb === "resume") &&
       this.supportsCapacityWait();
     let result: SandboxLifecycleVerbFetchResult;
-    if (answerOnceRecorded === true)
+    if (
+      verb === "suspend" &&
+      typeof request === "object" &&
+      request?.force === true
+    )
+      result = await this.runnerHost.runSandboxVerb(
+        ...args,
+        false,
+        answerOnceRecorded,
+        true,
+      );
+    else if (answerOnceRecorded === true)
       result = await this.runnerHost.runSandboxVerb(...args, wait, true);
     else if (wait) result = await this.runnerHost.runSandboxVerb(...args, true);
     else result = await this.runnerHost.runSandboxVerb(...args);

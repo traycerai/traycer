@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -388,7 +389,16 @@ describe("useDraftInventoryActions", () => {
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 
-  it("shows a skip toast and fires no draft_delete_undone when Undo cannot apply", () => {
+  it("shows a skip toast and fires no draft_delete_undone when Undo cannot apply", ({
+    onTestFinished,
+  }) => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "undo-owner", username: "undo-owner" },
+    });
+    onTestFinished(() => {
+      useAuthStore.getState().setSignedOut();
+    });
     const address = { epicId: "epic-undo-skip", chatId: "chat-undo-skip" };
     useComposerDraftStore
       .getState()

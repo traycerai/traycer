@@ -1006,11 +1006,6 @@ function freshTierBytes(
  * unmoved by one: that charge leaves the figure untouched BY CONSTRUCTION, or
  * a streaming row's growth starts tripping the eviction gate the deferred
  * charge exists to keep it out of.
- *
- * Both copies are measured, unlike the ledger path, which gets the old figure
- * free from `entry.bytes`. A live record has no ledger entry to cache one -
- * that is what live MEANS here - so a `now` charge pays one extra measure of a
- * single record, never of the set.
  */
 function liveRewriteByteDelta(
   charge: "now" | "deferred",
@@ -1022,7 +1017,20 @@ function liveRewriteByteDelta(
   const previous = before[index];
   const next = after[index];
   if (next === previous) return 0;
-  return recordByteLength(next) - recordByteLength(previous);
+  return liveRecordBytes(next) - liveRecordBytes(previous);
+}
+
+// Live records have no ledger entry. A rewrite replaces the object even
+// when the id stays the same, so budget checks can reuse its byte count
+// without keeping the record or its serialized body alive.
+const liveByteCounts = new WeakMap<OpenMessage | OpenChatEvent, number>();
+
+function liveRecordBytes(record: OpenMessage | OpenChatEvent): number {
+  const cached = liveByteCounts.get(record);
+  if (cached !== undefined) return cached;
+  const bytes = recordByteLength(record);
+  liveByteCounts.set(record, bytes);
+  return bytes;
 }
 
 function recordsByteLength(
@@ -1030,8 +1038,8 @@ function recordsByteLength(
   events: readonly OpenChatEvent[],
 ): number {
   let bytes = 0;
-  for (const message of messages) bytes += recordByteLength(message);
-  for (const event of events) bytes += recordByteLength(event);
+  for (const message of messages) bytes += liveRecordBytes(message);
+  for (const event of events) bytes += liveRecordBytes(event);
   return bytes;
 }
 
@@ -1045,9 +1053,6 @@ function recordsByteLength(
  * neither term needs to exclude the other. That prune is the load-bearing
  * mechanism here - not a structural accident - which is why it carries its own
  * pin rather than a second filter being added on this side to mask it.
- *
- * The live term is measured, not looked up: live records have no ledger entry
- * to carry a cached figure, precisely because nothing has placed them yet.
  */
 function chargedWindowBytes(
   ledger: RecordLedger,
@@ -1416,7 +1421,7 @@ export function appendLiveRecords(
           )
         : window.snapshotProvisionalEventIds,
     // Delta of the NEW records minus any events the cap just dropped.
-    // Re-measuring the whole live set here would stringify every retained
+    // Walking the whole live set here would revisit every retained
     // event on each append - quadratic in the cap. This path does not
     // populate `unsettledByteMessageIds`, so `settleWindowBytes` will not
     // remeasure it; the trim's bytes have to leave here.
@@ -2614,18 +2619,8 @@ export function settleWindowBytes(window: TranscriptWindow): TranscriptWindow {
   for (const id of window.unsettledByteMessageIds) {
     const entry = nextEntries.get(id);
     if (entry === undefined) {
-      // A LIVE-only record. There is no ledger entry to re-measure into - the
-      // live term is derived at the recompute below, never stored per record -
-      // so marking the window dirty IS its settle.
-      //
-      // A bare `continue` stood here, on the premise that a live-only record
-      // has no bytes to settle. That was TRUE while `hydratedBytes` was the
-      // span term alone. The merged definition killed it: the live tail is a
-      // term of the figure now, and a row that grew in place across a turn's
-      // deferred charges is settled HERE or nowhere - which is exactly the
-      // in-flight turn the budget exists to notice. Restoring the
-      // short-circuit as an obvious optimization reopens that hole silently,
-      // because nothing else re-derives the live term on the streaming path.
+      // A live-only rewrite has no ledger entry to update. Its new object
+      // must still be included in the live total at settlement.
       if (window.liveMessages.some((message) => message.messageId === id)) {
         liveChanged = true;
       }

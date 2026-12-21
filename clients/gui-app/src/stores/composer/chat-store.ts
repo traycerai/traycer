@@ -68,6 +68,7 @@ import type {
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
+  DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
@@ -245,6 +246,7 @@ export interface ToolSegment {
   // and from an older host. The card reads the catalogue id and dismissal.
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
+  readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
@@ -790,11 +792,17 @@ export interface AssistantTurnMeta {
   readonly serviceTier: string | null;
   readonly serviceTierLabel: string | null;
   /**
-   * Cumulative billed cost for the turn in USD, from the turn's final usage.
-   * `null` for harnesses that don't price the turn (Codex/Cursor) and for live/
-   * pending turns whose cost isn't known until completion.
+   * Cumulative cost for the turn in USD, from the turn's final usage (either
+   * reported by the provider SDK or estimated from public catalog rates).
+   * `null` when unavailable and for live/pending turns whose cost isn't known
+   * until completion.
    */
   readonly costUsd: number | null;
+  /**
+   * `true` when `costUsd` was estimated from public catalog rates rather than
+   * reported directly by the provider SDK. `false` when exact or absent.
+   */
+  readonly costEstimated: boolean;
 }
 
 /**

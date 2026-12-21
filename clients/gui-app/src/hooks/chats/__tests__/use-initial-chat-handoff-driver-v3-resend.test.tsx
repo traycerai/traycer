@@ -1,6 +1,8 @@
 import { writePersistedDeliveryRestoreAck } from "@/lib/chats/delivery-restore-ack-persistence";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { useLayoutEffect } from "react";
+import { useStore } from "zustand";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -17,6 +19,7 @@ import type {
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
+  connectionChatAccessVerdict,
   createChatSessionStore,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
@@ -35,6 +38,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
@@ -410,6 +414,16 @@ afterEach(() => {
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
   resetDraftBlobTransportForTests();
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
 });
 
 describe("follow-ups queued during task creation", () => {
@@ -1244,7 +1258,10 @@ describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's
     mainHandBack.current = {
       outcome: "slot",
       returnedTo: {
-        address: { kind: "chat-composer", key: chatDraftKey(ADDRESS) },
+        address: {
+          kind: "chat-composer",
+          key: stampDraftKey(USER_ID, chatDraftKey(ADDRESS)),
+        },
         draftId: returnedId,
       },
       holdsReturn: true,
@@ -1398,6 +1415,62 @@ describe("initial-chat-handoff driver: a follow-up that cannot be sent meets a q
 
     expect(draftText()).toBe("queued words");
     expect(selectFollowUps()).toEqual([]);
+  });
+});
+
+describe("initial-chat-handoff driver: a reconnect between the render that saw access and its effect", () => {
+  it("sends the seeded message only after the new connection's snapshot grants access", () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    const getDraftBlobBridgeSupported = (): boolean => false;
+    const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
+    let reconnected = false;
+    renderHook(() => {
+      useInitialChatHandoffDriver({
+        handle,
+        nodeId: CHAT_ID,
+        draftTarget,
+        scope: SCOPE,
+        profileUserId: USER_ID,
+        getDraftBlobBridgeSupported,
+        isQueueEditOpen: () => false,
+      });
+      const granted = useStore(
+        handle.store,
+        (state) =>
+          state.snapshotLoaded &&
+          connectionChatAccessVerdict(state).kind === "allowed",
+      );
+      // The layout phase of the commit that drew the grant: after the render
+      // the driver's effect was scheduled from, before that effect runs.
+      useLayoutEffect(() => {
+        if (!granted || reconnected) return;
+        reconnected = true;
+        handle.store.setState({
+          connectionEpoch: handle.store.getState().connectionEpoch + 1,
+        });
+      }, [granted]);
+    });
+
+    act(() => {
+      markSnapshotLoadedAndActable(handle, false);
+    });
+
+    expect(reconnected).toBe(true);
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+
+    act(() => {
+      handle.store.setState({
+        accessVerdictEpoch: handle.store.getState().connectionEpoch,
+      });
+    });
+
+    expect(
+      handle.store
+        .getState()
+        .pendingUserMessages.map((message) => message.messageId),
+    ).toEqual(["msg-1"]);
   });
 });
 

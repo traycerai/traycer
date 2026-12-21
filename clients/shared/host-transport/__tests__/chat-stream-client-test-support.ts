@@ -19,7 +19,11 @@ export class StubStreamSession implements IStreamSession {
 
   constructor(private readonly version: SchemaVersion | null) {}
 
-  sendClientFrame(): void {}
+  readonly sent: StreamFrameEnvelope[] = [];
+
+  sendClientFrame(frame: StreamFrameEnvelope): void {
+    this.sent.push(frame);
+  }
 
   onServerFrame(handler: ServerFrameHandler): void {
     this.serverFrameHandler = handler;
@@ -92,6 +96,7 @@ export function noopCallbacks(
     onPersonWriteChanged: () => undefined,
     onAccessPublicationChanged: () => undefined,
     onChatHistoryChanged: () => undefined,
+    onCodexGoalChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: () => undefined,
     onConnectionStatus: () => undefined,

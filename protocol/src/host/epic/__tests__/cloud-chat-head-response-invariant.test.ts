@@ -89,7 +89,7 @@ describe("cloud chat creator attribution on the read surfaces", () => {
     };
 
     const current = v13.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(3);
+    expect(line.latestMinor).toBe(5);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -239,6 +239,68 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
     expect(current.chats[2]).not.toHaveProperty("threadOf");
   });
 
+  it("keeps firstMessageAt on 1.4 as a number or null, absent when unsaid, and 1.3 strips it", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+    const stated = {
+      chats: [
+        { ...THREAD_ROW, firstMessageAt: null },
+        { ...BOT_ROW, firstMessageAt: 0 },
+        SUMMARY,
+        { ...THREAD_ROW, firstMessageWithoutTime: true },
+      ],
+    };
+
+    const current = line.versions[4].contract.responseSchema.parse(stated);
+    expect(current.chats.map((chat) => chat.firstMessageAt)).toEqual([
+      null,
+      0,
+      undefined,
+      undefined,
+    ]);
+    expect(current.chats[2]).not.toHaveProperty("firstMessageAt");
+    expect(current.chats[3]).not.toHaveProperty("firstMessageWithoutTime");
+    expect(
+      line.versions[3].contract.responseSchema.parse(stated).chats[0],
+    ).not.toHaveProperty("firstMessageAt");
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, firstMessageAt: -1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, firstMessageAt: -2 }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps anchorMessageId on 1.4 as an id or null, absent when unsaid, and 1.3 strips it", () => {
+    const line = hostRpcRegistry["epic.listCloudChats"][1];
+    const stated = {
+      chats: [
+        { ...THREAD_ROW, anchorMessageId: "message-1" },
+        { ...BOT_ROW, anchorMessageId: null },
+        SUMMARY,
+      ],
+    };
+
+    const current = line.versions[4].contract.responseSchema.parse(stated);
+    expect(current.chats.map((chat) => chat.anchorMessageId)).toEqual([
+      "message-1",
+      null,
+      undefined,
+    ]);
+    expect(current.chats[2]).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[3].contract.responseSchema.parse(stated).chats[0],
+    ).not.toHaveProperty("anchorMessageId");
+    expect(
+      line.versions[4].contract.responseSchema.safeParse({
+        chats: [{ ...THREAD_ROW, anchorMessageId: "" }],
+      }).success,
+    ).toBe(false);
+  });
+
   it("refuses a kind the line does not know", () => {
     const line = hostRpcRegistry["epic.listCloudChats"][1];
 
@@ -279,5 +341,28 @@ describe("epic.listCloudChats 1.3 rows state what each chat is", () => {
       chat: SUMMARY,
       outcome: { status: "unpublished" },
     });
+  });
+});
+
+describe("cloud-chat first-message-without-time minor", () => {
+  const line = hostRpcRegistry["epic.listCloudChats"][1];
+  const answer = (fact: object) => ({ chats: [{ ...SUMMARY, ...fact }] });
+  const positive = { firstMessageWithoutTime: true };
+
+  it("accepts only literal positive evidence on cloud list 1.5", () => {
+    const entry = line.versions[5];
+    if (entry === undefined) throw new Error("cloud list 1.5 is missing");
+    const schema = entry.contract.responseSchema;
+    expect(schema.parse(answer(positive))).toEqual(answer(positive));
+    expect(schema.parse(answer({})).chats[0]).not.toHaveProperty(
+      "firstMessageWithoutTime",
+    );
+    for (const fact of [
+      { firstMessageWithoutTime: false },
+      { ...positive, firstMessageAt: null },
+      { ...positive, firstMessageAt: 0 },
+      { firstMessageAt: -2 },
+    ])
+      expect(schema.safeParse(answer(fact)).success).toBe(false);
   });
 });

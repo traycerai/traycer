@@ -1,7 +1,9 @@
 import type {
   CloudListTasksRequest,
+  CloudListTasksResponse,
   CloudTaskFilters,
 } from "@traycer/protocol/host/organization/schemas";
+import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   getNegotiatedHostMethodVersion,
   getNegotiatedHostMethods,
@@ -49,7 +51,13 @@ import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { negotiatedOrganizationHistorySortsByCreated } from "@/lib/cloud-epic-tasks-query/created-sort-admission";
 import {
+  ORGANIZATION_HISTORY_TASK_KINDS_FLOOR,
+  negotiatedOrganizationHistorySupportsTaskKinds,
+} from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
+import {
   admitCloudEpicTasksFirstPage,
+  followUpUncoveredHistoryInvalidation,
+  hasOrganizationFilters,
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { rememberHistoryFirstPage } from "@/lib/view-replica/history-replica";
@@ -73,9 +81,12 @@ import {
 import type { HistorySearchState } from "@/lib/history-search";
 import { dedupSortWorkspaces } from "@/components/home/data/home-page.data";
 import {
-  cloudEpicTasksPageIdentity,
   cloudEpicTasksFirstPageDispatchKeepsPages,
+  cloudEpicTasksHasPendingReopen,
   cloudEpicTasksPageGeneration,
+  cloudEpicTasksPageIdentity,
+  cloudEpicTasksPendingReopenSeq,
+  completeCloudEpicTasksFirstPageFetch,
   keepCloudEpicTasksRowsLeavingFirstPage,
   resetCloudEpicTasksPageIdentity,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
@@ -643,6 +654,60 @@ export function filteredHistoryContributionQueryOptions(input: {
   });
 }
 
+interface PendingFirstPageCommit {
+  readonly queryClient: QueryClient;
+  readonly queryKey: readonly unknown[];
+  readonly identity: string;
+  readonly keptPages: {
+    readonly generation: number;
+    readonly previousFirstPage: ListTasksResponse;
+  } | null;
+  readonly pendingReopenSeq: number | null;
+}
+
+/**
+ * Links every first-page fetch's freshly wrapped response envelope to its
+ * commit bookkeeping so reopen-mark completion, displaced-row reconciliation,
+ * and uncovered-marker follow-ups run strictly at TanStack's actual `setData`
+ * write boundary (after the retryer has resolved and can no longer be
+ * cancelled or reverted).
+ */
+const pendingFirstPageCommits = new WeakMap<
+  ListTasksResponse,
+  PendingFirstPageCommit
+>();
+
+function applyPendingFirstPageCommit(
+  incoming: unknown,
+  admitted: unknown,
+): void {
+  if (!isListTasksResponse(incoming)) return;
+  const pending = pendingFirstPageCommits.get(incoming);
+  if (pending === undefined) return;
+  pendingFirstPageCommits.delete(incoming);
+  completeCloudEpicTasksFirstPageFetch(pending.identity, {
+    coveredReopenSeq: pending.pendingReopenSeq,
+    kept: pending.keptPages !== null,
+  });
+  if (pending.keptPages !== null && isListTasksResponse(admitted)) {
+    keepCloudEpicTasksRowsLeavingFirstPage(
+      pending.identity,
+      pending.keptPages.generation,
+      pending.keptPages.previousFirstPage,
+      admitted,
+    );
+  }
+  if (cloudEpicTasksHasPendingReopen(pending.identity)) {
+    queueMicrotask(() => {
+      followUpUncoveredHistoryInvalidation(
+        pending.queryClient,
+        pending.queryKey,
+        pending.identity,
+      );
+    });
+  }
+}
+
 export function cloudEpicTasksFirstPageQueryOptions(
   hostId: string,
   userId: string,
@@ -653,6 +718,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
     queryFn: ({ signal, client }) => {
       const queryKey = cloudEpicTasksQueryKey(hostId, userId, request);
       const identity = cloudEpicTasksPageIdentity(hostId, userId, request);
+      const pendingReopenSeq = cloudEpicTasksPendingReopenSeq(identity);
       // Query dispatch, not a consumer-owned wrapper, defines this page's
       // replacement boundary. Any active invalidation or raw Query.refetch
       // therefore clears retained cursor pages before either its first page or
@@ -668,7 +734,17 @@ export function cloudEpicTasksFirstPageQueryOptions(
       const generation = cloudEpicTasksPageGeneration(identity);
       // The local-first episode is likewise owned by query dispatch so no raw
       // refetch can leave a prior follow-up eligible to overwrite this page.
-      beginLocalFirstRevalidationEpisode(client, queryKey);
+      const effectiveKeptPages = beginLocalFirstRevalidationEpisode(
+        client,
+        queryKey,
+        replacedPage === undefined
+          ? null
+          : {
+              pageIdentity: identity,
+              pageGeneration: generation,
+              previousFirstPage: replacedPage,
+            },
+      );
       const firstPage = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
         request,
         abortSignal: signal,
@@ -676,15 +752,25 @@ export function cloudEpicTasksFirstPageQueryOptions(
         requestContextPolicy: "wait",
         queryClient: client,
       });
-      if (replacedPage === undefined) return firstPage;
       return firstPage.then((page) => {
-        keepCloudEpicTasksRowsLeavingFirstPage(
+        // Fresh unaliased wrapper so only this fetch's own `setData` write
+        // triggers `applyPendingFirstPageCommit`, never a manual patch or an
+        // aborted fetch that reverted before committing.
+        const taggedPage: ListTasksResponse = { ...page };
+        pendingFirstPageCommits.set(taggedPage, {
+          queryClient: client,
+          queryKey,
           identity,
-          generation,
-          replacedPage,
-          page,
-        );
-        return page;
+          keptPages:
+            effectiveKeptPages === null
+              ? null
+              : {
+                  generation,
+                  previousFirstPage: effectiveKeptPages.previousFirstPage,
+                },
+          pendingReopenSeq,
+        });
+        return taggedPage;
       });
     },
     // First-page delivery admits the response before it reaches TanStack so
@@ -694,17 +780,25 @@ export function cloudEpicTasksFirstPageQueryOptions(
     // committing this query. The custom hook must also retain TanStack's
     // default identity behavior, so deep-share the admitted page against the
     // prior cache value rather than unconditionally adopting the new object.
-    structuralSharing: (previous, incoming) =>
-      replaceEqualDeep(
-        previous,
-        isListTasksResponse(incoming)
-          ? admitCloudEpicTasksFirstPage(incoming, {
-              hostId,
-              userId,
-            })
-          : incoming,
-      ),
-    staleTime: Infinity,
+    structuralSharing: (previous, incoming) => {
+      const admitted = isListTasksResponse(incoming)
+        ? admitCloudEpicTasksFirstPage(incoming, {
+            hostId,
+            userId,
+          })
+        : incoming;
+      applyPendingFirstPageCommit(incoming, admitted);
+      return replaceEqualDeep(previous, admitted);
+    },
+    // A pending kept or resetting reopen mark keeps the query stale even if a
+    // manual `setQueryData` (e.g., an older local-first follow-up or title
+    // patch) cleared TanStack's `isInvalidated` flag while History was closed.
+    staleTime: () =>
+      cloudEpicTasksHasPendingReopen(
+        cloudEpicTasksPageIdentity(hostId, userId, request),
+      )
+        ? 0
+        : Infinity,
     gcTime: Infinity,
     // Cached pages stay fresh until explicitly invalidated. If that happens
     // while History is closed, refresh when it is opened again.
@@ -727,8 +821,16 @@ export function listCloudTasksRequestForHistorySearch(
   );
   const query = search.query.trim();
   const filters: CloudTaskFilters = {};
+  const taskKinds = Array.from(new Set(search.taskKinds ?? [])).sort(
+    (left, right) => left.localeCompare(right),
+  );
+  if (taskKinds.length > 0) {
+    filters.taskKinds = taskKinds;
+  }
   if (search.labelNames?.length) {
     filters.labelNames = [...search.labelNames].sort();
+  }
+  if (taskKinds.length > 0 || search.labelNames?.length) {
     filters.labelMatchMode = search.labelMode ?? "any";
   }
   if (query.length > 0) filters.query = query;
@@ -911,16 +1013,27 @@ async function dispatchScopedPageWithCurrentRequestContext(
   };
 }
 
-export function hasOrganizationFilters(
-  filters: CloudTaskFilters | null,
-): boolean {
-  return Boolean(filters?.labelNames?.length);
-}
+const FACTORY_FILTER_UPDATE_MESSAGE =
+  "Update this device to filter by Factory.";
+
+export { hasOrganizationFilters };
 async function fetchOrganizationHistory(
   client: HostClient<HostRpcRegistry>,
   hostId: string,
   options: FetchCloudEpicTasksScopedPageOptions,
 ): Promise<DispatchedHistoryPage> {
+  const hasTaskKindsFilter = Boolean(
+    options.request.filters?.taskKinds?.length,
+  );
+  const version = getNegotiatedHostMethodVersion(
+    hostId,
+    "organization.history",
+  );
+  if (
+    hasTaskKindsFilter &&
+    !negotiatedOrganizationHistorySupportsTaskKinds(version)
+  )
+    return Promise.reject(new Error(FACTORY_FILTER_UPDATE_MESSAGE));
   // The tier that serves `organization.history` (the pool, in a build with
   // one), whose manifest is the one that says whether it is there.
   if (!getNegotiatedHostMethods(hostId)?.has("organization.history"))
@@ -931,27 +1044,58 @@ async function fetchOrganizationHistory(
   // History offer this sort.
   if (
     options.request.sort === "created-desc" &&
-    !negotiatedOrganizationHistorySortsByCreated(
-      getNegotiatedHostMethodVersion(hostId, "organization.history"),
-    )
+    !negotiatedOrganizationHistorySortsByCreated(version)
   )
     return Promise.reject(
       new Error(
         "Update this device to use Newest created with labels or groups.",
       ),
     );
-  const response = await client.requestWithSignal(
-    "organization.history",
-    {
-      ...options.request,
-      ...(options.cursor ? { cursor: options.cursor } : {}),
-    },
+  const params: CloudListTasksRequest = {
+    ...options.request,
+    ...(options.cursor ? { cursor: options.cursor } : {}),
+  };
+  const response = await dispatchOrganizationHistory(
+    client,
+    params,
     options.abortSignal,
+    hasTaskKindsFilter,
   );
   return {
     response: historyPageFromAddress(response, hostId),
     answeringHostId: hostId,
   };
+}
+
+async function dispatchOrganizationHistory(
+  client: HostClient<HostRpcRegistry>,
+  params: CloudListTasksRequest,
+  abortSignal: AbortSignal | undefined,
+  requireTaskKindsFloor: boolean,
+): Promise<CloudListTasksResponse> {
+  if (!requireTaskKindsFloor) {
+    return client.requestWithSignal(
+      "organization.history",
+      params,
+      abortSignal,
+    );
+  }
+  // Bind the `@1.3` floor to the wire dispatch itself so a host rollback
+  // after the last handshake refuses pre-send instead of stripping
+  // `taskKinds` and returning an unfiltered page.
+  try {
+    return await client.requestWithSignalRequiringHostMethodVersion(
+      "organization.history",
+      params,
+      abortSignal,
+      ORGANIZATION_HISTORY_TASK_KINDS_FLOOR,
+    );
+  } catch (error) {
+    if (error instanceof HostMethodVersionUnsatisfiedError) {
+      throw new Error(FACTORY_FILTER_UPDATE_MESSAGE);
+    }
+    throw error;
+  }
 }
 
 function hasMatchingRequestContext(

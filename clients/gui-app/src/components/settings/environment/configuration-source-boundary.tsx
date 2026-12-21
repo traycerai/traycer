@@ -12,7 +12,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { seeButNotChangeLine } from "@/components/settings/members/copy";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
@@ -158,14 +158,7 @@ export function ConfigurationSourceBoundary(props: {
 
   if (descriptor === undefined) {
     if (list.isPending) {
-      return (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-          tone="muted"
-        />
-      );
+      return <SettingsPageLoading />;
     }
     if (list.isError) {
       return (

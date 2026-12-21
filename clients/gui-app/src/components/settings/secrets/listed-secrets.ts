@@ -26,3 +26,10 @@ export function isEnvironmentListedSecret(secret: {
 }): boolean {
   return isListedSecret(secret) && !SIGN_IN_KINDS.has(secret.kind);
 }
+
+/** Connect owns these values and their lifetime, regardless of the displayed name. */
+export function isManagedGithubSecret(secret: {
+  readonly kind: string;
+}): boolean {
+  return secret.kind === "github";
+}

@@ -7,9 +7,12 @@ import {
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
+export type ConnectorUsageRead = ConnectorUsageResponse | "loading" | undefined;
+
 export function useConnectorUsageQuery(
   environmentId: string | null,
-): ConnectorUsageResponse | undefined {
+  servicesFetching: boolean,
+): ConnectorUsageRead {
   const viewer = useBotConnectorViewer();
   const query = useQuery(
     queryOptions({
@@ -30,8 +33,10 @@ export function useConnectorUsageQuery(
       },
     }),
   );
-  return viewer.ready &&
-    query.isSuccess &&
+  if (!viewer.ready) return undefined;
+  if (servicesFetching || query.isFetching) return "loading";
+  if (environmentId === null) return undefined;
+  return query.isSuccess &&
     query.fetchStatus === "idle" &&
     !query.isPlaceholderData
     ? query.data

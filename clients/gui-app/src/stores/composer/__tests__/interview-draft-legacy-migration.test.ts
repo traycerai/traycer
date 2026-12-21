@@ -1,5 +1,9 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { interviewDraftKey } from "@/lib/persist";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { interviewDraftKey, interviewDraftKeyPrefix } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readInterviewDraftSnapshot,
   rehydrateInterviewDraftsFromStorage,
@@ -11,6 +15,19 @@ const TASK_A = "task-a";
 const TASK_B = "task-b";
 const CHAT = "chat-1";
 const BLOCK = "block-1";
+const USER_ID = "user-interview-migration";
+
+function stampedInterviewKey(
+  epicId: string,
+  chatId: string,
+  blockId: string,
+): string {
+  const prefix = interviewDraftKeyPrefix();
+  const suffix = interviewDraftKey(epicId, chatId, blockId).slice(
+    prefix.length,
+  );
+  return `${prefix}${stampDraftKey(USER_ID, suffix)}`;
+}
 
 function row(overrides: Record<string, unknown>): string {
   return JSON.stringify({
@@ -30,28 +47,36 @@ function retiredKeys(): ReadonlyArray<string> {
   return keys;
 }
 
+beforeEach(() => installFakeWebLocks().restore);
+
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: USER_ID, username: USER_ID },
+  });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 });
 
 describe("an interview draft saved by today's build, keyed by chat and block", () => {
-  it("moves under its task with its value minus the task, and the same chat id in another task sees nothing", () => {
+  it("moves under its task with its value minus the task, and the same chat id in another task sees nothing", async () => {
     window.localStorage.setItem(
       RETIRED_KEY,
       row({ targetEpicId: TASK_A, draftId: "draft-a" }),
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     const moved = window.localStorage.getItem(
-      interviewDraftKey(TASK_A, CHAT, BLOCK),
+      stampedInterviewKey(TASK_A, CHAT, BLOCK),
     );
     expect(JSON.parse(moved ?? "null")).toMatchObject({
       pageIndex: 1,
@@ -70,22 +95,24 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
   it.each([
     ["names no task", { targetEpicId: null }],
     ["carries no task field", {}],
-  ])("is deleted when it %s", (_name, fields) => {
+  ])("is deleted when it %s", async (_name, fields) => {
     window.localStorage.setItem(RETIRED_KEY, row(fields));
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
     expect(window.localStorage.length).toBe(0);
   });
 
-  it("is deleted when it does not parse, and nothing is written for the task it names", () => {
+  it("is deleted when it does not parse, and nothing is written for the task it names", async () => {
     window.localStorage.setItem(
       RETIRED_KEY,
       row({ targetEpicId: TASK_A }).slice(0, -1),
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     expect(
       window.localStorage.getItem(interviewDraftKey(TASK_A, CHAT, BLOCK)),
@@ -94,7 +121,7 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     expect(window.localStorage.length).toBe(0);
   });
 
-  it("is dropped when its task already holds a row for the chat and block, which stays as it was", () => {
+  it("is dropped when its task already holds a row for the chat and block, which stays as it was", async () => {
     const saved = row({ draftId: "draft-saved", pageIndex: 3 });
     window.localStorage.setItem(interviewDraftKey(TASK_A, CHAT, BLOCK), saved);
     window.localStorage.setItem(
@@ -103,9 +130,10 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     expect(
-      window.localStorage.getItem(interviewDraftKey(TASK_A, CHAT, BLOCK)),
+      window.localStorage.getItem(stampedInterviewKey(TASK_A, CHAT, BLOCK)),
     ).toBe(saved);
     expect(retiredKeys()).toEqual([]);
     expect(
@@ -118,7 +146,7 @@ describe("retired interview drafts moved one at a time", () => {
   const RETIRED_X = "traycer-gui-app:interview-drafts:chat-x:b1";
   const RETIRED_Y = "traycer-gui-app:interview-drafts:chat-y:b2";
 
-  it("keep a row whose write storage refuses and place every other row, and move the refused one on the next load", () => {
+  it("keep a row whose write storage refuses and place every other row, and move the refused one on the next load", async () => {
     const refusedKey = interviewDraftKey(TASK_A, "chat-x", "b1");
     const savedZ = row({ draftId: "draft-z" });
     window.localStorage.setItem(
@@ -143,6 +171,7 @@ describe("retired interview drafts moved one at a time", () => {
       });
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     const held = (chatId: string, blockId: string): unknown =>
       readInterviewDraftSnapshot({ epicId: TASK_A, chatId }, blockId)?.draftId;
@@ -154,12 +183,13 @@ describe("retired interview drafts moved one at a time", () => {
     refusal.mockRestore();
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     expect(held("chat-x", "b1")).toBe("draft-x");
     expect(window.localStorage.getItem(RETIRED_X)).toBeNull();
   });
 
-  it("are read once, so the moved value is the one whose task was read", () => {
+  it("are read once, so the moved value is the one whose task was read", async () => {
     window.localStorage.setItem(
       RETIRED_KEY,
       row({
@@ -184,9 +214,10 @@ describe("retired interview drafts moved one at a time", () => {
     });
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     expect(
-      JSON.parse(read(interviewDraftKey(TASK_A, CHAT, BLOCK)) ?? "null"),
+      JSON.parse(read(stampedInterviewKey(TASK_A, CHAT, BLOCK)) ?? "null"),
     ).toMatchObject({ answers: [{ selected: ["one"] }] });
   });
 });

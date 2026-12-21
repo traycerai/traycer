@@ -18,6 +18,8 @@ import {
   EPIC_CANVAS_DND_SOURCE_TYPES,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_BOT_ORDER_DROP_TARGET_TYPE,
+  isBotOrderOnlySource,
   isRecord,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
@@ -61,7 +63,6 @@ function isNotificationIndicatorState(
   if (!isRecord(value)) return false;
   return (
     typeof value.unreadFailure === "boolean" &&
-    typeof value.pendingFork === "boolean" &&
     typeof value.pendingApproval === "boolean" &&
     typeof value.pendingInterview === "boolean" &&
     typeof value.unreadDone === "boolean"
@@ -137,7 +138,23 @@ function matchingEpicCanvasDropPreviewEqual(
 ): boolean {
   return (
     matchingArtifactDropPreviewEqual(left, right) ||
-    matchingLeftPanelDropPreviewEqual(left, right)
+    matchingLeftPanelDropPreviewEqual(left, right) ||
+    matchingBotOrderDropPreviewEqual(left, right)
+  );
+}
+
+function matchingBotOrderDropPreviewEqual(
+  left: NonNullable<EpicCanvasDropPreview>,
+  right: NonNullable<EpicCanvasDropPreview>,
+): boolean {
+  return (
+    left.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    right.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    left.viewTabId === right.viewTabId &&
+    left.listId === right.listId &&
+    left.before === right.before &&
+    left.lineRowKey === right.lineRowKey &&
+    left.lineEdge === right.lineEdge
   );
 }
 
@@ -528,6 +545,7 @@ function isCanvasOpenableSource(
 ): boolean {
   if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly)
     return false;
+  if (isBotOrderOnlySource(source)) return false;
   return source !== null && EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind);
 }
 
@@ -697,4 +715,67 @@ export function useSidebarReparentRootActive(
       s.reparentRootViewTabId === viewTabId &&
       s.reparentRootPanelId === panelId,
   );
+}
+
+/**
+ * Whether a bot row of the Bots list of `epicId` in view tab `viewTabId` is
+ * being dragged: one of the person's own, or a teammate's. Re-renders on
+ * drag start and end only.
+ */
+export function useTaskBotRowDragActive(
+  viewTabId: string,
+  epicId: string,
+): boolean {
+  return useEpicDndStore((s) => {
+    const source = s.activeSource;
+    return (
+      source?.kind === SIDEBAR_NODE_DND_TYPE &&
+      (source.rowKind === "bot" || source.rowKind === "teammate-bot") &&
+      source.viewTabId === viewTabId &&
+      source.epicId === epicId
+    );
+  });
+}
+
+/**
+ * The edge of the row `rowKey` of the mounted Bots list `listId` that the
+ * reorder line is drawn on, `null` while it is drawn elsewhere or not at all.
+ * Each row reads its own, so a move of the line re-renders the row it left
+ * and the row it reached, and a second list of the same task draws nothing.
+ */
+export function useTaskBotOrderLineEdge(
+  listId: string,
+  rowKey: string,
+): "top" | "bottom" | null {
+  return useEpicDndStore((s) =>
+    s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
+    s.dropPreview.listId === listId &&
+    s.dropPreview.lineRowKey === rowKey
+      ? s.dropPreview.lineEdge
+      : null,
+  );
+}
+
+/**
+ * Who announces it when the drag in flight is cancelled (Escape): the Bots
+ * list a reorder-capable row was dragged from, claimed by that row as its
+ * drag starts. One gesture, one announcer, wherever the pointer is.
+ */
+let dragCancelAnnouncer: (() => void) | null = null;
+
+/** Claims the cancellation of the drag in flight for `announce`. */
+export function claimDragCancel(announce: () => void): void {
+  dragCancelAnnouncer = announce;
+}
+
+/** The drag in flight was cancelled: its announcer, if any, says so once. */
+export function dragCancelled(): void {
+  const announce = dragCancelAnnouncer;
+  dragCancelAnnouncer = null;
+  announce?.();
+}
+
+/** The drag ended: no announcer outlives it. */
+export function forgetDragCancel(): void {
+  dragCancelAnnouncer = null;
 }

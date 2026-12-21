@@ -10,6 +10,7 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderReauthReason } from "./use-provider-reauth-gate";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -968,18 +969,19 @@ function OAuthWaitingRow({
   readonly onCancel: () => void;
 }) {
   const openLink = useOpenLink();
-  const autoOpen = useAutoOpenLoginUrl(
+  const { autoOpen, antigravityCode } = useAutoOpenLoginUrl({
     isLocalHost,
     loginCapability,
     loginUrl,
-    (url) => {
+    codePaste,
+    onOpen: (url) => {
       void openLink(url, "auth", null);
     },
-  );
+  });
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
-    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
+    antigravityCode,
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,
@@ -1160,9 +1162,7 @@ function useEnvironmentTokenSave(enabled: boolean): {
     }
     const row = items.data?.find(
       (item) =>
-        item.kind === "env_override" &&
-        item.key === key &&
-        (item.os === null || item.os === "any"),
+        item.kind === "env_override" && item.key === key && isAllOs(item.os),
     );
     submitted.set(value);
     put.mutate(

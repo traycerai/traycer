@@ -335,10 +335,9 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-/** An outbound frame these tests read; `attention` and `retryHistoryBackfill` carry no action id. */
-type ChatOwnerFrame = Exclude<
+type ChatOwnerFrame = Extract<
   ChatSubscribeClientFrame,
-  { readonly kind: "attention" } | { readonly kind: "retryHistoryBackfill" }
+  { readonly clientActionId: string } | { readonly kind: "ping" }
 >;
 
 /**
@@ -371,12 +370,8 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (
-            frame.kind !== "attention" &&
-            frame.kind !== "retryHistoryBackfill"
-          ) {
+          if ("clientActionId" in frame || frame.kind === "ping")
             sent.push(frame);
-          }
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -434,6 +429,9 @@ function emitOwnerChatSnapshot(
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,

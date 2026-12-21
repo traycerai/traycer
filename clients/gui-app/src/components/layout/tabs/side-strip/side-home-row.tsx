@@ -90,6 +90,7 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       agents={NO_LIVE_AGENTS}
       status={null}
       section={align === "task-rows" ? SIDE_FIXED_ROW_TONE : null}
+      unread={null}
       disclosure={null}
       title={HOME_LABEL}
       hoverCardBody={HOME_LABEL}

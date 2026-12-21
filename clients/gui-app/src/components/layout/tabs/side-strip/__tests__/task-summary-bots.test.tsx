@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import { TaskSummaryIdleLine } from "../task-summary-bots";
+import {
+  __setHostAgentActivityStateForTests,
+  useAgentActivityStore,
+} from "@/stores/agent-activity-store";
+import { TaskFailedRead, TaskSummaryIdleLine } from "../task-summary-bots";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 /**
@@ -70,7 +73,6 @@ function report(
             {
               working: new Set([...turn, ...background]),
               turn: new Set(turn),
-              doing: new Map<string, string>(),
             },
           ],
         ]),
@@ -207,4 +209,54 @@ describe("the selected row's line for the bot that moved last", () => {
     });
     expect(line()).toMatch(/^Replied · \S+/);
   });
+});
+
+it("does not rebuild the failed read for unrelated or own-host activity ticks", () => {
+  warm(["worker"]);
+  __setHostAgentActivityStateForTests(
+    HOST,
+    { [TASK]: { working: ["bot"], turn: ["bot"] } },
+    "cloud",
+    "connected",
+  );
+
+  let childRenders = 0;
+  const { container } = render(
+    <TaskFailedRead taskId={TASK} fallback={false}>
+      {(failed) => {
+        childRenders += 1;
+        return <span>{failed?.count ?? 0}</span>;
+      }}
+    </TaskFailedRead>,
+  );
+  expect(container.textContent).toBe("0");
+  fail("worker");
+  expect(container.textContent).toBe("1");
+  const initialRenders = childRenders;
+
+  act(() => {
+    __setHostAgentActivityStateForTests(
+      HOST,
+      {
+        [TASK]: {
+          working: ["bot"],
+          turn: ["bot"],
+          doing: { bot: "Reading" },
+        },
+      },
+      "cloud",
+      "connected",
+    );
+  });
+  expect(childRenders).toBe(initialRenders);
+
+  act(() => {
+    __setHostAgentActivityStateForTests(
+      "unrelated-host",
+      { "another-task": { working: ["other"], turn: ["other"] } },
+      "local",
+      null,
+    );
+  });
+  expect(childRenders).toBe(initialRenders);
 });

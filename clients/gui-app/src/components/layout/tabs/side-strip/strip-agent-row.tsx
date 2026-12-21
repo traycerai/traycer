@@ -6,6 +6,7 @@ import {
   STRIP_AGENT_ON_SCREEN_CLASS,
   STRIP_AGENT_ROW_CLASS,
   STRIP_AGENT_TRAILING_CLASS,
+  UNREAD_NAME_CLASS,
 } from "./side-strip-tokens";
 import { StripElapsedTime } from "./strip-elapsed-time";
 import { NEEDS_YOU_VERB } from "./strip-sections";
@@ -19,7 +20,7 @@ const STATUS_LABEL: Readonly<Record<StripAgentStatus, string>> = {
   background: "background",
 };
 
-/** A waiting agent says what it asks, "Reply" or "Approve"; a pending fork just that it waits. */
+/** A waiting agent says what it asks, "Reply" or "Approve". */
 function labelOf(agent: StripAgent): string {
   if (agent.kind === "approval") return NEEDS_YOU_VERB.approval;
   if (agent.kind === "interview") return NEEDS_YOU_VERB.reply;
@@ -80,7 +81,9 @@ export function StripAgentRow(props: {
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
   const name = displayTitle(agent.title ?? "", agent.titleKind);
-  const label = `${name}, ${labelOf(agent)}`;
+  const label = agent.unread
+    ? `${name}, unread, ${labelOf(agent)}`
+    : `${name}, ${labelOf(agent)}`;
   return (
     <button
       type="button"
@@ -102,7 +105,14 @@ export function StripAgentRow(props: {
       <NestedChatStatusGlyph kind={agent.kind} />
       {props.leadMark ?? null}
       {/* Fades at the edge, as the task's title above does. */}
-      <span className="header-tab-title-text min-w-0 flex-1">{name}</span>
+      <span
+        className={cn(
+          "header-tab-title-text min-w-0 flex-1",
+          agent.unread && UNREAD_NAME_CLASS,
+        )}
+      >
+        {name}
+      </span>
       <Trailing agent={agent} />
     </button>
   );

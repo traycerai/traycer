@@ -40,17 +40,25 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
     isError: physicalOwnership.registry === "error",
   }),
 }));
-vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
-  const { hostScopeFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return {
-    useHostScope,
-    usePersonalHostScope: useHostScope,
-    usePersonalComputerScope: useHostScope,
-    useHostScopeFor: useHostScope,
-  };
-});
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const useHostScope = () => hostScopeFixture(scopeOverrides.current);
+    return {
+      ...actual,
+      useHostScope,
+      usePersonalHostScope: useHostScope,
+      usePersonalComputerScope: useHostScope,
+      useHostScopeFor: useHostScope,
+    };
+  },
+);
 const windowHost = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
@@ -169,7 +177,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   createDefaultFallbackPolicy,
   type FallbackPolicy,
@@ -187,6 +195,8 @@ import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import {
   mountPersonalProvidersThroughBoundary,
+  registerBorrowableRemoteSession,
+  resetTeamPageHarness,
   TEAM_TEST_VIEWER,
   teamLoginStartedAnswer,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -235,6 +245,7 @@ const WINDOW_METHODS = [
 
 afterEach(() => {
   cleanup();
+  resetTeamPageHarness();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   cloudViewerId.current = "user-me";
@@ -353,13 +364,15 @@ function mountPage(options: {
   readonly pick: EnvironmentPick;
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    | EnvironmentStatusResponseV13
-    | Promise<EnvironmentStatusResponseV13>;
+    | EnvironmentStatusResponseV14
+    | Promise<EnvironmentStatusResponseV14>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
+  /** Variables & shells reads the cloud on Personal; pass a section that keeps the window host's pages. */
+  readonly section?: SettingsSectionId;
 }): Mounted {
   return mountSection({
     ...options,
-    section: "shell",
+    section: options.section ?? "shell",
     page: <ShellSettingsPanel />,
   });
 }
@@ -371,8 +384,8 @@ function mountSection(options: {
   /** `null` records nothing: no handshake has completed yet. */
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    | EnvironmentStatusResponseV13
-    | Promise<EnvironmentStatusResponseV13>;
+    | EnvironmentStatusResponseV14
+    | Promise<EnvironmentStatusResponseV14>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
 }): Mounted {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -554,22 +567,39 @@ describe("PersonalPageFrame's source, one per pick", () => {
   });
 
   it("reads Personal from the cloud by Personal's environment id when the window's host does not run it", async () => {
+    const itemsRequested = Promise.withResolvers<void>();
+    const status = Promise.withResolvers<EnvironmentStatusResponseV14>();
     const mounted = mountPage({
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
-      status: () => environmentStatusFixture({ principal: null }),
+      status: () => status.promise,
+      extraHandlers: {
+        "environment.configuration.items": () => {
+          itemsRequested.resolve();
+          return { items: [] };
+        },
+      },
     });
 
-    await waitFor(() => {
-      expect(mounted.sent("environment.configuration.items")).toEqual([
-        { environmentId: "env-personal" },
-      ]);
+    await itemsRequested.promise;
+    const subtitle = screen.getByText("in Personal");
+    const changed = Promise.withResolvers<void>();
+    const observer = new MutationObserver(() => changed.resolve());
+    observer.observe(subtitle, {
+      characterData: true,
+      childList: true,
+      subtree: true,
     });
-    expect(
-      screen.getByText(
-        "Plain values every computer and sandbox running Personal gets, and the shell agents run in.",
-      ),
-    ).toBeTruthy();
+    try {
+      status.resolve(environmentStatusFixture({ principal: null }));
+      await changed.promise;
+    } finally {
+      observer.disconnect();
+    }
+    expect(screen.getByText("in Personal · no hosts yet")).toBeTruthy();
+    expect(mounted.sent("environment.configuration.items")).toEqual([
+      { environmentId: "env-personal" },
+    ]);
     expectNoHostReads(mounted);
   });
 
@@ -1114,6 +1144,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it("keeps the host's pages for Personal when the window's host runs Personal", async () => {
     const mounted = mountPage({
+      section: "agents",
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
       status: () =>
@@ -1145,6 +1176,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
         },
       ),
     );
+    registerBorrowableRemoteSession("host-b");
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
 
     render(
@@ -1170,9 +1202,10 @@ describe("PersonalPageFrame's source, one per pick", () => {
   });
 
   it("shows a spinner and sends neither source's reads until the host's status answers, then mounts the right one", async () => {
-    let answer: (status: EnvironmentStatusResponseV13) => void = () =>
+    let answer: (status: EnvironmentStatusResponseV14) => void = () =>
       undefined;
     const mounted = mountPage({
+      section: "agents",
       pick: { kind: "personal" },
       methods: WINDOW_METHODS,
       status: () =>
@@ -1203,6 +1236,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it("shows the spinner and reads nothing before the window's host has handshaked", () => {
     const mounted = mountPage({
+      section: "agents",
       pick: { kind: "personal" },
       methods: null,
       status: () => environmentStatusFixture({}),

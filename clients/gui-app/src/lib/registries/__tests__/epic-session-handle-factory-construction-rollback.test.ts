@@ -11,6 +11,16 @@
  * one call inside it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistry,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 /**
  * Counts real `dispose()` calls on the runtime worker handle this run spawns.
@@ -62,6 +72,7 @@ vi.mock(
 const storeConstructionFailure = vi.hoisted(
   (): Error => new Error("store construction sentinel failure"),
 );
+const storeConstruction = vi.hoisted(() => ({ fail: false }));
 
 /**
  * Only `createOpenEpicStore` is replaced. Every other export stays real:
@@ -75,8 +86,11 @@ vi.mock("@/stores/epics/open-epic/store", async (importOriginal) => {
     await importOriginal<typeof import("@/stores/epics/open-epic/store")>();
   return {
     ...actual,
-    createOpenEpicStore: (): never => {
-      throw storeConstructionFailure;
+    createOpenEpicStore: (
+      options: Parameters<typeof actual.createOpenEpicStore>[0],
+    ) => {
+      if (storeConstruction.fail) throw storeConstructionFailure;
+      return actual.createOpenEpicStore(options);
     },
   };
 });
@@ -147,14 +161,18 @@ describe("createEpicSessionHandle construction rollback", () => {
     resetFakeDurableStreamTransports();
     __setEpicRuntimeWorkerFactoryForTests(createInertRuntimeWorker);
     disposeTracking.count = 0;
+    storeConstruction.fail = false;
   });
 
   afterEach(() => {
     __setEpicRuntimeWorkerFactoryForTests(null);
+    resetHostConnectionRegistry();
+    resetNegotiatedManifests();
   });
 
   it("disposes the spawned worker exactly once, closes the transport as construction-failed, and rethrows the original error", () => {
     const spec = buildSpec();
+    storeConstruction.fail = true;
 
     let thrown: unknown;
     try {
@@ -176,5 +194,66 @@ describe("createEpicSessionHandle construction rollback", () => {
     expect(records[0].closeReasons).toEqual([
       "durable-transport-closed:construction-failed",
     ]);
+  });
+
+  it("follows bound-host qualification and releases it on detach", () => {
+    const spec = buildSpec();
+    const personal: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: spec.hostId,
+    };
+    const team: HostDirectoryEntry = {
+      ...personal,
+      owner: { kind: "team", id: "team-census", name: "Team" },
+    };
+    let row = personal;
+    const listeners = new Set<() => void>();
+    const replaceRow = (next: HostDirectoryEntry): void => {
+      row = next;
+      for (const notify of listeners) notify();
+    };
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) => (hostId === spec.hostId ? row : null),
+        onDirectoryChanged: (notify) => {
+          listeners.add(notify);
+          return {
+            dispose: () => {
+              listeners.delete(notify);
+            },
+          };
+        },
+      },
+      leases: null,
+    });
+    const setListMinor = (minor: number): void => {
+      recordNegotiatedHostManifest(spec.hostId, {
+        "epic.listChatRecords": { major: 1, minor },
+        "epic.retryChatMigration": { major: 1, minor: 0 },
+      });
+    };
+    setListMinor(13);
+    const session = createEpicSessionHandle(spec);
+    const qualifiedHost = () =>
+      session.store.getState().ordinaryTeamCensusHostId;
+    try {
+      expect(qualifiedHost()).toBeNull();
+      replaceRow(team);
+      expect(qualifiedHost()).toBe(spec.hostId);
+      setListMinor(12);
+      expect(qualifiedHost()).toBeNull();
+      setListMinor(13);
+      expect(qualifiedHost()).toBe(spec.hostId);
+
+      session.detachTransport();
+      expect(qualifiedHost()).toBeNull();
+      replaceRow(personal);
+      replaceRow(team);
+      setListMinor(12);
+      setListMinor(13);
+      expect(qualifiedHost()).toBeNull();
+    } finally {
+      session.dispose();
+    }
   });
 });

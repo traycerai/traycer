@@ -48,6 +48,7 @@ const OWNERSHIP_OPTIONS: ReadonlyArray<{
 
 function historyFilterActiveCount(search: HistorySearchState): number {
   return (
+    (search.taskKinds?.length ?? 0) +
     (search.labelNames?.length ?? 0) +
     search.ownershipScopes.length +
     search.repos.length +
@@ -103,6 +104,8 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
               label={option.label}
               truncateLabelFromStart={false}
               count={ownershipCounts.get(option.value)}
+              leadingIcon={undefined}
+              trailing={undefined}
               checked={props.search.ownershipScopes.includes(option.value)}
               onToggle={() => {
                 props.onSearchChange({
@@ -144,6 +147,8 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
                 label={repo}
                 truncateLabelFromStart={false}
                 count={repoCounts.get(repo)}
+                leadingIcon={undefined}
+                trailing={undefined}
                 checked={props.search.repos.includes(repo)}
                 onToggle={() => {
                   props.onSearchChange({
@@ -191,6 +196,8 @@ export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
                   label={label}
                   truncateLabelFromStart
                   count={workspaceCounts.get(key)}
+                  leadingIcon={undefined}
+                  trailing={undefined}
                   checked={props.search.workspaces.some(
                     (selected) => workspaceKey(selected) === key,
                   )}
@@ -265,6 +272,8 @@ function ChatHostFilterOptions(props: {
         label={option.label}
         truncateLabelFromStart={false}
         count={props.counts.get(option.hostId)}
+        leadingIcon={undefined}
+        trailing={undefined}
         checked={props.selected.includes(option.hostId)}
         onToggle={() => {
           props.onSearchChange({

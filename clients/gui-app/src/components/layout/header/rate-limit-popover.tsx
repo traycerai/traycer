@@ -39,7 +39,10 @@ import {
   createReportIssueContext,
   type ReportIssueContext,
 } from "@/lib/report-issue-context";
-import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import {
+  HarnessIcon,
+  PendingHarnessIcon,
+} from "@/components/home/pickers/harness-icon";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { ProfileOtherNameChips } from "@/components/providers/profile-other-name-chips";
 import {
@@ -377,15 +380,40 @@ function railTabProviderId(tab: RailTabDescriptor): ProviderId {
   return tab.kind === "traycer" ? "traycer" : tab.providerId;
 }
 
-/** Gates scoped account usage on the bound host’s Traycer provider setting. */
-function useTraycerSubscription() {
-  const account = useTraycerAccountSubscription();
+function useUsageRailInventory() {
+  // The selected host controls Traycer enablement. Account eligibility is global.
+  const traycerSubscription = useTraycerAccountSubscription();
   const providersQuery = useProvidersList({ enabled: true, subscribed: true });
-  const enabled =
-    providersQuery.data?.providers.some(
+  const inventory = providersQuery.data?.providers;
+  const traycerEnabled =
+    inventory?.some(
       (provider) => provider.providerId === "traycer" && provider.enabled,
     ) === true;
-  return { ...account, eligible: account.eligible && enabled };
+  const includeTraycer = traycerEnabled && traycerSubscription.eligible;
+  const checkingProviders = new Set<ProviderId>();
+  for (const provider of inventory ?? []) {
+    if (provider.availabilityPending || provider.authPending) {
+      checkingProviders.add(provider.providerId);
+    }
+  }
+
+  // A missing list and a confirmed empty result both produce zero tabs.
+  // Only wait for account eligibility when the host offers Traycer.
+  const account = traycerSubscription.query;
+  const unresolvedAccount =
+    traycerEnabled && account.isEnabled && account.data === undefined
+      ? account
+      : null;
+  return {
+    checkingProviders,
+    unresolved: inventory === undefined ? providersQuery : unresolvedAccount,
+    traycerRefreshTarget: {
+      enabled: includeTraycer,
+      rateLimitAccountContexts: traycerSubscription.rateLimitAccountContexts,
+      isFetching: account.isFetching,
+      refetch: account.refetch,
+    },
+  };
 }
 
 /** Resolves subscription eligibility independently of host availability. */
@@ -852,7 +880,7 @@ function RateLimitPopoverBody({
         <RateLimitPopoverFallbackBody
           onClose={onClose}
           header={header}
-          hostId={displayedHost.hostId}
+          displayedHost={displayedHost}
         />
       </UsageDisplayedHostContext.Provider>
     );
@@ -864,7 +892,7 @@ function RateLimitPopoverBody({
         onClose={onClose}
         profileSelection={profileSelection}
         header={header}
-        displayedHostId={displayedHost?.hostId ?? null}
+        displayedHost={displayedHost}
       />
     </UsageDisplayedHostContext.Provider>
   );
@@ -874,15 +902,17 @@ function RateLimitPopoverBody({
 function RateLimitPopoverFallbackBody(props: {
   readonly onClose: () => void;
   readonly header: ReactNode;
-  readonly hostId: string;
+  readonly displayedHost: HostScopeOption;
 }): ReactNode {
-  const profileSelection = useRateLimitProfileSelection(props.hostId);
+  const profileSelection = useRateLimitProfileSelection(
+    props.displayedHost.hostId,
+  );
   return (
     <RateLimitPopoverScopedBody
       onClose={props.onClose}
       profileSelection={profileSelection}
       header={props.header}
-      displayedHostId={props.hostId}
+      displayedHost={props.displayedHost}
     />
   );
 }
@@ -898,14 +928,15 @@ function RateLimitPopoverScopedBody({
   onClose,
   profileSelection,
   header,
-  displayedHostId,
+  displayedHost,
 }: {
   readonly onClose: () => void;
   readonly profileSelection: RateLimitProfileSelection;
   readonly header: ReactNode;
   /** The host this popover is SHOWING - pinned or followed - for deep links. */
-  readonly displayedHostId: string | null;
+  readonly displayedHost: HostScopeOption | null;
 }): ReactNode {
+  const displayedHostId = displayedHost?.hostId ?? null;
   const displayProviders = useVisibleRateLimitProviders();
   // On Traycer cloud with no computer shown, provider usage has no computer
   // to read it from: the empty state offers one rather than a provider.
@@ -916,17 +947,14 @@ function RateLimitPopoverScopedBody({
     [displayProviders],
   );
 
-  // Traycer is a GUI-only rail entry (AuthService subscription, not a host RPC),
-  // gated on the provider being enabled and an account being paid or credit-bundled. Recomputed
-  // reactively from the auth query + account-context store, so the tab appears /
-  // disappears live as either changes - not snapshotted at popover-open time.
-  const traycerSubscription = useTraycerSubscription();
-
+  const { checkingProviders, unresolved, traycerRefreshTarget } =
+    useUsageRailInventory();
+  const includeTraycer = traycerRefreshTarget.enabled;
   // The same persisted order the status-bar strip draws its segments in.
   const usageOrder = useArrangementValue("usageProviders");
   const railTabs = useMemo(
-    () => orderRailTabs(providers, traycerSubscription.eligible, usageOrder),
-    [providers, traycerSubscription.eligible, usageOrder],
+    () => orderRailTabs(providers, includeTraycer, usageOrder),
+    [providers, includeTraycer, usageOrder],
   );
   // Which profiles the host calls `limited`, for the rail dots.
   // Passive: it reads the entries the strip and the blocks below already keep
@@ -1013,9 +1041,22 @@ function RateLimitPopoverScopedBody({
     });
   };
 
-  // Zero-state only when there is genuinely nothing to show: no host-RPC
-  // providers AND no eligible Traycer tab.
-  if (providers.length === 0 && !traycerSubscription.eligible) {
+  if (railTabs.length === 0) {
+    if (!computerNeeded && unresolved !== null) {
+      return (
+        <RateLimitPopoverResizeSurface variant="content">
+          {header}
+          {unresolved.isError ? (
+            <RateLimitLoadError
+              host={displayedHost}
+              retry={unresolved.refetch}
+            />
+          ) : (
+            <RateLimitLoading />
+          )}
+        </RateLimitPopoverResizeSurface>
+      );
+    }
     // Keep identity and recovery visible even when this host has no usage providers.
     return (
       <RateLimitPopoverResizeSurface variant="empty">
@@ -1039,9 +1080,7 @@ function RateLimitPopoverScopedBody({
   // tab that no longer exists.
   const validTabs = new Set<RateLimitPopoverTab>([
     "overview",
-    ...railTabs.map((tab) =>
-      tab.kind === "traycer" ? "traycer" : tab.providerId,
-    ),
+    ...railTabs.map(railTabProviderId),
   ]);
   const resolvedTab: RateLimitPopoverTab = validTabs.has(activeTab)
     ? activeTab
@@ -1065,13 +1104,8 @@ function RateLimitPopoverScopedBody({
         <RateLimitRail
           railTabs={railTabs}
           providers={providers}
-          traycerRefreshTarget={{
-            enabled: traycerSubscription.eligible,
-            rateLimitAccountContexts:
-              traycerSubscription.rateLimitAccountContexts,
-            isFetching: traycerSubscription.query.isFetching,
-            refetch: traycerSubscription.query.refetch,
-          }}
+          traycerRefreshTarget={traycerRefreshTarget}
+          checkingProviders={checkingProviders}
           limitedProviders={limitedProviders}
           activeTab={resolvedTab}
           onSelect={setActiveTab}
@@ -1336,6 +1370,7 @@ function RateLimitRail({
   railTabs,
   providers,
   traycerRefreshTarget,
+  checkingProviders,
   limitedProviders,
   activeTab,
   onSelect,
@@ -1344,6 +1379,7 @@ function RateLimitRail({
   readonly railTabs: ReadonlyArray<RailTabDescriptor>;
   readonly providers: ReadonlyArray<VisibleRateLimitProvider>;
   readonly traycerRefreshTarget: TraycerRefreshTarget;
+  readonly checkingProviders: ReadonlySet<ProviderId>;
   /** Providers with a limited profile, which get a destructive dot. */
   readonly limitedProviders: ReadonlySet<RateLimitProviderId>;
   readonly activeTab: RateLimitPopoverTab;
@@ -1351,6 +1387,10 @@ function RateLimitRail({
   readonly onClose: () => void;
 }): ReactNode {
   const { openSettings } = useSystemTabModalActions();
+  const { fetchingProviders, refreshAll } = useRateLimitRefreshAll(
+    providers,
+    traycerRefreshTarget,
+  );
   // The rail gear is about THIS SURFACE, not about the providers on it: every
   // control over what the popover and the footer strip show - which limits,
   // bars, timers, placement - lives in Layout's Status bar group. Per-provider
@@ -1387,44 +1427,46 @@ function RateLimitRail({
           selected={activeTab === "overview"}
           onSelect={() => onSelect("overview")}
           limited={false}
+          busy={false}
           icon={<Gauge className="size-4" />}
         />
         <div aria-hidden className="my-0.5 h-px w-5 bg-border" />
-        {railTabs.map((tab) =>
-          tab.kind === "traycer" ? (
+        {railTabs.map((tab) => {
+          const providerId = railTabProviderId(tab);
+          const harnessId = providerIdToGuiHarnessId(providerId);
+          const busy =
+            checkingProviders.has(providerId) ||
+            fetchingProviders.has(providerId);
+          return (
             <RailTab
-              key="traycer"
-              label={providerDisplayName("traycer")}
-              selected={activeTab === "traycer"}
-              onSelect={() => onSelect("traycer")}
-              limited={false}
-              icon={
-                <HarnessIcon harnessId={providerIdToGuiHarnessId("traycer")} />
-              }
-            />
-          ) : (
-            <RailTab
-              key={tab.providerId}
-              label={providerDisplayName(tab.providerId)}
-              selected={activeTab === tab.providerId}
-              onSelect={() => onSelect(tab.providerId)}
+              key={providerId}
+              label={providerDisplayName(providerId)}
+              selected={activeTab === providerId}
+              onSelect={() => onSelect(providerId)}
               limited={
-                isRateLimitCapableProvider(tab.providerId) &&
-                limitedProviders.has(tab.providerId)
+                isRateLimitCapableProvider(providerId) &&
+                limitedProviders.has(providerId)
               }
+              busy={busy}
               icon={
-                <HarnessIcon
-                  harnessId={providerIdToGuiHarnessId(tab.providerId)}
-                />
+                busy ? (
+                  <PendingHarnessIcon harnessId={harnessId} />
+                ) : (
+                  <HarnessIcon harnessId={harnessId} />
+                )
               }
             />
-          ),
-        )}
+          );
+        })}
       </div>
-      <RateLimitRefreshAllButton
-        providers={providers}
-        traycerRefreshTarget={traycerRefreshTarget}
-      />
+      {refreshAll === null ? null : (
+        <RefreshIconButton
+          onRefresh={refreshAll}
+          label="Refresh all"
+          refreshing={fetchingProviders.size > 0}
+          className="mt-1"
+        />
+      )}
       <TooltipWrapper
         label="Status bar settings"
         side="top"
@@ -1449,6 +1491,7 @@ function RailTab({
   selected,
   onSelect,
   limited,
+  busy,
   icon,
 }: {
   readonly label: string;
@@ -1456,6 +1499,7 @@ function RailTab({
   readonly onSelect: () => void;
   /** The provider has a profile at its limit: a small destructive dot. */
   readonly limited: boolean;
+  readonly busy: boolean;
   readonly icon: ReactNode;
 }): ReactNode {
   return (
@@ -1464,6 +1508,7 @@ function RailTab({
         type="button"
         role="tab"
         aria-selected={selected}
+        aria-busy={busy}
         aria-label={limited ? `${label}, limit reached` : label}
         onClick={onSelect}
         // The same active recipe as the model picker's `ProviderRail`. A plain
@@ -1542,7 +1587,7 @@ function RateLimitOverview({
 
   return (
     <div className="flex min-h-full flex-col gap-4">
-      {!anyReady ? <RateLimitOverviewLoading /> : null}
+      {!anyReady ? <RateLimitLoading /> : null}
       {railTabs.map((tab) => {
         const key = railTabProviderId(tab);
         const isReady = readyKeys.has(key);
@@ -1605,18 +1650,36 @@ function RateLimitOverview({
   );
 }
 
-/**
- * The Overview's combined "nothing has arrived yet" state - a single centered
- * indicator standing in for every provider's still-blank section, rather than
- * painting N blank/loading sections at once. `flex-1` on a `min-h-full`
- * column centers it within the popover's full pane height rather than
- * collapsing to the height of the (hidden, zero-height) sibling blocks.
- */
-function RateLimitOverviewLoading(): ReactNode {
+/** Shared by the first provider-list read and Overview before any block is ready. */
+function RateLimitLoading(): ReactNode {
   return (
-    <div className="flex flex-1 items-center justify-center gap-2 py-10 text-ui-sm text-muted-foreground">
+    <div
+      role="status"
+      className="flex flex-1 items-center justify-center gap-2 py-10 text-ui-sm text-muted-foreground"
+    >
       <MutedAgentSpinner />
       Fetching usage limits
+    </div>
+  );
+}
+
+function RateLimitLoadError({
+  host,
+  retry,
+}: {
+  readonly host: HostScopeOption | null;
+  readonly retry: () => Promise<unknown>;
+}): ReactNode {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-start gap-3 overflow-y-auto p-4">
+      <p role="alert" className="text-ui-sm text-muted-foreground">
+        {host === null
+          ? "Couldn’t load usage."
+          : `Couldn’t load usage for ${host.name}.`}
+      </p>
+      <Button variant="secondary" size="sm" onClick={() => void retry()}>
+        Try again
+      </Button>
     </div>
   );
 }
@@ -1666,21 +1729,12 @@ function useTraycerRateLimitUsageState(
  * subscription query, and rate-limit based plans additionally invalidate the
  * unscoped aperture `host.getRateLimitUsage` query that backs the live artifact
  * bar.
- * `refreshing` combines all lanes' real query state - each of this button's
- * OWN ephemeral targets' `isFetching` (observed passively on the same keys the
- * fetches write), each configured httpFetch provider's own `isFetching` (read
- * via `useHostQueries` against the exact same query keys the invalidation
- * below targets), plus Traycer's auth/aperture fetch state - so the icon spins
- * until the slowest target settles, regardless of which lane(s) are actually
- * configured.
+ * The same query keys drive the provider indicators and the shared button.
  */
-function RateLimitRefreshAllButton({
-  providers,
-  traycerRefreshTarget,
-}: {
-  readonly providers: ReadonlyArray<VisibleRateLimitProvider>;
-  readonly traycerRefreshTarget: TraycerRefreshTarget;
-}): ReactNode {
+function useRateLimitRefreshAll(
+  providers: ReadonlyArray<VisibleRateLimitProvider>,
+  traycerRefreshTarget: TraycerRefreshTarget,
+) {
   const queryClient = useQueryClient();
   const hostId = useAddressableHostId();
   const client = useHostClient();
@@ -1778,16 +1832,23 @@ function RateLimitRefreshAllButton({
     options: ephemeralProcessOptions,
     mapResponse: mapResponseToProviderRateLimitEnvelope,
   });
-  const ephemeralProcessFetching = ephemeralProcessQueries.some(
-    (query) => query.isFetching,
-  );
-  const traycerRefreshing =
+  // Both the rail and Refresh all follow these same host-scoped queries.
+  // A provider stays busy until its last fetching profile settles.
+  const fetchingProviders = new Set<ProviderId>();
+  httpFetchQueries.forEach((query, index) => {
+    if (query.isFetching)
+      fetchingProviders.add(httpFetchRequests[index].providerId);
+  });
+  ephemeralProcessQueries.forEach((query, index) => {
+    if (query.isFetching)
+      fetchingProviders.add(ephemeralProcessRequests[index].providerId);
+  });
+  if (
     traycerRefreshTarget.enabled &&
-    (traycerRefreshTarget.isFetching || traycerRateLimitUsageState.isFetching);
-  const refreshing =
-    ephemeralProcessFetching ||
-    httpFetchQueries.some((query) => query.isFetching) ||
-    traycerRefreshing;
+    (traycerRefreshTarget.isFetching || traycerRateLimitUsageState.isFetching)
+  ) {
+    fetchingProviders.add("traycer");
+  }
   const hasRefreshTarget =
     httpFetchRequests.length > 0 ||
     ephemeralProcessRequests.length > 0 ||
@@ -1799,7 +1860,7 @@ function RateLimitRefreshAllButton({
   // settle, the list is refetched once for the cards' Updated times. Returns
   // an already-resolved promise so `RefreshIconButton` gets its
   // `() => Promise<void>` contract without gating the spinner on the fetches
-  // themselves - `refreshing` (above) owns that.
+  // themselves - the query states above own that.
   const refreshAll = (): Promise<void> => {
     const reads = [
       ...httpFetchRequests.map(({ providerId, profileId }) =>
@@ -1836,16 +1897,10 @@ function RateLimitRefreshAllButton({
     return Promise.resolve();
   };
 
-  if (!hasRefreshTarget) return null;
-
-  return (
-    <RefreshIconButton
-      onRefresh={refreshAll}
-      label="Refresh all"
-      refreshing={refreshing}
-      className="mt-1"
-    />
-  );
+  return {
+    fetchingProviders,
+    refreshAll: hasRefreshTarget ? refreshAll : null,
+  };
 }
 
 /**
@@ -2231,7 +2286,7 @@ function ProfileRateLimitProviderBlock({
   readonly signInProfile: (providerId: ProviderId, profileId: string) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
-  // Same reason as `RateLimitRefreshAllButton`'s: this provider's own refresh
+  // Same reason as `useRateLimitRefreshAll`'s: this provider's own refresh
   // must reach the host whose numbers it is redrawing, not the app-wide one.
   const fetchScope = useProviderRateLimitFetchScope();
   const hostId = useAddressableHostId();

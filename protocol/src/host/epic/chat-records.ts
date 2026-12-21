@@ -847,12 +847,99 @@ export const chatRecordSummaryV113Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryV113 = z.infer<typeof chatRecordSummaryV113Schema>;
 
+/**
+ * When the first message was accepted into the chat, as its own host states
+ * it: `null` when nothing has ever been sent to it. Set once, at that first
+ * accept, and never cleared, whatever later happens to the message. A
+ * foreign row repeats the owning host's value.
+ *
+ * Optional, and an ABSENT key is not `null`: it is a peer that does not say,
+ * which a reader treats as written, so no row is hidden on a guess.
+ */
+export const chatRecordFirstMessageAtSchema = lazySchema(() =>
+  z.number().int().nonnegative().nullable().optional(),
+);
+
+/**
+ * The `@1.14` row: the `@1.13` row plus `firstMessageAt`
+ * ({@link chatRecordFirstMessageAtSchema}), an optional key a `@1.13` peer's
+ * schema strips.
+ */
+export const chatRecordSummaryV114Schema = lazySchema(() =>
+  chatRecordSummaryV111Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema.nullable(),
+      firstMessageAt: chatRecordFirstMessageAtSchema,
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryV114 = z.infer<typeof chatRecordSummaryV114Schema>;
+
+/** First-message evidence shared by the list, stream and cloud row contracts. */
+export interface ChatRecordFirstMessageFields {
+  readonly firstMessageAt?: number | null | undefined;
+  readonly firstMessageWithoutTime?: true | undefined;
+}
+
+export type FirstMessageProjection = "absent" | "exact" | "full";
+
+export function firstMessageProjection(
+  minor: number,
+  fullMinor: number,
+): FirstMessageProjection {
+  if (minor >= fullMinor) return "full";
+  return minor === fullMinor - 1 ? "exact" : "absent";
+}
+
+export function projectFirstMessage(
+  { firstMessageAt, firstMessageWithoutTime }: ChatRecordFirstMessageFields,
+  view: FirstMessageProjection,
+): ChatRecordFirstMessageFields {
+  if (view === "absent") return {};
+  if (typeof firstMessageAt === "number" && firstMessageAt >= 0)
+    return { firstMessageAt };
+  if (view === "exact") return {};
+  if (firstMessageWithoutTime === true) return { firstMessageWithoutTime };
+  return firstMessageAt === null ? { firstMessageAt } : {};
+}
+
+export const chatRecordFirstMessageWithoutTimeSchema = lazySchema(() =>
+  z.literal(true).optional(),
+);
+
+export function refineChatRecordFirstMessage(
+  row: ChatRecordFirstMessageFields,
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    row.firstMessageWithoutTime === true &&
+    row.firstMessageAt !== undefined
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["firstMessageWithoutTime"],
+      message: "Writing without a known time cannot also state firstMessageAt",
+    });
+  }
+}
+
+/** The @1.14 list row plus positive evidence of writing without a known time. */
+export const chatRecordSummaryV115Schema = lazySchema(() =>
+  chatRecordSummaryV114Schema
+    .safeExtend({
+      firstMessageWithoutTime: chatRecordFirstMessageWithoutTimeSchema,
+    })
+    .superRefine(refineChatRecordFirstMessage),
+);
+export type ChatRecordSummaryV115 = z.infer<typeof chatRecordSummaryV115Schema>;
+
 /** A list row held by a client that may be connected to an older host. */
 export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
-  Pick<ChatRecordSummaryV113, "ownerEpoch"> &
+  Pick<ChatRecordSummaryV115, "ownerEpoch"> &
   Partial<
     Pick<
-      ChatRecordSummaryV113,
+      ChatRecordSummaryV115,
       | "publicId"
       | "appearance"
       | "threadOf"
@@ -862,6 +949,8 @@ export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
       | "oldHistory"
       | "description"
       | "external"
+      | "firstMessageAt"
+      | "firstMessageWithoutTime"
     >
   >;
 
@@ -905,6 +994,38 @@ export const listChatRecordsResponseV113Schema = lazySchema(() =>
 );
 export type ListChatRecordsResponseV113 = z.infer<
   typeof listChatRecordsResponseV113Schema
+>;
+
+/** The `@1.8` response with `@1.14` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV114Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV114Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV114 = z.infer<
+  typeof listChatRecordsResponseV114Schema
+>;
+
+export const listChatRecordsResponseV115Schema = lazySchema(() => {
+  const [snapshot, unchanged] = listChatRecordsResponseV114Schema.options;
+  return z.discriminatedUnion("kind", [
+    snapshot.extend({ chats: z.array(chatRecordSummaryV115Schema) }),
+    unchanged,
+  ]);
+});
+export type ListChatRecordsResponseV115 = z.infer<
+  typeof listChatRecordsResponseV115Schema
 >;
 
 /**
@@ -1012,6 +1133,32 @@ export const chatRecordSummaryStreamV112Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV112 = z.infer<
   typeof chatRecordSummaryStreamV112Schema
+>;
+
+/** The `@1.12` stream row plus `firstMessageAt`, an optional key. */
+export const chatRecordSummaryStreamV113Schema = lazySchema(() =>
+  chatRecordSummaryStreamV110Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema,
+      firstMessageAt: chatRecordFirstMessageAtSchema,
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryStreamV113 = z.infer<
+  typeof chatRecordSummaryStreamV113Schema
+>;
+
+/** The @1.13 stream row plus positive evidence of writing without a known time. */
+export const chatRecordSummaryStreamV114Schema = lazySchema(() =>
+  chatRecordSummaryStreamV113Schema
+    .safeExtend({
+      firstMessageWithoutTime: chatRecordFirstMessageWithoutTimeSchema,
+    })
+    .superRefine(refineChatRecordFirstMessage),
+);
+export type ChatRecordSummaryStreamV114 = z.infer<
+  typeof chatRecordSummaryStreamV114Schema
 >;
 
 /**
@@ -1557,5 +1704,72 @@ export const hostChatRecordsSubscribeV112 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 12 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV112,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.13`: the `@1.12` frames, with the row stating
+// `firstMessageAt`, an optional key a `@1.12` subscriber's schema strips.
+export const hostChatRecordsSubscribeServerFrameSchemaV113 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV113Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        ownerUserId: z.string().min(1),
+        originHostId: z.string().min(1),
+        ownerEpoch: chatRecordWatermarkSchema,
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonV112Schema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV113 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV113
+>;
+
+export const hostChatRecordsSubscribeV113 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 13 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV113,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+export const hostChatRecordsSubscribeServerFrameSchemaV114 = lazySchema(() => {
+  const [upsert, remove, pong] =
+    hostChatRecordsSubscribeServerFrameSchemaV113.options;
+  return z
+    .discriminatedUnion("kind", [
+      upsert.extend({ record: chatRecordSummaryStreamV114Schema }),
+      remove,
+      pong,
+    ])
+    .superRefine(refineChatUpsertEnvelope);
+});
+export type HostChatRecordsSubscribeServerFrameV114 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV114
+>;
+
+export const hostChatRecordsSubscribeV114 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 14 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV114,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });

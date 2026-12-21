@@ -31,7 +31,6 @@ function activityOf(turn: readonly string[]): EpicAgentActivity {
   return {
     working: new Set<string>(),
     turn: new Set(turn),
-    doing: new Map<string, string>(),
   };
 }
 
@@ -127,7 +126,6 @@ describe("agentTurnsInFlight", () => {
               {
                 working: new Set(["agent-9"]),
                 turn: new Set<string>(),
-                doing: new Map<string, string>(),
               },
             ],
           ]),

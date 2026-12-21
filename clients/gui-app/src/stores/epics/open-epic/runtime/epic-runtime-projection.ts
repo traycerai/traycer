@@ -288,6 +288,14 @@ export const EMPTY_ROOMS_PROJECTION: EpicRoomsProjection = Object.freeze({
 export interface EpicControlProjection {
   readonly permissionRole: PermissionRole | null;
   /**
+   * The role the computer last confirmed for this person on this task, kept
+   * across a reconnect until the new answer replaces it. `null` before any
+   * answer, after an explicit loss and after the computer refuses the task's
+   * lane. What the person's own actions show; `permissionRole` is what this
+   * cycle has proved, and gates writes.
+   */
+  readonly confirmedPermissionRole: PermissionRole | null;
+  /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
    * act right now" checks read this.
@@ -356,6 +364,10 @@ export interface EpicControlProjection {
    * (`epic.status.subscribe@1.2`). `null` means the host did not say.
    */
   readonly artifactSync: EpicArtifactSync | null;
+  /** Whether live invalidations for this task are delayed (`epic.status.subscribe@1.3`). */
+  readonly liveUpdatesDelayed: boolean;
+  /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
+  readonly outboundSyncBlocked: boolean;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -449,6 +461,7 @@ export interface EpicControlProjection {
  */
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
+  confirmedPermissionRole: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",
@@ -460,6 +473,8 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   localProtection: null,
   cloudFreshness: null,
   artifactSync: null,
+  liveUpdatesDelayed: false,
+  outboundSyncBlocked: false,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,

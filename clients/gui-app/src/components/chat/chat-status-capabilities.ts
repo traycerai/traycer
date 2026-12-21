@@ -1,8 +1,5 @@
 import { createContext, type ReactNode } from "react";
 
-/** Whether the session surface is read-only, including layout editing. */
-export const ChatStatusReadOnlyContext = createContext(false);
-
 /**
  * Whether the transcript is of a chat the person may only watch. A sandbox
  * card then offers no action, as the dock's sandbox rows do.

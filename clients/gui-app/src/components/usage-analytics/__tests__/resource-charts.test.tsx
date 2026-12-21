@@ -183,6 +183,33 @@ describe("resource charts", () => {
     expect(tooltipAt(calls.options[0], 3)).toBe("");
     expect(tooltipAt(calls.options[0], -1)).toBe("");
   });
+  it("shows the retained disk size when a sandbox is asleep", () => {
+    const keptAsleep = 750 * 1024;
+    render(
+      <ResourceCharts
+        data={{
+          ...response,
+          diskUsed: empty,
+          diskGiven: empty,
+          keptAsleep: {
+            avg: [null, keptAsleep, null],
+            peak: [null, keptAsleep, null],
+            sandboxes: [null, 1, null],
+          },
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    const diskTip = tooltipAt(calls.options[2], 1);
+    expect(diskTip).toContain("Kept asleep 750 GiB");
+    expect(diskTip).not.toContain("Used");
+    expect(diskTip).not.toContain("Given");
+  });
+
   it("shows zero of running for Given-only points and no coverage for kept-only points", () => {
     const view = render(
       <ResourceCharts

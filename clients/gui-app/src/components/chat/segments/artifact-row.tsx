@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { PanelsTopLeft, TextQuote } from "lucide-react";
 import { useArtifactExpansion } from "@/components/artifacts/artifact-expanded-context";
-import { appendArtifactQuoteToDraft } from "@/components/chat/quote/append-artifact-quote-to-draft";
+import { appendArtifactMentionToDraft } from "@/components/chat/quote/append-artifact-quote-to-draft";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
@@ -505,22 +505,9 @@ function CardVersionActions(props: {
     onSelect: props.onPick,
   });
   function quoteInChat(): void {
-    // The mention opens the live artifact. Keep the revision being discussed
-    // in the quote even after the artifact changes.
-    const { selectedVersion, selectedVersionNumber, currentVersionNumber } =
-      version;
-    const versionNumber =
-      selectedVersion === null ? currentVersionNumber : selectedVersionNumber;
     const title = props.artifact?.title ?? stamp.title;
-    let text = title;
-    if (versionNumber !== null) {
-      text = `${title} (v${versionNumber})`;
-    } else if (selectedVersion !== null) {
-      const captured = new Date(selectedVersion.manifest.capturedAt);
-      text = `${title} (${captured.toLocaleString()})`;
-    }
     if (expansion?.expanded) expansion.collapse();
-    appendArtifactQuoteToDraft(
+    appendArtifactMentionToDraft(
       { epicId: scope.epicId, chatId: scope.chatId },
       {
         epicId: scope.epicId,
@@ -528,7 +515,6 @@ function CardVersionActions(props: {
         artifactKind: "html",
         artifactTitle: title,
         artifactStatus: null,
-        blocks: [{ type: "paragraph", content: [{ type: "text", text }] }],
       },
     );
   }

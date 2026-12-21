@@ -1,3 +1,5 @@
+import { storedComposerRows } from "./stored-composer-rows";
+import { signInComposerViewer } from "./composer-viewer";
 import {
   use,
   useEffect,
@@ -35,7 +37,6 @@ import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body
 import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { TileLayoutNode, TilePane } from "@/stores/epics/canvas/tile-tree";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -127,6 +128,7 @@ interface TaskDragProbe {
   readonly chips: () => ReadonlyArray<ChipSummary>;
   /** The chips in one chat's own draft. */
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
+  readonly storedDraft: (chatId: string) => Promise<string | null>;
   /** The text of the editor a tab's record holds, live or restored: its chips' labels and what was typed. */
   readonly editorText: (tileInstanceId: string) => string;
   /** How many images and files a chat's saved draft holds. */
@@ -177,6 +179,7 @@ declare global {
 const EPIC_ID = "task-drag-epic";
 const HOST_ID = "task-drag-host";
 const OWNER_ID = "task-drag-owner";
+signInComposerViewer(OWNER_ID);
 const NOW = Date.now();
 
 const queryClient = new QueryClient({
@@ -252,7 +255,7 @@ function makeMeta(): EarlyMetaEpic {
 const SESSION = openFixtureSessionAtHost(
   {
     epicId: EPIC_ID,
-    userId: null,
+    userId: OWNER_ID,
     context: makeMeta(),
   },
   HOST_ID,
@@ -815,11 +818,6 @@ function selectTab(chatId: string): void {
     };
   });
 }
-
-// A bot made before this device first ran opens in Detailed view; the person's
-// own choice of the conversation is what makes this one a conversation.
-setCourierDetailedView(BOT_ID, false);
-setCourierDetailedView(OTHER_BOT_ID, false);
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -1405,6 +1403,8 @@ export function Column(): ReactNode {
       mentions: mentionedChatIds,
       chips: () => draftChips(null),
       chipsOf: (chatId) => draftChips(chatId),
+      storedDraft: async (chatId) =>
+        (await storedComposerRows(OWNER_ID, { epicId: EPIC_ID, chatId })).row,
       editorText,
       attachmentsOf: draftAttachmentCount,
       remountRunner,

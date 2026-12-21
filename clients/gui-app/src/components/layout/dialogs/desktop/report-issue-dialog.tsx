@@ -137,6 +137,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/dev-canvas-proof": "Settings - Canvas proof",
   "/settings/devices": "Settings - Devices",
   "/settings/diagnostics": "Settings - Host diagnostics",
+  "/settings/environments": "Settings - Environments",
   "/settings/fallback": "Settings - Model routing",
   "/settings/getting-started": "Getting started",
   "/settings/general": "Settings - General",

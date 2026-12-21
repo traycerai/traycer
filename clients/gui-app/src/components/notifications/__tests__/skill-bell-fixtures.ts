@@ -12,7 +12,7 @@ import {
 export interface SkillBellMix {
   /** Changes waiting for the person's decision: each needs them. */
   readonly decisions: number;
-  /** Environments with a changed-without-approval line: each is counted, none needs a decision. */
+  /** Environments with a changed-without-approval line: each is unread activity, counted in no number. */
   readonly notices: number;
 }
 
@@ -41,16 +41,19 @@ export function waitingSkillRequest(
     environment: { kind: "team" as const, name: "Acme", environmentId: null },
     gone: false,
     name,
+    description: null,
     by: {
       person: null,
       bot: { chatId: "chat-scribe", name: "Scribe", appearance: null },
       traycer: false,
+      source: null,
       agent: null,
     },
     reason: "",
     at: 1_000,
     places: [],
     changes: { text: true, places: false },
+    sourceCommitSha: null,
   };
   return {
     configurationId: "env-team",
@@ -60,6 +63,8 @@ export function waitingSkillRequest(
       skillId,
       owner: { kind: "team", name: "Acme", environmentId: null },
       frozen: false,
+      mode: "self_evolving",
+      source: null,
       reviewer: true,
       builtIn: null,
       followsBuiltIn: null,
@@ -93,13 +98,17 @@ export function changedWithoutApprovalLine(
   };
 }
 
-/** Publishes the requests and lines the window's reader would, for `userId`. */
+/**
+ * Publishes the requests and lines the window's reader would, for `userId`,
+ * with no seen moment read yet, so every request is unread.
+ */
 export function seedSkillBell(userId: string, mix: SkillBellMix): void {
   useSkillReviewRequestsStore.setState({
     userId,
     requests: Array.from({ length: mix.decisions }, (_unused, index) =>
       waitingSkillRequest(`skill-${index}`, `Skill ${index}`),
     ),
+    seenUpTo: new Map(),
   });
   useSkillChangeLinesStore.setState({
     userId,

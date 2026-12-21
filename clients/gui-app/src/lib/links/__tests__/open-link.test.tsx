@@ -51,6 +51,7 @@ const toastWarning = vi.hoisted(() =>
     ) => void
   >(),
 );
+const toastNotice = vi.hoisted(() => vi.fn<(message: string) => void>());
 
 const harness = vi.hoisted<{
   sessions: BrowserSessionsState | null;
@@ -77,7 +78,10 @@ const harness = vi.hoisted<{
 }));
 
 vi.mock("sonner", () => ({
-  toast: { error: toastError, warning: toastWarning },
+  toast: Object.assign(toastNotice, {
+    error: toastError,
+    warning: toastWarning,
+  }),
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -495,6 +499,33 @@ describe("useOpenLink", () => {
       sessionId: "session-1",
       tabId: "tab-open",
     });
+  });
+
+  it("refuses a private GitHub return before same-page reuse and opens an ordinary GitHub query", async () => {
+    const callbackUrl =
+      "https://traycer.ai/github#github_return=synthetic-value";
+    harness.boundTabIds = ["tab-return"];
+    harness.sessions = liveSessions([
+      session([
+        tab({ tabId: "tab-return", url: "https://traycer.ai/github#section" }),
+      ]),
+    ]);
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(callbackUrl, "markdown", null);
+
+    expect(toastNotice).toHaveBeenCalledWith(
+      "Return to the app and try again.",
+    );
+    expect(harness.intents).toEqual([]);
+    expect(openTab).not.toHaveBeenCalled();
+    expect(harness.bridged).toEqual([]);
+
+    void openLink("https://traycer.ai/github?tab=home", "markdown", null);
+
+    await waitFor(() => expect(openTab).toHaveBeenCalledTimes(1));
+    expect(harness.intents).toHaveLength(1);
+    expect(harness.bridged).toEqual([]);
   });
 
   it("moves a bound tab to the clicked fragment instead of opening one", async () => {

@@ -10,6 +10,7 @@ import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -48,10 +49,13 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import type { ChatProgressRollup } from "@/components/chat/chat-progress-icon";
+import { useThreadTabStatus } from "@/components/task-bots/use-bot-tab-live-chat";
 import {
   TaskChatMark,
   TaskChatTabIcon,
 } from "@/components/task-bots/task-chat-mark-icon";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
@@ -102,6 +106,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd-store";
 import type {
   BrowserSessionTileRef,
+  EpicArtifactRef,
   EpicCanvasTileRef,
   EpicTerminalRef,
   SplitDirection,
@@ -194,9 +199,8 @@ export interface TabStripProps {
   readonly tabId: string;
   readonly groupId: string;
   readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
-  // For the auto-scroll effect only. Per-tab active/preview/globally-active
-  // state is read inside `TabItem` via `useTabActivation`, NOT threaded through
-  // the map - see the `tabs.map(...)` note below.
+  // Only auto-scroll needs the active id. Passing it to every row would
+  // invalidate siblings whose own activation flags stayed equal.
   readonly activeTabId: string | null;
   readonly onSelectTab: (groupId: string, tabId: string) => void;
   readonly onCloseTab: (groupId: string, tabId: string) => void;
@@ -329,8 +333,8 @@ export function TabStrip(props: TabStripProps) {
   // Grouped by the tab's OWN bound host, not asked of the app-wide active one.
   // A strip can hold a retained cross-host tab beside a local one, and
   // `indicatorState` only ever answers about the rows its own host holds: the
-  // active-host read left host B's `pendingFork` permanently dark and could
-  // light a tab from an unrelated chat on A that shares its host-minted id.
+  // active-host read could light a tab from an unrelated chat on A that shares
+  // its host-minted id.
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const indicatorScopes = useMemo(
     () =>
@@ -345,9 +349,9 @@ export function TabStrip(props: TabStripProps) {
         : [],
     [sessionReady, tabs],
   );
-  // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
-  // `home: local` partition in mixed mode instead of the pendingFork-only
-  // import a whole-origin answer permits.
+  // Every chat tab on this strip belongs to the strip's epic; naming the
+  // owner lets a host layer ask for its exact `home: local` partition in
+  // mixed mode.
   const chatEpicIds = useMemo<Readonly<Record<string, string>>>(
     () =>
       Object.fromEntries(
@@ -385,20 +389,12 @@ export function TabStrip(props: TabStripProps) {
             onDoubleClick={handleStripEndDoubleClick}
             className="no-scrollbar flex min-w-0 flex-1 touch-pan-x items-stretch overflow-x-auto overscroll-x-contain"
           >
-            {/*
-            Per-tab active/preview/globally-active state is read inside TabItem
-            via `useTabActivation`, NOT computed here from `activeTabId`. If it
-            were a map dep, React Compiler would re-run this whole map on every
-            active/preview change and re-render every tab. Keeping the map's
-            deps to `tabs` + stable handlers means a pure active-switch
-            re-renders only the two tabs whose flags flip.
-          */}
             <LayoutGroup id={`epic-tab-strip-${groupId}`}>
               {tabs.map((tab, index) => {
                 return (
                   <TabItem
                     key={tab.instanceId}
-                    domRef={setTabRef(tab.instanceId)}
+                    setTabRef={setTabRef}
                     tab={tab}
                     epicId={epicId}
                     tabId={tabId}
@@ -411,12 +407,8 @@ export function TabStrip(props: TabStripProps) {
                     onPromotePreview={onPromotePreview}
                     canRenameTabs={canRenameTabs}
                     taskPane={taskPane}
-                    menuProps={{
-                      groupId,
-                      tabId: tab.instanceId,
-                      canCloseRight: index < tabs.length - 1,
-                      ...menuHandlers,
-                    }}
+                    menuHandlers={menuHandlers}
+                    canCloseRight={index < tabs.length - 1}
                   />
                 );
               })}
@@ -554,8 +546,9 @@ function shortenedTitleClass(
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot with its state on the corner, a thread the thread mark, an agent the
- * worker mark over its status; anything else the tab kind's icon.
+ * mascot with its state on the corner, a live thread its status over the
+ * thread mark, an agent the worker mark over its status; anything else the tab
+ * kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -577,6 +570,15 @@ export function TabItemIcon(props: {
     <TaskChatTabIcon
       epicId={props.epicId}
       tab={chat}
+      thread={
+        props.tab.type === "chat" ? (
+          <ThreadTabIcon
+            epicId={props.epicId}
+            tab={props.tab}
+            titleGenerationPending={props.titleGenerationPending}
+          />
+        ) : null
+      }
       worker={
         <WorkerTabIcon
           epicId={props.epicId}
@@ -715,16 +717,9 @@ interface TabItemProps {
   readonly canRenameTabs: boolean;
   /** Chat tabs draw a mascot, and the active tab keeps its close button. */
   readonly taskPane: boolean;
-  readonly menuProps: Omit<
-    TabStripContextMenuProps,
-    | "canRename"
-    | "revealRow"
-    | "onCopyFilePath"
-    | "onEditTitle"
-    | "onOpenUsage"
-    | "chatRouting"
-  >;
-  readonly domRef: (el: HTMLElement | null) => void;
+  readonly menuHandlers: TabStripProps["menuHandlers"];
+  readonly canCloseRight: boolean;
+  readonly setTabRef: (id: string) => (el: HTMLElement | null) => void;
 }
 
 // The chat cost line: the tab's own overflow (this context menu),
@@ -769,7 +764,7 @@ function useChatUsageMenuHandler(
   ]);
 }
 
-function TabItem(props: TabItemProps) {
+const TabItem = memo(function TabItem(props: TabItemProps) {
   if (props.tab.type === "browser-session") {
     return <BrowserTabItem {...props} tab={props.tab} />;
   }
@@ -787,7 +782,7 @@ function TabItem(props: TabItemProps) {
       <TerminalTabItem {...props} tab={props.tab} />
     </TabHostProvider>
   );
-}
+});
 
 function BrowserTabItem(
   props: Omit<TabItemProps, "tab"> & { readonly tab: BrowserSessionTileRef },
@@ -837,17 +832,15 @@ function useTabRenameControl(args: {
   readonly epicId: string;
   /** The view (canvas) tab id the tile's persisted snapshot lives under. */
   readonly viewTabId: string;
-  readonly groupId: string;
   readonly canRenameTabs: boolean;
   readonly terminalControl: TerminalTabControl | null;
   readonly browserPresentation: BrowserTabPresentation | null;
-  readonly onRename: TabItemProps["menuProps"]["onRename"];
+  readonly onRename: TabItemProps["menuHandlers"]["onRename"];
 }) {
   const {
     tab,
     epicId,
     viewTabId,
-    groupId,
     canRenameTabs,
     terminalControl,
     browserPresentation,
@@ -906,7 +899,7 @@ function useTabRenameControl(args: {
       renameTerminalMutate({ sessionId: tab.id, title: trimmed });
       return;
     }
-    onRename(groupId, tab.instanceId, next);
+    onRename(tab, next);
   };
   const rename = useInlineRename({
     value: displayTitle,
@@ -1015,12 +1008,10 @@ function TabItemBody(
     onPromotePreview,
     canRenameTabs,
     taskPane,
-    menuProps,
-    domRef,
+    menuHandlers,
+    canCloseRight,
+    setTabRef,
   } = props;
-  // Read this tab's active/preview/globally-active state per tab so the strip's
-  // map need not depend on the group's `activeTabId`; an active-switch then
-  // re-renders only the two tabs whose flags flip. See `makeSelectTabActivation`.
   const { isActive, isPreview, isGloballyActive } = useTabActivation(
     tabId,
     groupId,
@@ -1071,13 +1062,12 @@ function TabItemBody(
     // mask the adjacent tab that should drive the next insertion boundary.
     disabled: dropDisabled,
   });
-  const { onRename } = menuProps;
+  const { onRename } = menuHandlers;
   const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
       tab,
       epicId,
       viewTabId: tabId,
-      groupId,
       canRenameTabs,
       terminalControl: props.terminalControl,
       browserPresentation: props.browserPresentation,
@@ -1090,8 +1080,8 @@ function TabItemBody(
     tabHostId(tab),
   );
   const setRef = useMemo(
-    () => mergeRefs<HTMLElement>(domRef, dragRef, dropRef),
-    [domRef, dragRef, dropRef],
+    () => mergeRefs<HTMLElement>(setTabRef(tab.instanceId), dragRef, dropRef),
+    [setTabRef, tab.instanceId, dragRef, dropRef],
   );
 
   const { copy } = useClipboardCopy({
@@ -1257,7 +1247,10 @@ function TabItemBody(
         </ContextMenuTrigger>
       </TabItemMotionFrame>
       <TabStripContextMenu
-        {...menuProps}
+        groupId={groupId}
+        tab={tab}
+        canCloseRight={canCloseRight}
+        {...menuHandlers}
         canRename={canRename}
         revealRow={revealedPanelRowOf(tab)}
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
@@ -1679,7 +1672,43 @@ export function TabIcon(props: {
   readonly titleGenerationPending: boolean;
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
-  return <TabIconBody {...props} chatRestingIcon={undefined} />;
+  return (
+    <TabIconBody
+      {...props}
+      chatRestingIcon={undefined}
+      chatRollup={null}
+      chatLiveStatusAllowed
+    />
+  );
+}
+
+/**
+ * A thread's chat tab icon: the thread's live status (including rolled-up
+ * child worker status from the canvas scope) as {@link TabIcon} draws it, with
+ * the thread mark in place of the chat glyph while it is at rest. Withholds
+ * live status when the live-chat ownership, powers, session-access,
+ * remote-deletion, or reachability guards fail.
+ */
+function ThreadTabIcon(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+  readonly titleGenerationPending: boolean;
+}): ReactNode {
+  const { showsLiveStatus, rollup } = useThreadTabStatus(
+    props.epicId,
+    props.tab,
+  );
+  return (
+    <TabIconBody
+      epicId={props.epicId}
+      tab={props.tab}
+      titleGenerationPending={props.titleGenerationPending}
+      browserPresentation={null}
+      chatRestingIcon={<ThreadMark className="size-3.5" />}
+      chatRollup={rollup}
+      chatLiveStatusAllowed={showsLiveStatus}
+    />
+  );
 }
 
 /**
@@ -1698,6 +1727,8 @@ export function WorkerTabIcon(props: {
       titleGenerationPending={props.titleGenerationPending}
       browserPresentation={null}
       chatRestingIcon={<WorkerMark className="size-3.5" />}
+      chatRollup={null}
+      chatLiveStatusAllowed
     />
   );
 }
@@ -1729,6 +1760,8 @@ export function TileStatusIcon(props: {
           />
         )
       }
+      chatRollup={null}
+      chatLiveStatusAllowed
     />
   );
 }
@@ -1740,6 +1773,10 @@ function TabIconBody(props: {
   readonly browserPresentation: BrowserTabPresentation | null;
   /** A chat tab's icon at rest; `undefined` is the chat glyph. */
   readonly chatRestingIcon: ReactNode | undefined;
+  /** Optional rolled-up status from child workers of a live chat tab. */
+  readonly chatRollup: ChatProgressRollup | null;
+  /** Whether live running and notification indicators may render on chat tabs. */
+  readonly chatLiveStatusAllowed: boolean;
 }): ReactNode {
   // Unconditional so hook order holds across tab kinds; the placeholder
   // answers "reachable", which keeps every non-chat tab on its normal glyph.
@@ -1808,6 +1845,8 @@ function TabIconBody(props: {
       variant="live"
       className="size-3.5 shrink-0"
       defaultIcon={defaultIcon}
+      chatRollup={props.chatRollup}
+      chatLiveStatusAllowed={props.chatLiveStatusAllowed}
     />
   );
 }

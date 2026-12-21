@@ -41,7 +41,17 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import {
+  chatRecordsSlice,
+  projectTreeSlice,
+} from "@/stores/epics/open-epic/projection-helpers";
+import type {
+  ArtifactProjection,
+  ArtifactsSlice,
+  ChatsSlice,
+  HeldChatRecordRow,
+} from "@/stores/epics/open-epic/types";
+import { THREAD_FAMILY_RECORDS } from "@/stores/epics/open-epic/test-support/thread-family-records";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -85,6 +95,7 @@ declare global {
 useSettingsStore.getState().setTheme("dark");
 const EPIC_ID = "bots-panel-epic";
 const HOST_ID = "bots-panel-host";
+const VIEWER_ID = "bots-panel-viewer";
 const NOW = Date.now();
 
 const queryClient = new QueryClient({
@@ -126,19 +137,29 @@ const NEEDS_YOU_CHAT = "wp-anchor-check";
 /** The workers with an unread failure; the probe changes it. */
 let failedChatIds: ReadonlySet<string> = new Set(["wp-glossary"]);
 
+/**
+ * `?unread=1`: the bot "Docs writer", one of whose workers failed, and the
+ * thread "Rollout timing question" each hold a message to the person they
+ * have not read.
+ */
+const UNREAD_CHAT_IDS: ReadonlySet<string> =
+  new URLSearchParams(window.location.search).get("unread") === "1"
+    ? new Set(["wp-docs-bot", "wp-thread"])
+    : new Set();
+
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
     pendingApproval: chatId === NEEDS_YOU_CHAT,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: failedChatIds.has(chatId),
-    unreadDone: false,
+    unreadDone: UNREAD_CHAT_IDS.has(chatId),
     unreadCount: 1,
   });
   return {
     epics: {},
     chats: Object.fromEntries(
-      [NEEDS_YOU_CHAT, ...failedChatIds].map((chatId) => [
+      [NEEDS_YOU_CHAT, ...failedChatIds, ...UNREAD_CHAT_IDS].map((chatId) => [
         chatId,
         flags(chatId),
       ]),
@@ -201,7 +222,7 @@ function makeMeta(): EarlyMetaEpic {
 // owner and no starter, so each counts as theirs through the viewer owning it.
 useAuthStore.setState({
   profile: {
-    userId: "bots-panel-viewer",
+    userId: VIEWER_ID,
     userName: "Person",
     email: "person@example.com",
   },
@@ -439,7 +460,63 @@ const BASE_CHATS = [
   }),
 ];
 
-const CHATS = BASE_CHATS;
+const NESTED_CASE = (() => {
+  const value = new URLSearchParams(window.location.search).get("nested");
+  return value === "active" || value === "archived" || value === "deleted"
+    ? value
+    : null;
+})();
+
+const NESTED_FAMILY_ROWS: ReadonlyArray<HeldChatRecordRow> =
+  NESTED_CASE === null
+    ? []
+    : THREAD_FAMILY_RECORDS.slice(0, 3)
+        .filter((row) => NESTED_CASE !== "deleted" || row.chatId !== "X")
+        .map((row) => {
+          let title: string;
+          let createdAt: number;
+          switch (row.chatId) {
+            case "B":
+              title = "Nested family bot";
+              createdAt = NOW - 30_000;
+              break;
+            case "X":
+              title = "Origin thread X";
+              createdAt = NOW - 20_000;
+              break;
+            default:
+              title = "Nested thread Y";
+              createdAt = NOW - 10_000;
+          }
+          return {
+            ...row,
+            title,
+            ownerUserId: VIEWER_ID,
+            originHostId: HOST_ID,
+            createdAt,
+            updatedAt: createdAt,
+            archived: row.chatId === "X" && NESTED_CASE === "archived",
+            archivedAt:
+              row.chatId === "X" && NESTED_CASE === "archived"
+                ? createdAt
+                : null,
+          };
+        });
+
+const nestedChats = chatRecordsSlice(NESTED_FAMILY_ROWS, VIEWER_ID, null);
+const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> = [
+  ...BASE_CHATS,
+  ...Object.values(nestedChats.byId),
+];
+const CHATS_SLICE: ChatsSlice = {
+  allIds: CHATS.map((chat) => chat.id),
+  byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
+};
+const ARTIFACTS_SLICE: ArtifactsSlice = {
+  allIds: ARTIFACTS.map((entry) => entry.id),
+  byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
+};
+const TREE = projectTreeSlice(ARTIFACTS_SLICE, CHATS_SLICE);
 
 const WORKING = new Set([
   "wp-changelog",
@@ -463,63 +540,10 @@ useAgentActivityStore.setState((state) => {
   return { byHost: next };
 });
 
-interface TreeEntry {
-  readonly id: string;
-  readonly parentId: string | null;
-  readonly title: string;
-  readonly type: "chat" | "spec";
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
-
-// The Artifacts and Agents panels' trees read the tree index, which the
-// projector derives from the task's documents: the plain artifacts and the
-// chats, each under its parent.
-const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
-  ...ARTIFACTS.map((entry): TreeEntry => ({
-    id: entry.id,
-    parentId: entry.parentId,
-    title: entry.title,
-    type: "spec",
-    createdAt: entry.createdAt,
-    updatedAt: entry.updatedAt,
-  })),
-  ...CHATS.map((chat): TreeEntry => ({
-    id: chat.id,
-    parentId: chat.parentId,
-    title: chat.title,
-    type: "chat",
-    createdAt: chat.createdAt,
-    updatedAt: chat.updatedAt,
-  })),
-];
-
-function childIdsOf(parentId: string | null): ReadonlyArray<string> {
-  return TREE_ENTRIES.filter((entry) => entry.parentId === parentId).map(
-    (entry) => entry.id,
-  );
-}
-
 SESSION.store.setState({
-  tree: {
-    rootIds: childIdsOf(null),
-    childrenByParent: Object.fromEntries(
-      TREE_ENTRIES.filter((entry) => childIdsOf(entry.id).length > 0).map(
-        (entry) => [entry.id, childIdsOf(entry.id)],
-      ),
-    ),
-    nodeById: Object.fromEntries(
-      TREE_ENTRIES.map((entry) => [entry.id, { ...entry, status: null }]),
-    ),
-  },
-  artifacts: {
-    allIds: ARTIFACTS.map((entry) => entry.id),
-    byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
-  },
-  chats: {
-    allIds: CHATS.map((chat) => chat.id),
-    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
-  },
+  tree: TREE,
+  artifacts: ARTIFACTS_SLICE,
+  chats: CHATS_SLICE,
 });
 
 // One open browser, so the Browsers panel has something to search: the header's

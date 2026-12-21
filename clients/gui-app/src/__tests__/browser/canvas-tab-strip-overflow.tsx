@@ -206,8 +206,8 @@ export function CanvasTabStripOverflowFixture(props: {
         onCloseAll: () => undefined,
         onSplit: () => undefined,
         onRevealInSidebar: () => undefined,
-        onRename: (_groupId, tabId, title) => {
-          committedRenames.push({ tabId, title });
+        onRename: (tab, title) => {
+          committedRenames.push({ tabId: tab.instanceId, title });
         },
       }}
     />

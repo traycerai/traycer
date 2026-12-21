@@ -7,9 +7,13 @@ import {
   RETRY_RECOVERED_ERROR_CODE,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
-import { UNCHECKED_COMMAND_NOTICE_PREFIX } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  BOTS_VIEW_RULE_VERSION,
+  UNCHECKED_COMMAND_NOTICE_PREFIX,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
-import type { FocusedSliceModel } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
+import { focusedTurnBody } from "@traycer/protocol/persistence/chat-transcript/focused-body";
+import { type FocusedSliceModel } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
 import {
   projectTranscriptRows,
   type TranscriptRowDescriptor,
@@ -22,7 +26,10 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  courierSegmentTime,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
@@ -1244,6 +1251,294 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(seedCounts.pendingInterview).toBeGreaterThanOrEqual(10);
     expect(seedCounts.decorationOnlySlice).toBeGreaterThanOrEqual(10);
     expect(seedCounts.codexRetryLifecycle).toBeGreaterThanOrEqual(10);
+  });
+
+  it("keeps stamped proposals and created sandboxes in the full and reduced Focused view", () => {
+    const triggerProposal = (dismissed: boolean) => ({
+      catalogueId: "sentry",
+      scopeKey: "project:checkout-web",
+      scopeLabel: "checkout-web",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+      reason: "Private trigger reason",
+      installSnapshot: { state: "connected", installKeys: ["install-1"] },
+      dismissed,
+    });
+    const connectorProposal = (dismissed: boolean) => ({
+      catalogueId: "github",
+      reason: "Private connector reason",
+      dismissed,
+    });
+    const deferredTriggerProposal = (state: "waiting" | "dismissed") => ({
+      catalogueId: "sentry",
+      scopeKey: "project:checkout-web",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+      reason: "Private deferred reason",
+      state,
+    });
+    const setupProposal = {
+      versionId: "00000000-0000-4000-8000-000000000001",
+      environmentId: "environment-1",
+      repositories: [{ owner: "traycerai", repo: "traycer" }],
+    };
+    const mixedSetupProposal = {
+      versionId: "00000000-0000-4000-8000-000000000002",
+      environmentId: "environment-private",
+      repositories: [
+        { owner: "traycerai", repo: "PRIVATE-MIXED-SETUP-DETAIL" },
+      ],
+    };
+    const secretRequest = {
+      requestId: "req-secret-setup",
+      input: null,
+      secret: { name: "API_TOKEN", reason: "Connect the service" },
+      settlement: null,
+    };
+    const sandbox = {
+      sandboxId: "sandbox-1",
+      hostId: "host-1",
+      name: "Sandbox",
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+    };
+    function calls(nested: boolean) {
+      const where = nested ? "nested" : "top";
+      const call = (id: string, toolName: string, stamp: RawBlock) => ({
+        blockId: id + "-" + where,
+        type: "tool_call",
+        status: "completed",
+        timestamp: nested ? 57 : 51,
+        toolName,
+        error: null,
+        parentBlockId: nested ? "proposal-child" : null,
+        inputSummary: "PRIVATE-FULL-INPUT",
+        inputDetail: { kind: "command", command: "PRIVATE-COMMAND" },
+        progress: "PRIVATE-PROGRESS",
+        ...stamp,
+      });
+      return [
+        call("raw-trigger", "traycer_propose_trigger", {}),
+        call("trigger", "traycer_propose_trigger", {
+          triggerProposal: triggerProposal(nested),
+        }),
+        call("deferred", "traycer_propose_trigger", {
+          deferredTriggerProposal: deferredTriggerProposal(
+            nested ? "dismissed" : "waiting",
+          ),
+        }),
+        call("connector", "traycer_propose_connector", {
+          connectorProposal: connectorProposal(!nested),
+        }),
+        call("setup", "Propose", { sandboxSetupProposal: setupProposal }),
+        call("mixed", "Propose", {
+          sandboxSetupProposal: mixedSetupProposal,
+          request: {
+            ...secretRequest,
+            requestId: secretRequest.requestId + "-" + where,
+          },
+        }),
+        call("raw-setup", "Propose", {}),
+        call("sandbox", "CreateSandbox", { sandbox }),
+        call("raw-sandbox", "CreateSandbox", { sandbox: null }),
+        call("image", "image_generation", { sandbox }),
+        call("raw-connector", "traycer_propose_connector", {}),
+      ];
+    }
+    const assistant = messageSchema.parse({
+      role: "assistant",
+      messageId: "m-t-proposals",
+      sender: agentSender("claude"),
+      blocks: [
+        ...calls(false),
+        {
+          blockId: "proposal-card",
+          status: "completed",
+          timestamp: 56,
+          type: "subagent",
+          name: "helper",
+          task: "work",
+          progressUpdates: [],
+          result: null,
+          spawnToolCallId: null,
+        },
+        {
+          type: "subagent",
+          blockId: "proposal-child",
+          parentBlockId: "proposal-card",
+          status: "completed",
+          timestamp: 56,
+          name: null,
+          task: "PRIVATE-SUBAGENT-TASK",
+          progressUpdates: [],
+          result: null,
+        },
+        ...calls(true),
+      ],
+      startedAt: 50,
+      timestamp: 70,
+      turnId: "t-proposals",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      imageResolutions: [],
+    });
+    const messages = [makeUserMessage("m-user-0", false, 10), assistant];
+    const input: RenderedMessagesInput = {
+      messages,
+      events: [],
+      rowContext: {},
+      pendingUserMessages: [],
+      withdrawnMessageId: null,
+      liveAssistantMessage: null,
+      activeTurn: null,
+      runStatus: "idle",
+      setupCardWindows: [],
+      epicId: "epic-1",
+      ownerId: "chat-1",
+      ownerKind: "chat",
+      viewTabId: "tab-1",
+    };
+    function renderTurn(source: RenderedMessagesInput) {
+      const { result, unmount } = renderHook(() =>
+        useRenderedMessages(source, DISPLAY_CONTEXT),
+      );
+      const drawn = projectCourierTranscript({
+        exchangePeers: NO_EXCHANGE_PEERS,
+        messages: result.current,
+        judgingApprovalIds: new Set(),
+      });
+      unmount();
+      const row = drawn.find((message) => message.role === "assistant");
+      if (!row || row.role !== "assistant")
+        throw new Error("missing proposal row");
+      return row;
+    }
+    const expected = [
+      "trigger-top",
+      "deferred-top",
+      "connector-top",
+      "setup-top",
+      "mixed-top",
+      "sandbox-top",
+      "trigger-nested",
+      "deferred-nested",
+      "connector-nested",
+      "setup-nested",
+      "sandbox-nested",
+    ];
+    const view = renderHook(
+      (props: RenderedMessagesInput) =>
+        useRenderedMessages(props, DISPLAY_CONTEXT),
+      { initialProps: input },
+    );
+    function deferredState() {
+      return view.result.current.flatMap((row) =>
+        row.role === "assistant"
+          ? row.segments.flatMap((segment) =>
+              segment.kind === "tool" && segment.id === "deferred-top"
+                ? [segment.deferredTriggerProposal?.state]
+                : [],
+            )
+          : [],
+      );
+    }
+    expect(deferredState()).toEqual(["waiting"]);
+    if (assistant.role !== "assistant") throw new Error("missing assistant");
+    const settled = {
+      ...assistant,
+      blocks: assistant.blocks.map((block) =>
+        block.type === "tool_call" &&
+        block.blockId === "deferred-top" &&
+        block.deferredTriggerProposal !== undefined
+          ? {
+              ...block,
+              deferredTriggerProposal: {
+                ...block.deferredTriggerProposal,
+                state: "disconnected" as const,
+              },
+            }
+          : block,
+      ),
+    };
+    view.rerender({ ...input, messages: [messages[0], settled] });
+    expect(deferredState()).toEqual(["disconnected"]);
+    view.unmount();
+    const appRow = renderTurn(input);
+    expect(appRow.segments.map((segment) => segment.id)).toEqual(expected);
+    const descriptors = projectTranscriptRows({
+      messages,
+      events: [],
+      activeTurnId: null,
+      chatId: "chat-1",
+    });
+    const { classes, checked } = focusedRowClasses(descriptors, messages, []);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(10);
+    expect(
+      classes[
+        descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
+      ],
+    ).toBe("drawn");
+    const turnKey = "t-proposals";
+    const turn = checked.get(turnKey);
+    if (!turn || turn === "unknown")
+      throw new Error("unclassified proposal turn");
+    expect(turn.models.get(0)?.drawnIds).toEqual(expected);
+    const reduced = focusedTurnBody({ ...turn, turnKey, live: false });
+    if ("declined" in reduced) throw new Error(reduced.declined);
+    expect(reduced.slices.get(0)?.partIds).toEqual(expected);
+    const copied = renderTurn({
+      ...input,
+      messages: reduced.records.map((record) => messageSchema.parse(record)),
+    });
+    expect(copied.segments.map((segment) => segment.id)).toEqual(expected);
+    for (const row of [appRow, copied]) {
+      expect(row.segments.map(courierSegmentTime)).toEqual([
+        51,
+        51,
+        51,
+        51,
+        null,
+        51,
+        57,
+        57,
+        57,
+        null,
+        null,
+      ]);
+      for (const parentId of [null, "proposal-child"]) {
+        const where = parentId === null ? "top" : "nested";
+        expect(row.segments).toContainEqual(
+          expect.objectContaining({
+            id: "setup-" + where,
+            parentId,
+            sandboxSetupProposal: setupProposal,
+          }),
+        );
+        expect(row.segments).toContainEqual(
+          expect.objectContaining({
+            id: "sandbox-" + where,
+            parentId,
+            sandbox,
+          }),
+        );
+      }
+      const mixed = row.segments.find((segment) => segment.id === "mixed-top");
+      if (!mixed) throw new Error("missing top mixed secret request");
+      expect(mixed).toEqual(
+        expect.objectContaining({
+          parentId: null,
+          request: { ...secretRequest, requestId: "req-secret-setup-top" },
+        }),
+      );
+      expect(mixed).not.toHaveProperty("sandboxSetupProposal");
+    }
+    const serialized = JSON.stringify(reduced.records);
+    expect(serialized).not.toContain("PRIVATE-");
+    expect(serialized).not.toContain("Private connector reason");
+    expect(serialized).not.toContain("Private trigger reason");
+    expect(serialized).not.toContain("Private deferred reason");
   });
 
   it("homes a nested send across a steer onto part 0 in both the GUI and focusedRowClasses", () => {

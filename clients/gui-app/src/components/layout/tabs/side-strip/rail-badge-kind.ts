@@ -30,8 +30,7 @@ export const RAIL_BADGE_TONE: Readonly<Record<RailBadgeKind, IndicatorTone>> = {
  * The one badge a task shows: waiting (as approval or reply), then failed,
  * then unread-done. The indicator already carries a warm session's waiting
  * reason (`withWaitingIndicator`). When both a question and an approval are
- * pending the reply wins, the order `tabWaitingReason` uses. A pending fork is
- * the host's own business and gives no badge.
+ * pending the reply wins, the order `tabWaitingReason` uses.
  */
 export function railBadgeOf(
   indicator: NotificationIndicatorState,

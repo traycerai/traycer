@@ -22,6 +22,7 @@ import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import {
   FIXTURE_LOCAL_HOST,
+  seedFactoryTasks,
   seedListedTasks,
   type SeededTask,
 } from "./listed-tasks-seed";
@@ -58,6 +59,7 @@ import {
   seedSideStripSections,
   seedSideStripTabs,
   seedSideStripWaitingAgents,
+  setSideStripCompletionUnread,
   type SeededSection,
 } from "./side-tab-strip-seed";
 import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
@@ -141,6 +143,8 @@ interface SideTabStripProbe {
   readonly renameTask: (epicId: string, name: string) => void;
   /** Makes a task's tab the active one, as a shortcut or a palette jump would. */
   readonly activate: (epicId: string) => void;
+  /** Changes one marks-scene completion's read state. */
+  readonly setCompletionUnread: (epicId: string, unread: boolean) => void;
 }
 
 declare global {
@@ -172,6 +176,9 @@ const MARKS =
 /** `?names=1` adds rows of a short name and of long ones to the marks list. */
 const MARK_NAMES =
   new URLSearchParams(window.location.search).get("names") === "1";
+/** `?unread=1`, with `names=1`: marks a long task name unread. */
+const UNREAD_NAME =
+  new URLSearchParams(window.location.search).get("unread") === "1";
 const DARK =
   new URLSearchParams(window.location.search).get("theme") === "dark";
 const LONG_TITLES =
@@ -192,9 +199,22 @@ const PHONE_FORM: MobileStripForm | null =
 const VIEWER =
   new URLSearchParams(window.location.search).get("viewer") === "1";
 
+/**
+ * `?replies=1`, with `scene=sections`: an approval and a failure each beside
+ * an unread reply in another of the task's chats.
+ */
+const REPLIES =
+  new URLSearchParams(window.location.search).get("replies") === "1";
+
+/** `?factory=<id>`, with `viewer=1`: the listing answers that task as a factory. */
+const FACTORY_ID = new URLSearchParams(window.location.search).get("factory");
+
 /** `?drafts=1`: six stored drafts, plus Settings and History. */
 const DRAFT_TABS =
   new URLSearchParams(window.location.search).get("drafts") === "1";
+/** `?home=1` shows the system row for its `unread={null}` tone check. */
+const HOME_ROW =
+  new URLSearchParams(window.location.search).get("home") === "1";
 
 function seedScene(): void {
   if (SECTIONS_SCENE) {
@@ -212,11 +232,14 @@ function seedScene(): void {
       arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
     });
   }
+  if (HOME_ROW) {
+    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+  }
   if (PAIRS) seedSideStripPairs();
-  else if (MARKS) seedSideStripMarks(MARK_NAMES);
+  else if (MARKS) seedSideStripMarks(MARK_NAMES, UNREAD_NAME);
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
-  else seedSideStripSections(LONG_TITLES);
+  else seedSideStripSections(LONG_TITLES, REPLIES);
   if (DRAFT_TABS) seedDraftsAndSystemTabs();
 }
 /**
@@ -346,6 +369,7 @@ function buildProbe(): SideTabStripProbe {
         activeItemId: tabItemId({ kind: "epic", id: epicId }),
       });
     },
+    setCompletionUnread: setSideStripCompletionUnread,
   };
 }
 
@@ -481,6 +505,7 @@ installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useSideTabStripStore.getState().resetWidth();
 useSideTabStripStore.getState().setCollapsed(RAIL);
 seedScene();
+if (FACTORY_ID !== null) seedFactoryTasks([FACTORY_ID]);
 if (VIEWER) seedViewerListing();
 if (WAITING_AGENTS) seedSideStripWaitingAgents(PAIRS);
 

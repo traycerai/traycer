@@ -23,3 +23,26 @@ export const CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR = 62;
  * `retryHistoryBackfill` while history is `pending`.
  */
 export const CHAT_SUBSCRIBE_HISTORY_FACT_MINOR = 64;
+
+/**
+ * From this minor, a person's `after_safe_point` send whose settings (model,
+ * reasoning effort, service tier, profile or harness) differ from the running
+ * turn's ends that turn at its next step gap and runs as the follow-up under
+ * its own settings, instead of running next. A send whose only differences
+ * are settings the turn's harness switches to mid-turn (the active turn's
+ * `midTurnSettings`) folds into the running turn and switches it, and the
+ * queue row's Send now reports no `settings` restart reason for it. A send
+ * that switches folders still runs next. The schema is 1.64's plus the active
+ * turn's `midTurnSettings`. Below it the host runs such a send next, which is
+ * what an older client told the person it would do.
+ */
+export const CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR = 65;
+
+/**
+ * The agent's forwards may be on any port from 1. Below it the host leaves
+ * out a forward with a port under 1024.
+ */
+export const CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR = 66;
+
+/** Foreground deferred trigger resolution, status and dismissal. */
+export const CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR = 68;

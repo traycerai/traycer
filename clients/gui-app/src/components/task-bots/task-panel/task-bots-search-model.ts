@@ -1,6 +1,7 @@
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import {
   censusOf,
   classifiableChat,
@@ -14,7 +15,11 @@ import type { TeammateTaskBot } from "./teammate-task-chats";
 
 /** What a search result is, as the Bots panel names and opens it. */
 export type TaskSearchSubject =
-  | { readonly kind: "bot"; readonly chat: TaskChatRow }
+  | {
+      readonly kind: "bot";
+      readonly chat: TaskChatRow;
+      readonly ordinaryTeamChat?: true;
+    }
   | {
       readonly kind: "thread";
       readonly chat: TaskChatRow;
@@ -26,11 +31,11 @@ export type TaskSearchSubject =
       readonly chat: TaskChatRow;
       readonly bot: TaskChatRow;
     }
-  | { readonly kind: "teammate-bot"; readonly chat: CloudChatSummaryV13 }
+  | { readonly kind: "teammate-bot"; readonly chat: CloudChatSummaryV14 }
   | {
       readonly kind: "teammate-thread";
-      readonly chat: CloudChatSummaryV13;
-      readonly bot: CloudChatSummaryV13;
+      readonly chat: CloudChatSummaryV14;
+      readonly bot: CloudChatSummaryV14;
     }
   /**
    * A chat of the task the Bots list has no place for: an artifact's chat, an
@@ -96,7 +101,8 @@ export interface TaskSearchIndex {
 
 /**
  * Titles are read from what the panel lists: chats that are not archived
- * unless `showArchived`, and teammates' bots and threads.
+ * unless `showArchived`, threads someone has written in, and teammates' bots
+ * and threads.
  */
 export function taskSearchIndex(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -249,6 +255,7 @@ function titleCandidates(
     if (chat.archivedAt !== null && !input.showArchived) continue;
     const subject = subjects.get(chat.id);
     if (subject === undefined) continue;
+    if (subject.kind === "thread" && !threadWritten(chat)) continue;
     candidates.set(chat.id, subject);
   }
   for (const bot of input.teammates) {
@@ -307,8 +314,8 @@ function taskSearchSubjects(input: {
     role: classifyTaskChat(classifiableChat(chat), census),
   }));
   const roles = new Map(placed.map(({ chat, role }) => [chat.id, role]));
-  const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot.chat]));
-  const listedBotOf = (chat: TaskChatRow): TaskChatRow | null => {
+  const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot]));
+  const listedBotOf = (chat: TaskChatRow): TaskBotSummary | null => {
     const seen = new Set<string>();
     let current: TaskChatRow | undefined = chat;
     while (current !== undefined && !seen.has(current.id)) {
@@ -337,12 +344,18 @@ function taskSearchSubjects(input: {
 function subjectOf(
   chat: TaskChatRow,
   role: TaskChatRole,
-  bot: TaskChatRow | null,
+  bot: TaskBotSummary | null,
 ): TaskSearchSubject {
   if (bot !== null) {
-    if (role === "bot") return { kind: "bot", chat };
-    if (role === "thread") return { kind: "thread", chat, bot };
-    if (role === "agent") return { kind: "agent", chat, bot };
+    if (role === "bot") {
+      return {
+        kind: "bot",
+        chat,
+        ...(bot.ordinaryTeamChat === true ? { ordinaryTeamChat: true } : {}),
+      };
+    }
+    if (role === "thread") return { kind: "thread", chat, bot: bot.chat };
+    if (role === "agent") return { kind: "agent", chat, bot: bot.chat };
   }
   return {
     kind: "other",

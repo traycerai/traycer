@@ -1,4 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isHostTransportFailure } from "@/lib/host-error-toast";
+import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import {
   useQueryClient,
   type QueryKey,
@@ -32,7 +36,7 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 
 /**
  * A cache hit, a manual write and a cancelled refresh can all look successful.
@@ -247,7 +251,7 @@ function useInventorySubject(
 
 function bindingSubject(
   identity: string | null,
-  status: EnvironmentStatusResponseV13 | null,
+  status: EnvironmentStatusResponseV14 | null,
 ): string | null {
   if (
     status?.reachability !== "connected" ||
@@ -297,7 +301,7 @@ function selectedEnvironment(
 
 function matchesPlacement(
   host: HostScopeOption,
-  status: EnvironmentStatusResponseV13 | null,
+  status: EnvironmentStatusResponseV14 | null,
   binding: EnvironmentHostBinding,
   authority: InventoryAuthority,
 ): boolean {
@@ -399,6 +403,43 @@ function useInventoryRetry(
   );
 }
 
+/**
+ * Whether this computer's own placement read was lost with its connection
+ * (a restart, which a committed move expects) and the connection has not come
+ * back: the page waits for the computer rather than offering a retry against
+ * nothing. The read is asked again once per return of the connection; a
+ * second failure on the same connection, and any failure the computer
+ * answered, stay for Retry.
+ */
+function useLostPlacementWait(
+  scope: HostScope,
+  query: UseQueryResult | null,
+): boolean {
+  const { hostId } = scope;
+  const lease = useHostLease(hostId)?.status === "ready";
+  const sessionReady = useRemoteSessionPollReadiness(hostId ?? "");
+  const connected = scope.host?.connectable === true && lease && sessionReady;
+  const lost =
+    query?.isError === true &&
+    query.error instanceof HostRpcError &&
+    isHostTransportFailure(query.error);
+  const seen = useRef({ hostId, connected, epoch: 0, reread: -1 });
+  const refetch = query?.refetch;
+  useEffect(() => {
+    const previous = seen.current;
+    const sameHost = previous.hostId === hostId;
+    const returned = sameHost && connected && !previous.connected;
+    const epoch = sameHost ? previous.epoch + (returned ? 1 : 0) : 0;
+    const reread = sameHost && epoch === previous.epoch ? previous.reread : -1;
+    seen.current = { hostId, connected, epoch, reread };
+    if (!lost || !connected || epoch === 0 || reread === epoch) return;
+    if (refetch === undefined) return;
+    seen.current = { ...seen.current, reread: epoch };
+    void refetch({ cancelRefetch: false });
+  }, [hostId, connected, lost, refetch]);
+  return lost && !connected;
+}
+
 /** Personal and unbound both answer explicit=false. The viewer's host list
  * must still confirm this placement before the inventory can be read. */
 export function useOverviewInventoryBinding(
@@ -436,7 +477,33 @@ export function useOverviewInventoryBinding(
       placement.kind === "binding" ? placement.query : null,
       subject,
     )?.data ?? null;
-  const retry = useInventoryRetry(access, placement, subject, binding);
+  const placementRetry = useInventoryRetry(access, placement, subject, binding);
+  const waitingForComputer = useLostPlacementWait(
+    scope,
+    placement.kind === "binding" ? placement.query : null,
+  );
+  const retry = waitingForComputer ? null : placementRetry;
+  const placed = placedBinding({
+    host,
+    binding,
+    placement,
+    authority,
+    status,
+  });
+  return placed === null
+    ? { binding: null, retry }
+    : { binding: placed, retry: null };
+}
+
+/** The binding once it is read, settled and agrees with where this computer is placed. */
+function placedBinding(input: {
+  readonly host: HostScopeOption | null;
+  readonly binding: EnvironmentHostBinding | null;
+  readonly placement: EnvironmentHostRead;
+  readonly authority: InventoryAuthority | null;
+  readonly status: EnvironmentStatusResponseV14 | null;
+}): EnvironmentHostBinding | null {
+  const { host, binding, placement, authority, status } = input;
   if (
     !host ||
     !binding ||
@@ -445,6 +512,6 @@ export function useOverviewInventoryBinding(
     !authority ||
     !matchesPlacement(host, status, binding, authority)
   )
-    return { binding: null, retry };
-  return { binding, retry: null };
+    return null;
+  return binding;
 }

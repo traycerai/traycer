@@ -2,19 +2,26 @@
  * The chat record table's identity and watermark rules: a chat is
  * `(owner, origin host, id)`, a later copy of it outranks an earlier one by
  * its transfer watermark, and a removal ends only the copies at or below its
- * own. Driven against `createChatRecordTable`, which both the list answers and
- * the stream's deltas write.
+ * own. A chat's `firstMessageAt` fact is filled, never overwritten, by an
+ * answer of the same revision. Driven against `createChatRecordTable`, which
+ * both the list answers and the stream's deltas write.
  */
 import { describe, expect, it } from "vitest";
 import type {
   ChatRecordSummaryStreamV112,
+  ChatRecordSummaryStreamV113,
   ChatRecordWatermark,
   CompatibleChatRecordSummary,
   ExternalThreadOrigin,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import { createChatRecordTable } from "../runtime/chat-record-table";
-import { EMPTY_RECORD_STAND_INS } from "../types";
+import { taskPanelBotsAndThreads } from "@/components/task-bots/chat-rows";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "../runtime/chat-migration-slice";
+import {
+  createChatRecordTable,
+  type ChatRecordTable,
+} from "../runtime/chat-record-table";
+import { EMPTY_PROJECTED_SLICES, EMPTY_RECORD_STAND_INS } from "../types";
 
 const EPIC_ID = "epic-watermark";
 const OWNER = "user-a";
@@ -52,7 +59,7 @@ function row(overrides: Partial<ListedRow>): ListedRow {
 }
 
 function upsert(
-  overrides: Partial<ChatRecordSummaryStreamV112>,
+  overrides: Partial<ChatRecordSummaryStreamV113>,
 ): ChatRecordDelta {
   const { docResident: _docResident, evicted: _evicted, ...stream } = row({});
   return {
@@ -372,6 +379,107 @@ describe("rows carried across a session replacement", () => {
     expect(later.current().byId[CHAT]?.title).toBe("Live A");
     expect(later.standIns().provisionalChatSourceHosts[CHAT]).toBeUndefined();
   });
+
+  it("retires an owner-point seed when the first list fails", () => {
+    const table = freshTable(OWNER);
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        revision: 4,
+        archived: true,
+        archivedAt: 19,
+      }),
+    });
+    expect(table.current().allIds).toEqual([CHAT]);
+
+    table.retireProvisionalRows();
+
+    expect(table.current().allIds).toEqual([]);
+  });
+
+  it("hides an owner-point seed after the viewer changes", () => {
+    let viewer: string | null = OWNER;
+    const table = createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      onBeforePublish: () => undefined,
+      now: () => 0,
+    });
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        revision: 4,
+        archived: true,
+        archivedAt: 19,
+      }),
+    });
+    expect(table.current().allIds).toEqual([CHAT]);
+
+    viewer = null;
+    table.republishForCurrentUser();
+
+    expect(table.current().allIds).toEqual([]);
+  });
+
+  it("replaces an epoch-0 owner-point seed with the returned owner's epoch-2 point", () => {
+    const table = freshTable(OWNER);
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        revision: 4,
+        archived: true,
+        archivedAt: 19,
+        title: "Old A archive",
+      }),
+    });
+    expect(table.current().byId[CHAT]).toMatchObject({
+      title: "Old A archive",
+      archivedAt: 2,
+      docResident: null,
+    });
+
+    const returned = table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ownerUserId: OWNER,
+        originHostId: "host-A",
+        ownerEpoch: 2,
+        revision: 1,
+        archived: false,
+        archivedAt: null,
+        title: "Returned A copy",
+      }),
+    });
+
+    expect(returned?.chatRecords.byId[CHAT]).toMatchObject({
+      title: "Returned A copy",
+      archivedAt: null,
+      docResident: null,
+    });
+    expect(
+      table.applyConfirmedMutation({
+        kind: "remote-archive",
+        record: row({
+          ownerUserId: OWNER,
+          originHostId: "host-A",
+          ownerEpoch: 1,
+          revision: 50,
+          archived: true,
+          archivedAt: 50,
+          title: "Stale A copy",
+        }),
+      }),
+    ).toBeNull();
+    expect(table.current().byId[CHAT].title).toBe("Returned A copy");
+  });
 });
 
 describe("a higher-epoch upsert does not inherit the prior copy's home or external link", () => {
@@ -498,4 +606,358 @@ describe("a recency patch while a chat is held under two hosts", () => {
     expect(table.current().byId[CHAT].updatedAt).toBe(2);
     expect(table.snapshotIncompleteSeq()).toBe(incompleteBefore + 1);
   });
+});
+
+describe("an unknown-home environment chat with a remote archive point", () => {
+  it("admits its same-revision creator home and then clears the archive on a newer active row", () => {
+    const table = freshTable(OWNER);
+    const held = {
+      chatId: CHAT,
+      ownerUserId: "env_team",
+      originHostId: "host-team",
+      ownerEpoch: 3,
+      revision: 7,
+      title: "Held title",
+      updatedAt: 2,
+      origin: "foreign" as const,
+      visibility: "task" as const,
+    };
+    table.applyDelta(upsert(held));
+
+    expect(table.current().allIds).toEqual([]);
+    const beforePoint = table.ingestSeq();
+
+    table.applyConfirmedMutation({
+      kind: "remote-archive",
+      record: row({
+        ...held,
+        origin: "own",
+        docResident: false,
+        archived: true,
+        archivedAt: 19,
+      }),
+    });
+    expect(table.ingestSeq()).toBeGreaterThan(beforePoint);
+    expect(table.current().allIds).toEqual([]);
+
+    table.applyRecords(
+      [
+        row({
+          ...held,
+          origin: "own",
+          title: "Registry title",
+          updatedAt: 99,
+          docResident: false,
+          archived: true,
+          archivedAt: 19,
+        }),
+      ],
+      table.ingestSeq(),
+    );
+    expect(table.current().byId[CHAT]).toMatchObject({
+      archivedAt: 19,
+      title: "Held title",
+      updatedAt: 2,
+      hostId: "host-team",
+      userId: "env_team",
+      ownedByViewer: true,
+      docResident: false,
+    });
+
+    table.applyRecords(
+      [
+        row({
+          ...held,
+          origin: "own",
+          revision: 8,
+          title: "Active title",
+          updatedAt: 20,
+          docResident: false,
+          archived: false,
+          archivedAt: null,
+        }),
+      ],
+      table.ingestSeq(),
+    );
+    expect(table.current().byId[CHAT]).toMatchObject({
+      archivedAt: null,
+      title: "Active title",
+      updatedAt: 20,
+      docResident: false,
+    });
+  });
+});
+
+/** What a row says of `firstMessageAt`: a time, `null` for never, or no key. */
+type Stated = number | null | "omitted";
+
+type RowFacts = Partial<
+  Pick<
+    ListedRow,
+    | "chatId"
+    | "ownerUserId"
+    | "originHostId"
+    | "origin"
+    | "revision"
+    | "title"
+    | "createdAt"
+    | "updatedAt"
+    | "chatKind"
+    | "threadOf"
+    | "parentChatId"
+    | "firstMessageAt"
+  >
+> & { readonly ownerEpoch?: ChatRecordWatermark };
+
+function stating(stated: Stated): Pick<RowFacts, "firstMessageAt"> {
+  return stated === "omitted" ? {} : { firstMessageAt: stated };
+}
+
+function projectedFact(table: ChatRecordTable): Stated {
+  const fact = table.current().byId[CHAT].firstMessageAt;
+  return fact === undefined ? "omitted" : fact;
+}
+
+interface ListPath {
+  readonly name: string;
+  readonly apply: (table: ChatRecordTable, rows: readonly RowFacts[]) => void;
+}
+
+/** The two ways the table learns a row, each fed one answer or one frame per row. */
+const LIST_PATHS: readonly ListPath[] = [
+  {
+    name: "a list snapshot",
+    apply: (table, rows) => {
+      table.applyRecords(
+        rows.map((facts) => row(facts)),
+        table.ingestSeq(),
+      );
+    },
+  },
+  {
+    name: "a stream upsert",
+    apply: (table, rows) => {
+      for (const facts of rows) table.applyDelta(upsert(facts));
+    },
+  },
+];
+
+const HELD_ROW = {
+  revision: 5,
+  ownerEpoch: 2,
+  title: "Held",
+  createdAt: 7,
+  updatedAt: 10,
+} satisfies RowFacts;
+
+const OTHER_FIELDS = { title: "Other", updatedAt: 99 } satisfies RowFacts;
+
+describe.each(LIST_PATHS)("firstMessageAt over $name", ({ apply }) => {
+  function holding(held: Stated): ChatRecordTable {
+    const table = freshTable(OWNER);
+    apply(table, [{ ...HELD_ROW, ...stating(held) }]);
+    return table;
+  }
+
+  it.each<{ held: Stated; said: Stated; kept: Stated }>([
+    { held: "omitted", said: null, kept: null },
+    { held: "omitted", said: 1_700, kept: 1_700 },
+    { held: null, said: "omitted", kept: null },
+    { held: null, said: 1_700, kept: 1_700 },
+    { held: null, said: 0, kept: 0 },
+    { held: 1_700, said: null, kept: 1_700 },
+    { held: 1_700, said: "omitted", kept: 1_700 },
+    { held: 1_700, said: 1_600, kept: 1_700 },
+    { held: 0, said: null, kept: 0 },
+    // Stated at the row's own createdAt: held like any other number.
+    { held: 7, said: 9, kept: 7 },
+  ])(
+    "at one revision, holding $held and told $said keeps $kept and nothing else of the row",
+    ({ held, said, kept }) => {
+      const table = holding(held);
+
+      apply(table, [{ ...HELD_ROW, ...OTHER_FIELDS, ...stating(said) }]);
+
+      const chat = table.current().byId[CHAT];
+      expect(projectedFact(table)).toBe(kept);
+      expect(chat.title).toBe("Held");
+      expect(chat.updatedAt).toBe(10);
+    },
+  );
+
+  it.each<{ said: Stated; kept: Stated }>([
+    { said: 1_800, kept: 1_800 },
+    { said: null, kept: 1_700 },
+    { said: "omitted", kept: 1_700 },
+  ])(
+    "at a higher revision, holding a number and told $said keeps $kept while the row advances",
+    ({ said, kept }) => {
+      const table = holding(1_700);
+
+      apply(table, [
+        {
+          ...HELD_ROW,
+          revision: HELD_ROW.revision + 1,
+          title: "Newer",
+          ...stating(said),
+        },
+      ]);
+
+      expect(projectedFact(table)).toBe(kept);
+      expect(table.current().byId[CHAT].title).toBe("Newer");
+    },
+  );
+
+  it.each<{ held: Stated; said: Stated }>([
+    { held: 1_700, said: null },
+    { held: 1_700, said: 1_600 },
+    { held: null, said: 1_600 },
+    { held: "omitted", said: 1_600 },
+  ])(
+    "at a lower revision, holding $held and told $said changes nothing of the row",
+    ({ held, said }) => {
+      const table = holding(held);
+      const before = table.current().byId[CHAT];
+
+      apply(table, [
+        {
+          ...HELD_ROW,
+          ...OTHER_FIELDS,
+          revision: HELD_ROW.revision - 1,
+          ...stating(said),
+        },
+      ]);
+
+      expect(table.current().byId[CHAT]).toEqual(before);
+    },
+  );
+
+  it.each<{ copy: string; facts: RowFacts }>([
+    {
+      copy: "another owner's",
+      facts: { ownerUserId: "user-b", origin: "foreign" },
+    },
+    {
+      copy: "another host's at the same epoch",
+      facts: { originHostId: "host-B" },
+    },
+    {
+      copy: "another host's at a lower epoch",
+      facts: { originHostId: "host-B", ownerEpoch: 1 },
+    },
+    { copy: "an older epoch's of the same host", facts: { ownerEpoch: 1 } },
+  ])(
+    "is not moved by $copy row, newer as it is, over a held null or number",
+    ({ facts }) => {
+      for (const held of [null, 1_700] as const) {
+        const table = holding(held);
+        const before = table.current().byId[CHAT];
+        const heldFacts = { ...HELD_ROW, ...stating(held) };
+
+        apply(table, [
+          heldFacts,
+          {
+            ...HELD_ROW,
+            ...OTHER_FIELDS,
+            revision: HELD_ROW.revision + 4,
+            ...facts,
+            ...stating(held === null ? 99 : null),
+          },
+        ]);
+
+        expect(table.current().byId[CHAT]).toEqual(before);
+        expect(table.current().allIds).toEqual([CHAT]);
+      }
+    },
+  );
+
+  it("keeps the recency a patch set, and still drops an older patch, after a fact-only answer at the held revision", () => {
+    const table = holding(null);
+    table.applyTouches([
+      { id: CHAT, ownerUserId: OWNER, updatedAt: 50, revision: 7 },
+    ]);
+    expect(table.current().byId[CHAT].updatedAt).toBe(50);
+
+    apply(table, [{ ...HELD_ROW, ...OTHER_FIELDS, ...stating(1_700) }]);
+
+    expect(projectedFact(table)).toBe(1_700);
+    expect(table.current().byId[CHAT].updatedAt).toBe(50);
+    expect(
+      table.applyTouches([
+        { id: CHAT, ownerUserId: OWNER, updatedAt: 70, revision: 6 },
+      ]),
+    ).toBeNull();
+    expect(table.current().byId[CHAT].updatedAt).toBe(50);
+    table.applyTouches([
+      { id: CHAT, ownerUserId: OWNER, updatedAt: 80, revision: 8 },
+    ]);
+    expect(table.current().byId[CHAT].updatedAt).toBe(80);
+  });
+
+  const BOT = "bot-1";
+  const bot: RowFacts = {
+    ...HELD_ROW,
+    chatId: BOT,
+    title: "A bot",
+    chatKind: "bot",
+  };
+  const thread = (said: Stated): RowFacts => ({
+    ...HELD_ROW,
+    chatKind: "thread",
+    threadOf: BOT,
+    parentChatId: BOT,
+    ...stating(said),
+  });
+  const listedThreads = (table: ChatRecordTable): readonly string[] =>
+    taskPanelBotsAndThreads({
+      chats: table.current(),
+      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
+      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    })
+      .filter((entry) => entry.kind === "thread")
+      .map((entry) => entry.chat.id);
+
+  it("lists an unanchored thread in its bot's Bots list by what the fact says, never losing it once a time is held", () => {
+    const table = freshTable(OWNER);
+
+    apply(table, [bot, thread("omitted")]);
+    expect(listedThreads(table)).toEqual([CHAT]);
+
+    apply(table, [bot, thread(null)]);
+    expect(listedThreads(table)).toEqual([]);
+
+    apply(table, [bot, thread(1_700)]);
+    expect(listedThreads(table)).toEqual([CHAT]);
+
+    apply(table, [bot, thread(null)]);
+    expect(listedThreads(table)).toEqual([CHAT]);
+    apply(table, [bot, thread("omitted")]);
+    expect(listedThreads(table)).toEqual([CHAT]);
+  });
+
+  it.each([
+    { held: null, initiallyListed: [], afterOmission: "omitted" },
+    { held: 0, initiallyListed: [CHAT], afterOmission: 0 },
+  ] as const)(
+    "matches a fresh Bots list after a newer omission with $held held",
+    ({ held, initiallyListed, afterOmission }) => {
+      const warm = freshTable(OWNER);
+      apply(warm, [bot, thread(held)]);
+      expect(listedThreads(warm)).toEqual(initiallyListed);
+
+      apply(warm, [bot, thread("omitted")]);
+      expect(projectedFact(warm)).toBe(held);
+      expect(listedThreads(warm)).toEqual(initiallyListed);
+
+      const newer = { ...thread("omitted"), revision: HELD_ROW.revision + 1 };
+      const fresh = freshTable(OWNER);
+      apply(fresh, [bot, newer]);
+      expect(listedThreads(fresh)).toEqual([CHAT]);
+
+      apply(warm, [bot, newer]);
+      expect(listedThreads(warm)).toEqual(listedThreads(fresh));
+      expect(projectedFact(warm)).toBe(afterOmission);
+    },
+  );
 });

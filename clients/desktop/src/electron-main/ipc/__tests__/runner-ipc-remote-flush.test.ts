@@ -61,6 +61,7 @@ class FakeElectronCookieJar {
   setDisplayMediaRequestHandler(): void {}
   readonly webRequest = {
     onBeforeRequest: (): void => undefined,
+    onBeforeSendHeaders: (): void => undefined,
   };
   on(): void {}
 

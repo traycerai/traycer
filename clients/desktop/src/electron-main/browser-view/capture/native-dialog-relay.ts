@@ -273,6 +273,14 @@ export class NativeDialogRelay {
     this.pageUrl = pageUrl;
   }
 
+  get hasOpenDialog(): boolean {
+    return (
+      this.held.size !== 0 ||
+      this.passedThrough !== null ||
+      this.electronBox !== null
+    );
+  }
+
   get isEngaged(): boolean {
     return this.engaged;
   }

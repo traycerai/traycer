@@ -24,6 +24,7 @@ import {
   fetchTraycerModelsViaHttp,
   listSandboxesViaHttpWithSignal,
   runSandboxVerbViaHttpWithSignal,
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   type SandboxCreateFetchResult,
@@ -41,7 +42,7 @@ import type { CommandContext } from "../../runner/runner";
 import { flushStdio, writeStderr } from "../../runner/std-write";
 import { noopLogger } from "../../logger";
 import type { TaskSandboxPlan } from "../../store/task-create-keys";
-import { waitForTaskHost } from "../task-placement";
+import { unreachableTaskHost, waitForTaskHost } from "../task-placement";
 import {
   createTaskSandbox,
   planTaskSandbox,
@@ -575,7 +576,7 @@ describe("readyTaskSandbox", () => {
       readyTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), row.hostId, row, null),
     ).resolves.toEqual(CONNECTABLE);
     expect(verbMock).toHaveBeenCalledTimes(1);
-    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(listMock).toHaveBeenCalledTimes(3);
   });
 
   it("keeps a different 409 wake refusal distinct from an in-progress wake", async () => {
@@ -662,6 +663,278 @@ describe("readyTaskSandbox", () => {
       });
     }
 
+    it("returns only after the same pair is awake, unfrozen, and at a non-regressing transition", async () => {
+      const initial = summary({ state: "resuming", guestConfigured: false });
+      const fresh = {
+        ...initial,
+        state: "awake" as const,
+        guestConfigured: true,
+        lastTransitionAt: initial.lastTransitionAt + 1,
+      };
+      answerRows([fresh, fresh]);
+
+      await expect(
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          initial.hostId,
+          initial,
+          null,
+        ),
+      ).resolves.toEqual(CONNECTABLE);
+
+      expect(listMock).toHaveBeenCalledTimes(2);
+      expect(listMock.mock.invocationCallOrder[0]).toBeLessThan(
+        waitMock.mock.invocationCallOrder[0],
+      );
+      expect(waitMock.mock.invocationCallOrder[0]).toBeLessThan(
+        listMock.mock.invocationCallOrder[1],
+      );
+    });
+
+    it("keeps the host timeout without rereading the last failed heartbeat", async () => {
+      const initial = summary({ state: "awake", guestConfigured: false });
+      answerRows([initial]);
+      const timeout = unreachableTaskHost();
+      waitMock.mockRejectedValueOnce(timeout);
+
+      await expect(
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          initial.hostId,
+          initial,
+          null,
+        ),
+      ).rejects.toBe(timeout);
+      expect(waitMock).toHaveBeenCalledTimes(1);
+      expect(listMock).not.toHaveBeenCalled();
+    });
+
+    it.each(["failed", "destroying", "destroyed"] as const)(
+      "requires a fresh create key when the connected sandbox is now %s",
+      async (state) => {
+        const initial = summary({ state: "awake", guestConfigured: true });
+        answerRows([
+          {
+            ...initial,
+            state,
+            frozen: state !== "failed",
+            guestConfigured: state === "failed" ? false : null,
+            failureCode: state === "failed" ? "create:boot-failed" : null,
+            lastTransitionAt:
+              initial.lastTransitionAt + (state === "failed" ? 0 : 1),
+          },
+        ]);
+        const error = await rejection(() =>
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        );
+        expect(waitMock).toHaveBeenCalledBefore(listMock);
+        expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+        expect(error.message).toContain(
+          state === "failed"
+            ? "the sandbox failed (create:boot-failed)."
+            : "the sandbox is no longer available.",
+        );
+      },
+    );
+
+    it.each(["replaced", "wrong host", "regressed"])(
+      "keeps the create key for a %s terminal row after connecting",
+      async (reason) => {
+        const initial = summary({ state: "resuming", guestConfigured: true });
+        const awake = {
+          ...initial,
+          state: "awake" as const,
+          lastTransitionAt: initial.lastTransitionAt + 2,
+        };
+        answerRows([
+          awake,
+          {
+            ...awake,
+            state: "destroyed",
+            id: reason === "replaced" ? "replacement" : awake.id,
+            hostId: reason === "wrong host" ? "different-host" : awake.hostId,
+            lastTransitionAt:
+              reason === "regressed"
+                ? awake.lastTransitionAt - 1
+                : awake.lastTransitionAt,
+          },
+        ]);
+        const error = await rejection(() =>
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        );
+        expect(waitMock).toHaveBeenCalledTimes(1);
+        expect(listMock).toHaveBeenCalledTimes(2);
+        expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+        expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+      },
+    );
+
+    it("rejects a final row whose transition regresses behind polled evidence", async () => {
+      const initial = summary({ state: "resuming", guestConfigured: false });
+      const observed = {
+        ...initial,
+        state: "awake" as const,
+        guestConfigured: true,
+        lastTransitionAt: initial.lastTransitionAt + 2,
+      };
+      const regressed = {
+        ...observed,
+        lastTransitionAt: observed.lastTransitionAt - 1,
+      };
+      answerRows([observed, regressed]);
+
+      const error = await rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          initial.hostId,
+          initial,
+          null,
+        ),
+      );
+
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(listMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { name: "frozen", change: { frozen: true } },
+      { name: "suspended", change: { state: "suspended" as const } },
+      { name: "replaced", change: { id: "replacement" } },
+      { name: "on another host", change: { hostId: "different-host" } },
+    ])(
+      "rejects a formerly configured row that is now $name",
+      async ({ change }) => {
+        const initial = summary({ state: "awake", guestConfigured: true });
+        answerRows([{ ...initial, ...change }]);
+
+        const error = await rejection(() =>
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        );
+        expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+        expect(waitMock).toHaveBeenCalledBefore(listMock);
+      },
+    );
+
+    it("rejects an accepted sandbox from a different host before dialing", async () => {
+      const initial = summary({ state: "awake" });
+      const error = await rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "different-host",
+          initial,
+          null,
+        ),
+      );
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      expect(waitMock).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+      "rejects a missing report after the guest reported %s",
+      async (reported) => {
+        const initial = summary({ state: "awake", guestConfigured: reported });
+        answerRows([{ ...initial, guestConfigured: null }]);
+        const error = await rejection(() =>
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        );
+        expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+      },
+    );
+
+    it.each([true, null])(
+      "keeps a current setup failure after earlier %s evidence",
+      async (earlier) => {
+        const initial = summary({ state: "resuming", guestConfigured: false });
+        const observed = {
+          ...initial,
+          state: "awake" as const,
+          guestConfigured: earlier,
+          lastTransitionAt: initial.lastTransitionAt + 1,
+        };
+        const current = {
+          ...observed,
+          guestConfigured: false,
+          lastTransitionAt: observed.lastTransitionAt + 1,
+        };
+        answerRows([observed, current]);
+
+        await expect(
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        ).rejects.toThrow("sandbox setup didn't finish");
+      },
+    );
+
+    it.each([false, true])(
+      "remembers setup reported as %s during polling",
+      async (reported) => {
+        const initial = summary({ state: "resuming", guestConfigured: null });
+        const observed = { ...initial, guestConfigured: reported };
+        const awake = {
+          ...initial,
+          state: "awake" as const,
+          lastTransitionAt: initial.lastTransitionAt + 1,
+        };
+        answerRows([observed, awake, awake]);
+
+        const error = await rejection(() =>
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        );
+        expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+        expect(listMock).toHaveBeenCalledTimes(3);
+      },
+    );
+
+    it.each([
+      { before: null, after: null },
+      { before: false, after: true },
+    ])(
+      "allows a fresh same-pair setup report from $before to $after",
+      async ({ before, after }) => {
+        const initial = summary({ state: "awake", guestConfigured: before });
+        answerRows([{ ...initial, guestConfigured: after }]);
+        await expect(
+          readyTaskSandbox(
+            taskCloud(TASK_CLOUD_EMAIL),
+            initial.hostId,
+            initial,
+            null,
+          ),
+        ).resolves.toEqual(CONNECTABLE);
+        expect(listMock).toHaveBeenCalledTimes(1);
+        expect(waitMock).toHaveBeenCalledBefore(listMock);
+      },
+    );
+
     it.each([
       { os: "linux", oldLimitMs: 6 * 60_000 },
       { os: "windows", oldLimitMs: WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS },
@@ -685,7 +958,7 @@ describe("readyTaskSandbox", () => {
             null,
           ),
         ).toEqual(CONNECTABLE);
-        expect(listMock).toHaveBeenCalledTimes(polls + 1);
+        expect(listMock).toHaveBeenCalledTimes(polls + 2);
         expect(Date.now() - start).toBeGreaterThan(oldLimitMs);
         expect(verbMock).not.toHaveBeenCalled();
       },
@@ -921,6 +1194,7 @@ describe("readyTaskSandbox", () => {
 
       it("removes its signal listeners when the wait ends ready", async () => {
         const before = listenerCounts();
+        answerRows([summary({ state: "awake" })]);
         await readyTaskSandbox(
           taskCloud(TASK_CLOUD_EMAIL),
           "host-sbx-1",
@@ -1007,8 +1281,59 @@ describe("readyTaskSandbox", () => {
           ).toEqual([true]);
           expect(verbMock).toHaveBeenCalledTimes(1);
           expect(messages).toContain(
-            `Waiting for capacity. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
+            `Waiting for room in this region. To cancel, run traycer sandbox cancel-wake ${supported.id} ${OPERATION_ID}`,
           );
+        });
+
+        it("sends no second wake once the request's own cutoff passed, even when a refused bearer is refreshed after it", async () => {
+          vi.useFakeTimers();
+          const start = Date.now();
+          const refreshedAfterMs = SANDBOX_VERB_FETCH_TIMEOUT_MS + 1_000;
+          verbMock
+            .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
+            .mockResolvedValue({
+              kind: "ok",
+              settled: false,
+              state: "starting",
+            });
+          listMock.mockImplementation(async () => ({
+            kind: "ok",
+            response: {
+              sandboxes: [
+                Date.now() - start <= refreshedAfterMs + 4_000
+                  ? queued
+                  : {
+                      ...supported,
+                      state: "awake",
+                      wakeOperationId: OPERATION_ID,
+                      lastTransitionAt: queued.lastTransitionAt + 1,
+                    },
+              ],
+            },
+          }));
+          // As the task sender does: one resend after a refused bearer is
+          // refreshed, only while the request's signal is live.
+          const cloud = taskCloudWithState(
+            TASK_CLOUD_EMAIL,
+            () => "tok",
+            async () => "valid",
+            () => undefined,
+            async (request) => {
+              const first = await request.send("tok");
+              if (!request.isUnauthorized(first)) return first;
+              await new Promise((resolve) =>
+                setTimeout(resolve, refreshedAfterMs),
+              );
+              request.signal?.throwIfAborted();
+              return request.send("tok-refreshed");
+            },
+          );
+
+          await expect(
+            readyTaskSandbox(cloud, supported.hostId, supported, null),
+          ).resolves.toEqual(CONNECTABLE);
+          expect(Date.now() - start).toBeGreaterThan(refreshedAfterMs);
+          expect(verbMock).toHaveBeenCalledTimes(1);
         });
 
         it("does not opt in from an agent session that holds only the session capability, since it cannot run cancel-wake", async () => {
@@ -1054,7 +1379,7 @@ describe("readyTaskSandbox", () => {
               null,
             );
 
-            expect(listMock).toHaveBeenCalledTimes(1);
+            expect(listMock).toHaveBeenCalledTimes(2);
             expect(awakeMock).toHaveBeenCalledTimes(1);
             expect(verbMock).not.toHaveBeenCalled();
             expect(waitMock).toHaveBeenCalledTimes(1);
@@ -1111,7 +1436,9 @@ describe("readyTaskSandbox", () => {
           );
 
           expect(verbMock.mock.calls[0]).not.toContain(true);
-          expect(messages.join("\n")).not.toContain("Waiting for capacity");
+          expect(messages.join("\n")).not.toContain(
+            "Waiting for room in this region",
+          );
         });
 
         it("points a person at the queued-waits listing when the wake times out", async () => {
@@ -1210,9 +1537,12 @@ describe("readyTaskSandbox", () => {
             );
 
             expect(error).not.toBeInstanceOf(CommandCancelled);
-            expect(error.message).toContain("cancel");
+            expect(error.message).toMatch(/the wait for room was cancelled\.$/);
             expect(error.message).not.toContain(MARKER);
             expect(verbMock).toHaveBeenCalledTimes(1);
+            // The earlier rest, the queue and the new rest: stopping on the
+            // earlier marker would end after the first read.
+            expect(listMock).toHaveBeenCalledTimes(3);
             expect(
               stderrMock.mock.calls.map(([x]) => x).join(""),
             ).not.toContain("Stopped waiting");
@@ -1221,6 +1551,8 @@ describe("readyTaskSandbox", () => {
       });
 
       it("reports nothing for a sandbox that is already awake", async () => {
+        const row = summary({ state: "awake", hostId: "host-sbx-1" });
+        answerRows([row]);
         const messages = await messagesOf(() =>
           readyTaskSandbox(
             taskCloud(TASK_CLOUD_EMAIL),
@@ -1236,6 +1568,10 @@ describe("readyTaskSandbox", () => {
 
   it("does not send a wake verb for an already awake sandbox", async () => {
     const accepted = summary({ state: "awake", hostId: "host-sbx-1" });
+    listMock.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [accepted] },
+    });
     expect(
       await readyTaskSandbox(
         taskCloud(TASK_CLOUD_EMAIL),
@@ -1248,6 +1584,8 @@ describe("readyTaskSandbox", () => {
     expect(catalogueMock).not.toHaveBeenCalled();
     expect(modelsMock).not.toHaveBeenCalled();
     expect(waitMock).toHaveBeenCalledWith(expect.anything(), "host-sbx-1");
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(waitMock).toHaveBeenCalledBefore(listMock);
   });
 
   it("resumes after a lost wake reply and failed poll without waking twice or reading the catalogue", async () => {
@@ -1263,7 +1601,7 @@ describe("readyTaskSandbox", () => {
         kind: "ok",
         response: { sandboxes: [summary({ state: "resuming" })] },
       })
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         kind: "ok",
         response: { sandboxes: [summary({ state: "awake" })] },
       });

@@ -1,3 +1,4 @@
+import { signInComposerViewer } from "./composer-viewer";
 import { useEffect, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -71,6 +72,7 @@ import "@/index.css";
 const EPIC_ID = "epic-drop";
 const CHAT_ID = "chat-drop";
 const OWNER_ID = "owner-drop";
+signInComposerViewer(OWNER_ID);
 const HOST_ID = "host-drop";
 
 const SETTINGS: ChatRunSettings = {
@@ -238,7 +240,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
-  userId: null,
+  userId: OWNER_ID,
   factories: silentLaneFactories(),
   writeCommand: null,
 });

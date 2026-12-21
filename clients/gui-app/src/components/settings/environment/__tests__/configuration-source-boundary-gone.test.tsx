@@ -571,7 +571,7 @@ describe("a team the environment list no longer carries", () => {
     const { rerenderList } = mountFrame({
       environments: () => [PERSONAL],
       invitations: [],
-      section: "host",
+      section: "appearance",
     });
     await rerenderList();
 
@@ -586,7 +586,7 @@ describe("a team the environment list no longer carries", () => {
     const { rerenderList } = mountFrame({
       environments: () => [PERSONAL],
       invitations: [INVITATION],
-      section: "host",
+      section: "appearance",
     });
     await rerenderList();
     await screen.findByTestId("probe");

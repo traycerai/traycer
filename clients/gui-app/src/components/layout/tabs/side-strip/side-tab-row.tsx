@@ -1,3 +1,4 @@
+import { useMobileStripForm } from "../mobile-strip-form-context";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useState } from "react";
 import type {
@@ -45,7 +46,10 @@ import {
   SIDE_TAB_TILE_HOVER_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
+  sideTabNameToneClass,
 } from "./side-strip-tokens";
+import { UnreadWord } from "./unread-word";
+import { useTouchPress } from "./use-touch-press";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -73,12 +77,13 @@ export interface SideTabDisclosure {
 
 /**
  * What the Activity view's sections change about an expanded row: the title's
- * weight and tone, and, on a Needs you or To review row, the second line that
- * makes it a 52px two-line row. The Layered view passes `null`.
+ * tone, and, on a Needs you or failed To review row, the second line that
+ * makes it a 52px two-line row. The title's weight is never the section's: it
+ * is bold for an unread reply alone (`unread`). The Layered view passes `null`.
  */
 export interface SideRowSection {
-  /** `strong` is a loud row's bold title, `muted` an idle one's. */
-  readonly title: "strong" | "normal" | "muted";
+  /** `muted` is an idle row's title. */
+  readonly title: "normal" | "muted";
   /** The second line, or `null` on a one-line row. */
   readonly detail: ReactNode | null;
 }
@@ -146,6 +151,13 @@ export interface SideTabRowProps {
    * expanded, the row's weight and second line; collapsed, an idle tile's dim.
    */
   readonly section: SideRowSection | null;
+  /**
+   * Expanded: a bot in the task sent the person a message they have not read,
+   * so the title is bold, whatever the section's weight; read, the title is
+   * muted at rest. `null` for a row that is not a task's (Home, Settings,
+   * History, an empty half), whose title keeps the row's tone.
+   */
+  readonly unread: boolean | null;
   /** The chevron of a task with nested agents; `null` on every other row. */
   readonly disclosure: SideTabDisclosure | null;
   /**
@@ -239,8 +251,10 @@ export function SideTabRow(props: SideTabRowProps) {
   const { frame } = props;
   const collapsed = props.variant === "collapsed";
   const sessionActive = props.session === "active";
+  const phoneList = useMobileStripForm() !== null;
   const accent = tabAccentOf(props.colors, props.tile);
   const pulse = useWaitingPulse(props.badge);
+  const touchPress = useTouchPress(frame);
   const { ref: titleRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
     typeof props.title === "string" ? props.title : "",
   );
@@ -259,6 +273,7 @@ export function SideTabRow(props: SideTabRowProps) {
     >
       <div
         {...frame}
+        {...touchPress}
         onPointerEnter={(event) => {
           frame.onPointerEnter?.(event);
           measureReach(event.currentTarget);
@@ -280,7 +295,9 @@ export function SideTabRow(props: SideTabRowProps) {
           collapsed
             ? cn(SIDE_TAB_TILE_CLASS, "shrink-0 justify-center self-center")
             : expandedBox(props.shape, props.section),
-          collapsed ? collapsedFill(props) : expandedFill(props, sessionActive),
+          collapsed
+            ? collapsedFill(props)
+            : expandedFill(props, sessionActive, phoneList),
           props.dragSource && "opacity-0",
           frame.className,
         )}
@@ -377,9 +394,15 @@ function expandedBox(
  * every other half keeps its faint fill, which is what parts the two titles,
  * and the current pair's other half reads bright since it is on screen. A loud
  * or working row reads at full strength; only idle, and every row of the
- * Layered view, is muted until it is hovered.
+ * Layered view, is muted until it is hovered, except a whole row of the
+ * phone's plain list, which reads as a desktop task row does.
  */
-function expandedFill(props: SideTabRowProps, sessionActive: boolean): string {
+function expandedFill(
+  props: SideTabRowProps,
+  sessionActive: boolean,
+  /** The row is in the phone shell's strip, whose plain rows read as the desktop task list's. */
+  phoneList: boolean,
+): string {
   if (sessionActive) {
     return cn(SIDE_TAB_SESSION_ACTIVE_CLASS, SESSION_TAB_LABEL_CLASS);
   }
@@ -390,8 +413,13 @@ function expandedFill(props: SideTabRowProps, sessionActive: boolean): string {
       "text-foreground",
     );
   }
+  // A whole row of the phone's plain list reads at full strength, as a
+  // desktop task row does; every other row keeps its tone.
+  const phonePlainRow =
+    phoneList && props.shape === "row" && props.section === null;
   const quiet =
     props.shape !== "on-screen-half" &&
+    !phonePlainRow &&
     (props.section === null || props.section.title === "muted");
   return cn(
     half ? SIDE_SPLIT_HALF_REST_CLASS : SIDE_TAB_HOVER_CLASS,
@@ -579,7 +607,14 @@ function ExpandedContent(
         SIDE_TAB_TITLE_CLASS,
         "flex min-w-0 items-center",
         detail === null && "flex-1",
-        props.section?.title === "strong" && "font-semibold",
+        props.unread !== null &&
+          sideTabNameToneClass(
+            props.unread,
+            // The current pair's other half is on screen too.
+            props.active ||
+              props.shape === "on-screen-half" ||
+              props.session === "active",
+          ),
       )}
     >
       {typeof props.title === "string" ? (
@@ -601,6 +636,7 @@ function ExpandedContent(
             >
               {props.title}
             </span>
+            {props.unread ? <UnreadWord /> : null}
           </span>
         </>
       ) : (

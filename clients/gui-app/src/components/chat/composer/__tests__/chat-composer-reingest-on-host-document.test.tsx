@@ -29,6 +29,7 @@ import { join } from "node:path";
 import { useCallback, useState } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ImageAttachmentRewrite } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -128,12 +129,26 @@ function useReingestOnReplacementHarness(props: HarnessProps): {
 }
 
 beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   installFreshIndexedDb();
   resetLandingImageBudgetReservationsForTesting();
 });
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   useComposerDraftStore.setState({ drafts: {} });
 });
 

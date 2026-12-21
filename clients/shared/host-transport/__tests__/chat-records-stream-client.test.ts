@@ -526,7 +526,7 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
-  describe("the @1.12 chat row", () => {
+  describe("chat record upserts and removals", () => {
     const external = {
       provider: "slack",
       conversationId: "conversation-1",
@@ -534,30 +534,37 @@ describe("ChatRecordsStreamClient", () => {
       url: "https://app.slack.com/archives/C123/p456",
     } as const;
 
-    it("delivers the public id, description, external conversation and watermark", () => {
-      const h = harness();
-      const record = {
-        ...row({ chatId: "chat-a", revision: 7 }),
-        publicId: "agt-public-1",
-        threadOf: "chat-bot",
-        chatKind: "thread",
-        description: "Triages new issues",
-        external,
-        ownerEpoch: "unstated",
-      } as const;
-      h.session.emitFrame({
-        kind: "upsert",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        chatId: "chat-a",
-        revision: 7,
-        listRevision: listRevision({ revision: 12 }),
-        record,
-      });
+    it.each([12, 13])(
+      "applies a negotiated @1.%s upsert with all its row fields",
+      (minor) => {
+        const h = harness();
+        h.session.negotiatedSchemaVersion = { major: 1, minor };
+        const record = {
+          ...row({ chatId: "chat-a", revision: 7 }),
+          publicId: "agt-public-1",
+          threadOf: "chat-bot",
+          chatKind: "thread",
+          description: "Triages new issues",
+          external,
+          ownerEpoch: "unstated",
+          ...(minor === 13 ? { firstMessageAt: 42 } : {}),
+        } as const;
+        h.session.emitFrame({
+          kind: "upsert",
+          hasBinaryPayload: false,
+          epicId: "epic-1",
+          chatId: record.chatId,
+          revision: record.revision,
+          listRevision: listRevision({ revision: 12 }),
+          record,
+        });
 
-      expect(h.deltas).toEqual([{ kind: "upsert", epicId: "epic-1", record }]);
-      h.client.close();
-    });
+        expect(h.deltas).toEqual([
+          { kind: "upsert", epicId: "epic-1", record },
+        ]);
+        h.client.close();
+      },
+    );
 
     it("drops a row that states no watermark, instead of reading it as the first copy", () => {
       const h = harness();
@@ -597,7 +604,7 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
-  describe("a minor other than the one this build applies", () => {
+  describe("a minor this build cannot apply", () => {
     it.each([
       ["@1.6", { major: 1, minor: 6 }],
       ["@1.11", { major: 1, minor: 11 }],
@@ -636,5 +643,48 @@ describe("ChatRecordsStreamClient", () => {
     h.client.close();
     h.client.close();
     expect(h.session.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("first-message-without-time stream parsing", () => {
+  function emitEvidence(h: Harness, minor: number, fact: object): void {
+    h.session.negotiatedSchemaVersion = { major: 1, minor };
+    const record = { ...row({}), ...fact };
+    h.session.emitFrame({
+      kind: "upsert",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: record.chatId,
+      revision: record.revision,
+      listRevision: listRevision({ revision: 12 }),
+      record,
+    });
+  }
+
+  it("delivers new 1.14 evidence and exact zero through the typed callback while 1.13 omits it", () => {
+    const h = harness();
+    emitEvidence(h, 13, { firstMessageWithoutTime: true });
+    emitEvidence(h, 14, { firstMessageWithoutTime: true });
+    emitEvidence(h, 14, { firstMessageAt: 0 });
+
+    expect(h.deltas).toEqual([
+      { kind: "upsert", epicId: "epic-1", record: row({}) },
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: { ...row({}), firstMessageWithoutTime: true },
+      },
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: { ...row({}), firstMessageAt: 0 },
+      },
+    ]);
+    expect(h.listRevisions).toEqual([
+      listRevision({ revision: 12 }),
+      listRevision({ revision: 12 }),
+      listRevision({ revision: 12 }),
+    ]);
+    h.client.close();
   });
 });

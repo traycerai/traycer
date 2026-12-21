@@ -1,3 +1,4 @@
+import type { GithubChoice } from "@/hooks/environment/use-github-connect";
 import {
   lazy,
   Suspense,
@@ -10,7 +11,9 @@ import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   TriggerProposalContext,
+  ProposalEditContext,
   type ConnectRequest,
+  type ProposalConfirmation,
 } from "./trigger-proposal-context";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
@@ -18,6 +21,7 @@ import { sendBotConnectorRead } from "@/hooks/bot-connectors/bot-connector-setti
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { connectorSettingsIntent } from "@/lib/settings-navigation";
+import type { WaitingTriggers } from "@/stores/chats/waiting-triggers";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
 
 const ConnectorSettingsVisit = lazy(
@@ -32,7 +36,7 @@ interface Visit extends ConnectRequest {
 
 interface Confirmation {
   readonly visit: Visit;
-  readonly installKeys: readonly string[];
+  readonly choice: ProposalConfirmation;
 }
 
 /** Keep Settings and its return target above the virtualized message rows. */
@@ -40,9 +44,42 @@ export function TriggerProposalProvider(props: {
   readonly bot: ConnectorBotKey | null;
   readonly hostId: string;
   readonly canEdit: boolean;
+  readonly waitingTriggers?: WaitingTriggers | undefined;
+  readonly surfaceId?: string;
   readonly children: ReactNode;
 }) {
   const { bot, hostId, canEdit, children } = props;
+  const { waitingTriggers, surfaceId } = props;
+  const ownerUserId = bot?.botOwnerKey;
+  const epicId = bot?.taskId;
+  const chatId = bot?.botChatId;
+  useLayoutEffect(() => {
+    if (
+      !canEdit ||
+      !waitingTriggers ||
+      surfaceId === undefined ||
+      epicId === undefined ||
+      chatId === undefined ||
+      ownerUserId === undefined
+    )
+      return;
+    waitingTriggers.setEditor(surfaceId, {
+      hostId,
+      epicId,
+      chatId,
+      ownerUserId,
+    });
+    return () => waitingTriggers.setEditor(surfaceId, null);
+  }, [
+    canEdit,
+    waitingTriggers,
+    surfaceId,
+    hostId,
+    epicId,
+    chatId,
+    ownerUserId,
+  ]);
+
   const address = JSON.stringify([
     hostId,
     bot?.taskId,
@@ -86,6 +123,11 @@ export function TriggerProposalProvider(props: {
       hostId,
     });
     const next = { ...request, address, intent, bot };
+    setConfirmed((previous) => {
+      const remaining = new Map(previous);
+      remaining.delete(request.blockId);
+      return remaining;
+    });
     active.current = next;
     setVisit(next);
   }
@@ -100,7 +142,7 @@ export function TriggerProposalProvider(props: {
       previous.viewer.client === request.viewer.client &&
       previous.viewer.signIn?.identity === request.viewer.signIn?.identity &&
       previous.viewer.signIn?.session === request.viewer.signIn?.session
-      ? result.installKeys
+      ? result.choice
       : null;
   }
 
@@ -114,24 +156,25 @@ export function TriggerProposalProvider(props: {
           canEdit,
           connect,
           confirmation,
+          waitingTriggers,
           connecting: current !== null,
         };
   return (
     <TriggerProposalContext value={session}>
-      {children}
+      <ProposalEditContext value={canEdit}>{children}</ProposalEditContext>
       {current !== null ? (
         <Suspense fallback={null}>
           <ConnectVisit
             visit={current}
-            onReturn={(installKeys) => {
+            onReturn={(choice) => {
               if (active.current !== current) return;
               active.current = null;
               setVisit(null);
-              if (installKeys !== null) {
+              if (choice !== null) {
                 setConfirmed((previous) =>
                   new Map(previous).set(current.blockId, {
                     visit: current,
-                    installKeys,
+                    choice,
                   }),
                 );
               }
@@ -148,7 +191,7 @@ function ConnectVisit({
   onReturn,
 }: {
   readonly visit: Visit;
-  readonly onReturn: (keys: readonly string[] | null) => void;
+  readonly onReturn: (choice: ProposalConfirmation | null) => void;
 }) {
   const client = useQueryClient();
   const { viewer, bot, intent, provider } = visit;
@@ -159,14 +202,25 @@ function ConnectVisit({
     phase.current = "cancelled";
     onReturn(null);
   }
-  function finish(eventsInstallKey: string | null) {
+  function finish(
+    eventsInstallKey: string | null,
+    github: GithubChoice | null,
+  ) {
     if (phase.current !== "open") return;
     phase.current = "refreshing";
-    void verify(eventsInstallKey).then((keys) => {
-      if (phase.current === "refreshing") onReturn(keys);
+    void verify(eventsInstallKey, github).then((choice) => {
+      if (phase.current === "refreshing") onReturn(choice);
     }, cancel);
   }
-  async function verify(eventsInstallKey: string | null) {
+  async function verify(
+    eventsInstallKey: string | null,
+    github: GithubChoice | null,
+  ) {
+    if (
+      eventsInstallKey === null ||
+      (provider === "github" && github?.installKey !== eventsInstallKey)
+    )
+      return null;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return null;
     await invalidateBotConnectorSettings(client);
     if (phase.current !== "refreshing") return null;
@@ -186,11 +240,15 @@ function ConnectVisit({
       }),
     );
     const row = answer.providers.find((entry) => entry.provider === provider);
-    const offered = row?.installs.map((install) => install.installKey) ?? [];
-    // GitHub manages installations outside Settings. Even one account
-    // requires an explicit selection on a previously disconnected card.
-    if (provider === "github" && eventsInstallKey === null) return offered;
-    return offered.filter((key) => key === eventsInstallKey);
+    if (liveSignIn(viewer.client, viewer.signIn) === null) return null;
+    const offered = row?.installs.some(
+      (install) => install.installKey === eventsInstallKey,
+    );
+    return {
+      installKey: offered ? eventsInstallKey : null,
+      github: offered ? github : null,
+      environmentId: visit.environmentId,
+    };
   }
   return (
     <ConnectorSettingsVisit

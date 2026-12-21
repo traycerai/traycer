@@ -44,6 +44,8 @@ import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
+  sandboxRetryConfirmation,
+  suspendTarget,
   useSandboxOperation,
   type SandboxRowOperation,
   type SandboxRowVerb,
@@ -99,11 +101,11 @@ export function LiveSandboxStatusRow(
     configuration !== null &&
     sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
   const offer = sandboxCardOffer(summary, frozenOffersAddCredits);
+  // A read-only row, or one waiting for capacity, shows no actions.
+  const acts = !props.readOnly && sandboxCapacityWait(summary) === null;
+  const dialog = useCardDialog(offer, acts);
   const operation = useSandboxOperation(summary.id);
-  const notice =
-    props.readOnly || sandboxCapacityWait(summary) !== null
-      ? null
-      : cardNotice(operation, offer);
+  const notice = acts ? cardNotice(summary, operation, offer) : null;
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -127,10 +129,15 @@ export function LiveSandboxStatusRow(
               )
       }
       usage={<SandboxCardUsage summary={summary} />}
-      actions={liveRowActions(summary, offer, props.readOnly)}
+      actions={liveRowActions(summary, offer, props.readOnly, dialog)}
       notice={
         notice === null ? null : (
-          <SandboxCardNotice summary={summary} operation={notice} />
+          <SandboxCardNotice
+            canSuspend={offer.rest === "suspend"}
+            summary={summary}
+            operation={notice}
+            onConfirm={dialog.set}
+          />
         )
       }
       quiet={sandboxStatusQuiet(summary.state)}
@@ -144,12 +151,15 @@ function liveRowActions(
   summary: SandboxSummary,
   offer: SandboxCardOffer,
   readOnly: boolean,
+  dialog: CardDialogState,
 ): ReactNode {
   if (readOnly) return null;
   if (sandboxCapacityWait(summary) !== null)
     return <SandboxCapacityWait summary={summary} actionOnly />;
   if (offer.rest === null && offer.wake === null && !offer.destroy) return null;
-  return <SandboxStatusRowButtons summary={summary} offer={offer} />;
+  return (
+    <SandboxStatusRowButtons summary={summary} offer={offer} dialog={dialog} />
+  );
 }
 
 function SandboxCardUsage(props: {
@@ -218,32 +228,54 @@ function cardOffers(offer: SandboxCardOffer, verb: SandboxRowVerb): boolean {
   return verb === offer.rest || verb === offer.wake;
 }
 
+interface CardDialogState {
+  readonly open: CardDialog | null;
+  readonly set: (dialog: CardDialog | null) => void;
+}
+
+/**
+ * The card's open confirmation, shared by its menu and its notice's Retry. It
+ * closes once its action is no longer offered, as the Settings row's does, or
+ * once the row shows no actions (`acts` false). Cleared during render, not
+ * masked, so neither a sandbox that comes back nor a row that can act again
+ * reopens it.
+ */
+function useCardDialog(
+  offer: SandboxCardOffer,
+  acts: boolean,
+): CardDialogState {
+  const [open, setOpen] = useState<CardDialog | null>(null);
+  if (open !== null && (!acts || !cardOffers(offer, open))) setOpen(null);
+  return { open, set: setOpen };
+}
+
 /**
  * What the card says of its last action: a Suspend, Stop, Resume, Start or
  * Destroy that failed, or a guarded Destroy the server skipped because the
  * sandbox woke.
  */
 function cardNotice(
+  summary: SandboxSummary,
   operation: SandboxRowOperation | null,
   offer: SandboxCardOffer,
 ): SandboxRowOperation | null {
   if (operation?.kind === "skipped") return operation;
   if (operation?.kind !== "failed") return null;
-  return sandboxOperationShown(operation, (verb) => cardOffers(offer, verb));
+  return sandboxOperationShown(summary.kind, operation, (verb) =>
+    cardOffers(offer, verb),
+  );
 }
 
 function SandboxStatusRowButtons(props: {
   readonly summary: SandboxSummary;
   readonly offer: SandboxCardOffer;
+  readonly dialog: CardDialogState;
 }): ReactNode {
   const { summary, offer } = props;
+  const dialog = props.dialog.open;
+  const setDialog = props.dialog.set;
   const operation = useSandboxOperation(summary.id);
   const verb = useSandboxVerb(summary);
-  const [dialog, setDialog] = useState<CardDialog | null>(null);
-  // A confirmation closes once its action is no longer offered, as the
-  // Settings row's does. Cleared during render, not masked, so a sandbox that
-  // comes back never reopens it.
-  if (dialog !== null && !cardOffers(offer, dialog)) setDialog(null);
   return (
     <>
       <DropdownMenu>
@@ -305,11 +337,14 @@ function SandboxStatusRowButtons(props: {
       />
       <SandboxStopDialog
         sandbox={summary}
+        name={summary.displayName}
         open={dialog === "stop"}
         onOpenChange={(open) => setDialog(open ? "stop" : null)}
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        name={summary.displayName}
+        hostState={undefined}
         open={dialog === "destroy"}
         onOpenChange={(open) => setDialog(open ? "destroy" : null)}
         onDestroyed={null}
@@ -321,7 +356,10 @@ function SandboxStatusRowButtons(props: {
 /** The card's notice, with the line and remedies every sandbox surface shows. */
 function SandboxCardNotice(props: {
   readonly summary: SandboxSummary;
+  readonly canSuspend: boolean;
   readonly operation: SandboxRowOperation;
+  /** Opens the card's confirmation, which a pod's Retry asks again in. */
+  readonly onConfirm: (dialog: "stop" | "destroy") => void;
 }): ReactNode {
   const { summary, operation } = props;
   const configuration = sandboxConfigurationOf(
@@ -332,12 +370,18 @@ function SandboxCardNotice(props: {
   const destroy = useSandboxDestroy(summary);
   return (
     <SandboxOperationFailure
+      suspendTarget={suspendTarget(summary, props.canSuspend)}
       sandboxId={summary.id}
       name={summary.displayName}
       configuration={configuration ?? undefined}
       operation={operation}
       busy={verb.isPending || destroy.isPending}
       onRetry={(pressed) => {
+        const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
+        if (confirmation !== null) {
+          props.onConfirm(confirmation);
+          return;
+        }
         if (pressed === "destroy") {
           destroy.mutate(
             operation.kind === "failed" ? operation.destroyRequest : undefined,

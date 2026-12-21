@@ -16,6 +16,7 @@ test.use({ viewport: { width: 900, height: 900 } });
 
 const RAIL = `${fixture("side-tab-strip")}?edge=left&scene=sections&rail=1`;
 const RAIL_OF_TWENTY = `${RAIL}&tasks=20`;
+const PHONE_LIST = `${fixture("side-tab-strip")}?edge=left&scene=sections&form=expanded`;
 
 async function openRail(page: Page, url: string): Promise<void> {
   await page.goto(url);
@@ -42,6 +43,100 @@ const moveTask = (page: Page, id: string, section: string): Promise<void> =>
   page.evaluate(
     `window.__sideTabStripProbe.moveTask(${JSON.stringify(`fixture-${id}`)}, ${JSON.stringify(section)})`,
   );
+
+async function seedSessionAndFailure(page: Page): Promise<void> {
+  const sessionOpen = await page.evaluate(`(async () => {
+    const { seedSideStripWaitingAgents } =
+      await import("/src/__tests__/browser/side-tab-strip-seed.ts");
+    seedSideStripWaitingAgents(false);
+    const { getOpenEpicRegistry } =
+      await import("/src/lib/registries/epic-session-registry.ts");
+    const session = getOpenEpicRegistry().peek("fixture-staging");
+    const { useCloudNotificationsStore } =
+      await import("/src/stores/notifications/cloud-notifications-store.ts");
+    const { feedRowInChat } =
+      await import("/src/__tests__/browser/side-tab-strip-seed.ts");
+    const store = useCloudNotificationsStore.getState();
+    const rows = Object.values(store.rows);
+    const approval = feedRowInChat(
+      {
+        epicId: "fixture-staging",
+        minutesAgo: 0,
+        kind: { prompt: "approval", agentTitle: "Late request" },
+      },
+      "focus-request",
+    );
+    const failed = feedRowInChat(
+      {
+        epicId: "fixture-staging",
+        minutesAgo: 0,
+        kind: { stopped: "failed" },
+      },
+      "focus-failure",
+    );
+    store.applySnapshot({
+      rows: [...rows, approval, failed],
+      summary: {
+        ...store.summary,
+        totalCount: store.summary.totalCount + 2,
+        unreadCount: store.summary.unreadCount + 2,
+        attentionCount: store.summary.attentionCount + 1,
+      },
+      version: (store.version ?? 0) + 1,
+    });
+    return session !== null;
+  })()`);
+  expect(sessionOpen).toBe(true);
+}
+
+async function keepsFocusedRowAfterSessionArrives(
+  page: Page,
+  url: string,
+  phone: boolean,
+): Promise<void> {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto(url);
+  await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+  await nextFrames(page, 4);
+
+  const staging = tile(page, "staging");
+  const originalNode = await staging.elementHandle();
+  await staging.focus();
+  await expect(staging).toBeFocused();
+
+  await seedSessionAndFailure(page);
+  if (phone) {
+    const stagingRow = page.getByTestId("tab-epic-fixture-staging");
+    await expect(
+      stagingRow.getByTestId("side-tab-needs-you-ping"),
+    ).toBeVisible();
+    await expect(stagingRow.getByTestId("side-tab-failed-ping")).toBeVisible();
+    await expect(
+      page.getByTestId("strip-agent-fixture-staging-chat"),
+    ).toBeVisible();
+  }
+
+  const focusState = await page.evaluate(
+    (node) => ({
+      sameNode: document.activeElement === node,
+      connected: node.isConnected,
+    }),
+    originalNode,
+  );
+  expect(focusState).toEqual({ sameNode: true, connected: true });
+}
+
+test("keeps the focused task node on the collapsed desktop rail as its session and statuses arrive", async ({
+  page,
+}) => {
+  await keepsFocusedRowAfterSessionArrives(page, RAIL, false);
+});
+
+test("keeps the focused task node on the phone list as its session, request and failure arrive", async ({
+  page,
+}) => {
+  await keepsFocusedRowAfterSessionArrives(page, PHONE_LIST, true);
+});
 
 test("opens each run of tiles with a 24px hairline in the rail's 8px rhythm, and beads Needs you's with a 4px amber dot", async ({
   page,

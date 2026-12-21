@@ -11,6 +11,12 @@ import {
   reportChatRemoteDeletionState,
   resetChatRemoteDeletionRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
 import {
   BotTabStatesContext,
   createBotTabStatesStore,
@@ -87,6 +93,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
       readonly hostId: string;
       readonly chatIds: ReadonlyArray<string>;
     }>;
+    readonly unaskedHostIds: ReadonlySet<string>;
   }) =>
     input.scopes.map((scope) => {
       const chats = failureAnswers.byHost.get(scope.hostId)?.chats ?? {};
@@ -95,6 +102,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
         chatIds: scope.chatIds,
         dead: false,
         reachable: true,
+        asked: !input.unaskedHostIds.has(scope.hostId),
         data: {
           epics: {},
           chats: Object.fromEntries(
@@ -153,6 +161,10 @@ afterEach(() => {
   resetChatRemoteDeletionRegistryForTesting();
   unreachableHostIds.clear();
   failureAnswers.byHost.clear();
+  act(() => {
+    useAppLocalNotificationsStore.getState().reset();
+    useAppLocalNotificationsStore.getState().deactivateIdentity();
+  });
 });
 
 function renderIcon(
@@ -353,6 +365,7 @@ describe("bot tab state marks", () => {
       <EpicSessionContext.Provider value={handle}>
         <TaskChatTabIcon
           tab={{ chatId: "chat", ownerUserId: null, hostId: "host-a" }}
+          thread={null}
           worker={<span />}
           fallback={<span />}
           botStateTile={null}
@@ -360,6 +373,62 @@ describe("bot tab state marks", () => {
       </EpicSessionContext.Provider>,
     );
     expect(screen.queryByTestId("bot-tab-mascot")).toBeNull();
+  });
+
+  it("a working, failed or waiting thread does not mark its parent bot's tab", () => {
+    const botChat = chatProjection("bot", {
+      chatKind: "bot",
+      userId: "viewer-a",
+    });
+    const threadChat = chatProjection("thread", {
+      chatKind: "thread",
+      threadOf: "bot",
+      userId: "viewer-a",
+    });
+    warmEpic(EPIC, [botChat, threadChat]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC);
+    if (handle === null) throw new Error("task was not opened");
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    failureAnswers.byHost.set("host-a", {
+      epics: {},
+      chats: { thread: FAILED },
+      complete: true,
+    });
+    holdChatSession({
+      epicId: EPIC,
+      chatId: "thread",
+      connectionStatus: "open",
+      pendingApprovals: [pendingApproval("approval")],
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <BotTabStatesScope epicId={EPIC}>
+            <TabItemIcon
+              epicId={EPIC}
+              tab={{
+                id: "bot",
+                instanceId: "bot-tab",
+                type: "chat",
+                name: "Bot",
+                hostId: "host-a",
+              }}
+              titleGenerationPending={false}
+              browserPresentation={null}
+            />
+          </BotTabStatesScope>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
   });
 
   it("a working bot's tab wears the Working mark from the reader and clears it when its turn ends", () => {
@@ -644,7 +713,7 @@ describe("bot tab state marks", () => {
     expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
   });
 
-  it("a settled viewer verdict hides a working bot mark, pending verdict ignores stale state.access, and allowed restores it", () => {
+  it("keeps the working mark hidden across reconnect after not-owner until the host allows access", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["chat"], turn: ["chat"] } },
       "local",
@@ -687,16 +756,12 @@ describe("bot tab state marks", () => {
     );
     expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
 
-    // Advancing connectionEpoch resets effectiveChatAccessVerdict to pending;
-    // stale `state.access` still must not hide the mark.
     act(() =>
       session.store.setState({
         connectionEpoch: epoch + 1,
       }),
     );
-    expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
+    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
 
     act(() =>
       session.store.setState({
@@ -792,5 +857,393 @@ describe("bot tab state marks", () => {
     await act(() => unreachableHostIds.delete("host-a"));
     view.rerender(icon());
     expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
+  });
+});
+
+describe("thread tab child worker rollup", () => {
+  const DONE: HostNotificationsIndicatorState = {
+    pendingFork: false,
+    pendingApproval: false,
+    pendingInterview: false,
+    unreadFailure: false,
+    unreadDone: true,
+    unreadCount: 1,
+  };
+
+  function renderThreadTabWithWorker(options: {
+    readonly threadOwner?: string | null;
+    readonly tileOwner?: string | null;
+    readonly workerHostId?: string;
+    readonly threadIndicator?: HostNotificationsIndicatorState;
+  }) {
+    const botChat = chatProjection("bot", {
+      chatKind: "bot",
+      userId: "viewer-a",
+    });
+    const threadChat = chatProjection("thread", {
+      chatKind: "thread",
+      threadOf: "bot",
+      userId:
+        options.threadOwner === undefined ? "viewer-a" : options.threadOwner,
+    });
+    const workerChat = chatProjection("worker", {
+      chatKind: "agent",
+      parentId: "thread",
+      userId: "viewer-a",
+      hostId: options.workerHostId ?? "host-a",
+    });
+    warmEpic(EPIC, [botChat, threadChat, workerChat]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC);
+    if (handle === null) throw new Error("task was not opened");
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const hostIndicators: SurfaceNotificationIndicators =
+      options.threadIndicator === undefined
+        ? { epics: {}, chats: {} }
+        : {
+            epics: {},
+            chats: { thread: options.threadIndicator },
+            byOriginHostId: {
+              "host-a": {
+                epics: {},
+                chats: { thread: options.threadIndicator },
+              },
+            },
+          };
+    const threadTab: EpicCanvasTileRef = {
+      id: "thread",
+      instanceId: "thread-tab",
+      type: "chat",
+      name: "Thread",
+      hostId: "host-a",
+      ...(options.tileOwner === null || options.tileOwner === undefined
+        ? {}
+        : { ownerUserId: options.tileOwner }),
+    };
+    const botTab: EpicCanvasTileRef = {
+      id: "bot",
+      instanceId: "bot-tab",
+      type: "chat",
+      name: "Bot",
+      hostId: "host-a",
+    };
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationIndicatorsContext
+          value={createNotificationIndicatorsStore(hostIndicators)}
+        >
+          <EpicSessionContext.Provider value={handle}>
+            <BotTabStatesScope epicId={EPIC}>
+              <div data-testid="thread-slot">
+                <TabItemIcon
+                  epicId={EPIC}
+                  tab={threadTab}
+                  titleGenerationPending={false}
+                  browserPresentation={null}
+                />
+              </div>
+              <div data-testid="bot-slot">
+                <TabItemIcon
+                  epicId={EPIC}
+                  tab={botTab}
+                  titleGenerationPending={false}
+                  browserPresentation={null}
+                />
+              </div>
+            </BotTabStatesScope>
+          </EpicSessionContext.Provider>
+        </NotificationIndicatorsContext>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows a running spinner on an idle thread tab when its child worker runs a turn, and clears when done", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["worker"], turn: ["worker"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+    ).not.toBeNull();
+    expect(within(threadSlot).queryByTestId("thread-mark")).toBeNull();
+    expect(
+      within(screen.getByTestId("bot-slot")).queryByTestId(
+        "bot-tab-state-mark",
+      ),
+    ).toBeNull();
+
+    act(() =>
+      __setAgentActivityStateForTests(
+        { [EPIC]: { working: [], turn: [] } },
+        "local",
+        "connected",
+      ),
+    );
+    expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
+  });
+
+  it("shows a background clock on an idle thread tab when its child worker only works in the background", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["worker"], turn: [] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    expect(
+      within(screen.getByTestId("thread-slot")).getByTestId(
+        "chat-tab-spinner-background-activity-thread",
+      ),
+    ).not.toBeNull();
+  });
+
+  it("shows an approval glyph on an idle thread tab when its child worker awaits approval", () => {
+    holdChatSession({
+      epicId: EPIC,
+      chatId: "worker",
+      connectionStatus: "open",
+      pendingApprovals: [pendingApproval("approval")],
+    });
+    renderThreadTabWithWorker({});
+    expect(
+      within(screen.getByTestId("thread-slot")).getByTestId(
+        "chat-tab-spinner-approval-thread",
+      ),
+    ).not.toBeNull();
+    expect(
+      within(screen.getByTestId("bot-slot")).queryByTestId(
+        "bot-tab-state-mark",
+      ),
+    ).toBeNull();
+  });
+
+  it("shows a failure glyph on an idle or unread-done thread tab when its child worker fails, leaving the bot unmarked", () => {
+    failureAnswers.byHost.set("host-a", {
+      epics: {},
+      chats: { worker: FAILED },
+      complete: true,
+    });
+    renderThreadTabWithWorker({ threadIndicator: DONE });
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-failure-thread"),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-done-thread"),
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId("bot-slot")).queryByTestId(
+        "bot-tab-state-mark",
+      ),
+    ).toBeNull();
+  });
+
+  it("withholds both child worker rollup and the thread's own running and notification state when tagged for another owner", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread", "worker"], turn: ["thread", "worker"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({
+      threadOwner: "viewer-a",
+      tileOwner: "owner-b",
+      threadIndicator: FAILED,
+    });
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+    ).toBeNull();
+  });
+
+  it("withholds a running thread's own spinner and notifications when its session is read-only", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    holdChatSession({
+      epicId: EPIC,
+      chatId: "thread",
+      connectionStatus: "open",
+      pendingApprovals: [],
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+    });
+    const session = __getChatSessionRegistryForTests().peek(
+      EPIC,
+      "thread",
+      "host-a",
+    );
+    if (session === null) throw new Error("chat session was not registered");
+    session.store.setState({
+      access: { role: "viewer", ownerUserId: "viewer-a", canAct: false },
+    });
+    renderThreadTabWithWorker({ threadIndicator: DONE });
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-done-thread"),
+    ).toBeNull();
+    expect(within(threadSlot).getByRole("status")).not.toBeNull();
+  });
+
+  it("withholds a running thread's live spinner when the tab took a remote deletion inline", () => {
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+    ).not.toBeNull();
+
+    act(() => reportChatRemoteDeletionState("thread-tab", true));
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+    expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
+  });
+
+  it("keeps a session-backed thread on background even when awareness still reports a turn, and promotes to turn when a child worker runs", () => {
+    holdChatSession({
+      epicId: EPIC,
+      chatId: "thread",
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+    const session = __getChatSessionRegistryForTests().peek(
+      EPIC,
+      "thread",
+      "host-a",
+    );
+    if (session === null) throw new Error("chat session was not registered");
+    session.store.setState({
+      runStatus: "running",
+      turnInProgress: false,
+      activeTurn: null,
+      backgroundItems: [],
+    });
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId(
+        "chat-tab-spinner-background-activity-thread",
+      ),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+
+    act(() =>
+      __setAgentActivityStateForTests(
+        {
+          [EPIC]: {
+            working: ["thread", "worker"],
+            turn: ["thread", "worker"],
+          },
+        },
+        "local",
+        "connected",
+      ),
+    );
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+    ).not.toBeNull();
+  });
+
+  it("keeps a child-worker failure visible while running even when the thread already has a terminal failure", () => {
+    act(() => {
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer-a");
+      local.upsert({
+        id: "thread-terminal-failure",
+        originHostId: "host-a",
+        updatedAt: 10,
+        readAt: null,
+        kind: "terminal.crashed",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC, chatId: "thread" },
+        message: "Thread terminal crashed",
+        detail: null,
+      });
+    });
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread", "worker"], turn: ["thread", "worker"] } },
+      "local",
+      "connected",
+    );
+    failureAnswers.byHost.set("host-a", {
+      epics: {},
+      chats: { worker: FAILED },
+      complete: true,
+    });
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-failure-thread"),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+    ).toBeNull();
+  });
+
+  it("lets a running turn own the thread tab when only the thread itself has a terminal failure", () => {
+    act(() => {
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer-a");
+      local.upsert({
+        id: "thread-terminal-failure",
+        originHostId: "host-a",
+        updatedAt: 10,
+        readAt: null,
+        kind: "terminal.crashed",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC, chatId: "thread" },
+        message: "Thread terminal crashed",
+        detail: null,
+      });
+    });
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["thread"], turn: ["thread"] } },
+      "local",
+      "connected",
+    );
+    renderThreadTabWithWorker({});
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(
+      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+    ).toBeNull();
+  });
+
+  it("does not mark a thread tab bound to host-a as failed when only a child worker on host-b failed", () => {
+    failureAnswers.byHost.set("host-b", {
+      epics: {},
+      chats: { worker: FAILED },
+      complete: true,
+    });
+    renderThreadTabWithWorker({ workerHostId: "host-b" });
+    const threadSlot = screen.getByTestId("thread-slot");
+    expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+    ).toBeNull();
   });
 });

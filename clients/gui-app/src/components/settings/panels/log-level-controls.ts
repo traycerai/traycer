@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { LogLevel } from "@traycer/protocol/config/log-level";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { APP_DIAGNOSTICS } from "@/components/settings/panels/app-diagnostics-settings.definitions";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { HOST_DIAGNOSTICS } from "@/components/settings/panels/diagnostics-settings.definitions";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
@@ -88,8 +89,10 @@ export function useHostLogLevelControls(props: {
     invalidateMethods: ["config.logLevels.get"],
   });
 
+  const canEdit = useCanEditConfiguration();
   const levels = query.data;
-  const busy = query.isPending || query.isError || setMutation.isPending;
+  const busy =
+    !canEdit || query.isPending || query.isError || setMutation.isPending;
   const mutateAsync = setMutation.mutateAsync;
   return useMemo((): readonly LogLevelControl[] => {
     if (!enabled) return [];
@@ -100,6 +103,7 @@ export function useHostLogLevelControls(props: {
         level: levels?.cliLogLevel,
         busy,
         set: async (level: LogLevel): Promise<void> => {
+          if (!canEdit) return;
           await mutateAsync({ scope: "cli", level });
         },
       },
@@ -109,11 +113,12 @@ export function useHostLogLevelControls(props: {
         level: levels?.hostLogLevel,
         busy,
         set: async (level: LogLevel): Promise<void> => {
+          if (!canEdit) return;
           await mutateAsync({ scope: "host", level });
         },
       },
     ];
-  }, [enabled, levels, busy, mutateAsync]);
+  }, [canEdit, enabled, levels, busy, mutateAsync]);
 }
 
 /**

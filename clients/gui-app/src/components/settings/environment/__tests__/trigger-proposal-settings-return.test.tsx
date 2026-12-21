@@ -10,7 +10,12 @@ import {
   mountSignedInTeamPage,
   poolSource,
 } from "./team-configuration-test-support";
-import { CONNECTOR_SERVICES_PATH } from "./environment-connectors-support";
+import {
+  CONNECTOR_SERVICES_PATH,
+  githubAccount,
+  githubRow,
+} from "./environment-connectors-support";
+import type { GithubChoice } from "@/hooks/environment/use-github-connect";
 
 const EVENTS_INSTALL_KEY = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const REPLACEMENT_INSTALL_KEY = "cccccccc-dddd-4eee-8fff-111111111111";
@@ -75,29 +80,9 @@ function disconnectedSentryServices() {
   };
 }
 
-function connectedManagedGithubServices() {
+function connectedGithubServices() {
   return {
-    connectors: [
-      {
-        catalogueId: "github",
-        tools: {
-          status: "connected",
-          serverId: "550e8400-e29b-41d4-a716-446655440000",
-        },
-        events: {
-          kind: "managed_elsewhere",
-          status: "connected",
-          installs: [],
-        },
-        actionSnapshot: {
-          tools: {
-            serverId: "550e8400-e29b-41d4-a716-446655440000",
-            updatedAt: "2026-12-12T08:30:00.000Z",
-          },
-          install: null,
-        },
-      },
-    ],
+    connectors: [githubRow([githubAccount(1, {})], true)],
   };
 }
 
@@ -107,7 +92,10 @@ function mountSettingsVisit(catalogueId: string, services: () => unknown) {
     poolSource("editor"),
     handlers({ servers: () => [], hostServers: [] }),
   );
-  const onConnected = vi.fn<(eventsInstallKey: string | null) => void>();
+  const onConnected =
+    vi.fn<
+      (eventsInstallKey: string | null, github: GithubChoice | null) => void
+    >();
   const onReturn = vi.fn<(connected: boolean) => void>();
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, async () => ({
     status: 200,
@@ -132,20 +120,28 @@ describe("Settings return evidence for a trigger proposal", () => {
 
     await screen.findByRole("button", { name: "Continue in browser" });
     await waitFor(() =>
-      expect(onConnected).toHaveBeenCalledExactlyOnceWith(EVENTS_INSTALL_KEY),
+      expect(onConnected).toHaveBeenCalledExactlyOnceWith(
+        EVENTS_INSTALL_KEY,
+        null,
+      ),
     );
     expect(onReturn).not.toHaveBeenCalled();
   });
 
-  it("returns no account key for managed GitHub and preserves cancel", async () => {
-    const { onConnected, onReturn } = mountSettingsVisit("github", () =>
-      connectedManagedGithubServices(),
+  it("does not finish a GitHub visit from an account that was already connected", async () => {
+    const { harness, onConnected, onReturn } = mountSettingsVisit(
+      "github",
+      () => connectedGithubServices(),
     );
 
-    await screen.findByRole("button", { name: "Continue in browser" });
-    await waitFor(() =>
-      expect(onConnected).toHaveBeenCalledExactlyOnceWith(null),
-    );
+    await screen.findByRole("button", { name: "Connect" });
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: ["environment", "connector-services"],
+      });
+    });
+    expect(screen.queryByRole("button", { name: /^Disconnect/u })).toBeNull();
+    expect(onConnected).not.toHaveBeenCalled();
     expect(onReturn).not.toHaveBeenCalled();
   });
 
@@ -206,7 +202,7 @@ describe("Settings return evidence for a trigger proposal", () => {
       });
     });
     await waitFor(() =>
-      expect(onConnected).toHaveBeenLastCalledWith(EVENTS_INSTALL_KEY),
+      expect(onConnected).toHaveBeenLastCalledWith(EVENTS_INSTALL_KEY, null),
     );
 
     serviceAnswer = connectedSentryServices(REPLACEMENT_INSTALL_KEY);
@@ -224,9 +220,12 @@ describe("Settings return evidence for a trigger proposal", () => {
     });
 
     await waitFor(() =>
-      expect(onConnected).toHaveBeenLastCalledWith(REPLACEMENT_INSTALL_KEY),
+      expect(onConnected).toHaveBeenLastCalledWith(
+        REPLACEMENT_INSTALL_KEY,
+        null,
+      ),
     );
-    expect(onConnected.mock.calls[0]).toEqual([EVENTS_INSTALL_KEY]);
+    expect(onConnected.mock.calls[0]).toEqual([EVENTS_INSTALL_KEY, null]);
     serviceRefresh = null;
   });
 });

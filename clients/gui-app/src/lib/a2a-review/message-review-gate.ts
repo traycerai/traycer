@@ -1,6 +1,6 @@
 /**
- * Whether this build offers message review's settings editor, and so whether
- * anything may point to it. Development builds only, until its activation.
+ * Whether this build offers the screening policy editor. The review queue
+ * is also accessible in release builds.
  *
  * The build alone: the editor also needs a team environment, a current Admin
  * and a verified session, which each surface checks for itself.

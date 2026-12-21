@@ -1,3 +1,8 @@
+import {
+  refuseGuestTransport,
+  CONNECTOR_GUEST_REFUSAL,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
 import type { StreamContinuity } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
   BrowserViewportIntent,
@@ -100,11 +105,8 @@ export interface BrowserSessionsState {
     viewerId: string,
   ) => Promise<void>;
   readonly supportsNativeBrowserShape?: boolean;
-  readonly takeOverTab?: (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ) => void;
+  /** The host admits every viewer's input while an agent acts on a tab. */
+  readonly supportsSharedAgentInput?: boolean;
   readonly viewports: Readonly<Partial<Record<string, BrowserViewportState>>>;
   readonly setViewport: (
     sessionId: string,
@@ -237,6 +239,7 @@ export interface BrowserSessionsOwner {
 }
 
 export interface BrowserSessionsCoordinatorRuntime {
+  readonly deployment?: { readonly authnBaseUrl: string } | null;
   readonly browserView: BrowserViewBridge | null;
   /**
    * The signed-in user this stream is opened for. Not sent to main, which
@@ -840,6 +843,7 @@ function createBrowserSessionsCoordinator(args: {
         | "remoteDesktopAcceptance"
         | "remoteDesktopPlacementPending"
         | "supportsNativeBrowserShape"
+        | "supportsSharedAgentInput"
         | "reopenTabHere"
         | "connectionGeneration"
         | "errorMessage"
@@ -907,7 +911,14 @@ function createBrowserSessionsCoordinator(args: {
         },
       });
       try {
-        live.send(frame(requestId));
+        const request = frame(requestId);
+        if (
+          (request.kind === "openTab" || request.kind === "openTabOnWindow") &&
+          refuseGuestTransport(request.url, runtime.deployment ?? null)
+        ) {
+          throw new Error(CONNECTOR_GUEST_REFUSAL);
+        }
+        live.send(request);
       } catch (error) {
         settle();
         reject(error instanceof Error ? error : new Error(String(error)));
@@ -931,7 +942,7 @@ function createBrowserSessionsCoordinator(args: {
       requestId: crypto.randomUUID(),
       hostId: args.owner.hostId,
       scope: args.scope,
-      requestedUrl: url,
+      requestedUrl: guestVisibleUrl(url, runtime.deployment ?? null),
       clickedAt: performance.now(),
     };
     let dismissed = false;
@@ -1122,25 +1133,6 @@ function createBrowserSessionsCoordinator(args: {
     }
   };
 
-  const takeOverTab = (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ): void => {
-    if (
-      session === null ||
-      lifecycle !== "live" ||
-      coordinator.state.supportsNativeBrowserShape !== true
-    )
-      return;
-    session.send({
-      kind: "takeOverTab",
-      hasBinaryPayload: false,
-      sessionId,
-      tabId,
-      viewerId,
-    });
-  };
   const openTab = (
     sessionId: string | null,
     url: string,
@@ -1217,6 +1209,7 @@ function createBrowserSessionsCoordinator(args: {
       remoteDesktopPlacementPending,
       supportsReopenTabHere,
       supportsNativeBrowserShape,
+      supportsSharedAgentInput,
     } = status;
     const wasLive = lifecycle === "live" || heldLiveCycle;
     heldLiveCycle = false;
@@ -1258,6 +1251,7 @@ function createBrowserSessionsCoordinator(args: {
       remoteDesktopAcceptance: nextAcceptance,
       remoteDesktopPlacementPending: nextPlacementPending,
       supportsNativeBrowserShape: supportsNativeBrowserShape === true,
+      supportsSharedAgentInput: supportsSharedAgentInput === true,
       reopenTabHere:
         next === "live" && supportsReopenTabHere ? reopenTabHere : null,
       canMaterializeElectron: canMaterializeElectronTab(
@@ -1376,6 +1370,7 @@ function createBrowserSessionsCoordinator(args: {
       lifecycle: "connecting",
       inventoryReady: false,
       supportsNativeBrowserShape: false,
+      supportsSharedAgentInput: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1434,6 +1429,7 @@ function createBrowserSessionsCoordinator(args: {
       lifecycle: "connecting",
       inventoryReady: false,
       supportsNativeBrowserShape: false,
+      supportsSharedAgentInput: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1449,7 +1445,6 @@ function createBrowserSessionsCoordinator(args: {
       viewports: {},
       setViewport,
       reportViewport,
-      takeOverTab,
       errorMessage: null,
       retry: restart,
       openTab,

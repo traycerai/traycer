@@ -91,13 +91,13 @@ function paneTopPadding(page: Page): Promise<number> {
     .evaluate((pane) => Number.parseFloat(getComputedStyle(pane).paddingTop));
 }
 
-test("unfolded in Focused view: no eye, and the pane keeps no top inset for it", async ({
+test("unfolded opens as the conversation with every old row drawn: no eye, and the pane keeps no top inset for it", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
-  await page.evaluate(() => window.__eyeProbe?.chooseView(false));
 
   await expect(eye(page)).toHaveCount(0);
+  await expectDrawn(page, OLD_ROW);
   await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "unfolded-default");
 });
@@ -106,7 +106,6 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
-  await page.evaluate(() => window.__eyeProbe?.chooseView(false));
   await expect(eye(page)).toHaveCount(0);
 
   await page.evaluate(() =>
@@ -141,10 +140,11 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   await shot(page, testInfo, "after-send-back-in-bots-view");
 });
 
-test("unfolded opens in Detailed view by default: the pill is there, and leaving it drops the eye", async ({
+test("unfolded kept in Detailed view by the person: the pill is there, and leaving it drops the eye", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
+  await page.evaluate(() => window.__eyeProbe?.chooseView(true));
 
   await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
   await expectDrawn(page, OLD_ROW);
@@ -158,17 +158,17 @@ test("unfolded opens in Detailed view by default: the pill is there, and leaving
   await shot(page, testInfo, "stored-detailed-left");
 });
 
-test("folded: opens in Detailed view with the eye, and leaving it shows the folded conversation", async ({
+test("folded: opens as the folded conversation with the eye, and the eye shows the Detailed view", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "folded", NEW_ROW, "");
 
-  await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
-  await expectDrawn(page, OLD_ROW);
-  await eye(page).click();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   await expect(page.getByText("Noted: Now add a tag to it")).toBeVisible();
   await shot(page, testInfo, "folded-default");
+  await eye(page).click();
+  await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
+  await expectDrawn(page, OLD_ROW);
 });
 
 test("folded, in the tile the phone's header is for: the eye floats over the conversation and there is no top inset", async ({

@@ -302,6 +302,7 @@ async function mountDraftTile(
       hostId: HOST,
       thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
       fork: null,
+      anchorTitle: null,
     },
     null,
   );
@@ -789,12 +790,12 @@ describe("ChatDraftTile DraftEditor sending", () => {
     const file = new File([bytes], "notes.txt", { type: "text/plain" });
     let putCalls = 0;
 
-    useComposerDraftStore
-      .getState()
-      .setSnapshot({ epicId: EPIC, chatId: WINNER }, doc("occupied"), null);
-
     const { draft } = await mountDraftTile(
       async (created) => {
+        // Seed the occupied destination once signed in: composer drafts are kept per account.
+        useComposerDraftStore
+          .getState()
+          .setSnapshot({ epicId: EPIC, chatId: WINNER }, doc("occupied"), null);
         await changeChatDraft(created, (current) => ({
           ...current,
           destination: null,

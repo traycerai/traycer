@@ -27,6 +27,10 @@ import {
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
+  PERSONAL_PICK,
+  UNRESOLVED_PICK,
+} from "@/lib/settings-environment-pages";
+import {
   environmentPick,
   type SkillPlacesKind,
   type SkillsPick,
@@ -70,6 +74,8 @@ export type Author = {
     readonly appearance?: ChatAppearance | null;
   } | null;
   readonly traycer?: boolean;
+  /** Repository source (`owner/repo`) on an update recorded from a branch source. */
+  readonly source?: string | null;
   /** Absent from a server that predates agents being recorded, read as null. */
   readonly agent?: SavedByAgent | null;
 };
@@ -105,6 +111,8 @@ export type WaitingChange = {
   readonly environment: Owner;
   readonly gone: boolean;
   readonly name: string;
+  /** The waiting version's description; a server from before it was sent leaves it out. */
+  readonly description?: string | null;
   readonly by: Author;
   readonly reason: string;
   readonly at: number;
@@ -115,12 +123,37 @@ export type WaitingChange = {
     readonly text: boolean;
     readonly places: boolean;
   };
+  readonly sourceCommitSha?: string | null;
 };
+
+export type SkillMode = "follows" | "self_evolving" | "frozen";
+
+export type SkillSourceRef = {
+  readonly label: string;
+  readonly refKind: "branch" | "pinned";
+  readonly ref: string;
+  readonly commitSha: string;
+  readonly subpath: string;
+  readonly settled: string;
+};
+
+export type SkillSource =
+  | {
+      readonly kind: "repo";
+      readonly label: string;
+      readonly customized?: boolean;
+    }
+  | SkillSourceRef;
 
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly frozen: boolean;
+  /** Three-value setting; omitted by older servers. */
+  readonly mode?: SkillMode;
+  readonly customized?: boolean;
+  /** Optional external repo source metadata for imported skills. */
+  readonly source?: SkillSource | null;
   readonly reviewer: boolean;
   readonly shared: string | null;
   /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
@@ -180,6 +213,8 @@ export type HistoryVersion = {
     | null;
   /** For a change that waited: how the settling that ended its wait decided it. Absent from a server that predates the field. */
   readonly decided?: "accepted" | "declined" | null;
+  readonly sourceCommitSha?: string | null;
+  readonly customized?: boolean;
 };
 
 /** What a copied skill was drafted from, as History's answer sends it. */
@@ -416,13 +451,21 @@ export function byAgent(fields: Partial<SavedByAgent>): Author {
 /** Traycer's own text of a built-in. */
 export const BY_TRAYCER: Author = { person: null, bot: null, traycer: true };
 
+/** An update recorded from a GitHub repository branch source (`owner/repo`). */
+export function bySource(source: string): Author {
+  return { person: null, bot: null, traycer: false, source };
+}
+
 /** A skill with a copy in use here; override only what a case is about. */
 export function listedSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
 ): ListedSkill {
+  const frozen =
+    fields.frozen ??
+    (fields.mode !== undefined ? fields.mode !== "self_evolving" : false);
   return {
     owner: { kind: "team", name: "Acme" },
-    frozen: false,
+    frozen,
     reviewer: true,
     shared: `${fields.skillId}-v1`,
     builtIn: null,
@@ -550,13 +593,33 @@ export class SkillStoreShell {
   versions = new Map<string, VersionAnswer>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
+  /** Fails reads of one specific `version` while other versions still answer. */
+  failingVersions = new Map<string, SkillsRequestResult>();
   /**
    * The environment a mount opened. A call for another fails the case.
    * Null when one shell serves more than one environment.
    */
   environmentId: string | null = null;
-  onWrite: (operation: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ outcome: "live", skillId: "any", version: "any" });
+  onWrite: (operation: Record<string, unknown>) => ShellAnswer = (
+    operation,
+  ) => {
+    if (operation.kind === "set_mode") {
+      return answered({
+        outcome: "mode_set",
+        skillId: String(operation.skillId),
+        mode: operation.mode,
+        held: [],
+        released: [],
+      });
+    }
+    return answered({ outcome: "live", skillId: "any", version: "any" });
+  };
+  onRepositoryScan: (input: string) => ShellAnswer = () =>
+    answered({ outcome: "invalid_input" });
+  onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "imported", skills: [], skipped: [] });
+  onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "checked" });
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -602,6 +665,21 @@ export class SkillStoreShell {
     };
   }
 
+  private readonly heldVersions = new Map<string, Promise<void>>();
+
+  /**
+   * Holds every read of one `version` unanswered until the returned function
+   * is called, while reads of other versions are answered.
+   */
+  holdVersion(version: string): () => void {
+    const released = Promise.withResolvers<void>();
+    this.heldVersions.set(version, released.promise);
+    return () => {
+      this.heldVersions.delete(version);
+      released.resolve();
+    };
+  }
+
   request = async (
     route: SkillsRoute,
     body: object,
@@ -622,7 +700,13 @@ export class SkillStoreShell {
     this.calls.push({ route, body: fields });
     await this.held.get(route);
     if (route === "places") await this.heldPlaces.get(String(fields.kind));
-    const failing = this.failing.get(route);
+    if (route === "version")
+      await this.heldVersions.get(String(fields.version));
+    const failing =
+      this.failing.get(route) ??
+      (route === "version"
+        ? this.failingVersions.get(String(fields.version))
+        : undefined);
     if (failing !== undefined) return failing;
     const answer = this.answerTo(route, fields);
     return {
@@ -704,6 +788,25 @@ export class SkillStoreShell {
     route: Exclude<SkillsRoute, "places">,
     body: Record<string, unknown>,
   ): ShellAnswer {
+    if (route === "repository/scan") {
+      const input = typeof body.input === "string" ? body.input : "";
+      return this.onRepositoryScan(input);
+    }
+    if (route === "repository/import") return this.onRepositoryImport(body);
+    if (route === "repository/check") return this.onRepositoryCheck(body);
+    if (route === "write") return this.onWrite(recordOf(body.operation));
+    if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
+    if (route === "new-skills") {
+      this.newSkillsFrozen = body.frozen === true;
+      return answered({ frozen: this.newSkillsFrozen });
+    }
+    return this.personReadAnswer(route, body);
+  }
+
+  private personReadAnswer(
+    route: "list" | "deleted" | "history" | "version" | "files" | "activity",
+    body: Record<string, unknown>,
+  ): ShellAnswer {
     switch (route) {
       case "list":
         return answered({
@@ -738,8 +841,6 @@ export class SkillStoreShell {
           })),
         });
       }
-      case "write":
-        return this.onWrite(recordOf(body.operation));
       case "activity": {
         const since = recordOf(body.since);
         const hours = since.hours;
@@ -750,11 +851,6 @@ export class SkillStoreShell {
           }),
         );
       }
-      case "seen":
-        return answered({ seenUpTo: Number(body.upTo) });
-      case "new-skills":
-        this.newSkillsFrozen = body.frozen === true;
-        return answered({ frozen: this.newSkillsFrozen });
     }
   }
 }
@@ -792,7 +888,8 @@ function environmentListFor(
       {
         environmentId: PERSONAL_ENVIRONMENT_ID,
         ownerKind: "user",
-        ownerId: SIGNED_IN_USER,
+        ownerId:
+          useAuthStore.getState().contextMetadata?.userId ?? SIGNED_IN_USER,
         roomId: "room-personal",
         label: PERSONAL_PLACE.name,
         effectiveRole: "owner",
@@ -896,6 +993,12 @@ export function mountSkillsPageWithHandlers(
     ...handlers,
   });
   shell.environmentId = source.environmentId;
+  useSettingsEnvironmentPickStore.setState({
+    pick:
+      environment === "team"
+        ? { kind: "team", environmentId: ENVIRONMENT_ID }
+        : { kind: "personal" },
+  });
   useSkillsPickStore.setState({
     pick: environment === "team" ? environmentPick(ACME_PLACE) : null,
   });
@@ -933,6 +1036,11 @@ export function mountSkillsPageForPick(
     ...handlers,
   });
   shell.environmentId = source.environmentId;
+  useSettingsEnvironmentPickStore.setState({
+    pick: pick.environment.personal
+      ? { kind: "personal" }
+      : { kind: "team", environmentId: pick.environment.environmentId },
+  });
   useSkillsPickStore.setState({ pick });
   signInAsPerson(harness, shell);
   render(
@@ -967,6 +1075,24 @@ export function shippedSkillsHandlers(
       })),
     }),
   };
+}
+
+function fileTransferItem(file: File) {
+  return {
+    kind: "file",
+    webkitGetAsEntry: () => null,
+    getAsFile: () => file,
+  };
+}
+
+/** Drops `files` on an open Add skill dialog's drop area. */
+export function dropFiles(dialog: HTMLElement, files: readonly File[]): void {
+  const dropText = within(dialog).getByText(
+    "Drop a skill folder, a .zip or a SKILL.md",
+  );
+  fireEvent.drop(dropText, {
+    dataTransfer: { items: files.map(fileTransferItem) },
+  });
 }
 
 /**
@@ -1013,10 +1139,6 @@ export function expectRemoveOffForWaiting(menu: HTMLElement): HTMLElement {
   return expectItemOffForWaiting(menu, "Remove");
 }
 
-export function expectResetOffForWaiting(menu: HTMLElement): HTMLElement {
-  return expectItemOffForWaiting(menu, "Reset to Traycer's");
-}
-
 /**
  * Mounts the Skills page as the app has it: the reader of the changes
  * waiting beside it, and the shell serving every environment of the person's.
@@ -1031,6 +1153,13 @@ export function mountSkillsPageInApp(
   const harness = mountTeamPage(poolSource(teamRole), {
     "environment.list": () => environmentListFor(teamRole),
   });
+  if (
+    useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
+  ) {
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setDefaultPick(PERSONAL_PICK, null);
+  }
   signInAsPerson(harness, shell);
   listEnvironmentsAnswer(harness);
   attendTheWindow();
@@ -1058,6 +1187,13 @@ export function mountSkillsPageBesideChat(
   const harness = mountTeamPage(poolSource(teamRole), {
     "environment.list": () => environmentListFor(teamRole),
   });
+  if (
+    useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
+  ) {
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setDefaultPick(PERSONAL_PICK, null);
+  }
   signInAsPerson(harness, shell);
   listEnvironmentsAnswer(harness);
   attendTheWindow();
@@ -1116,7 +1252,7 @@ export async function findListRow(name: string): Promise<HTMLElement> {
   // An open dialog hides the page behind it from assistive tech, not from the person.
   const buttons = await screen.findAllByRole("button", {
     name: new RegExp(
-      `^(?:(?:A change is waiting|Traycer has an update)\\.\\s*)?${name}`,
+      `^(?:(?:A change is waiting|[^.]+ has an update)\\.\\s*)?${name}`,
     ),
     hidden: true,
   });
@@ -1124,6 +1260,63 @@ export async function findListRow(name: string): Promise<HTMLElement> {
     (button) => button.closest('[aria-label="Needs approval"]') === null,
   );
   if (row === undefined) throw new Error(`no row for ${name}`);
+  return row;
+}
+
+const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
+  "Decline",
+  "Accept",
+  "Review with an agent",
+  "Change",
+]);
+
+/** Every row-body button in Needs approval, top to bottom, excluding header actions. */
+export function needsApprovalRowButtons(
+  strip: HTMLElement,
+  hidden: boolean,
+): HTMLElement[] {
+  return within(strip)
+    .queryAllByRole("button", { hidden })
+    .filter(
+      (button) =>
+        button.getAttribute("aria-label") !== "An admin decides." &&
+        !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
+    );
+}
+
+/** The row-body button in Needs approval for `skillName`, or null when absent. */
+export function queryNeedsApprovalRowButton(
+  strip: HTMLElement,
+  skillName: string,
+  hidden: boolean,
+): HTMLElement | null {
+  return (
+    needsApprovalRowButtons(strip, hidden).find(
+      (button) => within(button).queryAllByText(skillName).length > 0,
+    ) ?? null
+  );
+}
+
+/** The row-body button in Needs approval for `skillName`; throws when absent. */
+export function needsApprovalRowButton(
+  strip: HTMLElement,
+  skillName: string,
+  hidden: boolean,
+): HTMLElement {
+  const button = queryNeedsApprovalRowButton(strip, skillName, hidden);
+  if (button === null)
+    throw new Error(`No Needs approval row for ${skillName}`);
+  return button;
+}
+
+/** The full row container in Needs approval (checkbox + row body) for `skillName`. */
+export function needsApprovalRowOf(
+  strip: HTMLElement,
+  skillName: string,
+): HTMLElement {
+  const row = needsApprovalRowButton(strip, skillName, false).parentElement;
+  if (row === null)
+    throw new Error(`No Needs approval row container for ${skillName}`);
   return row;
 }
 
@@ -1183,10 +1376,17 @@ export function unmountSkillsPage(): void {
   toast.dismiss();
   cleanup();
   resetTeamPageHarness();
-  useJustAddedSkillStore.setState({ skillId: null });
-  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useJustAddedSkillStore.setState({ skillIds: new Set() });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    defaultPick: UNRESOLVED_PICK,
+    defaultHostId: null,
+  });
   useSkillsPickStore.setState({ pick: null });
-  useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  useSkillReviewRequestsStore.setState(
+    useSkillReviewRequestsStore.getInitialState(),
+    true,
+  );
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   windowAttended?.mockRestore();
   windowAttended = null;
@@ -1290,28 +1490,69 @@ export function placesInTwoEnvironments(): PlaceRow[] {
   ];
 }
 
-/**
- * The opened skill's "Self-evolving | Frozen" control: a group of two
- * buttons, the pressed one being the skill's state.
- */
-export function lockOf(dialog: HTMLElement): {
-  readonly selfEvolving: HTMLElement;
-  readonly frozen: HTMLElement;
-} {
-  const group = within(dialog).getByRole("group", {
-    name: "Agents' changes",
-  });
-  return {
-    selfEvolving: within(group).getByRole("button", { name: "Self-evolving" }),
-    frozen: within(group).getByRole("button", { name: "Frozen" }),
-  };
+/** The opened skill's setting dropdown trigger (`Skill setting`). */
+export function modeSelectOf(dialog: HTMLElement): HTMLElement {
+  return within(dialog).getByRole("combobox", { name: "Skill setting" });
 }
 
-/** Which word of the opened skill's lock is pressed. */
-export function lockState(dialog: HTMLElement): "self-evolving" | "frozen" {
-  const { selfEvolving, frozen } = lockOf(dialog);
-  if (frozen.getAttribute("aria-pressed") === "true") return "frozen";
-  if (selfEvolving.getAttribute("aria-pressed") === "true")
-    return "self-evolving";
-  throw new Error("neither word of the lock is pressed");
+/** The setting label currently shown on the opened skill's dropdown trigger. */
+export function modeLabelOf(dialog: HTMLElement): string {
+  return modeSelectOf(dialog).textContent.trim();
+}
+
+/** Opens the opened skill's setting dropdown via keyboard and returns its listbox. */
+export function openModeSelect(dialog: HTMLElement): HTMLElement {
+  const trigger = modeSelectOf(dialog);
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  return screen.getByRole("listbox");
+}
+
+/** Closes an open setting dropdown via Escape. */
+export function closeModeSelect(): void {
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+}
+
+/** Opens the skill's setting dropdown and commits `mode` via keyboard. */
+export function chooseSkillMode(dialog: HTMLElement, mode: SkillMode): void {
+  const listbox = openModeSelect(dialog);
+  const option = within(listbox).getByTestId(`skill-mode-option-${mode}`);
+  fireEvent.focus(option);
+  fireEvent.keyDown(option, { key: "Enter" });
+}
+
+/** A mode dropdown (`Changes`, `Once accepted`, or `Skill setting`) by its accessible name. */
+export function labeledModeSelectOf(
+  container: HTMLElement,
+  ariaLabel: string,
+): HTMLElement {
+  return within(container).getByRole("combobox", { name: ariaLabel });
+}
+
+/** The setting label a mode dropdown trigger currently displays. */
+export function modeValue(trigger: HTMLElement): string {
+  return trigger.textContent.trim();
+}
+
+/** The tooltip trigger wrapping a member-read-only mode dropdown, or null when editable. */
+export function modeTooltipTriggerOf(trigger: HTMLElement): HTMLElement | null {
+  const parent = trigger.parentElement;
+  return parent !== null &&
+    parent.getAttribute("data-slot") === "tooltip-trigger"
+    ? parent
+    : null;
+}
+
+/** Opens the labeled mode dropdown and selects the option whose title starts with `label`. */
+export async function chooseMode(
+  user: UserEvent,
+  container: HTMLElement,
+  ariaLabel: string,
+  label: string,
+): Promise<void> {
+  await user.click(labeledModeSelectOf(container, ariaLabel));
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await user.click(
+    await screen.findByRole("option", { name: new RegExp(`^${escaped}`) }),
+  );
 }

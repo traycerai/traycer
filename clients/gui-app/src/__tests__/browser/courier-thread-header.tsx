@@ -39,6 +39,13 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * where the eye is the labelled pill. `?start=present|removed|unknown` makes the
  * thread start from a message, has the thread's computer answer that, and draws
  * the thread's opening line under the header; `?theme=dark` draws it dark. `?reply=1` also draws the message box's reply bar, with a quote to cancel.
+ *
+ * `?path=N` makes the thread one at level N: started from the bot at 1, else
+ * from the thread above it, each started from the one before, so the header
+ * names its path from the bot down. `?long=1` gives every thread a long title
+ * and the thread it was started from a single unbroken word; `?archived=1`
+ * archives the second thread from the top of the path; `?dir=rtl` lays the
+ * page out right to left.
  */
 const EPIC_ID = "thread-header-epic";
 const HOST_ID = "thread-header-host";
@@ -64,6 +71,13 @@ const START: ThreadStart | null =
     : null;
 if (PARAMS.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
+const PATH_PARAM = PARAMS.get("path");
+/** The level of the thread whose header names its path, or `null`. */
+const PATH_LEVEL =
+  PATH_PARAM === null ? null : Math.max(1, Math.floor(Number(PATH_PARAM)));
+const LONG_TITLES = PARAMS.get("long") === "1";
+const ARCHIVED = PARAMS.get("archived") === "1";
+if (PARAMS.get("dir") === "rtl") document.documentElement.dir = "rtl";
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -153,6 +167,52 @@ const NAME =
     ? LONG_NAME
     : "Release helper";
 
+const PATH_TITLES = [
+  "When can the billing rollout start?",
+  "Rollback steps for the payment worker",
+  "Who signs off the rollback before Tuesday's release window?",
+  "Draft the note to the on-call team about pausing the payment queue",
+  "Check the payment queue drained before the rollback",
+  "Tell finance the rollback window is confirmed",
+];
+const LONG_PATH_TITLES = [
+  "When can the billing rollout start, given the invoices index still has to finish building first?",
+  "Rollback steps for the payment worker, including replaying the paused jobs and checking for double charges",
+  "Who signs off the rollback before Tuesday's release window, and who stands in if they are away?",
+  "Draft the note to the on-call team about pausing the payment queue during Tuesday's release window",
+  "Check the payment queue drained before the rollback starts and nothing was charged twice",
+  "Tell finance the rollback window is confirmed and when the queue starts taking payments again",
+];
+const UNBROKEN_TITLE =
+  "paymentworkerrollbackreplaypausedjobsandcheckfordoublecharges";
+
+/** The title of the thread at `level` of the path, 1 being the bot's own. */
+function pathTitle(level: number): string {
+  const titles = LONG_TITLES ? LONG_PATH_TITLES : PATH_TITLES;
+  if (LONG_TITLES && PATH_LEVEL !== null && level === PATH_LEVEL - 1) {
+    return UNBROKEN_TITLE;
+  }
+  return titles[(level - 1) % titles.length];
+}
+
+/** The threads above the path's thread, from the bot's own down. */
+const PATH_ABOVE = Array.from(
+  { length: PATH_LEVEL === null ? 0 : PATH_LEVEL - 1 },
+  (_unused, index) =>
+    chatProjection(`thread-header-level-${String(index + 1)}`, {
+      title: pathTitle(index + 1),
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      chatKind: "thread",
+      threadOf: "thread-header-bot",
+      originThreadId:
+        index === 0 ? null : `thread-header-level-${String(index)}`,
+      createdAt: NOW - 110_000 + index,
+      updatedAt: NOW - 55_000 + index,
+      archivedAt: ARCHIVED && index === 1 ? NOW - 1_000 : null,
+    }),
+);
+
 const CHATS = [
   chatProjection("thread-header-bot", {
     title: NAME,
@@ -162,12 +222,15 @@ const CHATS = [
     createdAt: NOW - 120_000,
     updatedAt: NOW - 60_000,
   }),
+  ...PATH_ABOVE,
   chatProjection("thread-header-thread", {
-    title: "Check the rollout plan",
+    title:
+      PATH_LEVEL === null ? "Check the rollout plan" : pathTitle(PATH_LEVEL),
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "thread",
     threadOf: "thread-header-bot",
+    originThreadId: PATH_ABOVE.at(-1)?.id ?? null,
     createdAt: NOW - 100_000,
     updatedAt: NOW - 50_000,
     ...(START === null
@@ -181,6 +244,8 @@ SESSION.store.setState({
     allIds: CHATS.map((entry) => entry.id),
     byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
   },
+  // The task's chat list has answered, so the header can name a path.
+  chatRecordListAuthoritative: true,
 });
 
 if (new URLSearchParams(window.location.search).get("detailed") === "1") {
@@ -201,6 +266,11 @@ if (REPLY) {
       quoted: { kind: "block", blockId: "rollout-plan-send" },
     },
   );
+}
+
+/** The tile's session names the thread's owner as its own. */
+function readSessionOwner(): string {
+  return OWNER_ID;
 }
 
 export function HeaderFixture(): ReactNode {
@@ -226,6 +296,9 @@ export function HeaderFixture(): ReactNode {
                   sessionHostId={HOST_ID}
                   owner={{ hostId: HOST_ID, userId: OWNER_ID }}
                   instanceId="thread-header-tile"
+                  live
+                  sessionOwnerUserId={OWNER_ID}
+                  readSessionOwnerUserId={readSessionOwner}
                 />
                 {START === null ? null : (
                   <div data-testid="thread-opening">

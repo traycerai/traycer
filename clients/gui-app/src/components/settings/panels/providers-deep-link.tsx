@@ -6,7 +6,7 @@ import {
 } from "react";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -15,7 +15,7 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
  * A Providers deep link that names a computer (a chat banner's Sign in, the
  * model picker's account link) belongs to that computer's own configuration.
  * Settings first moves its Environment pick there through the Settings host
- * entry, as choosing it in the Environment dropdown would. Only then can the
+ * entry, as switching to its environment on Settings ▸ Environments would. Only then can the
  * selected source consume the provider and sign-in intent. A link naming no
  * computer that comes with a Settings host entry of its own (Usage's Manage
  * provider carries the computer it shows) waits for that entry the same way.
@@ -155,9 +155,5 @@ function ProvidersDeepLinkPlacing(props: {
     if (watching || entry.refusalCount > initialRefusalCount) endWait();
     else readAgain();
   }, [failed, watching, initialRefusalCount, entry.refusalCount]);
-  return (
-    <div className="flex-1" data-testid="providers-deep-link-pending">
-      <MutedAgentSpinner />
-    </div>
-  );
+  return <SettingsPageLoading testId="providers-deep-link-pending" />;
 }

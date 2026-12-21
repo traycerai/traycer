@@ -157,6 +157,30 @@ describe("sandboxRefusalCopyFor", () => {
 });
 
 describe("sandboxRefusalCopyFor brokered-egress codes", () => {
+  it("renders connector_offline with the approved transcript sentence by code", () => {
+    const copy = sandboxRefusalCopyFor(
+      "connector_offline",
+      "connector_offline: no relay for the signing route",
+    );
+    expect(copy?.headline).toBe("Connector is offline");
+    expect(copy?.description).toBe(
+      "The private connector for this connection is not connected. Start the connector in that network, then retry.",
+    );
+    expect(copy?.hostDetail).toBe("no relay for the signing route");
+  });
+
+  it("renders connector_offline from a null-code message prefix with the same sentence", () => {
+    const copy = sandboxRefusalCopyFor(
+      null,
+      "connector_offline: no relay for the signing route",
+    );
+    expect(copy?.headline).toBe("Connector is offline");
+    expect(copy?.description).toBe(
+      "The private connector for this connection is not connected. Start the connector in that network, then retry.",
+    );
+    expect(copy?.hostDetail).toBe("no relay for the signing route");
+  });
+
   it("renders authorization_stale from the egress table, with the host's message as detail", () => {
     const copy = sandboxRefusalCopyFor(
       "authorization_stale",

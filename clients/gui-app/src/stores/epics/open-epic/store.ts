@@ -28,7 +28,12 @@ import { captureReportIssueError } from "@/lib/report-issue-error-capture";
  */
 import type { EpicAdapterArm } from "./runtime/epic-adapter-selection";
 import { markRenameInFlight } from "./rename-in-flight";
-import { create, type StoreApi, type UseBoundStore } from "zustand";
+import {
+  create,
+  createStore,
+  type StoreApi,
+  type UseBoundStore,
+} from "zustand";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { persist, createJSONStorage } from "zustand/middleware";
 import * as Y from "yjs";
@@ -57,31 +62,23 @@ import type {
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
-  applyChatRecordHeadRows,
+  chatRecordBatch,
   chatRecordKey,
   chatRecordWatermarkRank,
   dropChatRecordEntry,
-  type ChatRecordHeadBearingRow,
 } from "./chat-record-head";
-import {
-  EMPTY_CHAT_RECORD_STARTERS,
-  applyChatRecordStarterRows,
-  type ChatRecordStarterRow,
-} from "./chat-record-starters";
+import { EMPTY_CHAT_RECORD_STARTERS } from "./chat-record-starters";
 import {
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
+  chatRecordRefBatch,
   chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   EMPTY_CHAT_RECORD_REFS,
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "./chat-record-refs";
-import {
-  applyChatRecordInitialPermissionModeRows,
-  EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
-  type ChatRecordInitialPermissionModeRow,
-} from "./chat-record-initial-permission-modes";
+import { EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES } from "./chat-record-initial-permission-modes";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   EMPTY_EVICTED_CHAT_IDS,
@@ -90,6 +87,7 @@ import {
   type ChatRecordEvictionWatermarks,
 } from "./chat-record-evictions";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
+import { isChatVisibleToUser } from "./projection-helpers";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -571,8 +569,11 @@ export interface OpenEpicState {
   readonly chatPublicationRedirectRevisionSupported: boolean | null;
   /** Snapshot coverage includes rows whose worker projection is still in flight. */
   readonly chatPublicationTargetCoverage: readonly string[];
-  /** Monotonic successful answer identity, or zero since the last viewer reset. */
-  readonly chatRecordListAnswerSequence: number;
+  /** Only publication recovery needs a wake for a successful read with no row changes. */
+  readonly chatRecordListAnswerSequence: Pick<
+    StoreApi<number>,
+    "getState" | "subscribe"
+  >;
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
@@ -586,8 +587,6 @@ export interface OpenEpicState {
    * inherited because this interface names its projected fields explicitly.
    */
   readonly heldAttachmentHashes: readonly string[];
-  /** Projected ingest counters - see `EpicRecordsProjection`. */
-  readonly chatIngestSeq: number;
   /**
    * Projected incomplete-apply counters - see `EpicRecordsProjection`.
    *
@@ -689,6 +688,8 @@ export interface OpenEpicState {
   // ── Connection / permissions / dirty-tracking ────────────────────────
   readonly snapshotMeta: SnapshotMetaEpic | null;
   readonly permissionRole: PermissionRole | null;
+  /** See `EpicControlProjection.confirmedPermissionRole`. */
+  readonly confirmedPermissionRole: PermissionRole | null;
   /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
@@ -750,6 +751,10 @@ export interface OpenEpicState {
    * (`epic.status.subscribe@1.2`). `null` means the host did not say.
    */
   readonly artifactSync: EpicArtifactSync | null;
+  /** Whether live invalidations for this task are delayed (`epic.status.subscribe@1.3`). */
+  readonly liveUpdatesDelayed: boolean;
+  /** Whether outbound sync is blocked by a refusal (`epic.status.subscribe@1.3`). */
+  readonly outboundSyncBlocked: boolean;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
@@ -794,6 +799,8 @@ export interface OpenEpicState {
   readonly migration: EpicMigrationSlice;
   /** The chat migration on the status lane's host - see `EpicControlProjection`. */
   readonly chatMigration: ChatMigrationSlice;
+  /** Exact team host proved by this live renderer binding, for the task census. */
+  readonly ordinaryTeamCensusHostId: string | null;
   readonly chatMigrationRetryPending: boolean;
   // UNAUTHORIZED stays on `onAuthError` so the sign-out cascade owns it; only
   // non-UNAUTHORIZED fatal closes (e.g. INCOMPATIBLE) land here.
@@ -962,6 +969,12 @@ export interface OpenEpicState {
     answerSequence: number,
     snapshotChatIds: readonly string[] | null,
   ) => void;
+  /**
+   * Publish changed metadata and coverage before dispatching the rows to
+   * the worker, then reconcile evictions and references against the latest
+   * state. A worker projection can arrive synchronously during dispatch.
+   */
+  applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
   /**
    * Applies ONE `host.chatRecords.subscribe` delta - the push half of the same
    * record table {@link OpenEpicState.applyChatRecords} fills from the poll.
@@ -1750,6 +1763,120 @@ function projectedNodeTitle(
   return null;
 }
 
+/** One `epic.listChatRecords` SNAPSHOT answer, as the store applies it. */
+export interface ChatRecordSnapshotWrite {
+  readonly revision: string | null;
+  readonly supported: boolean | null;
+  readonly answerSequence: number;
+  readonly rows: readonly (CompatibleChatRecordSummary &
+    ChatRecordEvictionRow &
+    ChatRecordRefRow)[];
+  readonly issuedAtSeq: number | null;
+  readonly refsIssuedAtSeq: number | null;
+  readonly publicIdStated: boolean;
+  readonly askedForViewer: string;
+}
+
+function publicationCoverage(
+  current: OpenEpicState,
+  snapshotChatIds: readonly string[],
+): readonly string[] {
+  const held = current.chatPublicationTargetCoverage;
+  const provisional = current.recordStandIns.provisionalChatSourceHosts;
+  if (
+    snapshotChatIds.length === held.length &&
+    current.chats.allIds.length === held.length &&
+    Object.keys(provisional).length === 0 &&
+    snapshotChatIds.every(
+      (id, index) => id === held[index] && id === current.chats.allIds[index],
+    )
+  )
+    return held;
+  const ids = new Set<string>();
+  for (const id of current.chats.allIds) {
+    if (!Object.hasOwn(provisional, id)) ids.add(id);
+  }
+  for (const id of snapshotChatIds) ids.add(id);
+  if (ids.size !== held.length) return [...ids];
+  let index = 0;
+  for (const id of ids) {
+    if (held[index] !== id) return [...ids];
+    index += 1;
+  }
+  return held;
+}
+
+function publicationRedirectPatch(
+  current: OpenEpicState,
+  answer: {
+    readonly revision: string | null;
+    readonly supported: boolean | null;
+  },
+  snapshotChatIds: readonly string[] | null,
+): Partial<OpenEpicState> {
+  const { revision, supported } = answer;
+  const coverage =
+    snapshotChatIds === null
+      ? current.chatPublicationTargetCoverage
+      : publicationCoverage(current, snapshotChatIds);
+  return {
+    ...(current.chatPublicationRedirectRevision === revision
+      ? {}
+      : { chatPublicationRedirectRevision: revision }),
+    ...(current.chatPublicationRedirectRevisionSupported === supported
+      ? {}
+      : { chatPublicationRedirectRevisionSupported: supported }),
+    ...(coverage === current.chatPublicationTargetCoverage
+      ? {}
+      : { chatPublicationTargetCoverage: coverage }),
+  };
+}
+
+function chatRecordEvictionsPatch(
+  current: OpenEpicState,
+  rows: readonly ChatRecordEvictionRow[],
+  watermarks: ChatRecordEvictionWatermarks,
+  admission: "standalone" | "already-admitted",
+): Partial<OpenEpicState> {
+  const next = evictedChatIdsOfSnapshot(
+    current.evictedChatIds,
+    rows,
+    watermarks,
+    admission,
+  );
+  return next === current.evictedChatIds ? {} : { evictedChatIds: next };
+}
+
+function chatRecordRefsPatch(
+  current: OpenEpicState,
+  rows: readonly ChatRecordRefRow[],
+  stated: {
+    readonly issuedAtSeq: number | null;
+    readonly publicIdStated: boolean;
+    readonly askedForViewer: string;
+  },
+  prepared: {
+    readonly held: ChatRecordRefs;
+    readonly result: () => ChatRecordRefs;
+  } | null,
+): Partial<OpenEpicState> {
+  const { issuedAtSeq, publicIdStated, askedForViewer } = stated;
+  // The same spelling of the viewer the list request is keyed by.
+  const viewer = useAuthStore.getState().contextMetadata?.userId ?? "";
+  if (askedForViewer !== viewer) return {};
+  // A synchronous subscriber can deliver a delta during publication.
+  const next =
+    prepared?.held === current.chatRecordRefs
+      ? prepared.result()
+      : chatRecordRefsFromSnapshot(
+          current.chatRecordRefs,
+          rows,
+          issuedAtSeq,
+          publicIdStated,
+        );
+  return next === current.chatRecordRefs ? {} : { chatRecordRefs: next };
+}
+
 /**
  * Constructs a fresh per-Epic session.
  *
@@ -1941,6 +2068,17 @@ export function createOpenEpicStore(
   let nextAttachmentAwaitId = 1;
 
   /**
+   * Chat-record inputs sent to this session's worker - see
+   * {@link PendingChatCreationsRead.isCurrent}.
+   */
+  let chatCreationInputSeq = 0;
+  // A doc row can advance the omission fence without changing any displayed
+  // fact. Only dispatch reads this counter, so it need not wake subscribers.
+  const { chatIngestSeq: initialIngestSeq, ...initialRecords } =
+    EMPTY_RECORDS_PROJECTION;
+  let chatIngestSeq = initialIngestSeq;
+
+  /**
    * One bridge call, answering `null` when the session has been torn down.
    *
    * Every member below had a falsy no-op answer before the relocation - a
@@ -1953,11 +2091,6 @@ export function createOpenEpicStore(
    * worker that threw is a real fault, and swallowing it as "the session
    * closed" would turn a bug into a silent no-op.
    */
-  /**
-   * Chat-record inputs sent to this session's worker - see
-   * {@link PendingChatCreationsRead.isCurrent}.
-   */
-  let chatCreationInputSeq = 0;
   const callOrNullOnTeardown = async <T>(
     call: () => Promise<T>,
   ): Promise<T | null> => {
@@ -2332,7 +2465,10 @@ export function createOpenEpicStore(
 
   type StoreProjection = Omit<
     EpicRuntimeProjection,
-    "bindingEpoch" | "externalFactsEpoch" | "snapshotAppliedAt"
+    | "bindingEpoch"
+    | "externalFactsEpoch"
+    | "snapshotAppliedAt"
+    | "chatIngestSeq"
   >;
 
   function applyAcknowledgedCommentDeletions(
@@ -2536,6 +2672,16 @@ export function createOpenEpicStore(
     );
   }
 
+  // Writer authority and pending body leases can change between worker
+  // projections even when the only incoming field is the chat ingest fence.
+  function reconcileBodiesOnIngest(api: StoreApi<OpenEpicState>): void {
+    const current = api.getState();
+    const displayedWriterByArtifactId = projectMountedWriters(current, {});
+    if (displayedWriterByArtifactId !== current.displayedWriterByArtifactId)
+      api.setState({ displayedWriterByArtifactId });
+    if (!isDisposed()) reconcileProjectedBodyRooms({}, current.accessLost);
+  }
+
   function maskUntrustedExternalFacts(
     projection: Omit<Partial<EpicRuntimeProjection>, "externalFactsEpoch">,
     epoch: number | null | undefined,
@@ -2564,6 +2710,21 @@ export function createOpenEpicStore(
     if (projected.chats !== undefined) {
       retireListedNewTaskBots(epicId, projected.chats.byId);
     }
+  }
+
+  function reconcileProjectedWrites(
+    acknowledged: Partial<StoreProjection>,
+  ): Partial<StoreProjection> {
+    if (acknowledged.occupiedWriteFields !== undefined) {
+      projectedWriteFields = acknowledged.occupiedWriteFields;
+    }
+    if (acknowledged.writeCommands !== undefined) {
+      acknowledgeProjectedCommands(acknowledged.writeCommands);
+    }
+    return acknowledged.occupiedWriteFields !== undefined ||
+      acknowledged.writeCommands !== undefined
+      ? { ...acknowledged, occupiedWriteFields: occupiedWriteFields() }
+      : acknowledged;
   }
 
   function applyProjection(
@@ -2597,7 +2758,21 @@ export function createOpenEpicStore(
       projectionPatch,
       externalFactsEpoch,
     );
-    const { bindingEpoch, ...workerProjected } = safePatch;
+    const {
+      bindingEpoch,
+      chatIngestSeq: ingestSeq,
+      ...workerProjected
+    } = safePatch;
+    if (ingestSeq !== undefined) {
+      chatIngestSeq = ingestSeq;
+      if (
+        bindingEpoch === undefined &&
+        Object.keys(workerProjected).length === 0
+      ) {
+        reconcileBodiesOnIngest(api);
+        return;
+      }
+    }
     const current = api.getState();
     propagateHeldWriterAuthority(current, patch);
     reconcileBodyAuthority(patch, current);
@@ -2605,17 +2780,7 @@ export function createOpenEpicStore(
       workerProjected,
       bindingEpoch !== undefined && bindingEpoch !== current.bindingVersion,
     );
-    if (acknowledged.occupiedWriteFields !== undefined) {
-      projectedWriteFields = acknowledged.occupiedWriteFields;
-    }
-    if (acknowledged.writeCommands !== undefined) {
-      acknowledgeProjectedCommands(acknowledged.writeCommands);
-    }
-    const projected =
-      acknowledged.occupiedWriteFields !== undefined ||
-      acknowledged.writeCommands !== undefined
-        ? { ...acknowledged, occupiedWriteFields: occupiedWriteFields() }
-        : acknowledged;
+    const projected = reconcileProjectedWrites(acknowledged);
     if (projected.isDirty !== undefined) {
       workerReplicaIsDirty = projected.isDirty;
       namedBodies.noteDirtyRevision(revision, projected.isDirty);
@@ -5834,6 +5999,7 @@ export function createOpenEpicStore(
     },
   });
 
+  const chatRecordListAnswerSequence = createStore<number>(() => 0);
   const store = create<OpenEpicState>()(
     persist(
       (set, get, api) => {
@@ -5867,19 +6033,15 @@ export function createOpenEpicStore(
           }
           set({ evictedChatIds: next });
         };
-        const retireSupersededEvictions = (
-          ownerUserId: string,
-          chatId: string,
-          rank: number,
-        ): void => {
-          let dropped = false;
-          for (const [evictedKey, entry] of mainThreadEvictedByKey) {
-            if (
-              entry.ownerUserId === ownerUserId &&
-              entry.chatId === chatId &&
-              rank > entry.rank
-            ) {
-              mainThreadEvictedByKey.delete(evictedKey);
+        const retireSupersededEvictions = (removed: boolean): void => {
+          let dropped = removed;
+          for (const [key, entry] of mainThreadEvictedByKey) {
+            const latest = evictionWatermarks.latestChatRank(
+              entry.ownerUserId,
+              entry.chatId,
+            );
+            if (latest !== undefined && latest > entry.rank) {
+              mainThreadEvictedByKey.delete(key);
               dropped = true;
             }
           }
@@ -5895,7 +6057,6 @@ export function createOpenEpicStore(
           if (current === undefined || rank > current) {
             mainThreadOwnerChatWatermarks.set(ownerChatKey, rank);
           }
-          retireSupersededEvictions(ownerUserId, chatId, rank);
         };
         const evictionWatermarks: ChatRecordEvictionWatermarks = {
           rowRank: (key) => mainThreadRowWatermarks.get(key),
@@ -5914,40 +6075,96 @@ export function createOpenEpicStore(
             noteMainThreadOwnerChatWatermark(ownerUserId, chatId, rank);
           },
           recordAdmittedEvictions: (admitted) => {
-            mainThreadEvictedByKey = new Map(admitted);
+            mainThreadEvictedByKey = admitted;
           },
         };
-        const admitMainThreadRecordRow = <
-          TRow extends {
-            readonly ownerUserId: string;
-            readonly originHostId: string;
-            readonly chatId: string;
-            readonly ownerEpoch: CompatibleChatRecordSummary["ownerEpoch"];
-          },
+        const mainThreadRowsPatch = <
+          TRow extends Pick<
+            CompatibleChatRecordSummary,
+            | "ownerUserId"
+            | "originHostId"
+            | "chatId"
+            | "ownerEpoch"
+            | "head"
+            | "starterUserId"
+            | "initialPermissionMode"
+          >,
         >(
-          row: TRow,
-        ): {
-          readonly row: TRow;
-          readonly key: string;
-          readonly replacedCopy: boolean;
-        } | null => {
-          if (row.ownerEpoch === null) return null;
-          const key = chatRecordKey(
-            row.ownerUserId,
-            row.originHostId,
-            row.chatId,
+          current: OpenEpicState,
+          rows: readonly TRow[],
+          onListedRow: ((row: TRow, key: string) => void) | null,
+        ): Partial<OpenEpicState> => {
+          const heads = chatRecordBatch(current.chatRecordHeads);
+          const starters = chatRecordBatch(current.chatRecordStarters);
+          const modes = chatRecordBatch(
+            current.chatRecordInitialPermissionModes,
           );
-          const rank = chatRecordWatermarkRank(row.ownerEpoch);
-          const removedRank = mainThreadRemovalWatermarks.get(key);
-          if (removedRank !== undefined && rank <= removedRank) return null;
-          const heldRank = mainThreadRowWatermarks.get(key);
-          if (heldRank !== undefined && rank < heldRank) return null;
-          mainThreadRowWatermarks.set(key, rank);
-          noteMainThreadOwnerChatWatermark(row.ownerUserId, row.chatId, rank);
+
+          function applyAdmittedMetadata(
+            row: TRow,
+            key: string,
+            replaced: boolean,
+          ): void {
+            // Only a transfer can supersede a publication with an older head.
+            const head = heads.read(key);
+            if (
+              replaced ||
+              (row.head !== null &&
+                row.head !== undefined &&
+                (head === undefined || row.head.publishedAt > head.publishedAt))
+            ) {
+              heads.write(key, row.head ?? undefined);
+            }
+            if (replaced || row.starterUserId !== undefined) {
+              starters.write(key, row.starterUserId);
+            }
+            if (replaced || row.initialPermissionMode !== undefined) {
+              modes.write(key, row.initialPermissionMode ?? undefined);
+            }
+          }
+
+          let advanced = false;
+          for (const row of rows) {
+            if (row.ownerEpoch === null) continue;
+            const key = chatRecordKey(
+              row.ownerUserId,
+              row.originHostId,
+              row.chatId,
+            );
+            // References and publication coverage have independent admission
+            // rules, including a separate fence for in-flight stream writes.
+            onListedRow?.(row, key);
+            const rank = chatRecordWatermarkRank(row.ownerEpoch);
+            const removedRank = mainThreadRemovalWatermarks.get(key);
+            if (removedRank !== undefined && rank <= removedRank) continue;
+            const heldRank = mainThreadRowWatermarks.get(key);
+            if (heldRank !== undefined && rank < heldRank) continue;
+            if (heldRank !== rank) {
+              mainThreadRowWatermarks.set(key, rank);
+              noteMainThreadOwnerChatWatermark(
+                row.ownerUserId,
+                row.chatId,
+                rank,
+              );
+              advanced = true;
+            }
+            applyAdmittedMetadata(
+              row,
+              key,
+              heldRank !== undefined && rank > heldRank,
+            );
+          }
+          if (advanced) retireSupersededEvictions(false);
           return {
-            row,
-            key,
-            replacedCopy: heldRank !== undefined && rank > heldRank,
+            ...(heads.result() === current.chatRecordHeads
+              ? {}
+              : { chatRecordHeads: heads.result() }),
+            ...(starters.result() === current.chatRecordStarters
+              ? {}
+              : { chatRecordStarters: starters.result() }),
+            ...(modes.result() === current.chatRecordInitialPermissionModes
+              ? {}
+              : { chatRecordInitialPermissionModes: modes.result() }),
           };
         };
         const admitMainThreadRemoval = (removal: {
@@ -5977,42 +6194,21 @@ export function createOpenEpicStore(
             removal.chatId,
             rank,
           );
-          if (droppedEvicted) syncAdmittedEvictedChatIds();
+          retireSupersededEvictions(droppedEvicted);
           return key;
         };
-        const applyAdmittedMainThreadRows = (
-          admitted: readonly {
-            readonly row: ChatRecordHeadBearingRow &
-              ChatRecordStarterRow &
-              ChatRecordInitialPermissionModeRow;
-            readonly key: string;
-            readonly replacedCopy: boolean;
-          }[],
+        const writeStatePatch = (patch: Partial<OpenEpicState>): void => {
+          if (Object.keys(patch).length > 0) set(patch);
+        };
+        const sendChatRecords = (
+          records: readonly CompatibleChatRecordSummary[],
+          issuedAtSeq: number | null,
         ): void => {
-          if (admitted.length === 0) return;
-          let heldHeads = get().chatRecordHeads;
-          let heldStarters = get().chatRecordStarters;
-          let heldModes = get().chatRecordInitialPermissionModes;
-          for (const entry of admitted) {
-            if (!entry.replacedCopy) continue;
-            heldHeads = dropChatRecordEntry(heldHeads, entry.key);
-            heldStarters = dropChatRecordEntry(heldStarters, entry.key);
-            heldModes = dropChatRecordEntry(heldModes, entry.key);
-          }
-          const rows = admitted.map((entry) => entry.row);
-          const heads = applyChatRecordHeadRows(heldHeads, rows);
-          if (heads !== get().chatRecordHeads) set({ chatRecordHeads: heads });
-          const starters = applyChatRecordStarterRows(heldStarters, rows);
-          if (starters !== get().chatRecordStarters) {
-            set({ chatRecordStarters: starters });
-          }
-          const modes = applyChatRecordInitialPermissionModeRows(
-            heldModes,
-            rows,
-          );
-          if (modes !== get().chatRecordInitialPermissionModes) {
-            set({ chatRecordInitialPermissionModes: modes });
-          }
+          chatCreationInputSeq += 1;
+          runtime.command({
+            kind: "apply-chat-records",
+            payload: { records, issuedAtSeq },
+          });
         };
         return {
           epicId,
@@ -6021,8 +6217,9 @@ export function createOpenEpicStore(
           bindingVersion: EMPTY_ROOMS_PROJECTION.bindingEpoch,
           bodyResidencyVersion: 0,
           localBodyEditRevision: 0,
-          ...EMPTY_RECORDS_PROJECTION,
+          ...initialRecords,
           retainedUnsyncedEdits: null,
+          ordinaryTeamCensusHostId: null,
           writeSessionEnded: false,
           acknowledgeCommentThreadDeletion: (artifactId, threadId, version) => {
             const { bindingVersion, commentThreads } = get();
@@ -6105,7 +6302,7 @@ export function createOpenEpicStore(
           chatPublicationRedirectRevision: null,
           chatPublicationRedirectRevisionSupported: null,
           chatPublicationTargetCoverage: [],
-          chatRecordListAnswerSequence: 0,
+          chatRecordListAnswerSequence,
           ingestFenceIdentity: mintedIngestFenceIdentity,
           lastFocusedArtifactId: null,
           lastFocusedThreadId: null,
@@ -6406,24 +6603,18 @@ export function createOpenEpicStore(
             // `OpenEpicState.chatRecordHeads`. Identity-preserving when the
             // answer re-serves facts this session already holds, so a quiet
             // epic publishes nothing.
-            const admitted = records
-              .map((record) => admitMainThreadRecordRow(record))
-              .filter((entry) => entry !== null);
-            applyAdmittedMainThreadRows(admitted);
-            chatCreationInputSeq += 1;
-            runtime.command({
-              kind: "apply-chat-records",
-              payload: { records, issuedAtSeq },
-            });
+            writeStatePatch(mainThreadRowsPatch(get(), records, null));
+            sendChatRecords(records, issuedAtSeq);
           },
           applyChatRecordEvictions: (rows) => {
-            const held = get().evictedChatIds;
-            const next = evictedChatIdsOfSnapshot(
-              held,
-              rows,
-              evictionWatermarks,
+            writeStatePatch(
+              chatRecordEvictionsPatch(
+                get(),
+                rows,
+                evictionWatermarks,
+                "standalone",
+              ),
             );
-            if (next !== held) set({ evictedChatIds: next });
           },
           applyChatRecordRefs: (
             rows,
@@ -6431,18 +6622,67 @@ export function createOpenEpicStore(
             publicIdStated,
             askedForViewer,
           ) => {
-            // The same spelling of the viewer the list request is keyed by.
-            const viewer =
-              useAuthStore.getState().contextMetadata?.userId ?? "";
-            if (askedForViewer !== viewer) return;
-            const held = get().chatRecordRefs;
-            const next = chatRecordRefsFromSnapshot(
-              held,
-              rows,
-              issuedAtSeq,
+            writeStatePatch(
+              chatRecordRefsPatch(
+                get(),
+                rows,
+                { issuedAtSeq, publicIdStated, askedForViewer },
+                null,
+              ),
+            );
+          },
+          applyChatRecordSnapshot: (snapshot) => {
+            const current = get();
+            const { rows, askedForViewer, refsIssuedAtSeq, publicIdStated } =
+              snapshot;
+            const refs = chatRecordRefBatch(
+              current.chatRecordRefs,
+              refsIssuedAtSeq,
               publicIdStated,
             );
-            if (next !== held) set({ chatRecordRefs: next });
+            const coverage: string[] = [];
+            const evictions: ChatRecordEvictionRow[] = [];
+            const metadata = mainThreadRowsPatch(current, rows, (row, key) => {
+              refs.add(row, key);
+              if (row.evicted || current.evictedChatIds.has(row.chatId))
+                evictions.push(row);
+              if (
+                isChatVisibleToUser(
+                  row.origin,
+                  row.ownerUserId,
+                  askedForViewer,
+                  askedForViewer,
+                )
+              )
+                coverage.push(row.chatId);
+            });
+            writeStatePatch({
+              ...publicationRedirectPatch(current, snapshot, coverage),
+              ...metadata,
+            });
+            chatRecordListAnswerSequence.setState(snapshot.answerSequence);
+            sendChatRecords(rows, snapshot.issuedAtSeq);
+            const applied = get();
+            writeStatePatch({
+              ...chatRecordEvictionsPatch(
+                applied,
+                applied.evictedChatIds === current.evictedChatIds
+                  ? evictions
+                  : rows,
+                evictionWatermarks,
+                "already-admitted",
+              ),
+              ...chatRecordRefsPatch(
+                applied,
+                rows,
+                {
+                  issuedAtSeq: refsIssuedAtSeq,
+                  publicIdStated,
+                  askedForViewer,
+                },
+                refs,
+              ),
+            });
           },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
@@ -6453,7 +6693,7 @@ export function createOpenEpicStore(
               payload: { touched: patches },
             });
           },
-          peekChatIngestSeq: () => get().chatIngestSeq,
+          peekChatIngestSeq: () => chatIngestSeq,
           markChatRecordListAuthoritative: () => {
             runtime.command({
               kind: "mark-chat-records-authoritative",
@@ -6476,47 +6716,26 @@ export function createOpenEpicStore(
             answerSequence,
             snapshotChatIds,
           ) => {
-            const current = get();
-            if (
-              current.chatPublicationRedirectRevision === revision &&
-              current.chatPublicationRedirectRevisionSupported === supported &&
-              current.chatRecordListAnswerSequence === answerSequence &&
-              snapshotChatIds === null
-            )
-              return;
-            set({
-              ...(current.chatPublicationRedirectRevision === revision
-                ? {}
-                : { chatPublicationRedirectRevision: revision }),
-              ...(current.chatPublicationRedirectRevisionSupported === supported
-                ? {}
-                : { chatPublicationRedirectRevisionSupported: supported }),
-              chatRecordListAnswerSequence: answerSequence,
-              ...(snapshotChatIds === null
-                ? {}
-                : {
-                    // A provisional row is display, not a chat this session
-                    // answered for, so it never widens the coverage.
-                    chatPublicationTargetCoverage: [
-                      ...new Set([
-                        ...current.chats.allIds.filter(
-                          (id) =>
-                            !Object.hasOwn(
-                              current.recordStandIns.provisionalChatSourceHosts,
-                              id,
-                            ),
-                        ),
-                        ...snapshotChatIds,
-                      ]),
-                    ],
-                  }),
-            });
+            writeStatePatch(
+              publicationRedirectPatch(
+                get(),
+                { revision, supported },
+                snapshotChatIds,
+              ),
+            );
+            chatRecordListAnswerSequence.setState(answerSequence);
           },
           applyConfirmedChatMutation: (mutation) => {
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
-              payload: { mutation },
+              payload: {
+                mutation:
+                  mutation.kind === "remote-archive" &&
+                  get().chatRecordListFailed
+                    ? { ...mutation, viewerListFailed: true }
+                    : mutation,
+              },
             });
           },
           applyChatRecordRefDelta: (delta, answeredForViewer) => {
@@ -6540,8 +6759,7 @@ export function createOpenEpicStore(
             // The main-thread caches' push half, scoped by `ChatRef` and
             // ordered by transfer watermark before each plane's own rule.
             if (delta.kind === "upsert") {
-              const admitted = admitMainThreadRecordRow(delta.record);
-              if (admitted !== null) applyAdmittedMainThreadRows([admitted]);
+              writeStatePatch(mainThreadRowsPatch(get(), [delta.record], null));
             } else {
               const removedKey = admitMainThreadRemoval(delta);
               if (removedKey !== null) {
@@ -7039,12 +7257,12 @@ export function createOpenEpicStore(
       kind: "mark-chat-records-not-authoritative",
       payload: {},
     });
+    chatRecordListAnswerSequence.setState(0);
     store.setState({
       chatRecordListFailed: false,
       chatPublicationRedirectRevision: null,
       chatPublicationRedirectRevisionSupported: null,
       chatPublicationTargetCoverage: [],
-      chatRecordListAnswerSequence: 0,
       // Every row the previous viewer's list served, and its public id, goes
       // now: the next viewer's chips match only what its own list serves.
       chatRecordRefs: chatRecordRefsForNewViewer(

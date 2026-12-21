@@ -7,6 +7,7 @@ import {
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  sandboxCardRestingRetentionLine,
   sandboxCardActions,
   sandboxFrozenLine,
   sandboxGuestConfigFailure,
@@ -15,7 +16,6 @@ import {
   sandboxBilledPriceField,
   sandboxOperationalLine,
   sandboxSecretsReadiness,
-  sandboxStateLine,
   sandboxSuspendKeepsLine,
   sandboxTileOverlay,
   sandboxWithdrawalLine,
@@ -185,126 +185,117 @@ describe("sandboxCardActions", () => {
   });
 });
 
-describe("sandboxStateLine", () => {
-  it("speaks a distinct, non-empty sentence for every state", () => {
-    const lines = HOST_SANDBOX_STATES.map((state) =>
-      sandboxStateLine(state, null),
-    );
-    for (const line of lines) expect(line.length).toBeGreaterThan(0);
-    expect(new Set(lines).size).toBe(HOST_SANDBOX_STATES.length);
-  });
-
-  it("the suspending line claims no saved state", () => {
-    expect(sandboxStateLine("suspending", null)).not.toContain("Saving");
-    expect(sandboxStateLine("suspending", null)).toBe(
-      "Suspending. Billing moves to storage.",
-    );
-  });
-
-  it("states what awake and suspended are billed at", () => {
-    expect(sandboxStateLine("awake", null)).toContain("awake rate");
-    expect(sandboxStateLine("suspended", null)).toContain("storage rate");
-  });
-
-  it("says a released row's files are kept and the next shell starts it", () => {
-    expect(sandboxStateLine("released", null)).toBe(
-      "Not running, files kept. The next shell starts it.",
-    );
-  });
-
-  it("says only Running. for an awake Automations row", () => {
-    expect(sandboxStateLine("awake", summaryOf({ kind: "automation" }))).toBe(
-      "Running.",
-    );
-  });
-
-  it("keeps the awake rate for an agent row", () => {
-    expect(sandboxStateLine("awake", summaryOf({ kind: "agent" }))).toContain(
-      "awake rate",
-    );
-  });
+describe("sandboxHeaderFailureLine", () => {
+  function lineOf(
+    state: HostSandboxState,
+    overrides: Partial<SandboxSummary> | null,
+    frozen: boolean,
+  ): string | null {
+    return sandboxHeaderFailureLine({
+      state,
+      frozen,
+      summary: overrides === null ? null : summaryOf({ state, ...overrides }),
+    });
+  }
 
   it("names the failure's support reference on a failed row, never its raw code, and falls back without one", () => {
-    const failed = sandboxStateLine(
+    const failed = lineOf(
       "failed",
-      summaryOf({ failureCode: "create:kube-create-service-account" }),
+      { failureCode: "create:kube-create-service-account" },
+      false,
     );
     expect(failed).toBe(
       "Failed to start · The sandbox service couldn't start it. · SBX-0412.",
     );
     expect(failed).not.toContain("create:");
-    expect(
-      sandboxStateLine("failed", summaryOf({ failureCode: "OOM_BOOT" })),
-    ).toBe("Failed to start.");
-    expect(sandboxStateLine("failed", summaryOf({ failureCode: null }))).toBe(
+    expect(lineOf("failed", { failureCode: "OOM_BOOT" }, false)).toBe(
       "Failed to start.",
     );
-    expect(sandboxStateLine("failed", null)).toBe("Failed to start.");
-    expect(sandboxStateLine("failed", null)).not.toContain("(");
+    expect(lineOf("failed", { failureCode: null }, false)).toBe(
+      "Failed to start.",
+    );
+    expect(lineOf("failed", null, false)).toBe("Failed to start.");
+  });
+
+  it("keeps the failed-to-start sentence for a failed row whose code needs an update", () => {
+    expect(lineOf("failed", { failureCode: "chat-store-newer" }, false)).toBe(
+      "Failed to start · The sandbox needs an update to open its saved agents. · SBX-0430.",
+    );
   });
 
   it("says a newer-saved sandbox can't start until the next Traycer update", () => {
-    expect(
-      sandboxStateLine(
-        "stopped",
-        summaryOf({ failureCode: "chat-store-newer" }),
-      ),
-    ).toBe(
+    expect(lineOf("stopped", { failureCode: "chat-store-newer" }, false)).toBe(
       "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.",
     );
   });
 
-  it("names the support reference of a start that did not finish on a stopped row", () => {
+  it("heads a stopped row whose node was deleted with its own line", () => {
+    const summary = summaryOf({
+      state: "stopped",
+      failureCode: "node-deleted",
+    });
+
     expect(
-      sandboxStateLine("stopped", summaryOf({ failureCode: "start:x" })),
-    ).toBe("The last start didn't finish (SBX-0508). Start tries again.");
-    expect(sandboxStateLine("stopped", summaryOf({ failureCode: "zzz" }))).toBe(
+      sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
+    ).toBe("Stopped unexpectedly. Start brings it back as it was last saved.");
+  });
+
+  it("heads a stopped row its provider lost with the stop alone, promising nothing about Start", () => {
+    const summary = summaryOf({
+      state: "stopped",
+      failureCode: "provider-lost",
+    });
+
+    expect(
+      sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
+    ).toBe("Stopped unexpectedly.");
+  });
+
+  it("names the support reference of a start that did not finish on a stopped row", () => {
+    expect(lineOf("stopped", { failureCode: "start:x" }, false)).toBe(
+      "The last start didn't finish (SBX-0508). Start tries again.",
+    );
+    expect(lineOf("stopped", { failureCode: "zzz" }, false)).toBe(
       "The last start didn't finish. Start tries again.",
     );
   });
 
   it("says the image failed verification, with no retry promise, for a create and a refused start", () => {
     expect(
-      sandboxStateLine(
+      lineOf(
         "failed",
-        summaryOf({ failureCode: "firecracker-node-template-mismatch" }),
+        { failureCode: "firecracker-node-template-mismatch" },
+        false,
       ),
     ).toBe(
       "The sandbox image failed verification. It couldn't start. · SBX-0512.",
     );
     expect(
-      sandboxStateLine(
+      lineOf(
         "stopped",
-        summaryOf({ failureCode: "start:firecracker-node-template-mismatch" }),
+        { failureCode: "start:firecracker-node-template-mismatch" },
+        false,
       ),
     ).toBe("The sandbox image failed verification. The sandbox was stopped.");
     expect(
-      sandboxStateLine(
+      lineOf(
         "stopped",
-        summaryOf({ failureCode: "firecracker-node-template-mismatch" }),
+        { failureCode: "firecracker-node-template-mismatch" },
+        false,
       ),
     ).toBe("The sandbox image failed verification. The sandbox was stopped.");
   });
 
-  it("keeps the plain stopped line for a stopped row with no failure code", () => {
-    const plain = sandboxStateLine("stopped", null);
-    expect(plain).toBe(
-      "Stopped. Disk kept, processes ended. Start boots it again; shells marked relaunch-on-restart come back.",
-    );
-    expect(sandboxStateLine("stopped", summaryOf({ failureCode: null }))).toBe(
-      plain,
-    );
+  it("says nothing for a stopped row with no failure code", () => {
+    expect(lineOf("stopped", null, false)).toBeNull();
+    expect(lineOf("stopped", { failureCode: null }, false)).toBeNull();
   });
 
-  it("keeps the failed-to-start sentence for a failed row with a code", () => {
+  it("says nothing for a frozen row, failed or stopped", () => {
     expect(
-      sandboxStateLine(
-        "failed",
-        summaryOf({ failureCode: "chat-store-newer" }),
-      ),
-    ).toBe(
-      "Failed to start · The sandbox needs an update to open its saved agents. · SBX-0430.",
-    );
+      lineOf("failed", { failureCode: "chat-store-newer" }, true),
+    ).toBeNull();
+    expect(lineOf("stopped", { failureCode: "start:x" }, true)).toBeNull();
   });
 
   it.each([
@@ -321,29 +312,20 @@ describe("sandboxStateLine", () => {
   ] as const)(
     "does not show a cancelled capacity wait as a failed start $label",
     ({ operation }) => {
-      const summary = summaryOf({
-        state: "stopped",
-        failureCode: "capacity-wait-cancelled",
-        operation,
-      });
-      const stoppedLine =
-        "Stopped. Disk kept, processes ended. Start boots it again; shells marked relaunch-on-restart come back.";
-
-      expect(sandboxStateLine("stopped", summary)).toBe(stoppedLine);
       expect(
-        sandboxHeaderFailureLine({ state: "stopped", frozen: false, summary }),
+        lineOf(
+          "stopped",
+          { failureCode: "capacity-wait-cancelled", operation },
+          false,
+        ),
       ).toBeNull();
     },
   );
-
-  it("says just Sandbox for a state it does not know", () => {
-    expect(sandboxStateLine(null, null)).toBe("Sandbox");
-  });
 });
 
 describe("sandboxOperationalLine", () => {
   const OPERATIONAL_LINE: Record<HostSandboxState, string | null> = {
-    creating: "This takes about 10 seconds once capacity is found.",
+    creating: "This takes about 10 seconds once there is room.",
     awake: null,
     suspending: null,
     suspended: "Resumes on your next action.",
@@ -478,12 +460,18 @@ describe("sandboxIdleLine", () => {
     ).toBe("Stops after 30 min idle");
   });
 
-  it("says Suspends for a normal row and Destroyed for a burst row", () => {
+  it("says Suspends for a normal row and an agent's, and Destroyed for a failed agent's", () => {
     expect(
       sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
     ).toBe("Suspends after 30 min idle");
     expect(
       sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
+    ).toBe("Suspends after 30 min idle");
+    expect(
+      sandboxIdleLine(
+        summaryOf({ burst: true, idleMinutes: 30, state: "failed" }),
+        "failed",
+      ),
     ).toBe("Destroyed after 30 min idle");
   });
 
@@ -492,7 +480,10 @@ describe("sandboxIdleLine", () => {
       "Suspends after 10 min idle",
     );
     expect(
-      sandboxIdleLine(summaryOf({ burst: true, idleMinutes: null }), "awake"),
+      sandboxIdleLine(
+        summaryOf({ burst: true, idleMinutes: null, state: "failed" }),
+        "failed",
+      ),
     ).toBe("Destroyed after 10 min idle");
   });
 
@@ -759,5 +750,95 @@ describe("sandboxBilledPriceField", () => {
 
   it.each(HOST_SANDBOX_STATES)("names the price %s accrues", (state) => {
     expect(sandboxBilledPriceField(state)).toBe(BILLED[state]);
+  });
+});
+
+describe("sandboxCardRestingRetentionLine", () => {
+  const date = Date.UTC(2027, 0, 15, 12);
+  const dated = summaryOf({ state: "suspended", destroyAt: date });
+
+  it("omits the policy when only the resolved row is frozen", () => {
+    expect(
+      sandboxCardRestingRetentionLine(
+        { ...dated, frozen: false },
+        "suspended",
+        true,
+        false,
+      ),
+    ).toBeNull();
+  });
+
+  it.each([null, date])(
+    "withholds the cached policy when the registry supplies lifecycle (deadline %s)",
+    (destroyAt) => {
+      expect(
+        sandboxCardRestingRetentionLine(
+          { ...dated, frozen: false, destroyAt },
+          "suspended",
+          false,
+          true,
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it.each(HOST_SANDBOX_STATES)(
+    "only gives the removal date at rest (%s)",
+    (state) => {
+      const expected =
+        state === "suspended" || state === "stopped"
+          ? `Will be removed on ${formatSandboxDate(date, true)}`
+          : null;
+      expect(sandboxCardRestingRetentionLine(dated, state, false, false)).toBe(
+        expected,
+      );
+      expect(
+        sandboxCardRestingRetentionLine(
+          { ...dated, state },
+          null,
+          false,
+          false,
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it.each([
+    [0, "Kept until you destroy it"],
+    [null, "Kept until you destroy it"],
+    [10_080, "Destroyed after 7 days suspended or stopped"],
+  ] as const)(
+    "describes resting retention before a deadline is stamped (%s)",
+    (period, line) => {
+      expect(
+        sandboxCardRestingRetentionLine(
+          {
+            ...dated,
+            destroyAt: null,
+            destroyAfterRestingMinutes: period,
+          },
+          null,
+          false,
+          false,
+        ),
+      ).toBe(line);
+    },
+  );
+
+  it.each([
+    { frozen: true },
+    { withdrawalEndsAt: date },
+    { kind: "automation" },
+    { burst: true, setupBuild: true },
+    { burst: true, destroyAt: null, destroyAfterRestingMinutes: null },
+  ] as const)("omits a resting policy for %o", (overrides) => {
+    expect(
+      sandboxCardRestingRetentionLine(
+        { ...dated, ...overrides },
+        null,
+        false,
+        false,
+      ),
+    ).toBeNull();
   });
 });

@@ -1,3 +1,4 @@
+import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { create } from "zustand";
 import type { ReturnedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -159,13 +160,14 @@ function recordReturnedSandboxSend(
     return;
   let restored: RestoredMessage;
   if (returned.kind === "task") {
-    restored = {
-      ...returned,
-      draftId:
-        useNewConversationModalStore.getState().draftPatchesByEpicId[
-          send.epicId
-        ]?.draftId ?? null,
-    };
+    const visibleId = newChatDraftSlotId(
+      send.userId,
+      send.epicId,
+      useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId],
+    );
+    if (typeof returned.draftId === "string" && returned.draftId !== visibleId)
+      return;
+    restored = { ...returned, draftId: returned.draftId ?? visibleId };
   } else if (returned.kind === "chat") {
     restored = { ...returned, draftId: null };
   } else {

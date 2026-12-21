@@ -98,6 +98,7 @@ function FileArtifactStatusFallback(props: {
 }
 
 export function FileArtifactViewer(props: {
+  readonly scrollInstanceId?: string;
   readonly epicId: string;
   readonly hostId: string;
   readonly name: string;
@@ -253,6 +254,7 @@ export function FileArtifactViewer(props: {
           <FileContent
             key={object.sha256}
             blob={query.data}
+            scrollInstanceId={props.scrollInstanceId}
             totalBytes={object.byteLength}
             kind={kind}
             name={name}
@@ -361,6 +363,7 @@ function useCloudDownload(input: {
 }
 
 function FileContent(props: {
+  readonly scrollInstanceId?: string;
   readonly blob: Blob;
   readonly totalBytes: number;
   readonly kind: ArtifactFileViewer;
@@ -386,7 +389,13 @@ function FileContent(props: {
       onRenderFailure: fail,
       onUnavailable: fail,
     };
-    if (kind === "pdf") return <PdfPreviewLazy {...commonProps} />;
+    if (kind === "pdf")
+      return (
+        <PdfPreviewLazy
+          {...commonProps}
+          scrollInstanceId={props.scrollInstanceId}
+        />
+      );
     if (kind === "docx") return <DocxPreviewLazy {...commonProps} />;
     return <PptxPreviewLazy {...commonProps} />;
   }

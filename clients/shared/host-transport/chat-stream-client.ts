@@ -10,7 +10,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
-import { CHAT_SUBSCRIBE_HISTORY_FACT_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   chatSubscribeSupportsAccessPublication,
   type ChatSubscribeAccessPublicationChangedServerFrame,
@@ -34,6 +37,7 @@ import {
   normalizeV16InterviewFieldsInFrame,
   projectChatClientFrameForVersion,
   chatLineCarriesUltracode,
+  chatSubscribeSteerWithOtherSettingsEndsTurn,
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
@@ -87,6 +91,12 @@ export interface ChatStreamCallbacks {
     frame: Extract<
       ChatSubscribeServerFrame,
       { readonly kind: "turnStateChanged" }
+    >,
+  ) => void;
+  readonly onWaitingTriggerStatus?: (
+    frame: Extract<
+      OpenChatSubscribeWindowedServerFrame,
+      { kind: "waitingTriggerStatus" }
     >,
   ) => void;
   readonly onBlockDelta: (
@@ -235,6 +245,16 @@ export interface ChatStreamCallbacks {
     frame: Extract<
       ChatSubscribeServerFrame,
       { readonly kind: "chatHistoryChanged" }
+    >,
+  ) => void;
+  /**
+   * A Codex chat's goal changed (`chat.subscribe@1.67`); `codexGoal` is `null`
+   * once it is cleared. A host below `1.67` never sends it.
+   */
+  readonly onCodexGoalChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "codexGoalChanged" }
     >,
   ) => void;
   /**
@@ -585,6 +605,16 @@ export class ChatStreamClient {
   }
 
   /**
+   * Whether this session's host ends the running turn for a person's steer
+   * with other settings, instead of running it after the turn.
+   */
+  steerWithOtherSettingsEndsTurn(): boolean {
+    return chatSubscribeSteerWithOtherSettingsEndsTurn(
+      this.session.getNegotiatedSchemaVersion(),
+    );
+  }
+
+  /**
    * Whether THIS session's line can carry a queued message's own workspace
    * choice on `queueEdit`. Below it the projection refuses a real choice and
    * this client drops the frame, so a caller must not build one.
@@ -609,6 +639,15 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REQUEST_MINOR
+    );
+  }
+
+  deferredTriggerProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR
     );
   }
 
@@ -874,6 +913,11 @@ export class ChatStreamClient {
         this.callbacks.onTurnStateChanged(frame);
         return;
       }
+      case "waitingTriggerStatus": {
+        if (this.deferredTriggerProtocolSupported())
+          this.callbacks.onWaitingTriggerStatus?.(frame);
+        return;
+      }
       case "blockDelta": {
         this.callbacks.onBlockDelta(frame);
         return;
@@ -962,6 +1006,10 @@ export class ChatStreamClient {
       }
       case "chatHistoryChanged": {
         this.callbacks.onChatHistoryChanged(frame);
+        return;
+      }
+      case "codexGoalChanged": {
+        this.callbacks.onCodexGoalChanged(frame);
         return;
       }
       case "pong": {
@@ -1152,6 +1200,11 @@ export class ChatStreamClient {
         this.callbacks.onTurnStateChanged(frame);
         return;
       }
+      case "waitingTriggerStatus": {
+        if (this.deferredTriggerProtocolSupported())
+          this.callbacks.onWaitingTriggerStatus?.(frame);
+        return;
+      }
       case "blockDelta": {
         this.callbacks.onBlockDelta(frame);
         return;
@@ -1240,6 +1293,10 @@ export class ChatStreamClient {
       }
       case "chatHistoryChanged": {
         this.callbacks.onChatHistoryChanged(frame);
+        return;
+      }
+      case "codexGoalChanged": {
+        this.callbacks.onCodexGoalChanged(frame);
         return;
       }
       case "pong": {

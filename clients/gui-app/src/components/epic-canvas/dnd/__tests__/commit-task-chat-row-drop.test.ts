@@ -78,6 +78,8 @@ function chatSource(viewTabId: string): EpicCanvasDragSourceData {
     nodeId: CHAT_ID,
     ownerUserId: OWNER_ID,
     chatRow: true,
+    rowKind: "bot",
+    title: null,
     mentionOnly: false,
   };
 }

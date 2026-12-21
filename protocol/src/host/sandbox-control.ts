@@ -368,6 +368,12 @@ export interface SandboxSummary {
    * offers neither.
    */
   readonly handoff?: SandboxHandoffOffer;
+  /**
+   * `true` when a setup build owns this sandbox and the server removes it when
+   * the build ends; `false` when the server reports it is not one; absent when
+   * the server or host is too old to say.
+   */
+  readonly setupBuild?: boolean;
 }
 
 /**
@@ -626,6 +632,9 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // An unreadable offer (a verb newer than this build) must not fail the
     // row; the row then offers neither verb.
     handoff: sandboxHandoffOfferSchema.optional().catch(undefined),
+    // An unreadable value must not fail the row, and with it the whole
+    // sandbox list; the row then reads as one the server does not say.
+    setupBuild: z.boolean().optional().catch(undefined),
   }),
 );
 
@@ -1194,6 +1203,8 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
  */
 export interface SandboxRefusalBody {
   readonly code: string;
+  /** A busy manual Suspend may be explicitly confirmed. The server rechecks safety. */
+  readonly forceSuspendSupported?: true;
   readonly reason?: string | null;
   /** The provider failure recorded on the sandbox after a failed operation. */
   readonly failureCode?: string | null;
@@ -1212,6 +1223,7 @@ export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
   lazySchema(() =>
     z.object({
       code: z.string().min(1),
+      forceSuspendSupported: z.literal(true).optional(),
       reason: z.string().nullable().optional(),
       failureCode: z.string().nullable().optional(),
       shortfallMc: z.number().nullable().optional(),
@@ -1286,6 +1298,8 @@ export const SANDBOX_ANSWER_ONCE_RECORDED_KEY = "answerOnceRecorded";
  */
 export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
+  /** Explicit manual Suspend after a busy refusal. Older servers ignore it. */
+  readonly force?: true;
   /** Start and Resume only, when both ends support observation and cancellation. */
   readonly waitForCapacity?: true;
   /**

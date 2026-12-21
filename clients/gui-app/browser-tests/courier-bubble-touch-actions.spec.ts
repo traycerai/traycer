@@ -1352,17 +1352,45 @@ for (const phone of PHONES) {
       }
     });
 
-    test("a threaded message still offers Create thread in the focus menu and opens a thread draft", async ({
+    test("Open thread on a threaded message opens the existing owned chat once", async ({
       page,
     }) => {
       await openTouch(page, "");
       const subject = await subjectOf(page, "Threaded:");
+      const threadTabs = () =>
+        page.evaluate(() =>
+          window.__courierBubbleLineRoom?.threadTabInstanceIds(),
+        );
+      expect(await threadTabs()).toEqual([]);
+
       await openOverlay(page, subject);
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Create thread" }),
+      ).toHaveCount(0);
+      const openThread = menuOf(page).getByRole("menuitem", {
+        name: "Open thread",
+      });
+      await openThread.tap();
+      await expectNoOverlay(page);
+      await expect.poll(threadTabs).toHaveLength(1);
+      const opened = await threadTabs();
+
+      await openOverlay(page, subject);
+      await openThread.tap();
+      await expectNoOverlay(page);
+      expect(await threadTabs()).toEqual(opened);
       expect(
         await page.evaluate(() =>
-          window.__courierBubbleLineRoom?.hasThreadDraftTab(),
+          window.__courierBubbleLineRoom?.threadDraftAnchors(),
         ),
-      ).toBe(false);
+      ).toEqual([]);
+    });
+
+    test("Create thread on an unthreaded message opens a draft for that message", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      await openOverlay(page, await subjectOf(page, "Bot one:"));
       await expect(
         menuOf(page).getByRole("menuitem", { name: "Open thread" }),
       ).toHaveCount(0);
@@ -1371,10 +1399,10 @@ for (const phone of PHONES) {
       await expect
         .poll(() =>
           page.evaluate(() =>
-            window.__courierBubbleLineRoom?.hasThreadDraftTab(),
+            window.__courierBubbleLineRoom?.threadDraftAnchors(),
           ),
         )
-        .toBe(true);
+        .toEqual(["bot-one"]);
     });
 
     test("the menu follows a 40px scroll on the next frame and closes when the bubble scrolls out of view", async ({

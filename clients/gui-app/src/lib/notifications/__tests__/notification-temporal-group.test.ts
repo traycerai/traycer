@@ -1,39 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { temporalGroupForTimestamp } from "@/lib/notifications/notification-temporal-group";
+import {
+  createTemporalGroupClassifier,
+  startOfLocalDay,
+} from "@/lib/notifications/notification-temporal-group";
 
-/** Local-calendar midnight for the day containing `timestamp`. */
-function localMidnight(timestamp: number): number {
-  const date = new Date(timestamp);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
-
-describe("temporalGroupForTimestamp", () => {
+describe("createTemporalGroupClassifier", () => {
   // Construct entirely in local wall-clock so calendar-day math is stable
   // across timezones (UTC helpers would shift local midnight).
   const now = new Date(2024, 5, 15, 15, 0, 0).getTime();
-  const todayStart = localMidnight(now);
+  const classify = createTemporalGroupClassifier(now);
+  const todayStart = startOfLocalDay(now);
   const yesterdayStart = todayStart - 86_400_000;
   const twoDaysAgoStart = todayStart - 2 * 86_400_000;
 
   it("returns today for timestamps on the current local calendar day", () => {
-    expect(temporalGroupForTimestamp(todayStart, now)).toBe("today");
-    expect(temporalGroupForTimestamp(todayStart + 60_000, now)).toBe("today");
-    expect(temporalGroupForTimestamp(now, now)).toBe("today");
+    expect(classify(todayStart)).toBe("today");
+    expect(classify(todayStart + 60_000)).toBe("today");
+    expect(classify(now)).toBe("today");
   });
 
   it("returns yesterday for the previous local calendar day", () => {
-    expect(temporalGroupForTimestamp(yesterdayStart, now)).toBe("yesterday");
-    expect(
-      temporalGroupForTimestamp(yesterdayStart + 12 * 3_600_000, now),
-    ).toBe("yesterday");
+    expect(classify(yesterdayStart)).toBe("yesterday");
+    expect(classify(yesterdayStart + 12 * 3_600_000)).toBe("yesterday");
   });
 
   it("returns earlier for two or more local calendar days ago", () => {
-    expect(temporalGroupForTimestamp(twoDaysAgoStart, now)).toBe("earlier");
-    expect(temporalGroupForTimestamp(twoDaysAgoStart - 86_400_000, now)).toBe(
-      "earlier",
-    );
+    expect(classify(twoDaysAgoStart)).toBe("earlier");
+    expect(classify(twoDaysAgoStart - 86_400_000)).toBe("earlier");
   });
 
   it("splits at local midnight, not elapsed 24h duration", () => {
@@ -43,12 +36,8 @@ describe("temporalGroupForTimestamp", () => {
     const almostMidnightYesterday = todayStart - 60_000; // 23:59 previous day
     const justAfterMidnightToday = todayStart + 60_000; // 00:01 today
 
-    expect(temporalGroupForTimestamp(almostMidnightYesterday, now)).toBe(
-      "yesterday",
-    );
-    expect(temporalGroupForTimestamp(justAfterMidnightToday, now)).toBe(
-      "today",
-    );
+    expect(classify(almostMidnightYesterday)).toBe("yesterday");
+    expect(classify(justAfterMidnightToday)).toBe("today");
 
     // And ~2 minutes of wall-clock elapsed between them.
     expect(justAfterMidnightToday - almostMidnightYesterday).toBe(120_000);
@@ -56,7 +45,7 @@ describe("temporalGroupForTimestamp", () => {
 
   it("treats a future timestamp on a later day as today (dayDelta <= 0)", () => {
     const tomorrowAfternoon = todayStart + 86_400_000 + 3_600_000;
-    expect(temporalGroupForTimestamp(tomorrowAfternoon, now)).toBe("today");
+    expect(classify(tomorrowAfternoon)).toBe("today");
   });
 
   it("classifies just-under-24h-ago timestamps by calendar day, not elapsed time", () => {
@@ -66,8 +55,6 @@ describe("temporalGroupForTimestamp", () => {
     // "today".
     const afternoonYesterday = yesterdayStart + 15 * 3_600_000 + 30 * 60_000;
     expect(now - afternoonYesterday).toBeLessThan(86_400_000);
-    expect(temporalGroupForTimestamp(afternoonYesterday, now)).toBe(
-      "yesterday",
-    );
+    expect(classify(afternoonYesterday)).toBe("yesterday");
   });
 });

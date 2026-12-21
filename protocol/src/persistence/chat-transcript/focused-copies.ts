@@ -1,5 +1,13 @@
+import type {
+  ConnectorProposalStamp,
+  TriggerProposalStamp,
+  DeferredTriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import { isRequestAnswerMessageId } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  focusedSandboxCard,
+  isRequestAnswerMessageId,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
   AgentFailure,
@@ -20,6 +28,8 @@ import type {
   ToolCallArtifactStamp,
   ToolCallPersonReaction,
   ToolCallQuotedPersonMessage,
+  ToolCallSandboxCreated,
+  ToolCallSandboxSetupProposalStamp,
   ToolCallSkillChange,
   ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -167,6 +177,7 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     externalReply: undefined,
     connectorProposal: undefined,
     triggerProposal: undefined,
+    deferredTriggerProposal: undefined,
     nextSteps: undefined,
     skillChange: undefined,
   };
@@ -177,12 +188,18 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
  * The one card a tool call draws in the bots view (`projectToolSegment`'s
  * precedence): a request with a form or a secret, else a send to the person
  * (drawn when it completed without error, a failed one drawn as nothing),
- * else an artifact, else a skill change; `null` for a call that draws no card.
+ * else a skill change, trigger proposal, connector proposal, sandbox
+ * setup proposal, artifact or created sandbox;
+ * `null` for a call that draws no card.
  */
 type ToolCallPayload =
   | "request"
   | "send"
   | "failedSend"
+  | "trigger"
+  | "connector"
+  | "sandboxSetup"
+  | "sandbox"
   | "artifact"
   | "skill"
   | null;
@@ -198,8 +215,18 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
       ? "send"
       : "failedSend";
   }
-  if ((block.artifact ?? null) !== null) return "artifact";
-  return block.skillChange === undefined ? null : "skill";
+  if (block.skillChange !== undefined) return "skill";
+  if (send === null) {
+    if (
+      block.triggerProposal !== undefined ||
+      block.deferredTriggerProposal !== undefined
+    )
+      return "trigger";
+    if (block.connectorProposal !== undefined) return "connector";
+    const card = focusedSandboxCard(block);
+    if (card !== null) return card;
+  }
+  return (block.artifact ?? null) === null ? null : "artifact";
 }
 
 /**
@@ -213,6 +240,12 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  *   `expectReply`). A send to the person that did not reach them keeps only
  *   that it was one and that it failed, so the call still draws nothing; a
  *   send to anyone else is the agent's private work;
+ * - a proposal: the service and dismissal, plus the trigger's visible
+ *   scope, event and filters and the scope and account keys Allow rechecks.
+ *   The agent's reason appears on neither card;
+ * - a setup proposal: its version, environment and repository labels;
+ * - a created sandbox: lookup ids and the name and shape shown when there
+ *   is no live row. State, access and actions come from live reads;
  * - an artifact: the artifact card's stamp;
  * - a skill change: the skill change card's stamp;
  * - beside any of them, the bot's reaction (the mark and the message it is
@@ -255,6 +288,28 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "request" && request !== null
         ? requestStampCopy(request)
         : null,
+    deferredTriggerProposal:
+      payload === "trigger" &&
+      block.triggerProposal === undefined &&
+      block.deferredTriggerProposal !== undefined
+        ? deferredTriggerProposalCopy(block.deferredTriggerProposal)
+        : undefined,
+    triggerProposal:
+      payload === "trigger" && block.triggerProposal !== undefined
+        ? triggerProposalCopy(block.triggerProposal)
+        : undefined,
+    connectorProposal:
+      payload === "connector" && block.connectorProposal !== undefined
+        ? connectorProposalCopy(block.connectorProposal)
+        : undefined,
+    sandboxSetupProposal:
+      payload === "sandboxSetup" && block.sandboxSetupProposal !== undefined
+        ? sandboxSetupCopy(block.sandboxSetupProposal)
+        : undefined,
+    sandbox:
+      payload === "sandbox" && block.sandbox !== null
+        ? sandboxCreatedCopy(block.sandbox)
+        : null,
     artifact:
       artifact === null
         ? null
@@ -268,6 +323,96 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
           ? skillChangeCopy(skillChange)
           : skillChangeMarker(),
     personReaction: reaction === null ? undefined : reactionCopy(reaction),
+  };
+}
+
+type SetupRepository =
+  ToolCallSandboxSetupProposalStamp["repositories"][number];
+
+function sandboxSetupCopy(
+  stamp: ToolCallSandboxSetupProposalStamp,
+): Every<ToolCallSandboxSetupProposalStamp> {
+  return {
+    environmentId: stamp.environmentId,
+    versionId: stamp.versionId,
+    repositories: stamp.repositories.map(
+      ({ owner, repo }): Every<SetupRepository> => ({ owner, repo }),
+    ),
+  };
+}
+
+function sandboxCreatedCopy(
+  stamp: ToolCallSandboxCreated,
+): Every<ToolCallSandboxCreated> {
+  return {
+    sandboxId: stamp.sandboxId,
+    hostId: stamp.hostId,
+    name: stamp.name,
+    os: stamp.os,
+    cpus: stamp.cpus,
+    memoryMb: stamp.memoryMb,
+  };
+}
+
+function connectorProposalCopy(
+  stamp: ConnectorProposalStamp,
+): Every<ConnectorProposalStamp> {
+  return {
+    catalogueId: stamp.catalogueId,
+    dismissed: stamp.dismissed,
+    reason: NEUTRAL_ID,
+  };
+}
+
+type InstallSnapshot = TriggerProposalStamp["installSnapshot"];
+
+function installSnapshotCopy(snapshot: InstallSnapshot): InstallSnapshot {
+  if (snapshot.state === "connected") {
+    const connected: Every<Extract<InstallSnapshot, { state: "connected" }>> = {
+      state: "connected",
+      installKeys: [...snapshot.installKeys],
+    };
+    return connected;
+  }
+  const disconnected: Every<
+    Extract<InstallSnapshot, { state: "disconnected" }>
+  > = {
+    state: "disconnected",
+  };
+  return disconnected;
+}
+
+function triggerRuleCopy(
+  stamp: DeferredTriggerProposalStamp | TriggerProposalStamp,
+): Every<Omit<DeferredTriggerProposalStamp, "state">> {
+  return {
+    catalogueId: stamp.catalogueId,
+    reason: NEUTRAL_ID,
+    scopeKey: stamp.scopeKey,
+    eventKind: stamp.eventKind,
+    filters: Object.fromEntries(
+      Object.entries(stamp.filters).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? [...value] : value,
+      ]),
+    ),
+  };
+}
+
+function deferredTriggerProposalCopy(
+  stamp: DeferredTriggerProposalStamp,
+): Every<DeferredTriggerProposalStamp> {
+  return { ...triggerRuleCopy(stamp), state: stamp.state };
+}
+
+function triggerProposalCopy(
+  stamp: TriggerProposalStamp,
+): Every<TriggerProposalStamp> {
+  return {
+    ...triggerRuleCopy(stamp),
+    dismissed: stamp.dismissed,
+    scopeLabel: stamp.scopeLabel,
+    installSnapshot: installSnapshotCopy(stamp.installSnapshot),
   };
 }
 
@@ -1665,6 +1810,7 @@ export interface FocusedTurnDetails {
   /** The account the turn ran on, as its footer names it. */
   readonly profileLabel: string | null;
   readonly costUsd: number | null;
+  readonly costEstimated: boolean;
 }
 
 /**
@@ -1702,6 +1848,7 @@ export function assistantEnvelopeCopy(
   const env = details?.envCredentialVar ?? null;
   if (env !== null && !ENV_VARIABLE_NAME.test(env)) return null;
   const cost = details?.costUsd ?? null;
+  const costEstimated = details?.costEstimated ?? false;
   const label = details?.profileLabel ?? null;
   const copy: Every<AssistantRecord> = {
     role: "assistant",
@@ -1715,7 +1862,7 @@ export function assistantEnvelopeCopy(
         ? record.startedAt
         : record.timestamp,
     turnId: record.turnId,
-    usage: cost !== null && cost > 0 ? costUsage(cost) : null,
+    usage: cost !== null && cost > 0 ? costUsage(cost, costEstimated) : null,
     reasoningEffort: details?.reasoningEffort ?? null,
     serviceTier: details?.serviceTier ?? null,
     envCredentialVar: env,
@@ -1753,7 +1900,7 @@ function assistantSenderCopy(
 }
 
 /** A turn's cost, the one use figure its details show. */
-function costUsage(costUsd: number): TokenUsage {
+function costUsage(costUsd: number, costEstimated: boolean): TokenUsage {
   const copy: Every<TokenUsage> = {
     inputTokens: 0,
     outputTokens: 0,
@@ -1764,6 +1911,7 @@ function costUsage(costUsd: number): TokenUsage {
     contextWindow: undefined,
     contextBaselineTokens: undefined,
     costUsd,
+    costEstimated: costEstimated ? true : undefined,
   };
   return copy;
 }

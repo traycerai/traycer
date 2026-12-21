@@ -9,7 +9,11 @@ import {
   type TaskChatMarkState,
   type TaskChatTabIdentity,
 } from "@/components/task-bots/task-chat-mark";
-import { classifiableChat, settledTaskChatRole } from "@/lib/bots-in-tasks";
+import {
+  classifiableChat,
+  settledTaskChatRole,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
   EpicSessionContext,
@@ -163,21 +167,17 @@ interface SharedStoreMarkObserver {
   previewBotMap: ReadonlyMap<string, TaskBotAppearanceEntry> | null;
   readonly botMapListeners: Set<() => void>;
   lastChats: OpenEpicState["chats"] | undefined;
-  lastArtifacts: OpenEpicState["artifacts"] | undefined;
-  lastDeletedArtifacts: OpenEpicState["deletedArtifacts"] | undefined;
-  lastChatMigration: OpenEpicState["chatMigration"] | undefined;
+  lastCensus: TaskChatCensus | undefined;
   previewChats: OpenEpicState["chats"] | undefined;
-  previewArtifacts: OpenEpicState["artifacts"] | undefined;
-  previewDeletedArtifacts: OpenEpicState["deletedArtifacts"] | undefined;
-  previewChatMigration: OpenEpicState["chatMigration"] | undefined;
+  previewCensus: TaskChatCensus | undefined;
   unsubscribe: (() => void) | null;
 }
 
 /**
  * One store listener shared across every mark and bulk bot-appearance reader
- * on an open task store. Unrelated state updates skip resolution in O(1) by
- * comparing the four slices `taskChatMarkKind` reads; relevant updates notify
- * only readers whose resolved kind or saved appearance actually changed.
+ * on an open task store. The chat slice and shared census identify when
+ * to resolve again. Only readers whose kind or saved appearance changes
+ * receive a notification.
  */
 const STORE_MARK_OBSERVERS = new WeakMap<
   OpenEpicStore,
@@ -194,13 +194,9 @@ function storeObserverFor(store: OpenEpicStore): SharedStoreMarkObserver {
       previewBotMap: null,
       botMapListeners: new Set(),
       lastChats: undefined,
-      lastArtifacts: undefined,
-      lastDeletedArtifacts: undefined,
-      lastChatMigration: undefined,
+      lastCensus: undefined,
       previewChats: undefined,
-      previewArtifacts: undefined,
-      previewDeletedArtifacts: undefined,
-      previewChatMigration: undefined,
+      previewCensus: undefined,
       unsubscribe: null,
     };
     STORE_MARK_OBSERVERS.set(store, observer);
@@ -212,20 +208,17 @@ function syncPreviewSlices(
   observer: SharedStoreMarkObserver,
   state: OpenEpicState,
 ): void {
+  const census = taskChatCensus(state);
   if (
     observer.previewChats === state.chats &&
-    observer.previewArtifacts === state.artifacts &&
-    observer.previewDeletedArtifacts === state.deletedArtifacts &&
-    observer.previewChatMigration === state.chatMigration
+    observer.previewCensus === census
   ) {
     return;
   }
   observer.previewByKey.clear();
   observer.previewBotMap = null;
   observer.previewChats = state.chats;
-  observer.previewArtifacts = state.artifacts;
-  observer.previewDeletedArtifacts = state.deletedArtifacts;
-  observer.previewChatMigration = state.chatMigration;
+  observer.previewCensus = census;
 }
 
 function ensureStoreObserverSubscribed(
@@ -235,23 +228,15 @@ function ensureStoreObserverSubscribed(
   if (observer.unsubscribe !== null) return;
   const initial = store.getState();
   observer.lastChats = initial.chats;
-  observer.lastArtifacts = initial.artifacts;
-  observer.lastDeletedArtifacts = initial.deletedArtifacts;
-  observer.lastChatMigration = initial.chatMigration;
+  observer.lastCensus = taskChatCensus(initial);
   observer.unsubscribe = store.subscribe(() => {
     const next = store.getState();
-    if (
-      next.chats === observer.lastChats &&
-      next.artifacts === observer.lastArtifacts &&
-      next.deletedArtifacts === observer.lastDeletedArtifacts &&
-      next.chatMigration === observer.lastChatMigration
-    ) {
+    const census = taskChatCensus(next);
+    if (next.chats === observer.lastChats && census === observer.lastCensus) {
       return;
     }
     observer.lastChats = next.chats;
-    observer.lastArtifacts = next.artifacts;
-    observer.lastDeletedArtifacts = next.deletedArtifacts;
-    observer.lastChatMigration = next.chatMigration;
+    observer.lastCensus = census;
     for (const watched of Array.from(observer.byKey.values())) {
       const resolved = resolveTaskChatMark(next, watched.chat);
       if (resolvedTaskChatMarksEqual(watched.mark, resolved)) continue;
@@ -288,14 +273,10 @@ function releaseStoreObserverIfIdle(observer: SharedStoreMarkObserver): void {
   observer.botMap = null;
   observer.previewBotMap = null;
   observer.lastChats = undefined;
-  observer.lastArtifacts = undefined;
-  observer.lastDeletedArtifacts = undefined;
-  observer.lastChatMigration = undefined;
+  observer.lastCensus = undefined;
   observer.previewByKey.clear();
   observer.previewChats = undefined;
-  observer.previewArtifacts = undefined;
-  observer.previewDeletedArtifacts = undefined;
-  observer.previewChatMigration = undefined;
+  observer.previewCensus = undefined;
   stop();
 }
 
@@ -327,15 +308,10 @@ function subscribeStoreChatMark(
   let entry = observer.byKey.get(key);
   if (entry === undefined) {
     const state = store.getState();
-    const previewValid =
-      observer.previewChats === state.chats &&
-      observer.previewArtifacts === state.artifacts &&
-      observer.previewDeletedArtifacts === state.deletedArtifacts &&
-      observer.previewChatMigration === state.chatMigration;
-    const mark =
-      previewValid && observer.previewByKey.has(key)
-        ? (observer.previewByKey.get(key) ?? null)
-        : resolveTaskChatMark(state, chat);
+    syncPreviewSlices(observer, state);
+    const mark = observer.previewByKey.has(key)
+      ? (observer.previewByKey.get(key) ?? null)
+      : resolveTaskChatMark(state, chat);
     observer.previewByKey.delete(key);
     entry = { chat, mark, listeners: new Set() };
     observer.byKey.set(key, entry);
@@ -373,13 +349,9 @@ function subscribeStoreBotAppearances(
   const observer = storeObserverFor(store);
   if (observer.botMap === null) {
     const state = store.getState();
-    const previewValid =
-      observer.previewChats === state.chats &&
-      observer.previewArtifacts === state.artifacts &&
-      observer.previewDeletedArtifacts === state.deletedArtifacts &&
-      observer.previewChatMigration === state.chatMigration;
+    syncPreviewSlices(observer, state);
     observer.botMap =
-      previewValid && observer.previewBotMap !== null
+      observer.previewBotMap !== null
         ? observer.previewBotMap
         : resolveTaskBotAppearances(state);
     observer.previewBotMap = null;

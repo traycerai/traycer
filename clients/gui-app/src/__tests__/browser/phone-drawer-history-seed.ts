@@ -57,6 +57,14 @@ function recentAt(index: number, nowMs: number): number {
 
 const ENVIRONMENTS = ["env-personal", "env-acme"] as const;
 
+/** Tasks History lists as kept on this computer only; every other is cloud. */
+const localHomeTasks = new Set<string>();
+
+/** Lists `ids` as local-only tasks in every History page seeded after. */
+export function seedLocalHomeTasks(ids: ReadonlyArray<string>): void {
+  for (const id of ids) localHomeTasks.add(id);
+}
+
 function listed(index: number, nowMs: number): ListTaskLight {
   const id = phoneHistoryTaskId(index);
   const at = recentAt(index, nowMs);
@@ -88,7 +96,7 @@ function listed(index: number, nowMs: number): ListTaskLight {
       roomInfo: null,
     },
     pinned: index < 3,
-    home: "cloud",
+    home: localHomeTasks.has(id) ? "local" : "cloud",
     ownerEnvironmentId: ENVIRONMENTS[index % 2] ?? "env-personal",
     kind: "task",
     recentAt: at,

@@ -22,7 +22,6 @@ export function Probe(props: {
   return (
     <span data-testid={`probe-${props.hostId}-${props.chatId}`}>
       {[
-        state.pendingFork ? "fork" : "",
         state.pendingApproval ? "approval" : "",
         state.unreadFailure ? "failure" : "",
       ]

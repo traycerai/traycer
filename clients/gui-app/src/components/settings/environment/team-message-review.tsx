@@ -61,9 +61,9 @@ const MODE_DESCRIPTION: Readonly<Record<EnvironmentA2aScreeningMode, string>> =
 const utf8 = new TextEncoder();
 
 /**
- * A team environment's message review, for its current Admins: Human review
- * or Auto, and the team's optional Judge instructions. The editor belongs to
- * one verified session in one environment: a sign-out, another account, the
+ * A team environment's review queue and, in development builds, its policy
+ * editor, for current Admins with a verified session. The editor belongs to
+ * one session in one environment: a sign-out, another account, the
  * same account signed in again, a regained cloud verdict, or another
  * environment starts it with nothing from before, and a write still in flight
  * answers nothing into it. The session's own reads, polls and token
@@ -73,13 +73,16 @@ export function TeamMessageReview(): ReactNode {
   const source = useConfigurationSource();
   const session = useVerifiedSession();
   if (
-    !messageReviewEditorSupported() ||
     session === null ||
     source.kind !== "pool" ||
     source.configuration !== "team" ||
     source.effectiveRole !== "admin"
   )
     return null;
+  if (!messageReviewEditorSupported())
+    return (
+      <MessageReviewSection environmentId={source.environmentId} body={null} />
+    );
   return (
     <MessageReviewBlock
       key={JSON.stringify([session, source.environmentId])}
@@ -282,11 +285,7 @@ function MessageReviewBlock(props: {
     body = (
       <ConfigurationReadFailed page="message review" onRetry={read.retry} />
     );
-  return (
-    <MessageReviewSection environmentId={environmentId}>
-      {body}
-    </MessageReviewSection>
-  );
+  return <MessageReviewSection environmentId={environmentId} body={body} />;
 }
 
 function MessageReviewEditor(props: {
@@ -488,7 +487,7 @@ function UnsavedInstructions(props: {
 
 function MessageReviewSection(props: {
   readonly environmentId: string;
-  readonly children: ReactNode;
+  readonly body: ReactNode;
 }): ReactNode {
   return (
     <section
@@ -513,7 +512,7 @@ function MessageReviewSection(props: {
           Open review queue
         </Button>
       </div>
-      {props.children}
+      {props.body}
     </section>
   );
 }

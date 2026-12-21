@@ -158,6 +158,13 @@ export interface EpicControlReplica extends Replica<
    */
   noteSnapshotLanded(role: PermissionRole | null): void;
   /**
+   * Lower the role a reconnect keeps in force to one the computer stated
+   * before both lanes joined: `null` when it refused this task's lane
+   * outright (access is not marked lost: only an explicit loss does that),
+   * or a demotion from owner. A grant still waits for the join.
+   */
+  lowerConfirmedRole(role: PermissionRole | null): void;
+  /**
    * Move to a fresh subscription cycle: transport back to `connecting`, cloud
    * back to its optimistic default, the connected-once latch cleared, this
    * cycle's durability proof and snapshot freshness reset, and migration back
@@ -283,6 +290,8 @@ export function createEpicControlReplica(
   let localProtection: EpicLocalProtection | null = null;
   let cloudFreshness: EpicCloudFreshness | null = null;
   let artifactSync: EpicArtifactSync | null = null;
+  let liveUpdatesDelayed = false;
+  let outboundSyncBlocked = false;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -391,6 +400,8 @@ export function createEpicControlReplica(
     | "localProtection"
     | "cloudFreshness"
     | "artifactSync"
+    | "liveUpdatesDelayed"
+    | "outboundSyncBlocked"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -410,6 +421,8 @@ export function createEpicControlReplica(
       localProtection,
       cloudFreshness,
       artifactSync,
+      liveUpdatesDelayed,
+      outboundSyncBlocked,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -461,7 +474,9 @@ export function createEpicControlReplica(
     transportStatus: () => transportStatus,
     permissionRole: () => currentRole,
     writeGateRole: () =>
-      laneRolePending ? null : (currentRole ?? sink.read().permissionRole),
+      laneRolePending
+        ? sink.read().confirmedPermissionRole
+        : (currentRole ?? sink.read().permissionRole),
     isWritableRole: () =>
       !laneRolePending && isWritablePermissionRole(currentRole),
     hasFreshRootSnapshotForOpenCycle: () => hasFreshRootSnapshotForOpenCycle,
@@ -545,6 +560,8 @@ export function createEpicControlReplica(
     // reconciliation.
     cloudFreshness = null;
     artifactSync = null;
+    liveUpdatesDelayed = false;
+    outboundSyncBlocked = false;
     // A re-subscribe can renegotiate onto a different host incarnation, so
     // the previous cycle's answer is not evidence about this one's peer.
     durabilityLegsNegotiated = false;
@@ -685,6 +702,8 @@ export function createEpicControlReplica(
     localProtection = durable.localProtection ?? null;
     cloudFreshness = durable.freshness ?? null;
     artifactSync = durable.artifactSync ?? null;
+    liveUpdatesDelayed = durable.liveUpdatesDelayed === true;
+    outboundSyncBlocked = durable.outboundSyncBlocked === true;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -735,14 +754,22 @@ export function createEpicControlReplica(
       effects.clearLocalWritePaths();
       currentRole = null;
       laneRolePending = false;
-      publish({ permissionRole: null, accessLost: true });
+      publish({
+        permissionRole: null,
+        confirmedPermissionRole: null,
+        accessLost: true,
+      });
       return;
     }
     // Every role that remains may write, so a role MOVE (owner to editor)
     // keeps every local write path valid. Losing the role entirely is the only
     // downgrade left, and it returned above.
     currentRole = role;
-    publish({ permissionRole: role, accessLost: false });
+    publish({
+      permissionRole: role,
+      confirmedPermissionRole: role,
+      accessLost: false,
+    });
   }
 
   return {
@@ -763,7 +790,8 @@ export function createEpicControlReplica(
         case "control-snapshot":
           // A missing half of the lane pair suspends actions without
           // revoking access or discarding edits. Only permission-changed
-          // with an explicit loss may do that.
+          // with an explicit loss may do that. `confirmedPermissionRole`
+          // keeps the last confirmed role for the person's own actions.
           if (event.role === null) {
             laneRolePending = true;
             publish({ permissionRole: null });
@@ -772,6 +800,7 @@ export function createEpicControlReplica(
             const { snapshotFetchError } = sink.read();
             publish({
               permissionRole: event.role,
+              confirmedPermissionRole: event.role,
               accessLost: false,
               ...(snapshotFetchError?.code === "INCOMPATIBLE"
                 ? { snapshotFetchError: null }
@@ -855,6 +884,8 @@ export function createEpicControlReplica(
       localProtection = null;
       cloudFreshness = null;
       artifactSync = null;
+      liveUpdatesDelayed = false;
+      outboundSyncBlocked = false;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -890,6 +921,7 @@ export function createEpicControlReplica(
       const state = sink.read();
       publish({
         permissionRole: role,
+        confirmedPermissionRole: role ?? state.confirmedPermissionRole,
         accessLost: role === null ? state.accessLost : false,
         snapshotFetchError: null,
         // The snapshot landing is the unambiguous "migration succeeded" signal
@@ -899,6 +931,12 @@ export function createEpicControlReplica(
             ? state.migration
             : IDLE_MIGRATION_SLICE,
       });
+    },
+
+    lowerConfirmedRole(role: PermissionRole | null): void {
+      const confirmed = sink.read().confirmedPermissionRole;
+      if (role === null || (confirmed === "owner" && role !== "owner"))
+        publish({ confirmedPermissionRole: role });
     },
 
     beginFreshCycle(retainAdmittedRole): void {
@@ -917,6 +955,8 @@ export function createEpicControlReplica(
       localProtection = null;
       cloudFreshness = null;
       artifactSync = null;
+      liveUpdatesDelayed = false;
+      outboundSyncBlocked = false;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is

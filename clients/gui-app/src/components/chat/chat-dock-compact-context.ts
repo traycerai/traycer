@@ -43,6 +43,8 @@ export interface ChatDockLineSection {
    * prints its count.
    */
   readonly words: ReactNode;
+  /** Its chip's caption (`ChatDockCompactChipModel.caption`), or `null`. */
+  readonly caption: string | null;
   /** `attention` is the requests that wait on the person, in the warning role. */
   readonly tone: "default" | "failure" | "attention";
   readonly working: boolean;
@@ -124,6 +126,12 @@ export interface ChatDockCompactChipModel {
   readonly section: ChatDockPanel;
   readonly glyph: ChatDockCompactChipGlyph;
   readonly tone?: "default" | "failure";
+  /**
+   * Words after the short form that give up their width first: the Goal
+   * pill's objective, cut to whatever room the line has left so the other
+   * pills keep theirs. Absent on every other pill.
+   */
+  readonly caption?: string;
   /** This pill's Customize hotspot - it is the member's one anchor (L-142). */
   readonly hotspotRef: ((node: HTMLElement | null) => void) | null;
   /**

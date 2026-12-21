@@ -171,11 +171,13 @@ const NOTHING: LowerSurfaceFrameInput = {
   backgroundHasContent: false,
   sandboxesHasContent: false,
   queueItemCount: 0,
+  goalHasContent: false,
 };
 
 const EVERY_MEMBER_WITH_CONTENT: LowerSurfaceFrameInput = {
   ...NOTHING,
   todoHasContent: true,
+  goalHasContent: true,
   filesChangedHasContent: true,
   activeAgentsHasContent: true,
   backgroundHasContent: true,
@@ -184,6 +186,7 @@ const EVERY_MEMBER_WITH_CONTENT: LowerSurfaceFrameInput = {
 
 const EVERY_SECTION: ReadonlySet<ChatDockSection> = new Set<ChatDockSection>([
   "todo",
+  "goal",
   "filesChanged",
   "activeAgents",
   "background",
@@ -225,6 +228,13 @@ describe("lowerSurfaceFrame", () => {
     expect(withQueue.topSpacing).toBe("connected");
     expect(emptied.queueVisible).toBe(false);
     expect(emptied.topSpacing).toBe("normal");
+  });
+
+  it("draws a Codex goal's full row in the pinned stack", () => {
+    const frame = frameWith({ goalHasContent: true });
+
+    expect(frame.pinnedStackVisible).toBe(true);
+    expect(frame.topSpacing).toBe("connected");
   });
 
   it("draws nothing in the frame for members that are only pills", () => {

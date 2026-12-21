@@ -26,16 +26,29 @@ export function useCloseCanvasTileWithNestedFocus(
   tileInstanceId: string,
 ): (provenance: NestedFocusProvenance) => void {
   const navigateNested = useEpicNestedFocusNavigation();
-  const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
-    (s) => s.prepareCloseCanvasTabFocusTarget,
-  );
 
   return useCallback(
     (provenance: NestedFocusProvenance) => {
-      const epicId =
-        useEpicCanvasStore.getState().tabsById[viewTabId]?.epicId ?? null;
-      const prepare = () =>
-        prepareCloseCanvasTabFocusTarget(viewTabId, paneId, tileInstanceId);
+      const state = useEpicCanvasStore.getState();
+      const epicId = state.tabsById[viewTabId]?.epicId ?? null;
+      const tile =
+        state.canvasByTabId[viewTabId]?.tilesByInstanceId[tileInstanceId];
+      // Only a live inventory confirming absence automatically closes a
+      // resolved browser tile. A manual close can still be reopened.
+      const browserTabGone =
+        provenance === "automatic" &&
+        tile?.type === "browser-session" &&
+        tile.pending === undefined;
+      const prepare = () => {
+        const target = state.prepareCloseCanvasTabFocusTarget(
+          viewTabId,
+          paneId,
+          tileInstanceId,
+        );
+        if (browserTabGone)
+          state.discardClosedTilePayload(viewTabId, tileInstanceId);
+        return target;
+      };
       if (epicId === null) {
         // No epic to commit a route for, and so no tab a pending request could
         // be landing in: the canvas mutation runs on its own, claiming nothing
@@ -43,14 +56,13 @@ export function useCloseCanvasTileWithNestedFocus(
         prepare();
         return;
       }
-      navigateNested(epicId, viewTabId, prepare, provenance);
+      navigateNested(
+        epicId,
+        viewTabId,
+        prepare,
+        browserTabGone ? { retiredTileInstanceId: tileInstanceId } : provenance,
+      );
     },
-    [
-      navigateNested,
-      paneId,
-      prepareCloseCanvasTabFocusTarget,
-      tileInstanceId,
-      viewTabId,
-    ],
+    [navigateNested, paneId, tileInstanceId, viewTabId],
   );
 }

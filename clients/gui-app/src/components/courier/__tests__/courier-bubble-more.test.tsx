@@ -10,7 +10,6 @@ import {
   type Mock,
 } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -60,7 +59,6 @@ const HOST = "host-bubble-more";
 const BOT = "bot-1";
 
 const mobile = vi.hoisted(() => ({ phone: false }));
-const restoreRectSpies: Array<() => void> = [];
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mobile.phone,
 }));
@@ -93,13 +91,12 @@ function installClipboard(): Mock<(value: string) => Promise<void>> {
 }
 
 beforeEach(() => {
-  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  // jsdom has no ResizeObserver for the message action capsule layout.
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   mobile.phone = false;
 });
 
 afterEach(() => {
-  for (const restore of restoreRectSpies.splice(0)) restore();
   cleanup();
   coolAllEpics();
   Reflect.deleteProperty(navigator, "clipboard");
@@ -221,46 +218,6 @@ describe("on a phone", () => {
     const reply = within(menu).getByRole("menuitem", { name: "Reply" });
     expect(copy.className).toBe(reply.className);
   });
-
-  it("draws Copy text at Reply's edge-float size when a laid-out bubble has no side room", () => {
-    renderIn(<EdgeFloat />);
-    const bubble = screen.getByTestId("edge-bubble");
-    const column = screen.getByTestId("edge-column");
-    const bubbleRect = vi
-      .spyOn(bubble, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(0, 0, 80, 24));
-    const columnRect = vi
-      .spyOn(column, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(-120, 0, 200, 24));
-    restoreRectSpies.push(
-      () => bubbleRect.mockRestore(),
-      () => columnRect.mockRestore(),
-    );
-    act(() => DeliverableResizeObserver.deliver());
-
-    expect(
-      screen.getByTestId("courier-bubble-line").getAttribute("data-placement"),
-    ).toBe("edge");
-    expect(
-      screen
-        .getByRole("button", { name: "Copy text" })
-        .getAttribute("data-size"),
-    ).toBe("icon-2xs");
-    expect(
-      screen.getByRole("button", { name: "Reply" }).getAttribute("data-size"),
-    ).toBe("icon-2xs");
-  });
-
-  it("keeps the initial beside form while its bubble has zero width", () => {
-    renderIn(<EdgeFloat />);
-
-    expect(
-      screen.getByTestId("courier-bubble-line").getAttribute("data-placement"),
-    ).toBe("beside");
-    expect(
-      screen.getByRole("button", { name: "Reply" }).getAttribute("data-size"),
-    ).toBe("icon-sm");
-  });
 });
 
 /** A bubble in a touch layer, as the conversation draws one, with its actions. */
@@ -288,6 +245,7 @@ function TappableBubble(): ReactNode {
               scope={SCOPE}
               author="You"
               anchor={{ messageId: "m-1", at: null, text: "hello" }}
+              rowId="m-1"
               quoted={{ kind: "message", messageId: "m-1" }}
               details={null}
               more={[copyEntry(false)]}
@@ -298,33 +256,5 @@ function TappableBubble(): ReactNode {
         />
       </div>
     </CourierTouchLayer>
-  );
-}
-
-/** A bubble line with no measured room beside it, so its actions float at the edge. */
-function EdgeFloat(): ReactNode {
-  const [bubble, setBubble] = useState<HTMLElement | null>(null);
-  const [column, setColumn] = useState<HTMLElement | null>(null);
-  return (
-    <div ref={setColumn} data-testid="edge-column">
-      <div ref={setBubble} data-testid="edge-bubble" />
-      <CourierBubbleLine
-        align="start"
-        bubble={bubble}
-        column={column}
-        actions={
-          <CourierBubbleActions
-            scope={SCOPE}
-            author="You"
-            anchor={{ messageId: "m-1", at: null, text: "hello" }}
-            quoted={{ kind: "message", messageId: "m-1" }}
-            details={null}
-            more={[copyEntry(false)]}
-            react={null}
-            edit={null}
-          />
-        }
-      />
-    </div>
   );
 }

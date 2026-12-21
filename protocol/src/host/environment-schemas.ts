@@ -489,6 +489,39 @@ export type EnvironmentStatusResponseV13 = z.infer<
   typeof environmentStatusResponseSchemaV13
 >;
 
+/**
+ * Where a committed one-plan move that still owes steps takes this computer,
+ * named from the move's own record: `team` names the team by its label.
+ */
+export const environmentMoveDestinationSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("personal") }),
+    z.object({ kind: z.literal("local") }),
+    z.object({ kind: z.literal("team"), teamName: z.string() }),
+  ]),
+);
+export type EnvironmentMoveDestination = z.infer<
+  typeof environmentMoveDestinationSchema
+>;
+
+/**
+ * `@1.3` plus `sharingGeneration`, this computer's sharing generation as the
+ * last status answer the running host applied gave it (the counter a move's
+ * plan and commit name; null until the running host has applied one, and
+ * while it holds none), and `moveDestination`, set while a one-plan move
+ * asked has no verdict yet or a committed one still owes steps. A `@1.3`
+ * answer upgrades with both null.
+ */
+export const environmentStatusResponseSchemaV14 = lazySchema(() =>
+  environmentStatusResponseSchemaV13.extend({
+    sharingGeneration: z.number().int().nonnegative().nullable().default(null),
+    moveDestination: environmentMoveDestinationSchema.nullable().default(null),
+  }),
+);
+export type EnvironmentStatusResponseV14 = z.infer<
+  typeof environmentStatusResponseSchemaV14
+>;
+
 // ── environment.notices / .undo / .review ───────────────────────────────────
 
 export const environmentNoticesRequestSchema = emptyRequestSchema;

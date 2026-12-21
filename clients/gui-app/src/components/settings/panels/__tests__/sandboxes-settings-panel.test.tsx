@@ -1,4 +1,25 @@
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  SandboxHeaderActions,
+  SandboxHeaderNotices,
+} from "@/components/hosts/sandbox-card";
+import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import {
+  recordSandboxRowAnswer,
+  useSandboxList,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  closeSandboxDetails,
+  openSandboxDetails,
+  useSandboxDetailsStore,
+} from "@/stores/sandboxes/sandbox-details-store";
 import {
   afterEach,
   beforeEach,
@@ -50,7 +71,10 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { SANDBOX_FIRST_BOOT_FAILURE_COPIES } from "@/lib/sandboxes/__tests__/sandbox-first-boot-failure-copies";
 import {
   authQueryKeys,
@@ -60,6 +84,7 @@ import {
 import type {
   SandboxAutomationResponse,
   SandboxCatalogue,
+  SandboxListResponse,
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
@@ -70,7 +95,15 @@ import type {
 } from "@/components/sandbox-setup/sandbox-setup-account";
 import type { SandboxSetupData } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxAutomationOpened } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
-import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import {
+  AUTHENTICATED_USER_FIXTURE_ID,
+  createAuthenticatedUserFixture,
+} from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import type {
+  SandboxRowPod,
+  SandboxSessionReport,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import { toast } from "sonner";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -94,6 +127,7 @@ import {
   SANDBOXES_CANT_BE_CREATED,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 
 const CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -144,6 +178,28 @@ const LISTED_CATALOGUE: SandboxCatalogue = {
 };
 
 const mocks = vi.hoisted(() => ({
+  /**
+   * The fakes below stand for reads a row subscribes to (the directory, its
+   * host's status). Rows are memoised, so a change reaches a row only as the
+   * real reads deliver it: announced, never by re-rendering the page.
+   */
+  changes: (() => {
+    let version = 0;
+    const listeners = new Set<() => void>();
+    return {
+      subscribe: (listener: () => void): (() => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      version: (): number => version,
+      announce: (): void => {
+        version += 1;
+        for (const listener of listeners) listener();
+      },
+    };
+  })(),
   binding: null as FakeSandboxBinding | null,
   fallbackBinding: null as FakeSandboxBinding | null,
   entry: null as HostDirectoryEntry | null,
@@ -154,6 +210,14 @@ const mocks = vi.hoisted(() => ({
   }[],
   /** `false` while the list query has not answered. */
   listed: true,
+  /** The list read answered with an error. */
+  listFailed: false,
+  /** The signed-in user read; `null` runs the real read. */
+  authUser: null as {
+    readonly data: AuthenticatedUser | undefined;
+    readonly isPending: boolean;
+    readonly isError: boolean;
+  } | null,
   realActions: false,
   /** The Automations read and open run through their real hooks and query. */
   realAutomation: false,
@@ -250,7 +314,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
         ? {
             ...query,
             data: mocks.listed ? { sandboxes: mocks.sandboxes } : undefined,
-            isError: false,
+            isError: mocks.listFailed,
             isFetching: false,
             refetch: vi.fn(),
           }
@@ -258,9 +322,26 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: () => ({ data: { items: mocks.settingsItems } }),
-}));
+vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/hooks/auth/use-auth-user-query")>();
+  return {
+    ...original,
+    useAuthUser: () => {
+      const real = original.useAuthUser();
+      return mocks.authUser ?? real;
+    },
+  };
+});
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useSandboxSettingsStatus: () => {
+      useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
+      return { data: { items: mocks.settingsItems } };
+    },
+  };
+});
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
 }));
@@ -306,9 +387,15 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () =>
     mocks.realSessions ? requireTeamHostClient() : null,
 }));
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: () => mocks.entry,
-}));
+vi.mock("@/hooks/host/use-host-directory-entry", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useHostDirectoryEntry: () => {
+      useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
+      return mocks.entry;
+    },
+  };
+});
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-session-report",
   async (importOriginal) => {
@@ -316,12 +403,14 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/sandboxes/use-sandbox-session-report")
       >();
+    const { useSyncExternalStore } = await import("react");
     return {
       useSandboxSessionReport: () => ({
         report: mocks.report,
         failed: mocks.sessionFailed,
       }),
       useSandboxRowSessionReport: (summary: SandboxSummary) => {
+        useSyncExternalStore(mocks.changes.subscribe, mocks.changes.version);
         const real = original.useSandboxRowSessionReport(summary);
         return mocks.realSessions
           ? real
@@ -414,11 +503,13 @@ vi.mock(
       ...original,
       SandboxRowActions: (props: {
         summary: SandboxSummary;
+        pod: SandboxRowPod | null;
         configuration: SandboxPageConfiguration;
         credits: SandboxPageConfiguration | null;
         unreachable: boolean;
         frozenOffersAddCredits: boolean;
         settingsFailed: boolean;
+        now: number;
       }) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;
         const { primary } = sandboxRowActions(props);
@@ -480,6 +571,40 @@ async function withSettingsTabSelected(): Promise<void> {
   installTabSyncCoordinator({ readyPromise: Promise.resolve() });
   await Promise.resolve();
   await Promise.resolve();
+}
+
+function holdListClock(): void {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_791_000_020_000);
+  onTestFinished(() => {
+    now.mockRestore();
+  });
+}
+
+function expectTiedListOutcome(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  status: "success" | "error",
+): void {
+  const state = client.getQueryState(queryKey);
+  expect(state?.status).toBe(status);
+  expect(state?.errorUpdatedAt).toBe(state?.dataUpdatedAt);
+}
+
+// Destroy updates host records before the list row. The registry query
+// prefix also matches the list, so check the outcome between writes.
+async function recordSiblingDestroy(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  destroyed: SandboxSummary,
+  expectHeld: () => void,
+): Promise<void> {
+  act(() => recordAnsweredDestroyState(client, null, destroyed, () => true));
+  expectTiedListOutcome(client, queryKey, "error");
+  expectHeld();
+  await act(() =>
+    recordSandboxRowAnswer(client, queryKey, destroyed, () => true),
+  );
+  expectTiedListOutcome(client, queryKey, "error");
 }
 
 function row(id: string, overrides: Partial<SandboxSummary>): SandboxSummary {
@@ -587,14 +712,47 @@ function hostPage(): TeamPageHarness {
   return harness;
 }
 
+/** `rerender` first announces what the test changed in the fakes. */
 function renderUi(ui: ReactElement) {
   const page = harness ?? hostPage();
-  return render(ui, { wrapper: page.Wrapper });
+  const view = render(ui, { wrapper: page.Wrapper });
+  return {
+    ...view,
+    rerender: (next: ReactElement): void => {
+      act(() => mocks.changes.announce());
+      view.rerender(next);
+    },
+  };
 }
 
 function renderPanel(sandboxes: readonly SandboxSummary[]): void {
   mocks.sandboxes = sandboxes;
   renderUi(<SandboxesSettingsPanel />);
+}
+
+// Like the host options, keep rendering the last listed row on a failed refresh.
+function ConnectedOverview() {
+  const summary = useSandboxList(false).data?.sandboxes[0];
+  if (!summary) return null;
+  const sandbox = {
+    summary,
+    state: summary.state,
+    registryState: summary.state,
+    frozen: summary.frozen,
+    ownerKind: "user" as const,
+    teamOwned: false,
+  };
+  return (
+    <>
+      <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+      <SandboxHeaderActions
+        sandbox={sandbox}
+        hostName={summary.displayName}
+        onDestroyed={null}
+        renderActions={null}
+      />
+    </>
+  );
 }
 
 function rowOf(id: string): HTMLElement {
@@ -613,6 +771,7 @@ function names(): string[] {
 
 describe("<SandboxesSettingsPanel />", () => {
   beforeEach(() => {
+    useSetupAfter.setState(new Map(), true);
     mocks.binding = null;
     mocks.fallbackBinding = createFakeSandboxBinding();
     mocks.entry = null;
@@ -622,6 +781,8 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.sandboxes = [];
     mocks.settingsItems = [];
     mocks.listed = true;
+    mocks.listFailed = false;
+    mocks.authUser = null;
     mocks.realActions = false;
     mocks.configurations = [{ kind: "personal" }];
     mocks.personalEnvironmentId = null;
@@ -1202,26 +1363,309 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(within(element).queryByText("Add credits ↗")).toBeNull();
   });
 
-  it("keeps the charge notice and Stop action when setup failed and the host is unreachable", () => {
+  it("holds setup across Settings, Details and overview after a connected list refresh fails", async () => {
+    await expectConnectedRefresh(false);
+  });
+
+  it("holds failed settings on a connected list refresh error without a setup guard", async () => {
+    await expectConnectedRefresh(true);
+  });
+
+  // The list keeps equal rows as one object, so the memoized row sees the same
+  // summary before, during and after the failed refresh: only the list-failed
+  // primitive can hide and then restore its setup details.
+  async function expectConnectedRefresh(guestConfigured: boolean) {
+    holdListClock();
+    const original = row("connected", {
+      state: "awake",
+      phase: "ready",
+      guestConfigured,
+    });
+    // Another sandbox on the account, whose lifecycle answer rewrites the list.
+    const sibling = row("sibling", { state: "suspended" });
+    const starting = {
+      ...sibling,
+      state: "starting" as const,
+      lastTransitionAt: sibling.lastTransitionAt + 1,
+    };
+    const destroyed = {
+      ...starting,
+      state: "destroyed" as const,
+      lastTransitionAt: starting.lastTransitionAt + 1,
+    };
+    mocks.realActions = true;
+    mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+    mocks.entry = sandboxHostEntry(original.hostId, null);
+    observeSandboxSetup([mocks.entry], new Set());
+    recordNegotiatedHostManifest(original.hostId, {
+      "host.sandbox.repairGuestConfiguration": {
+        major: 1,
+        minor: guestConfigured ? 1 : 0,
+      },
+    });
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    Object.assign(binding.auth, {
+      getSandboxCost: () => Promise.resolve(refusal(404, "sandbox_not_found")),
+    });
+    const reads = binding.auth.listSandboxes;
+    const { queryClient } = hostPage();
+    const userId = AUTHENTICATED_USER_FIXTURE_ID;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: "viewer" },
+    });
+    const queryKey = sandboxQueryKeys.list(binding.auth, userId);
+    // Match the app's freshness window when the repair button mounts.
+    queryClient.setQueryDefaults(queryKey, { staleTime: 60_000 });
+    reads
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [original, sibling] },
+      })
+      .mockResolvedValueOnce(refusal(503, "provider-error"))
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [original] },
+      });
+    const cached = () =>
+      queryClient.getQueryData<SandboxListResponse>(queryKey)?.sandboxes[0];
+    const refresh = () =>
+      act(() => queryClient.invalidateQueries({ queryKey }));
+
+    openSandboxDetails(original.id);
+    onTestFinished(closeSandboxDetails);
+    renderUi(
+      <>
+        <SandboxesSettingsPanel />
+        <SandboxDetailsDrawerHost />
+        <ConnectedOverview />
+      </>,
+    );
+
+    function expectSetupVisible() {
+      expect(rowOf(original.id).textContent).toContain("SBX-0520");
+      expect(
+        screen.getByTestId("sandbox-details-settings-delivery").textContent,
+      ).toContain("SBX-0520");
+      if (guestConfigured) {
+        expect(screen.getByTestId("sandbox-row-retry-applying")).toBeTruthy();
+        expect(
+          screen.queryByTestId("sandbox-card-guest-config-failure"),
+        ).toBeNull();
+        expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+        return;
+      }
+      expect(screen.getByTestId("sandbox-row-repair-setup")).toBeTruthy();
+      expect(
+        screen.getByTestId("sandbox-details-status").textContent,
+      ).toContain("didn't apply");
+      expect(
+        screen.getByTestId("sandbox-card-guest-config-failure"),
+      ).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+    }
+
+    function expectSetupHeld() {
+      const settings = rowOf(original.id);
+      expect(settings.textContent).not.toMatch(
+        /didn't apply|SBX-0520|Repair setup|Retry applying/,
+      );
+      expect(within(settings).getByTestId("sandbox-row-suspend")).toBeTruthy();
+      expect(
+        within(settings).getByTestId("sandboxes-row-state").textContent,
+      ).toBe("Awake");
+      const drawer = screen.getByTestId("sandbox-details-drawer");
+      expect(drawer.textContent).not.toMatch(
+        /didn't apply|SBX-0520|Repair setup/,
+      );
+      expect(
+        screen.queryByTestId("sandbox-details-settings-delivery"),
+      ).toBeNull();
+      expect(
+        screen.getByTestId("sandbox-details-status").textContent,
+      ).toContain("Awake");
+      expect([
+        screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
+        screen.queryByTestId("sandbox-card-repair") !== null,
+      ]).toEqual([false, false]);
+      expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
+    }
+
+    await waitFor(expectSetupVisible);
+    expect(cached()).toBe(original);
+    if (guestConfigured) {
+      // Keep the cached row but start without the in-memory setup guard.
+      act(() => useSetupAfter.setState(new Map(), true));
+      expectSetupVisible();
+      expect(useSetupAfter.getState().has(original.hostId)).toBe(false);
+    }
+    expect(reads).toHaveBeenCalledTimes(1);
+    await refresh();
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+    expect(cached()).toBe(original);
+    await waitFor(expectSetupHeld);
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    // A lifecycle write for the sibling cannot confirm this row's setup.
+    await act(() =>
+      recordSandboxRowAnswer(queryClient, queryKey, starting, () => true),
+    );
+    await waitFor(() =>
+      expect(rowOf(sibling.id).getAttribute("data-state")).toBe("awake"),
+    );
+    expectSetupHeld();
+    await recordSiblingDestroy(
+      queryClient,
+      queryKey,
+      destroyed,
+      expectSetupHeld,
+    );
+    expect(
+      queryClient
+        .getQueryData<SandboxListResponse>(queryKey)
+        ?.sandboxes.map((listed) => listed.state),
+    ).toEqual(["awake", "destroyed"]);
+    // Wait for React to hear the write: a destroyed row's public state is stopped.
+    await waitFor(() =>
+      expect(rowOf(sibling.id).getAttribute("data-state")).toBe("stopped"),
+    );
+    expectSetupHeld();
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    await refresh();
+    await waitFor(expectSetupVisible);
+    expect(cached()).toBe(original);
+    expectTiedListOutcome(queryClient, queryKey, "success");
+    expect(reads).toHaveBeenCalledTimes(3);
+  }
+
+  it("holds stale setup and cached settings repairs while preserving Stop and withdrawal", async () => {
+    mocks.realActions = true;
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    recordNegotiatedHostManifest("host-setup-failed", {
+      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-viewer", username: "viewer" },
+    });
+    const sandbox = row("setup-failed", {
+      state: "awake",
+      guestConfigured: false,
+      withdrawalEndsAt: Date.now() + 60_000,
+    });
+    mocks.sessionFailed = true;
+    observeSandboxSetup([offlineSandboxHost(sandbox.hostId)], new Set());
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    // The row's own check re-reads the list; that read still lists it awake.
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [sandbox] } }),
+    );
+
+    renderUi(<SandboxesSettingsPanel />);
+
+    await waitFor(() =>
+      expect(
+        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
+          .textContent,
+      ).toBe("Running, but Traycer can't connect"),
+    );
+    const held = within(rowOf(sandbox.id));
+    expect(held.queryByText(/settings didn't apply/)).toBeNull();
+    expect(held.queryByRole("button", { name: "Retry applying" })).toBeNull();
+    expect(held.queryByRole("button", { name: "Repair setup" })).toBeNull();
+    expect(held.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(held.getByTestId("sandboxes-row-withdrawal")).toBeTruthy();
+  });
+
+  it("keeps a legacy row's current setup failure until an outage, then restores it only for a fresh ready matching row", () => {
+    mocks.realActions = true;
+    mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+    const legacy = row("legacy", {
+      state: "awake",
+      guestConfigured: true,
+      phase: null,
+    });
+    mocks.sandboxes = [legacy];
+    recordNegotiatedHostManifest(legacy.hostId, {
+      "host.sandbox.repairGuestConfiguration": { major: 1, minor: 1 },
+    });
+    // The first list read precedes any outage: its guard starts before every
+    // boundary and, with no ready phase, carries no guest report.
+    act(() => recordSetupRead([legacy], nextListRead()));
+    expect(useSetupAfter.getState().get(legacy.hostId)?.since).toBe(-1);
+    expect(useSetupAfter.getState().get(legacy.hostId)?.report).toBeUndefined();
+
+    const panel = renderUi(<SandboxesSettingsPanel />);
+    const settings = () => within(rowOf(legacy.id));
+    function expectFailureShown() {
+      expect(settings().getByTestId("sandboxes-row-clock").textContent).toMatch(
+        /settings didn't apply · SBX-0520/,
+      );
+      expect(settings().getByTestId("sandbox-row-retry-applying")).toBeTruthy();
+    }
+    function expectFailureHeld() {
+      expect(rowOf(legacy.id).textContent).not.toMatch(
+        /didn't apply|SBX-0520|Retry applying/,
+      );
+      expect(settings().getByTestId("sandbox-row-suspend")).toBeTruthy();
+    }
+    expectFailureShown();
+
+    act(() =>
+      observeSandboxSetup([offlineSandboxHost(legacy.hostId)], new Set()),
+    );
+    expectFailureHeld();
+
+    // The host returns: a configured flag alone does not restore it, and
+    // neither does another read with no ready phase.
+    act(() =>
+      observeSandboxSetup([sandboxHostEntry(legacy.hostId, null)], new Set()),
+    );
+    expectFailureHeld();
+    act(() => recordSetupRead([{ ...legacy }], nextListRead()));
+    panel.rerender(<SandboxesSettingsPanel />);
+    expectFailureHeld();
+
+    const ready = { ...legacy, phase: "ready" as const };
+    mocks.sandboxes = [ready];
+    act(() => recordSetupRead([ready], nextListRead()));
+    panel.rerender(<SandboxesSettingsPanel />);
+    expectFailureShown();
+  });
+
+  it("keeps the charge notice and Stop action when setup failed and the host is unreachable", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "u-viewer", username: "viewer" },
     });
     mocks.sessionFailed = true;
     mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
-    const sandbox = row("setup-unreachable", { state: "awake" });
-    mocks.sandboxes = [sandbox];
-
-    const panel = renderUi(<SandboxesSettingsPanel />);
-    panel.rerender(<SandboxesSettingsPanel />);
-
-    const failed = within(rowOf(sandbox.id));
-    expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
-      "Running, but Traycer can't connect",
+    const sandbox = row("setup-unreachable", {
+      environmentId: PERSONAL_ENV,
+      state: "awake",
+    });
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    // The row's own check re-reads the list; that read still lists it awake.
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [sandbox] } }),
     );
-    expect(
-      failed.getAllByText("Compute is charged while it is awake."),
-    ).toHaveLength(1);
+
+    renderUi(<SandboxesSettingsPanel />);
+
+    await waitFor(() =>
+      expect(
+        within(rowOf(sandbox.id)).getByTestId("sandboxes-row-clock")
+          .textContent,
+      ).toBe("Running, but Traycer can't connect"),
+    );
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    const failed = within(rowOf(sandbox.id));
+    expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
     expect(failed.getByTestId("row-primary").textContent).toBe("Stop");
   });
 
@@ -1239,6 +1683,7 @@ describe("<SandboxesSettingsPanel />", () => {
         ? [{ kind: "setup_script", status: "failed" }]
         : [];
       const sandbox = row("setup-failed", {
+        environmentId: PERSONAL_ENV,
         state: "awake",
         guestConfigured,
         failureCode: null,
@@ -1251,9 +1696,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(failed.getByTestId("sandboxes-row-clock").textContent).toBe(
         "Personal's settings didn't apply · SBX-0520",
       );
-      expect(
-        failed.getAllByText("Compute is charged while it is awake."),
-      ).toHaveLength(1);
+      expect(failed.getAllByText("You pay while it is awake.")).toHaveLength(1);
       for (const name of [
         "Retry applying",
         "Open terminal",
@@ -1274,6 +1717,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
   it("puts an agent sandbox's creator on the shape line and keeps the setup evidence", () => {
     const sandbox = row("burst-setup", {
+      environmentId: PERSONAL_ENV,
       state: "awake",
       burst: true,
       guestConfigured: false,
@@ -1294,18 +1738,34 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(burst.getByTestId("sandboxes-row-clock").textContent).toBe(
       "Personal's settings didn't apply · SBX-0520",
     );
-    expect(
-      burst.getByText("Compute is charged while it is awake."),
-    ).toBeTruthy();
+    expect(burst.getByText("You pay while it is awake.")).toBeTruthy();
     expect(burst.getByText("Sandbox setup did not apply.")).toBeTruthy();
   });
 
+  it("keeps setup evidence without a personal charge claim when ownership is unknown", () => {
+    const sandbox = row("setup-unknown", {
+      state: "awake",
+      environmentId: null,
+      guestConfigured: false,
+    });
+    renderPanel([sandbox]);
+
+    const failed = within(rowOf(sandbox.id));
+    expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
+    expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
+  });
+
   it("does not show the setup charge notice for healthy or frozen sandboxes", () => {
-    const healthy = row("healthy", { state: "awake", guestConfigured: true });
+    const healthy = row("healthy", {
+      state: "awake",
+      guestConfigured: true,
+      environmentId: PERSONAL_ENV,
+    });
     const frozen = row("frozen", {
       state: "suspended",
       frozen: true,
       frozenAt: 1,
+      environmentId: PERSONAL_ENV,
     });
     mocks.sandboxes = [healthy, frozen];
 
@@ -1313,9 +1773,7 @@ describe("<SandboxesSettingsPanel />", () => {
 
     for (const sandbox of [healthy, frozen]) {
       expect(
-        within(rowOf(sandbox.id)).queryByText(
-          "Compute is charged while it is awake.",
-        ),
+        within(rowOf(sandbox.id)).queryByText("You pay while it is awake."),
       ).toBeNull();
     }
   });
@@ -1383,6 +1841,178 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(
       within(rowOf("agent-1")).getByTestId("row-primary").textContent,
     ).toBe("Keep this sandbox");
+  });
+
+  describe("an agent sandbox's idle and resting line", () => {
+    function clockOf(id: string): string {
+      return within(rowOf(id)).getByTestId("sandboxes-row-clock").textContent;
+    }
+
+    it("says a setup build's sandbox is removed when the build ends, with no Keep, awake or at rest", () => {
+      renderPanel([
+        row("build", { state: "awake", burst: true, setupBuild: true }),
+        row("build-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("build")).toContain("· removed when the setup build ends");
+      expect(
+        within(rowOf("build")).getByTestId("row-primary").textContent,
+      ).toBe("");
+      expect(clockOf("build-rest")).toContain(
+        "· removed when the setup build ends",
+      );
+    });
+
+    it("draws no Keep and no primary button on an awake setup build's row, and keeps its menu", async () => {
+      mocks.realActions = true;
+      renderPanel([
+        row("build", { state: "awake", burst: true, setupBuild: true }),
+      ]);
+      const build = within(rowOf("build"));
+      expect(build.queryByTestId("sandbox-row-keep")).toBeNull();
+      expect(
+        build.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Details", ""]);
+      await userEvent.click(
+        build.getByRole("button", { name: "More actions for build" }),
+      );
+      const menu = await screen.findByTestId("sandbox-row-menu-content");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual([
+        "Open a tab",
+        "Open terminal",
+        "Rename",
+        "Idle settings…",
+        "Stop",
+        "Destroy",
+      ]);
+    });
+
+    it("starts an agent's and a setup build's clause lowercase mid-line, as an ordinary row's", () => {
+      renderPanel([
+        row("ordinary", { state: "awake" }),
+        row("agent", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+        }),
+        row("build-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("ordinary")).toContain("· suspends after 10 idle min");
+      expect(clockOf("agent")).toContain("· suspends after 10 idle min");
+      expect(clockOf("agent")).toContain(
+        " · destroyed after 7 days suspended or stopped",
+      );
+      expect(clockOf("build-rest")).toContain(
+        "· resumes on your next action · removed when the setup build ends",
+      );
+    });
+
+    it("keeps a kept setup build's ordinary actions and gives it no Keep", () => {
+      renderPanel([
+        row("kept-build", {
+          state: "awake",
+          burst: false,
+          setupBuild: true,
+        }),
+      ]);
+      expect(clockOf("kept-build")).toContain(
+        "· removed when the setup build ends",
+      );
+      expect(
+        within(rowOf("kept-build")).getByTestId("row-primary").textContent,
+      ).toBe("Suspend");
+    });
+
+    it("says an agent sandbox with no resting period is kept until you destroy it, awake and at rest", () => {
+      renderPanel([
+        row("kept", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        }),
+        row("kept-rest", {
+          state: "suspended",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        }),
+      ]);
+      expect(clockOf("kept")).toContain(
+        "· suspends after 10 idle min · kept until you destroy it",
+      );
+      expect(clockOf("kept-rest")).toContain("kept until you destroy it");
+    });
+
+    it("says only the idle rule when the server reports neither a setup build nor a resting period", () => {
+      renderPanel([
+        row("unreported", {
+          state: "awake",
+          burst: true,
+          destroyAfterRestingMinutes: null,
+        }),
+        row("unreported-rest", {
+          state: "suspended",
+          burst: true,
+          destroyAfterRestingMinutes: null,
+        }),
+      ]);
+      expect(clockOf("unreported")).toContain("· suspends after 10 idle min");
+      expect(clockOf("unreported")).not.toContain("kept until you destroy it");
+      expect(clockOf("unreported-rest")).not.toContain(
+        "kept until you destroy it",
+      );
+      expect(clockOf("unreported-rest")).not.toContain("destroyed after");
+    });
+
+    it("says an agent sandbox with a resting period is destroyed after it", () => {
+      renderPanel([
+        row("periodic", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+        }),
+      ]);
+      expect(clockOf("periodic")).toContain(
+        "· suspends after 10 idle min · destroyed after 7 days suspended or stopped",
+      );
+    });
+
+    it("says only the idle rule on a withdrawn agent sandbox", () => {
+      renderPanel([
+        row("withdrawn", {
+          state: "awake",
+          burst: true,
+          setupBuild: false,
+          destroyAfterRestingMinutes: 7 * 24 * 60,
+          withdrawalEndsAt: 1_900_000_000_000,
+        }),
+      ]);
+      expect(clockOf("withdrawn")).toContain("· suspends after 10 idle min");
+      expect(clockOf("withdrawn")).not.toContain("destroyed after");
+    });
+
+    it("still offers an ordinary awake agent sandbox Keep", () => {
+      renderPanel([
+        row("ordinary", { state: "awake", burst: true, setupBuild: false }),
+      ]);
+      expect(
+        within(rowOf("ordinary")).getByTestId("row-primary").textContent,
+      ).toBe("Keep this sandbox");
+    });
   });
 
   describe("row ordering", () => {
@@ -1670,7 +2300,7 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   describe("Destroy all idle through the Settings list query", () => {
-    function mount(rows: readonly SandboxSummary[]) {
+    function prepareList(rows: readonly SandboxSummary[]) {
       const binding = createFakeSandboxBinding();
       // The Destroy dialog's focus and notification hooks read the local entry.
       Object.assign(binding.directory, { getLocalEntry: () => null });
@@ -1684,6 +2314,11 @@ describe("<SandboxesSettingsPanel />", () => {
         kind: "ok",
         response: { sandboxes: rows },
       });
+      return binding;
+    }
+
+    function mount(rows: readonly SandboxSummary[]) {
+      const binding = prepareList(rows);
       const page = hostPage();
       renderUi(<SandboxesSettingsPanel />);
       return { binding, client: page.queryClient };
@@ -1740,6 +2375,39 @@ describe("<SandboxesSettingsPanel />", () => {
         }
       },
     );
+
+    it("disables Destroy all idle for a picked team viewer and restores it for an editor", async () => {
+      mocks.catalogue = CATALOGUE;
+      const environmentId = "env-a";
+      mocks.configurations.push({
+        kind: "team",
+        teamId: "team-a",
+        teamName: "Acme",
+        environmentId,
+      });
+      host.environments.push(
+        descriptor(environmentId, "organization", "team-a", "viewer"),
+      );
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId },
+      });
+      prepareList([{ ...first, environmentId }]);
+      const panel = (role: "viewer" | "editor") => (
+        <ConfigurationSourceContext.Provider value={poolSource(role)}>
+          <SandboxesSettingsPanel />
+        </ConfigurationSourceContext.Provider>
+      );
+      const view = renderUi(panel("viewer"));
+
+      await screen.findByText(first.displayName);
+      await choose("state", "suspended");
+      const opener = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Destroy all idle",
+      });
+      expect(opener.disabled).toBe(true);
+      view.rerender(panel("editor"));
+      expect(opener.disabled).toBe(false);
+    });
 
     it("confirms the enumerated filtered names and count without Automations, then keeps that set", async () => {
       mocks.configurations.push({
@@ -1864,35 +2532,32 @@ describe("<SandboxesSettingsPanel />", () => {
     it("rechecks each target and skips one that wakes, loses authority, or becomes Automations", async () => {
       const lost = row("idle-lost", { state: "suspended" });
       const changed = row("idle-changed", { state: "suspended" });
-      const { binding } = mount([first, second, lost, changed]);
-      const pending = Promise.withResolvers<SandboxVerbFetchResult>();
-      binding.auth.destroySandbox.mockReturnValueOnce(pending.promise);
+      const raced = row("idle-race", { state: "suspended" });
+      const { binding } = mount([first, second, lost, changed, raced]);
       await screen.findByText("idle-a");
       await choose("state", "suspended");
       const dialog = await confirmIdle();
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Destroy 4" }),
-      );
-      await waitFor(() =>
-        expect(binding.auth.destroySandbox).toHaveBeenCalledWith(
-          first.id,
-          true,
-          true,
-        ),
-      );
       binding.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: {
           sandboxes: [
+            first,
             { ...second, state: "awake" },
             { ...changed, kind: "automation" },
+            raced,
           ],
         },
       });
-      await act(async () => {
-        pending.resolve({ kind: "ok", settled: true });
-        await pending.promise;
-      });
+      binding.auth.destroySandbox.mockImplementation((sandboxId) =>
+        Promise.resolve(
+          sandboxId === raced.id
+            ? refusal(409, "sandbox_transition_conflict")
+            : { kind: "ok", settled: true },
+        ),
+      );
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy 5" }),
+      );
       await waitFor(() =>
         expect(dialog.textContent).toContain(
           "idle-lost · no longer available to destroy, left as it is",
@@ -1904,8 +2569,12 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(dialog.textContent).toContain(
         "idle-changed · no longer available to destroy, left as it is",
       );
+      expect(dialog.textContent).toContain(
+        "idle-race · no longer idle, left as it is",
+      );
       expect(binding.auth.destroySandbox.mock.calls).toEqual([
         [first.id, true, true],
+        [raced.id, true, true],
       ]);
     });
 
@@ -2839,6 +3508,22 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(within(rowOf(awake.id)).queryByText(/a member/)).toBeNull();
     });
 
+    it("keeps team credits and setup evidence without a personal charge claim when another member woke the sandbox", () => {
+      viewAs("user-other");
+      const sandbox = row("team-setup-failed", {
+        state: "awake",
+        environmentId: TEAM_ENV,
+        guestConfigured: false,
+        wakePayer: PAYER,
+      });
+      renderPanel([sandbox]);
+
+      const failed = within(rowOf(sandbox.id));
+      expect(shapeOf(sandbox.id)).toContain("uses Acme's credits");
+      expect(failed.getByText("Sandbox setup did not apply.")).toBeTruthy();
+      expect(failed.queryByText(/you pay while it is awake/i)).toBeNull();
+    });
+
     it("shows no Paid by badge on a personal row, a resting row, or an unnamed payer", () => {
       renderPanel([row("sbx-personal", { state: "awake", wakePayer: PAYER })]);
       expect(within(rowOf("sbx-personal")).queryByText(/Paid by/)).toBeNull();
@@ -3327,6 +4012,101 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps Suspend through a lifecycle answer for another sandbox until a real list read confirms the outage", async () => {
+    holdListClock();
+    mocks.realActions = true;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-viewer", username: "viewer" },
+    });
+    const binding = createFakeSandboxBinding();
+    mocks.binding = binding;
+    const reads = binding.auth.listSandboxes;
+    const cachedAwake = row("sbx-cached", {
+      state: "awake",
+      guestConfigured: false,
+    });
+    const other = row("sbx-other", { state: "suspended" });
+    const destroyedOther = {
+      ...other,
+      state: "destroyed" as const,
+      lastTransitionAt: other.lastTransitionAt + 1,
+    };
+    mocks.entry = sandboxHostEntry(cachedAwake.hostId, null);
+    observeSandboxSetup([mocks.entry], new Set());
+    reads
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [cachedAwake, other] },
+      })
+      .mockResolvedValueOnce({ kind: "network-error", detail: "offline" });
+    const page = hostPage();
+    const queryKey = sandboxQueryKeys.list(binding.auth, "u-viewer");
+    const panel = renderUi(<SandboxesSettingsPanel />);
+    const clock = () =>
+      within(rowOf(cachedAwake.id)).getByTestId("sandboxes-row-clock")
+        .textContent;
+    const suspend = () =>
+      within(rowOf(cachedAwake.id)).queryByTestId("sandbox-row-suspend");
+    const stop = () =>
+      within(rowOf(cachedAwake.id)).queryByRole("button", { name: "Stop" });
+    await waitFor(() =>
+      expect(rowOf(cachedAwake.id).textContent).toContain("SBX-0520"),
+    );
+
+    // The host disconnects: the outage's lifecycle read is the second request.
+    const offline = offlineSandboxHost(cachedAwake.hostId);
+    mocks.entry = offline;
+    mocks.sessionFailed = true;
+    act(() => observeSandboxSetup([offline], new Set()));
+    panel.rerender(<SandboxesSettingsPanel />);
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+    );
+    const heldClock = clock();
+    expect(heldClock).not.toBe("Running, but Traycer can't connect");
+    expect(suspend()).toBeTruthy();
+    expect(stop()).toBeNull();
+
+    // A successful Destroy of another sandbox rewrites the list with the old
+    // read's provenance: it is not a newer list read for this row.
+    await recordSiblingDestroy(
+      page.queryClient,
+      queryKey,
+      destroyedOther,
+      () => {
+        expect(clock()).toBe(heldClock);
+        expect(suspend()).toBeTruthy();
+        expect(stop()).toBeNull();
+      },
+    );
+    await waitFor(() =>
+      expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
+    );
+    panel.rerender(<SandboxesSettingsPanel />);
+    expect(clock()).toBe(heldClock);
+    expect(suspend()).toBeTruthy();
+    expect(stop()).toBeNull();
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    // A real list read that still lists the row awake confirms the outage.
+    reads.mockImplementation(() =>
+      Promise.resolve({
+        kind: "ok",
+        response: { sandboxes: [cachedAwake] },
+      }),
+    );
+    await act(() => page.queryClient.invalidateQueries({ queryKey }));
+    await waitFor(() =>
+      expect(clock()).toBe("Running, but Traycer can't connect"),
+    );
+    expect(stop()).toBeTruthy();
+    expect(suspend()).toBeNull();
+    expectTiedListOutcome(page.queryClient, queryKey, "success");
+    expect(reads).toHaveBeenCalledTimes(3);
+  });
+
   describe("a held team pod Retry belongs to its mounted row", () => {
     const POD_ROW = "sbx-pod";
     const ACME: SandboxPageConfiguration = {
@@ -3545,7 +4325,7 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeGreaterThan(1);
       expect(
         within(automations).getByText(
-          "Runs your long-running shells · agents can't run here · no charge",
+          "Runs your long-running shells · agents can't run here",
         ),
       ).toBeTruthy();
       expect(
@@ -3558,6 +4338,21 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeNull();
       expect(screen.getByTestId("sandboxes-list-header").textContent).toContain(
         "2 sandboxes and Automations",
+      );
+    });
+
+    it("matches a Personal automation by its visible name while ordinary names keep their spacing", () => {
+      const automation = { ...OPENED, displayName: "Night   shift" };
+      const ordinary = row("ordinary", { displayName: "Night shift" });
+      renderPanel([automation, ordinary]);
+
+      const search = screen.getByTestId("sandboxes-search");
+      fireEvent.change(search, { target: { value: "night   SHIFT" } });
+      expect(names()).toEqual([automation.displayName]);
+
+      fireEvent.change(search, { target: { value: "night shift" } });
+      expect(names().sort()).toEqual(
+        [automation.displayName, ordinary.displayName].sort(),
       );
     });
 
@@ -3699,6 +4494,438 @@ describe("<SandboxesSettingsPanel />", () => {
         "account",
         null,
       );
+    });
+  });
+
+  describe("a team's pods", () => {
+    const ACME_ENV = "env-acme";
+    const EPOCH = new Date("2026-01-01T00:00:00Z");
+
+    function podRow(
+      id: string,
+      displayName: string,
+      overrides: Partial<SandboxSummary>,
+    ): SandboxSummary {
+      return row(id, {
+        kind: "automation",
+        environmentId: ACME_ENV,
+        displayName,
+        ...overrides,
+      });
+    }
+
+    function member(teamId: string): AuthenticatedUser {
+      const user = createAuthenticatedUserFixture(undefined);
+      const subscription = {
+        id: "sub-team",
+        userID: AUTHENTICATED_USER_FIXTURE_ID,
+        orgID: null,
+        teamID: teamId,
+        customerId: "cus-team",
+        createdAt: EPOCH,
+        updatedAt: EPOCH,
+        subscriptionExpiry: null,
+        trialEndsAt: null,
+        subscriptionStatus: "ULTRA_1X_V3",
+        hasPaymentMethod: true,
+        rechargeRateSeconds: 60,
+        isInTrial: false,
+        totalPlanCredits: 500,
+        hasActiveBundle: false,
+        bundleSummary: {
+          bundleTotal: 0,
+          bundleConsumed: 0,
+          bundleRemaining: 0,
+        },
+        team: {
+          id: teamId,
+          slug: "acme",
+          avatarUrl: null,
+          privacyMode: false,
+          createdAt: EPOCH,
+          updatedAt: EPOCH,
+        },
+      } satisfies AuthenticatedUser["teamSubscriptions"][number];
+      return { ...user, teamSubscriptions: [subscription] };
+    }
+
+    /** The user read and the signed-in viewer a healthy page has. */
+    const MEMBER_READ = {
+      data: member("t-acme"),
+      isPending: false,
+      isError: false,
+    };
+
+    function mountTeam(
+      sandboxes: readonly SandboxSummary[],
+      slots: readonly { readonly id: string; readonly ordinal: number }[],
+      read: NonNullable<typeof mocks.authUser>,
+      viewerId: string,
+    ): void {
+      mocks.realActions = true;
+      mocks.configurations = [
+        { kind: "personal" },
+        {
+          kind: "team",
+          teamId: "t-acme",
+          teamName: "Acme",
+          environmentId: ACME_ENV,
+        },
+      ];
+      mocks.authUser = read;
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: viewerId, username: "ada" },
+      });
+      mocks.automation = {
+        available: true,
+        sandbox: null,
+        pods: slots.flatMap(({ id, ordinal }) => {
+          const sandbox = sandboxes.find((candidate) => candidate.id === id);
+          return sandbox === undefined
+            ? []
+            : [{ sandbox, ordinal, liveShells: 0, headroom: 1 }];
+        }),
+      };
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ACME_ENV });
+      renderPanel(sandboxes);
+    }
+
+    function nameOf(id: string): string {
+      return within(rowOf(id)).getByTestId("sandboxes-row-name").textContent;
+    }
+
+    /** The pod row's More menu, or `null` when Rename stands alone. */
+    async function menuOf(
+      id: string,
+      label: string,
+    ): Promise<readonly string[] | null> {
+      const more = within(rowOf(id)).queryByRole("button", {
+        name: `More actions for ${label}`,
+      });
+      if (more === null) return null;
+      await userEvent.click(more);
+      return (await screen.findAllByRole("menuitem")).map(
+        (item) => item.textContent,
+      );
+    }
+
+    it("labels each pod by its slot, keeping a gap's number", () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {}), podRow("pod-c", "Auto", {})],
+        [
+          { id: "pod-a", ordinal: 0 },
+          { id: "pod-c", ordinal: 2 },
+        ],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(nameOf("pod-a")).toBe("Auto (Pod 1)");
+      expect(nameOf("pod-c")).toBe("Auto (Pod 3)");
+    });
+
+    it("ends a pod's label by its id when an ordinary sandbox already reads as it, leaving the ordinary name alone", () => {
+      mountTeam(
+        [
+          podRow("pod-111111", "Auto", {}),
+          row("plain", {
+            environmentId: ACME_ENV,
+            displayName: "Auto (Pod 1)",
+          }),
+        ],
+        [{ id: "pod-111111", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(nameOf("pod-111111")).toBe("Auto (Pod ending in 111111)");
+      expect(nameOf("plain")).toBe("Auto (Pod 1)");
+    });
+
+    it("searches a pod by its label, and a filter leaves every label as it was", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {}), podRow("pod-c", "Auto", {})],
+        [
+          { id: "pod-a", ordinal: 0 },
+          { id: "pod-c", ordinal: 2 },
+        ],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      await userEvent.type(screen.getByTestId("sandboxes-search"), "pod  3");
+      expect(names()).toEqual(["Auto (Pod 3)"]);
+    });
+
+    it("gives the viewer a member of the team its lifecycle actions", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Stop",
+        "Destroy",
+      ]);
+    });
+
+    it("withholds lifecycle actions while the list read has an error", async () => {
+      mocks.listFailed = true;
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+    });
+
+    function mountFailedPod(listFailed: boolean): void {
+      mocks.listFailed = listFailed;
+      mocks.settingsItems = [{ kind: "setup_script", status: "failed" }];
+      mountTeam(
+        [podRow("pod-a", "Auto", { state: "awake", guestConfigured: false })],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+    }
+
+    it("withholds a team pod's setup failure and lifecycle actions while the list read has an error, keeping Rename", async () => {
+      mountFailedPod(true);
+
+      expect(
+        within(rowOf("pod-a")).queryByText(
+          "Sandbox setup and Setup script did not apply.",
+        ),
+      ).toBeNull();
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("shows a team pod's setup failure and its lifecycle menu when the list read answered", async () => {
+      mountFailedPod(false);
+
+      expect(
+        within(rowOf("pod-a")).getByText(
+          "Sandbox setup and Setup script did not apply.",
+        ),
+      ).toBeTruthy();
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toContain("Rename");
+    });
+
+    it("keeps a pod's lifecycle actions withheld through a lifecycle answer for another sandbox until a real list read", async () => {
+      holdListClock();
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const reads = binding.auth.listSandboxes;
+      const pod = podRow("pod-a", "Auto", {});
+      mocks.entry = sandboxHostEntry(pod.hostId, {
+        id: "t-acme",
+        name: "Acme",
+      });
+      const other = row("plain", {
+        state: "suspended",
+        environmentId: ACME_ENV,
+      });
+      const destroyedOther = {
+        ...other,
+        state: "destroyed" as const,
+        lastTransitionAt: other.lastTransitionAt + 1,
+      };
+      reads.mockResolvedValueOnce({
+        kind: "ok",
+        response: { sandboxes: [pod, other] },
+      });
+      const page = hostPage();
+      const queryKey = sandboxQueryKeys.list(
+        binding.auth,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      mountTeam(
+        [pod, other],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      const more = () =>
+        within(rowOf("pod-a")).queryByRole("button", {
+          name: "More actions for Auto (Pod 1)",
+        });
+      await waitFor(() => expect(more()).toBeTruthy());
+
+      reads.mockResolvedValueOnce({ kind: "network-error", detail: "offline" });
+      await act(() => page.queryClient.invalidateQueries({ queryKey }));
+      await waitFor(() =>
+        expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+      );
+      await waitFor(() => expect(more()).toBeNull());
+      expect(reads).toHaveBeenCalledTimes(2);
+
+      await recordSiblingDestroy(
+        page.queryClient,
+        queryKey,
+        destroyedOther,
+        () => expect(more()).toBeNull(),
+      );
+      await waitFor(() =>
+        expect(rowOf(other.id).getAttribute("data-state")).toBe("stopped"),
+      );
+      expect(more()).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+      expect(reads).toHaveBeenCalledTimes(2);
+
+      reads.mockResolvedValue({ kind: "ok", response: { sandboxes: [pod] } });
+      await act(() => page.queryClient.invalidateQueries({ queryKey }));
+      await waitFor(() => expect(more()).toBeTruthy());
+      expectTiedListOutcome(page.queryClient, queryKey, "success");
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Stop",
+        "Destroy",
+      ]);
+    });
+
+    it("withholds lifecycle actions when the membership read failed", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: undefined, isPending: false, isError: true },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("withholds lifecycle actions when a refetch failed after an earlier answer", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: member("t-acme"), isPending: false, isError: true },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+    });
+
+    it("withholds lifecycle actions when the viewer's read does not name this team", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        { data: member("t-other"), isPending: false, isError: false },
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+    });
+
+    it("warns of running shells in a released pod's Destroy while the host registry reports it awake", async () => {
+      const pod = podRow("pod-a", "Auto", { state: "released" });
+      // The host's own list, as an awake host answers it.
+      mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+      mocks.entry = sandboxHostEntry(pod.hostId, {
+        id: "t-acme",
+        name: "acme",
+      });
+      mountTeam(
+        [pod],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Start",
+        "Destroy",
+      ]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain(
+        "Destroying this pod ends any running shells.",
+      );
+      expect(dialog.textContent).not.toContain("Nothing is running on it.");
+    });
+
+    /** A released pod's Settings Destroy while the registry reports `state`. */
+    async function releasedPodDestroy(
+      state: "starting" | "resuming" | "released",
+    ): Promise<HTMLElement> {
+      const pod = podRow("pod-a", "Auto", { state: "released" });
+      mocks.report = liveSessionReport({ agents: [], terminals: [] }, false);
+      const entry: RemoteHostDirectoryEntry = {
+        ...sandboxHostEntry(pod.hostId, { id: "t-acme", name: "acme" }),
+        sandbox: {
+          state,
+          frozen: false,
+          profile: "automation",
+          ownerTeamName: "acme",
+          ownerTeamId: "t-acme",
+        },
+      };
+      mocks.entry = entry;
+      mountTeam(
+        [pod],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        AUTHENTICATED_USER_FIXTURE_ID,
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toEqual([
+        "Rename",
+        "Start",
+        "Destroy",
+      ]);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      return screen.findByRole("dialog");
+    }
+
+    it.each(["starting", "resuming"] as const)(
+      "makes no claim that nothing runs on a released pod's Destroy while the registry is %s",
+      async (state) => {
+        const dialog = await releasedPodDestroy(state);
+        expect(dialog.textContent).toContain(
+          "Destroying this pod ends any running shells.",
+        );
+        expect(dialog.textContent).not.toContain("Nothing is running on it.");
+      },
+    );
+
+    it("says nothing runs on a released pod's Destroy when the registry also has it released (V8)", async () => {
+      const dialog = await releasedPodDestroy("released");
+      expect(dialog.textContent).toContain(
+        "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+      );
+    });
+
+    it("withholds lifecycle actions when the membership read answered for another viewer", async () => {
+      mountTeam(
+        [podRow("pod-a", "Auto", {})],
+        [{ id: "pod-a", ordinal: 0 }],
+        MEMBER_READ,
+        "someone-else",
+      );
+      expect(await menuOf("pod-a", "Auto (Pod 1)")).toBeNull();
+      expect(
+        within(rowOf("pod-a")).getByRole("button", {
+          name: "Rename Auto (Pod 1)",
+        }),
+      ).toBeTruthy();
     });
   });
 });

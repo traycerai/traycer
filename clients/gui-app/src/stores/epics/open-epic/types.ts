@@ -103,7 +103,17 @@ export interface DeletedArtifactsSlice {
 export interface ChatProjection {
   readonly id: string;
   readonly title: string;
+  /**
+   * The operational parent: a thread's bot, every other chat's stored parent
+   * (see `chatProjectionFromRecord`).
+   */
   readonly parentId: string | null;
+  /**
+   * The chat a thread was started from when that is not its bot; `null` or
+   * absent otherwise. Display only: the Bots list and a thread's header path read
+   * it, nothing else.
+   */
+  readonly originThreadId?: string | null | undefined;
   /**
    * Bot facts the chat-record summary carries. Absent on a row whose plane
    * predates them, which reads as "not a thread, no chosen look, no stated
@@ -125,6 +135,11 @@ export interface ChatProjection {
    * none, and on a row from a host that predates descriptions.
    */
   readonly description?: string | undefined;
+  /**
+   * When the chat's host first accepted a message into it; `null` when it
+   * never has. Absent when no time is stated, which reads as written.
+   */
+  readonly firstMessageAt?: number | null | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;
@@ -213,6 +228,9 @@ export interface ChatsSlice {
   readonly allIds: readonly string[];
 }
 
+/** Retained evidence of a write whose acceptance time could not be stated. */
+export const FIRST_MESSAGE_WITHOUT_TIME = -2;
+
 /**
  * One chat record as the CLIENT holds it: the wire row plus the home the plane
  * that delivered it stated.
@@ -239,6 +257,16 @@ export interface HeldChatRecordRow
       | "external"
       | "description"
     > {
+  /** The latest archive confirmation on the owner's revision clock. */
+  readonly remoteArchive?:
+    | {
+        readonly revision: number;
+        readonly archived: boolean;
+        readonly pending: boolean;
+      }
+    | undefined;
+  /** Acceptance time, untimed writing, confirmed empty (null), or unknown. */
+  readonly firstMessageAt?: number | null | undefined;
   readonly docResident: boolean | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;

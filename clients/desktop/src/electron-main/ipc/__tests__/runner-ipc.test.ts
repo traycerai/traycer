@@ -1914,16 +1914,30 @@ describe("RunnerIpcBridge", () => {
       "sbx_1",
       true,
     );
+    await handler(bareEvent(), "bearer-1", "sbx_1", "offline", true);
+    expect(destroySandboxViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "offline",
+      true,
+    );
+    for (const badGuard of ["true", "idle", 1, {}]) {
+      await expect(
+        handler(bareEvent(), "bearer-1", "sbx_1", badGuard, true),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
     for (const bad of ["true", null, 1, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", true, bad),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(2);
+    expect(destroySandboxViaHttpMock).toHaveBeenCalledTimes(3);
     bridge.dispose();
   });
 
-  it("passes runSandboxVerb's once-recorded flag on to the shared call only when it is true, and refuses a non-boolean", async () => {
+  it("forwards the once-recorded and force flags on Suspend and rejects non-booleans", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -1976,7 +1990,44 @@ describe("RunnerIpcBridge", () => {
         ),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
+    await buildAuthBridge().runSandboxVerb(
+      "bearer-1",
+      "sbx_1",
+      "suspend",
+      null,
+      119_000,
+      false,
+      true,
+      true,
+    );
+    expect(runSandboxVerbViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "suspend",
+      null,
+      119_000,
+      false,
+      true,
+      true,
+    );
+    for (const bad of ["true", null, 1, {}]) {
+      await expect(
+        handler(
+          bareEvent(),
+          "bearer-1",
+          "sbx_1",
+          "suspend",
+          null,
+          119_000,
+          false,
+          true,
+          bad,
+        ),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
+    expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
   });
 
@@ -2016,19 +2067,27 @@ describe("RunnerIpcBridge", () => {
       null,
     );
 
-    for (const operationId of ["", "not-a-uuid", "../unsafe"]) {
+    for (const operationId of ["", "not-a-uuid", "../unsafe", 42]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", operationId),
-      ).resolves.toMatchObject(INVOKE_FAILURE);
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "invalid wake operation id",
+      });
     }
-    await expect(
-      handler(
-        bareEvent(),
-        "bearer-1",
-        "..",
-        "550e8400-e29b-41d4-a716-446655440000",
-      ),
-    ).resolves.toMatchObject(INVOKE_FAILURE);
+    for (const sandboxId of ["..", 42]) {
+      await expect(
+        handler(
+          bareEvent(),
+          "bearer-1",
+          sandboxId,
+          "550e8400-e29b-41d4-a716-446655440000",
+        ),
+      ).resolves.toEqual({
+        kind: "network-error",
+        detail: "the sandbox id is not one the control plane mints",
+      });
+    }
     expect(cancelSandboxWakeViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });

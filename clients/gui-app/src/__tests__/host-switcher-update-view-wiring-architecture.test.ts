@@ -19,15 +19,17 @@ import { describe, expect, it } from "vitest";
  * scan over every call site catches that, which is why this is a static
  * gate over the source and not a render test.
  *
- * The gate is a COUNT, not a list of the four known paths: enumerating them
- * would make a legitimate fifth `null` call site (a new picker surface) fail
- * this test for no reason. Exactly one call site may pass a non-null
- * resolver, and it must be the Settings sidebar — adding a second live
- * resolver anywhere is the leak this test exists to catch.
+ * The gate is a RULE, not a list of the known paths: enumerating them
+ * would make a legitimate new `null` call site (a new picker surface) fail
+ * this test for no reason. A call site may pass a non-null resolver only from
+ * inside Settings — the sidebar's host picker, which was the one such site,
+ * is gone with the Environment switcher, and the Hosts page draws fleet
+ * update state without a `<HostSwitcher>`. A live resolver anywhere outside
+ * `components/settings/` is the leak this test exists to catch.
  */
 
 const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SETTINGS_SIDEBAR_FILE = "components/settings/settings-sidebar.tsx";
+const SETTINGS_DIR = "components/settings/";
 
 function collectTsxFiles(dir: string): readonly string[] {
   const found: string[] = [];
@@ -133,15 +135,16 @@ describe("HostSwitcher updateViewForHost wiring (Ticket 06 subject F, Q3)", () =
     expect(missing).toEqual([]);
   });
 
-  it("exactly ONE call site wires a live resolver, and it is the Settings sidebar", () => {
+  it("no call site outside Settings wires a live resolver", () => {
     const sites = collectHostSwitcherCallSites(SRC_DIR);
-    const resolverSites = sites.filter(
-      (site) =>
-        site.updateViewForHostAttribute !== undefined &&
-        passesNonNullResolver(site.updateViewForHostAttribute),
-    );
-    expect(resolverSites.map((site) => site.relativePath)).toEqual([
-      SETTINGS_SIDEBAR_FILE,
-    ]);
+    const leaked = sites
+      .filter(
+        (site) =>
+          site.updateViewForHostAttribute !== undefined &&
+          passesNonNullResolver(site.updateViewForHostAttribute) &&
+          !site.relativePath.startsWith(SETTINGS_DIR),
+      )
+      .map((site) => `${site.relativePath}:${String(site.line)}`);
+    expect(leaked).toEqual([]);
   });
 });

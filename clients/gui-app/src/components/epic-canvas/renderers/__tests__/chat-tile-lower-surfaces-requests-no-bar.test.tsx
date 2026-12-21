@@ -8,6 +8,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render as testingRender,
   screen,
 } from "@testing-library/react";
@@ -92,6 +93,8 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
 
+import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
+import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import {
   EPIC,
@@ -125,7 +128,7 @@ import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-avai
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import {
   claimFullscreen,
-  isFullscreenBlocked,
+  isAppFullscreenBlocked,
   releaseFullscreen,
   type FullscreenClaim,
 } from "@/lib/sandbox/overlay-owner";
@@ -303,6 +306,7 @@ function surfaceProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: RESTORE_CONTEXT,
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,
@@ -373,14 +377,14 @@ function makeFullscreenClaim(): FullscreenClaim {
   return {
     exit: () => undefined,
     pinnedRowKey: null,
-    surface: null,
+    kind: "app",
   };
 }
 
 function assertFullscreenNotBlocked(): void {
   const claim = makeFullscreenClaim();
   try {
-    expect(isFullscreenBlocked()).toBe(false);
+    expect(isAppFullscreenBlocked()).toBe(false);
     expect(claimFullscreen(claim)).toBe(true);
   } finally {
     releaseFullscreen(claim);
@@ -489,6 +493,45 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
     expect(statusTexts()).toContain("1 needs you");
     expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
+  });
+
+  it("keeps a draft answer while the reader expands and closes an artifact", () => {
+    holdSession(PARENT, "host-a", []);
+    const pending = {
+      ...ANSWERABLE_CARD,
+      questions: [{ ...INTERVIEW_QUESTION, options: [] }],
+    };
+
+    renderSurfaces(
+      <>
+        <ChatLowerInteractionSurfaces
+          {...surfaceProps({ interview: interviewState({ pending }) })}
+        />
+        <ArtifactExpansion title="Doc" commentsInline>
+          <ArtifactExpandButton />
+        </ArtifactExpansion>
+      </>,
+      {},
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Interview answer" }),
+      {
+        target: { value: "Keep both changes" },
+      },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByRole("dialog", { name: "Doc" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("button", { name: "Expand" })).toBeDefined();
+    expect(screen.getByDisplayValue("Keep both changes")).toBeDefined();
+
+    const app = makeFullscreenClaim();
+    try {
+      expect(claimFullscreen(app)).toBe(false);
+    } finally {
+      releaseFullscreen(app);
+    }
   });
 
   it("bot question card: keeps the requests chip, announces 1 needs you, and holds the asking child session", () => {

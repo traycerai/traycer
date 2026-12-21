@@ -429,6 +429,52 @@ describe("sandbox resource refresh", () => {
     await advance(299_000);
     await settle(3);
   });
+  it("loads a new calendar range immediately and preserves the prior range’s refresh deadline", async () => {
+    const handler = vi
+      .fn<
+        (
+          request: HostSandboxResourcesRequest,
+        ) => Promise<HostSandboxResourcesResponse>
+      >()
+      .mockResolvedValue(answer);
+    const { requester, wrapper, settle } = fixture(handler);
+    const result = renderHook(
+      ({ days }) =>
+        useSandboxResourcesQuery({
+          client: requester,
+          scope: { kind: "owner", owner: { kind: "mine" } },
+          window: { kind: "calendar", days },
+          timezone: "UTC",
+          enabled: true,
+        }),
+      { wrapper, initialProps: { days: 30 } },
+    );
+    await settle(1);
+    expect(handler.mock.calls[0]?.[0]).toMatchObject({
+      timezone: "UTC",
+      fromAtMs: Date.parse("2026-11-13T00:00:00Z"),
+    });
+
+    await advance(60_000);
+    result.rerender({ days: 7 });
+    await advance(0);
+    expect(handler.mock.calls[1]?.[0]).toMatchObject({
+      timezone: "UTC",
+      fromAtMs: Date.parse("2026-12-06T00:00:00Z"),
+    });
+
+    await advance(239_000);
+    result.rerender({ days: 30 });
+    await advance(0);
+    expect(handler).toHaveBeenCalledTimes(2);
+    await advance(1_000);
+    await settle(3);
+    expect(handler.mock.calls[2]?.[0]).toMatchObject({
+      timezone: "UTC",
+      fromAtMs: Date.parse("2026-11-13T00:00:00Z"),
+    });
+  });
+
   it("retains the last attempt after unmount cancels an in-flight refresh", async () => {
     const held = Promise.withResolvers<HostSandboxResourcesResponse>();
     const handler = vi

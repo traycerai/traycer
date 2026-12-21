@@ -41,7 +41,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import type { KeyboardEvent } from "react";
@@ -98,11 +97,10 @@ import {
 } from "@/components/courier/courier-bubble-actions";
 import {
   courierBubbleTabIndex,
-  useCourierBesideActions,
+  useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
-import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierStampedBubble,
   type CourierBubbleWaiting,
@@ -496,8 +494,8 @@ function ActionableRequestAnswer(props: {
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Read once for the frame and its focus: off a touch screen the frame keeps
-  // the room beside it for its actions, as `useCourierBesideActions` has a
-  // person's own bubble do in a bot's conversation.
+  // a pointer's width, as `useCourierPointerBubbles` has a person's own
+  // bubble do in a bot's conversation.
   const touch = useCourierTouchLine();
   const otherPerson = useCourierOtherPerson();
   const line: AnswerCourierInput = {
@@ -525,7 +523,6 @@ function ActionableRequestAnswer(props: {
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={courierBubbleTabIndex(touch)}
-        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
         className={userBubbleFrameClass(true, !touch)}
       >
         {props.children}
@@ -1111,7 +1108,7 @@ function UserMessageDisplayView({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const touch = useCourierTouchLine();
   const courierScope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
@@ -1215,8 +1212,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
-        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
-        className={userBubbleFrameClass(courierSkin, besideActions)}
+        className={userBubbleFrameClass(courierSkin, pointerBubbles)}
       >
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
@@ -1345,18 +1341,18 @@ const USER_BUBBLE_QUOTE =
   "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 
 /**
- * The frame around the person's bubble. In a bot's conversation it narrows the
- * bubble, leaving room for its actions where they stand beside it
- * (`besideActions`), and draws a reply's quote.
+ * The frame around the person's bubble. In a bot's conversation it caps the
+ * bubble's width, a pointer's (`pointerBubbles`) or a touch screen's, and
+ * draws a reply's quote.
  */
 function userBubbleFrameClass(
   courierSkin: boolean,
-  besideActions: boolean,
+  pointerBubbles: boolean,
 ): string {
   if (!courierSkin) return "relative min-w-0 max-w-full";
   return cn(
     "relative min-w-0 outline-none",
-    besideActions ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+    pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
     USER_BUBBLE_QUOTE,
   );
 }
@@ -1569,6 +1565,7 @@ function userMessageCourierLineActions(
         at: props.at,
         text: props.copyText,
       }}
+      rowId={null}
       quoted={{ kind: "message", messageId: props.messageId }}
       react={null}
       edit={
@@ -1753,7 +1750,13 @@ function ShowMoreToggle({
   return (
     // The time in a bot's conversation takes its own line after it, and the
     // room the text keeps for the time stays whether it is drawn or not.
-    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
+    // The capsule of a bubble's actions never stands over it
+    // (`data-courier-capsule-stop`).
+    <div
+      data-courier-stamp-skip=""
+      data-courier-capsule-stop=""
+      className="mt-1 flex justify-center"
+    >
       <Button
         type="button"
         variant="muted"

@@ -944,18 +944,39 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
  * ABSENT MEANS NO MIGRATION STATE: a host that keeps none for this lane sends
  * no `chatMigrationResult`, and a client accepts none under this snapshot.
  */
+/**
+ * `@1.3` optional sync-status fields carried on `snapshot` and
+ * `cloudSyncStatus` for room-free tasks whose outbound sync and inbound live
+ * invalidation run on separate planes. Both default to `false` when omitted so
+ * legacy room-backed tasks and older hosts stay unchanged.
+ */
+const epicStatusNativeSyncFields = {
+  /** True when the host's live-invalidation subscription for this task is not delivering. */
+  liveUpdatesDelayed: lazySchema(() => z.boolean().optional()),
+  /** True when the task's outbound sync batch is blocked by a refusal (e.g. forbidden). */
+  outboundSyncBlocked: lazySchema(() => z.boolean().optional()),
+};
+
 const epicStatusSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
   epicStatusSubscribeSnapshotFrameSchemaV12.extend({
     chatMigrationGeneration: z.string().min(1).optional(),
+    ...epicStatusNativeSyncFields,
   }),
 );
 
-/** `@1.3` server frames: `@1.2` with the `@1.3` snapshot and `chatMigrationResult`. */
+const epicStatusSubscribeCloudSyncStatusFrameSchemaV13 = lazySchema(() =>
+  epicStatusSubscribeCloudSyncStatusFrameSchemaV12.extend(
+    epicStatusNativeSyncFields,
+  ),
+);
+
+/** `@1.3` server frames: `@1.2` with the `@1.3` snapshot/status fields and `chatMigrationResult`. */
 export const epicStatusSubscribeServerFrameSchemaV13 = lazySchema(() => {
-  const [, ...epicStatusSubscribeSharedFrameSchemasV12] =
+  const [, , ...epicStatusSubscribeSharedFrameSchemasV12] =
     epicStatusSubscribeServerFrameSchemaV12.options;
   return z.discriminatedUnion("kind", [
     epicStatusSubscribeSnapshotFrameSchemaV13,
+    epicStatusSubscribeCloudSyncStatusFrameSchemaV13,
     ...epicStatusSubscribeSharedFrameSchemasV12,
     epicStatusSubscribeChatMigrationResultFrameSchemaV13,
   ]);
@@ -988,8 +1009,20 @@ export function epicStatusFrameForNegotiatedMinor(
   if (negotiatedMinor >= EPIC_STATUS_CHAT_MIGRATION_MINOR) return frame;
   if (frame.kind === "chatMigrationResult") return null;
   if (frame.kind === "snapshot") {
-    const { chatMigrationGeneration: _chatMigrationGeneration, ...projected } =
-      frame;
+    const {
+      chatMigrationGeneration: _chatMigrationGeneration,
+      liveUpdatesDelayed: _liveUpdatesDelayed,
+      outboundSyncBlocked: _outboundSyncBlocked,
+      ...projected
+    } = frame;
+    return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
+  }
+  if (frame.kind === "cloudSyncStatus") {
+    const {
+      liveUpdatesDelayed: _liveUpdatesDelayed,
+      outboundSyncBlocked: _outboundSyncBlocked,
+      ...projected
+    } = frame;
     return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
   }
   return epicStatusFrameBelowChatMigration(frame, negotiatedMinor);

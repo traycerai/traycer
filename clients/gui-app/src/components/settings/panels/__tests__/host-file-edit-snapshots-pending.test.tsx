@@ -19,6 +19,11 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { HostFileEditSnapshotsSection } from "@/components/settings/panels/host-file-edit-snapshots-section";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import type { HostRpcRegistry } from "@/lib/host";
 
 const CLEAR_TESTID = "settings-clear-file-edit-snapshots";
@@ -85,16 +90,19 @@ describe("HostFileEditSnapshotsSection pending clear", () => {
       },
     });
 
-    render(
+    const tree = (role: ConfigurationRole) => (
       <QueryClientProvider client={queryClient}>
-        <HostFileEditSnapshotsSection
-          client={client}
-          hostId="host-b"
-          hostName="Office Linux"
-          enabled
-        />
-      </QueryClientProvider>,
+        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+          <HostFileEditSnapshotsSection
+            client={client}
+            hostId="host-b"
+            hostName="Office Linux"
+            enabled
+          />
+        </ConfigurationSourceContext.Provider>
+      </QueryClientProvider>
     );
+    const view = render(tree("editor"));
 
     await waitFor(() => {
       expect(
@@ -104,16 +112,28 @@ describe("HostFileEditSnapshotsSection pending clear", () => {
     expect(openerButton().disabled).toBe(false);
     fireEvent.click(openerButton());
     expect(screen.getByRole("dialog")).not.toBeNull();
+    view.rerender(tree("viewer"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(clearRequests).toHaveLength(0);
+    expect(openerButton().disabled).toBe(true);
+    view.rerender(tree("editor"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(openerButton().disabled).toBe(false);
+    fireEvent.click(openerButton());
+    expect(screen.getByRole("dialog")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clear snapshots" }));
 
     // Pending: the cancel button is relabelled and the opener is locked.
-    const closeButton = await screen.findByRole("button", { name: "Close" });
+    await screen.findByRole("button", { name: "Close" });
     await waitFor(() => {
       expect(openerButton().disabled).toBe(true);
     });
     expect(clearRequests).toHaveLength(1);
 
-    fireEvent.click(closeButton);
+    view.rerender(tree("viewer"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(clearRequests).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
@@ -125,6 +145,7 @@ describe("HostFileEditSnapshotsSection pending clear", () => {
     await waitFor(() => {
       expect(sonner.toast.success).toHaveBeenCalledOnce();
     });
+    view.rerender(tree("editor"));
     await waitFor(() => {
       expect(openerButton().disabled).toBe(false);
     });

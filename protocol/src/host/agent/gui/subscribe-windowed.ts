@@ -16,6 +16,8 @@ import {
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
+  openMessageSchemaPreDeferredTriggerProposal,
+  openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -44,7 +46,10 @@ import {
   messageSchemaPreReceipt,
   messageSchemaPreShellHost,
 } from "@traycer/protocol/persistence/epic/messages";
-import { tokenUsageSchema } from "@traycer/protocol/persistence/epic/foundation";
+import {
+  tokenUsageSchema,
+  tokenUsageSchemaPreCostEstimated,
+} from "@traycer/protocol/persistence/epic/foundation";
 import type {
   OpenChatEvent,
   OpenMessage,
@@ -591,7 +596,8 @@ export type SetupCardWindowIdentity = z.infer<
   typeof setupCardWindowIdentitySchema
 >;
 
-export const chatTranscriptDerivedSchema = lazySchema(() =>
+/** Frozen derived shape for `chat.subscribe@1.13–1.52`, before `costEstimated`. */
+export const chatTranscriptDerivedSchemaPreCostEstimated = lazySchema(() =>
   z.object({
     /**
      * The most recent assistant usage report, for the context chip. Nullable
@@ -599,7 +605,7 @@ export const chatTranscriptDerivedSchema = lazySchema(() =>
      * state on a fresh chat, and the client must render the chip's empty form
      * rather than treat it as "not supported".
      */
-    latestAssistantUsage: tokenUsageSchema.nullable(),
+    latestAssistantUsage: tokenUsageSchemaPreCostEstimated.nullable(),
     /**
      * The pinned-todo fold's result. The fold is a stateful accumulator with a
      * reset rule keyed on user rows, so it cannot be evaluated over a window -
@@ -719,11 +725,17 @@ export const chatTranscriptDerivedSchema = lazySchema(() =>
     setupCardWindows: z.array(setupCardWindowIdentitySchema),
   }),
 );
+
+export const chatTranscriptDerivedSchema = lazySchema(() =>
+  chatTranscriptDerivedSchemaPreCostEstimated.extend({
+    latestAssistantUsage: tokenUsageSchema.nullable(),
+  }),
+);
 export type ChatTranscriptDerived = z.infer<typeof chatTranscriptDerivedSchema>;
 
 /** Frozen derived shape for chat.subscribe@1.8–1.12, before fork-aware placement. */
 export const chatTranscriptDerivedSchemaPreSetupPlacement = lazySchema(() =>
-  chatTranscriptDerivedSchema.extend({
+  chatTranscriptDerivedSchemaPreCostEstimated.extend({
     setupCardWindows: z.array(
       setupCardWindowIdentitySchema.omit({ isGenesisPin: true }),
     ),
@@ -983,6 +995,18 @@ export const openChatTranscriptWindowSchemaPreTriggerProposal = lazySchema(() =>
     messages: z.array(openMessageSchemaPreTriggerProposal),
   }),
 );
+/** The tail `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+export const openChatTranscriptWindowSchemaPreCodexGoal = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreCodexGoal),
+  }),
+);
+export const openChatTranscriptWindowSchemaPreDeferredTriggerProposal =
+  lazySchema(() =>
+    openChatTranscriptWindowSchema.extend({
+      messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
+    }),
+  );
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1664,6 +1688,18 @@ export const openChatRangeResponseSchemaPreTriggerProposal = lazySchema(() =>
   openChatRangeResponseSchema.extend({
     messages: z.array(openMessageSchemaPreTriggerProposal),
   }),
+);
+/** The range response `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
+export const openChatRangeResponseSchemaPreCodexGoal = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaPreCodexGoal),
+  }),
+);
+export const openChatRangeResponseSchemaPreDeferredTriggerProposal = lazySchema(
+  () =>
+    openChatRangeResponseSchema.extend({
+      messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
+    }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;
 

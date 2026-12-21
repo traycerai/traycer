@@ -1114,14 +1114,21 @@ describe("settingsSaveItemEdit", () => {
       );
     });
 
-    it("deletes a variable on the row it targets, keeps a null variable local_only, and leaves a missing target local_only", () => {
+    it("stores an explicit unset and deletes only on a separate remove", () => {
       expect(settingsSaveItemEdit(envDelete(), LINUX_NULL)).toEqual(
         variableDelete("linux"),
       );
-      // A null value is not a delete: it masks the variable on this host only.
-      expect(settingsSaveItemEdit(envSet(null), LINUX_NULL)).toEqual(
-        LOCAL_ONLY,
-      );
+      expect(settingsSaveItemEdit(envSet(null), ANY_KEPT)).toEqual({
+        kind: "proposal",
+        edit: {
+          kind: "variable",
+          key: "DOCS_TOKEN",
+          os: "any",
+          operation: "put",
+          value: { value: null },
+          canonicalValue: '{"value":null}',
+        },
+      });
       expect(settingsSaveItemEdit(envDelete(), ANY_KEPT)).toEqual(
         variableDelete("any"),
       );

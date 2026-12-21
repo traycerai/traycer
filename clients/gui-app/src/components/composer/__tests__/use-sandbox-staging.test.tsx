@@ -53,7 +53,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
@@ -136,7 +136,7 @@ const mocks = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
   catalogueError: false,
   catalogueRefetch: vi.fn(),
-  registeredStatuses: new Map<string, EnvironmentStatusResponseV13 | null>(),
+  registeredStatuses: new Map<string, EnvironmentStatusResponseV14 | null>(),
   defaults: {} as Record<string, SandboxConfigurationDefaults>,
   costs: null as UserSandboxCost | null,
   openSettings: vi.fn<(opts: { readonly section: string | null }) => void>(),
@@ -361,6 +361,7 @@ function sandboxHost(
     kind: "sandbox",
     item,
     sandbox: {
+      registryState: sandbox.state,
       frozen: false,
       summary: sandboxSummaryFixture({ id: `sbx-${hostId}`, hostId }),
       ownerKind: item === null ? "user" : "unknown",
@@ -1644,6 +1645,7 @@ describe("useSandboxStaging New rows", () => {
     const actions: SandboxSetupLineActions = {
       onKeepWaiting: () => undefined,
       onCancel: null,
+      onWaitCancelled: null,
       onChooseAnotherHost: null,
       chooseAnotherHostLabel: "Use This computer",
       onRetryCreation: () => undefined,
@@ -1664,6 +1666,7 @@ describe("useSandboxStaging New rows", () => {
       sandboxStoppable: false,
       sandboxResting: false,
       sandboxWakeRefusalMessage: null,
+      terminalOnly: false,
     };
     const onChooseAnotherHost = vi.fn();
     const chooseAnotherHostLabel = staging().chooseAnotherHostLabel;
@@ -1687,7 +1690,7 @@ describe("useSandboxStaging New rows", () => {
 
     const setupLine = screen.getByTestId("sandbox-setup-line-detail");
     expect(
-      within(setupLine).queryByText("Compute is charged while it is awake."),
+      within(setupLine).queryByText("You pay while it is awake."),
     ).toBeNull();
     expect(screen.queryByTestId("consequences-add-credits")).toBeNull();
     expect(screen.getByTestId("consequences-price").textContent).toBe(
@@ -2534,7 +2537,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     return null;
   }
 
-  it("lists the agent sandbox created for the task, with who created it and when it goes", () => {
+  it("lists the agent sandbox created for the task, with who created it and what idling does", () => {
     const mine = agentSandbox("box-agent26", "epic-1", "awake", {
       burst: true,
       agentId: "agent-26",
@@ -2545,9 +2548,153 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
       "box-agent26",
     ]);
     expect(staging().composer.subLinesFor("box-agent26")).toEqual([
-      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · destroys itself after 30 idle min",
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · suspends after 30 idle min",
     ]);
   });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        id: "sbx-box-build",
+        hostId: "box-build",
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+        idleMinutes: 30,
+        createdByTaskId: "epic-1",
+        createdByAgentId: "agent-26",
+      });
+      const ordinary = {
+        ...build,
+        id: "sbx-box-ordinary",
+        hostId: "box-ordinary",
+        setupBuild: false,
+      };
+      render(
+        <InTask
+          hosts={[
+            LAPTOP,
+            sandboxHost("box-build", { state: "failed", summary: build }, null),
+            sandboxHost(
+              "box-ordinary",
+              { state: "failed", summary: ordinary },
+              null,
+            ),
+          ]}
+        />,
+      );
+      expect(staging().composer.subLinesFor("box-build").join(" ")).toContain(
+        "removed when the setup build ends",
+      );
+      expect(
+        staging().composer.subLinesFor("box-ordinary").join(" "),
+      ).toContain("destroys itself after 30 idle min");
+    },
+  );
+
+  it("says a setup build's agent sandbox is removed when the build ends", () => {
+    const build = sandboxHost(
+      "box-build",
+      {
+        state: "awake",
+        summary: sandboxSummaryFixture({
+          state: "awake",
+          id: "sbx-box-build",
+          hostId: "box-build",
+          burst: true,
+          setupBuild: true,
+          idleMinutes: 30,
+          createdByTaskId: "epic-1",
+          createdByAgentId: "agent-26",
+        }),
+      },
+      null,
+    );
+    render(<InTask hosts={[LAPTOP, build]} />);
+
+    expect(staging().composer.subLinesFor("box-build")).toEqual([
+      "Agent sandbox · created by Create Sandbox e2e-sbx-agent26 · removed when the setup build ends",
+    ]);
+  });
+
+  it.each([
+    {
+      cached: "awake",
+      resolved: { state: "failed", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "destroys itself after 30 idle min",
+    },
+    {
+      cached: "failed",
+      resolved: { state: "awake", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "suspends after 30 idle min",
+    },
+    {
+      cached: "awake",
+      resolved: { state: "suspended", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "suspended",
+      resolved: { state: "awake", lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: "suspends after 30 idle min",
+    },
+    {
+      cached: "awake",
+      resolved: { state: null, lifecycleFromRegistry: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "awake",
+      resolved: { state: "awake", cachedListOnly: true },
+      setupBuild: false,
+      idle: null,
+    },
+    {
+      cached: "suspended",
+      resolved: { state: "failed", lifecycleFromRegistry: true },
+      setupBuild: true,
+      idle: "removed when the setup build ends",
+    },
+    {
+      cached: "suspended",
+      resolved: { state: null, lifecycleFromRegistry: true },
+      setupBuild: true,
+      idle: "removed when the setup build ends",
+    },
+  ] as const)(
+    "uses the resolved idle rule for cached $cached, resolved $resolved.state, setup build $setupBuild",
+    ({ cached, resolved, setupBuild, idle }) => {
+      const hostId = "box-agent26";
+      const summary = sandboxSummaryFixture({
+        state: cached,
+        id: `sbx-${hostId}`,
+        hostId,
+        burst: true,
+        setupBuild,
+        idleMinutes: 30,
+        createdByTaskId: "epic-1",
+        createdByAgentId: "agent-26",
+      });
+      const host = {
+        ...sandboxHost(hostId, { ...resolved, summary }, null),
+        registered: "lifecycleFromRegistry" in resolved,
+      };
+      render(<InTask hosts={[LAPTOP, host]} />);
+
+      const created =
+        "Agent sandbox · created by Create Sandbox e2e-sbx-agent26";
+      expect(staging().composer.subLinesFor(hostId)).toEqual([
+        idle === null ? created : `${created} · ${idle}`,
+      ]);
+    },
+  );
 
   it.each(["suspended", "stopped"] as const)(
     "says nothing about idle destruction of a %s agent sandbox",

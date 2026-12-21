@@ -365,6 +365,10 @@ describe("chatSubscribeWindowedServerFrameSchema's frame kinds", () => {
     "accessPublicationChanged",
     // `1.64`: the chat's revisioned history fact, restated.
     "chatHistoryChanged",
+    // `1.67`: a Codex chat's goal, restated.
+    "codexGoalChanged",
+    // `1.68`: the private status of a waiting-trigger read.
+    "waitingTriggerStatus",
     // `1.53`: requests an agent raises to a person.
     "requestOpened",
     "requestChanged",
@@ -389,7 +393,16 @@ describe("chatSubscribeWindowedClientFrameSchema's frame kinds", () => {
       .map((option) => option.shape.kind.value)
       .sort();
 
-    const expected = [...v16ClientKinds, "loadRange", "resnapshot"].sort();
+    // `1.68`: the two waiting-trigger requests, whichever union carries them.
+    const expected = [
+      ...new Set([
+        ...v16ClientKinds,
+        "loadRange",
+        "resnapshot",
+        "resolveWaitingTriggers",
+        "dismissWaitingTrigger",
+      ]),
+    ].sort();
     expect(windowedClientKinds).toEqual(expected);
 
     // Strict superset check spelled out explicitly, not just "same length":
@@ -399,6 +412,8 @@ describe("chatSubscribeWindowedClientFrameSchema's frame kinds", () => {
     }
     expect(windowedClientKinds).toContain("loadRange");
     expect(windowedClientKinds).toContain("resnapshot");
+    expect(windowedClientKinds).toContain("resolveWaitingTriggers");
+    expect(windowedClientKinds).toContain("dismissWaitingTrigger");
   });
 });
 

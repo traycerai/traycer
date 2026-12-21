@@ -87,7 +87,11 @@ const IDLE_LEADER: LeaderState = {
 };
 const indicators: SurfaceNotificationIndicators = {
   epics: {
-    [TASK_ID]: { ...EMPTY_NOTIFICATION_INDICATOR_STATE, unreadCount: 0 },
+    [TASK_ID]: {
+      ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+      pendingFork: false,
+      unreadCount: 0,
+    },
   },
   chats: {},
 };

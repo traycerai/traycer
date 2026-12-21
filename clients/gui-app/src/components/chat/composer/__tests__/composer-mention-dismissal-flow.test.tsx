@@ -139,6 +139,7 @@ function pickerContext(hostCount: number): ComposerMentionProviderContext {
     currentEpicId: null,
     teamMembers: [],
     botEntries: [],
+    botPageEntries: null,
     threadEntries: [],
     unlistedChatEntries: [],
     workerEntries: [],

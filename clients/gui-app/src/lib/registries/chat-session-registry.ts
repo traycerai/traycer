@@ -1537,6 +1537,8 @@ function useChatSessionBinding(
           result.client.autoPermissionModeProtocolSupported(),
         ultracodeProtocolSupported: () =>
           result.client.ultracodeProtocolSupported(),
+        deferredTriggerProtocolSupported: () =>
+          result.client.deferredTriggerProtocolSupported(),
         requestsProtocolSupported: () =>
           result.client.requestsProtocolSupported(),
         queuePauseReasonProtocolSupported: () =>
@@ -1547,6 +1549,8 @@ function useChatSessionBinding(
           result.client.historyFactProtocolSupported(),
         queuedSteerRestartConfirmationSupported: () =>
           result.client.queuedSteerRestartConfirmationSupported(),
+        steerWithOtherSettingsEndsTurn: () =>
+          result.client.steerWithOtherSettingsEndsTurn(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
         accessPublicationProtocolSupported: () =>

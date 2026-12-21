@@ -1,4 +1,10 @@
-import { Activity, memo, useContext, type ReactNode } from "react";
+import {
+  Activity,
+  memo,
+  useContext,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -72,6 +78,8 @@ export function HostScopeGate(props: {
   readonly scope: HostScope;
   /** What the panel shows once a client is genuinely available. */
   readonly children: ReactNode;
+  /** Whole-page feedback only when there is no host or retry to show. */
+  readonly loading?: ReactElement | null;
   /** Panel-specific loading shape, so `connecting` isn't a bare spinner. */
   readonly skeleton: ReactNode;
 }): ReactNode {
@@ -140,7 +148,11 @@ export function HostScopeGate(props: {
     );
   }
 
-  if (scope.host === null) return <EmptyHostNotice scope={scope} />;
+  if (scope.host === null) {
+    if (scope.isLoading && scope.retryEntryStatus === null && props.loading)
+      return props.loading;
+    return <EmptyHostNotice scope={scope} />;
+  }
 
   const needsUpdate = hostScopeNeedsUpdate(scope.host);
   const usable = !needsUpdate && isHostScopeUsable(scope.status);

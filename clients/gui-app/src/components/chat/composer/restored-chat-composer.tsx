@@ -779,11 +779,21 @@ function resolveRestoredChatLiveVerdict(
       ? "pending"
       : "refused";
   }
+  if (isTerminalAccessRefusal(accessVerdict)) return "refused";
   if (!hasCurrentSnapshot(state)) return "pending";
   if (options.isCopy) return "refused";
   return restoredVerdictForSnapshotAccess(
     accessVerdict,
     options.readOnlyReason === null && options.messageInput,
+  );
+}
+
+function isTerminalAccessRefusal(accessVerdict: ChatAccessVerdict): boolean {
+  return (
+    accessVerdict.kind === "refused" &&
+    accessVerdict.code !== "read-only-pool" &&
+    accessVerdict.code !== "updating" &&
+    accessVerdict.code !== "unchecked-unreachable"
   );
 }
 
@@ -800,11 +810,7 @@ function restoredVerdictForSnapshotAccess(
     case "inapplicable":
       return "refused";
     case "refused":
-      return accessVerdict.code === "read-only-pool" ||
-        accessVerdict.code === "updating" ||
-        accessVerdict.code === "unchecked-unreachable"
-        ? "pending"
-        : "refused";
+      return isTerminalAccessRefusal(accessVerdict) ? "refused" : "pending";
   }
 }
 

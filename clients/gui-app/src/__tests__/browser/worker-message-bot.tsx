@@ -1,3 +1,4 @@
+import { signInComposerViewer } from "./composer-viewer";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -107,6 +108,8 @@ if (PARAMS.get("mobile") === "1") setMobileApp(true);
 const SINGLE_TILE = PARAMS.get("single") === "1";
 const RUNNING = PARAMS.get("running") === "1";
 const VIEWER = PARAMS.get("viewer") === "1";
+const viewerId = VIEWER ? "worker-bot-viewer" : OWNER_ID;
+signInComposerViewer(viewerId);
 const REASON = PARAMS.get("reason") === "unchecked" ? "unchecked" : null;
 if (REASON === "unchecked") {
   recordNegotiatedHostManifest(HOST_ID, {
@@ -162,7 +165,7 @@ const META: EarlyMetaEpic = {
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
-  userId: null,
+  userId: viewerId,
   context: META,
 });
 // The session's host is known, as it is in the app once the task has loaded.
@@ -418,6 +421,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: { ...SAMPLE_RESTORE, accumulatedFileChanges: [] },
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: [],

@@ -137,6 +137,41 @@ export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
 export const SIDE_FIXED_ROW_ICON_CLASS = "size-4 me-2";
 export const SIDE_FIXED_ROW_TONE = { title: "normal", detail: null } as const;
 export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
+/**
+ * The weight of a name a bot has sent the person an unread message under:
+ * a task's, a nested bot's or thread's in the strip, a bot's in the Bots panel.
+ */
+export const UNREAD_NAME_CLASS = "font-bold";
+/**
+ * The tone a read task name rests in, so the unread names stand out: halfway
+ * from the muted tone to the foreground, which keeps a read name at 4.5:1 or
+ * more on the list's ground wherever the foreground itself is.
+ * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
+ * preset.
+ */
+const READ_NAME_TONE_CLASS =
+  "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
+/**
+ * A read task name at rest, which is at full strength while its row is under
+ * the pointer, held by a finger (`useTouchPress`), holds keyboard focus, or is
+ * the dragged copy.
+ */
+const READ_NAME_AT_REST_CLASS = cn(
+  READ_NAME_TONE_CLASS,
+  "group-hover/side-tab:text-foreground group-data-touch-pressed/side-tab:text-foreground group-focus-visible/side-tab:text-foreground group-has-[:focus-visible]/side-tab:text-foreground in-data-side-tab-drag-overlay:text-foreground",
+);
+
+/**
+ * A task row's name: bold while unread, in the row's own colour; read, at full
+ * strength on the selected row and muted at rest on every other.
+ */
+export function sideTabNameToneClass(
+  unread: boolean,
+  selected: boolean,
+): string | null {
+  if (unread) return UNREAD_NAME_CLASS;
+  return selected ? null : READ_NAME_AT_REST_CLASS;
+}
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
 export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
 export const SIDE_TAB_HOVER_CLASS = "hover:bg-foreground/5";
@@ -202,7 +237,7 @@ export const SIDE_TAB_TILE_CLASS = "h-11 w-10 rounded-xl flex-col gap-1";
 export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/8 text-foreground";
 export const SIDE_TAB_TILE_HOVER_CLASS = "hover:bg-foreground/5";
 /** A state a meter pip, and a nested agent row's dot, can draw. */
-export type MeterPip = "turn" | "background" | "waiting" | "failed" | "unread";
+export type MeterPip = "turn" | "background" | "waiting" | "failed";
 /**
  * What each pip kind fills with. The strip's nested agent rows draw their dot
  * from it too, so a task's meter and its rows never say one state two ways.
@@ -212,8 +247,6 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
   background: "ring-1 ring-inset ring-muted-foreground",
   waiting: "bg-warning",
   failed: "bg-destructive",
-  // The completed tone's green, verified >=3:1 on the strip's grounds.
-  unread: "bg-success-foreground",
 };
 /**
  * A task's nested agents in the Activity view (D9): a column under the task's

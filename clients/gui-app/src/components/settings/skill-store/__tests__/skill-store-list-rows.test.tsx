@@ -36,6 +36,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPageForPick,
+  needsApprovalRowOf,
   shippedSkillsHandlers,
   spriteIn,
   tooltipOf,
@@ -150,7 +151,8 @@ describe("a row's chips", () => {
     expect(await tooltipOf(within(mine).getByText("All of Personal"))).toBe(
       "Every agent in Personal.",
     );
-    expect(screen.getByRole("button", { name: "From traycerai" })).toBeTruthy();
+    expect(screen.getByText("From traycerai")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "From traycerai" })).toBeNull();
     expect(
       within(await findListRow("team-everywhere")).getByText("Everywhere"),
     ).toBeTruthy();
@@ -194,10 +196,11 @@ describe("a row's chips", () => {
     expect(await tooltipOf(within(untouched).getByText("Built-in"))).toBe(
       "Shipped with the app.",
     );
+    expect(within(untouched).queryByLabelText("Frozen")).toBeNull();
     expect(within(untouched).queryByText("Customized")).toBeNull();
     expect(within(untouched).queryByText(/^(All of|Only) /)).toBeNull();
     expect(await tooltipOf(within(customized).getByText("Customized"))).toBe(
-      "This environment has its own version. Traycer's updates wait for approval.",
+      "Edited here. Updates from Traycer wait for approval.",
     );
     expect(within(customized).getByText("Built-in")).toBeTruthy();
     expect(within(following).getByText("Built-in")).toBeTruthy();
@@ -387,18 +390,27 @@ describe("a row's author cell", () => {
     expect(closed.querySelector(".lucide-bot")).not.toBeNull();
   });
 
-  it("keeps the bot mark, with no sprite, on the Needs approval line and the Deleted byline", async () => {
-    const bot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+  it("draws a known bot's sprite on Needs approval rows (falling back to the bot mark for A bot), and keeps the bot mark on the Deleted byline", async () => {
+    const knownBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+    const closedBot = byBotChat("chat-closed", null, null);
     const shell = shellWith([
       listedSkill({
         skillId: "notes",
-        waiting: [waitingChange({ version: "w1", name: "notes", by: bot })],
+        waiting: [
+          waitingChange({ version: "w1", name: "notes", by: knownBot }),
+        ],
+      }),
+      listedSkill({
+        skillId: "hidden-notes",
+        waiting: [
+          waitingChange({ version: "w2", name: "hidden-notes", by: closedBot }),
+        ],
       }),
     ]);
     shell.deleted = [
       deletedSkill({
         skillId: "old-notes",
-        deleted: { version: "old-gone", by: bot, at: minutesAgo(60) },
+        deleted: { version: "old-gone", by: knownBot, at: minutesAgo(60) },
         restore: "old-v1",
       }),
     ];
@@ -411,9 +423,17 @@ describe("a row's author cell", () => {
     const user = userEvent.setup();
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByText("Release bot")).toBeTruthy();
-    expect(strip.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(strip)).toEqual(NO_MARK);
+    const knownRow = needsApprovalRowOf(strip, "notes");
+    expect(within(knownRow).getByText("Release bot")).toBeTruthy();
+    expect(spriteIn(knownRow, "chat-release")).toBe(
+      mascotMarkup("chat-release", OWN_LOOK, 12),
+    );
+    expect(knownRow.querySelector(".lucide-bot")).toBeNull();
+
+    const closedRow = needsApprovalRowOf(strip, "hidden-notes");
+    expect(within(closedRow).getByText("A bot")).toBeTruthy();
+    expect(closedRow.querySelector(".lucide-bot")).not.toBeNull();
+    expect(markCounts(closedRow)).toEqual(NO_MARK);
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     const deleted = await screen.findByLabelText("Deleted skills");
@@ -503,7 +523,7 @@ describe("what marks a row", () => {
     const update = await findListRow("traycer-update");
 
     expect(await tooltipOf(within(frozen).getByLabelText("Frozen"))).toBe(
-      "Frozen. Agents' changes wait for approval.",
+      "Frozen. Nothing changes until an admin accepts it.",
     );
     expect(within(loose).queryByLabelText("Frozen")).toBeNull();
     expect(
@@ -513,5 +533,51 @@ describe("what marks a row", () => {
       await tooltipOf(within(update).getByText("Traycer has an update.")),
     ).toBe("Traycer has an update.");
     expect(within(loose).queryByText("A change is waiting.")).toBeNull();
+  });
+
+  it("uses Personal copy on a Personal frozen lock tooltip, shows no lock on an untouched built-in, and renders From <repo> chips", async () => {
+    const shipped = [{ name: "traycer-review", description: "Shipped text." }];
+    mountSkillsPageForPick(
+      shellWith([
+        {
+          ...skillOn(PERSONAL_OWNER, "personal-frozen", [WHOLE_ENVIRONMENT]),
+          mode: "frozen",
+        },
+        {
+          ...skillOn(PERSONAL_OWNER, "repo-skill", [WHOLE_ENVIRONMENT]),
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/skills", customized: true },
+        },
+        {
+          ...skillOn(PERSONAL_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
+          mode: "frozen",
+          source: { kind: "repo", label: "acme/untouched" },
+        },
+      ]),
+      PERSONAL_PICK,
+      "owner",
+      shippedSkillsHandlers(shipped),
+    );
+
+    const personalFrozen = await findListRow("personal-frozen");
+    const repoRow = await findListRow("repo-skill");
+    const untouchedRepoRow = await findListRow("untouched-repo");
+    const untouched = await findListRow("traycer-review");
+
+    expect(
+      await tooltipOf(within(personalFrozen).getByLabelText("Frozen")),
+    ).toBe("Frozen. Nothing changes until you accept it.");
+    expect(within(untouched).queryByLabelText("Frozen")).toBeNull();
+    expect(within(untouched).getByText("Built-in")).toBeTruthy();
+    expect(await tooltipOf(within(repoRow).getByText("From acme/skills"))).toBe(
+      "Imported from acme/skills.",
+    );
+    expect(await tooltipOf(within(repoRow).getByText("Customized"))).toBe(
+      "Updates from acme/skills wait for approval.",
+    );
+    expect(
+      within(untouchedRepoRow).getByText("From acme/untouched"),
+    ).toBeTruthy();
+    expect(within(untouchedRepoRow).queryByText("Customized")).toBeNull();
   });
 });

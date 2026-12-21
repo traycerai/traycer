@@ -28,6 +28,8 @@ import type {
   ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -78,7 +80,9 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import { interviewDraftKey } from "@/lib/persist";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { interviewDraftKey, interviewDraftKeyPrefix } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -310,11 +314,10 @@ const PENDING_CLAUDE_WAKE: ClaudePendingWake = {
 
 interface Harness {
   readonly handle: ChatSessionStoreHandle;
-  /** Every outbound frame but `attention` and `retryHistoryBackfill`, which carry no action id. */
   readonly sent: Array<
-    Exclude<
+    Extract<
       ChatSubscribeClientFrame,
-      { readonly kind: "attention" } | { readonly kind: "retryHistoryBackfill" }
+      { readonly clientActionId: string } | { readonly kind: "ping" }
     >
   >;
   /** What each `attention` frame said, in order. */
@@ -460,7 +463,8 @@ function createHarness(): Harness {
       return {
         sendAction: (frame) => {
           if (frame.kind === "attention") attention.push(frame.attending);
-          else if (frame.kind !== "retryHistoryBackfill") sent.push(frame);
+          else if ("clientActionId" in frame || frame.kind === "ping")
+            sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -732,6 +736,8 @@ interface SnapshotFrameInput {
   readonly managedCommands?: ReadonlyArray<ManagedCommand>;
   readonly heldUpdates?: ReadonlyArray<HeldManagedCommandUpdate>;
   readonly portForwards?: ReadonlyArray<ChatPortForward>;
+  /** Left off the snapshot when omitted, as a host below `chat.subscribe@1.67` sends it. */
+  readonly codexGoal?: CodexGoal | null;
   readonly claudePendingWakes?: ReadonlyArray<ClaudePendingWake>;
   // Default to the idle/no-turn snapshot every existing caller relies on;
   // the session-stop reconnect tests need a snapshot that reports a live
@@ -853,6 +859,7 @@ function emitSnapshotFrame(input: SnapshotFrameInput): Chat {
       ...(input.turnInProgress === undefined
         ? {}
         : { turnInProgress: input.turnInProgress }),
+      ...(input.codexGoal === undefined ? {} : { codexGoal: input.codexGoal }),
     },
   });
   return chat;
@@ -9554,46 +9561,70 @@ describe("createChatSessionStore", () => {
     expect(readInterviewDraftSnapshot(ADDRESS, blockId)).toBeNull();
   });
   it("prunes orphan interview drafts on the first snapshot", () => {
-    const harness = createHarness();
-    const callbacks = harness.callbacks();
-    const keepBlock = "question-keep";
-    const dropBlock = "question-drop";
-    const keepDraft = {
-      pageIndex: 0,
-      answers: [{ selected: ["Keep"], otherText: "", otherSelected: false }],
-    };
-    const dropDraft = {
-      pageIndex: 1,
-      answers: [{ selected: ["Drop"], otherText: "", otherSelected: false }],
-    };
-
-    useInterviewDraftStore.getState().saveDraft(ADDRESS, keepBlock, keepDraft);
-    useInterviewDraftStore.getState().saveDraft(ADDRESS, dropBlock, dropDraft);
-
-    emitSnapshotFrame({
-      callbacks,
-      access: "owner",
-      messages: [],
-      queue: { status: "idle", items: [] },
-      pendingFileEditApprovals: [],
-      pendingInterviews: [{ blockId: keepBlock, requestedAt: 2 }],
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
     });
+    const stampedInterviewKey = (blockId: string): string => {
+      const prefix = interviewDraftKeyPrefix();
+      const suffix = interviewDraftKey(EPIC_ID, CHAT_ID, blockId).slice(
+        prefix.length,
+      );
+      return `${prefix}${stampDraftKey("user-1", suffix)}`;
+    };
+    try {
+      const harness = createHarness();
+      const callbacks = harness.callbacks();
+      const keepBlock = "question-keep";
+      const dropBlock = "question-drop";
+      const keepDraft = {
+        pageIndex: 0,
+        answers: [{ selected: ["Keep"], otherText: "", otherSelected: false }],
+      };
+      const dropDraft = {
+        pageIndex: 1,
+        answers: [{ selected: ["Drop"], otherText: "", otherSelected: false }],
+      };
 
-    expectPersistedInterviewDraft(
-      readInterviewDraftSnapshot(ADDRESS, keepBlock),
-      keepDraft,
-    );
-    expect(readInterviewDraftSnapshot(ADDRESS, dropBlock)).toBeNull();
-    expect(
-      window.localStorage.getItem(
-        interviewDraftKey(EPIC_ID, CHAT_ID, keepBlock),
-      ),
-    ).not.toBeNull();
-    expect(
-      window.localStorage.getItem(
-        interviewDraftKey(EPIC_ID, CHAT_ID, dropBlock),
-      ),
-    ).toBeNull();
+      useInterviewDraftStore
+        .getState()
+        .saveDraft(ADDRESS, keepBlock, keepDraft);
+      useInterviewDraftStore
+        .getState()
+        .saveDraft(ADDRESS, dropBlock, dropDraft);
+
+      emitSnapshotFrame({
+        callbacks,
+        access: "owner",
+        messages: [],
+        queue: { status: "idle", items: [] },
+        pendingFileEditApprovals: [],
+        pendingInterviews: [{ blockId: keepBlock, requestedAt: 2 }],
+      });
+
+      expectPersistedInterviewDraft(
+        readInterviewDraftSnapshot(ADDRESS, keepBlock),
+        keepDraft,
+      );
+      expect(readInterviewDraftSnapshot(ADDRESS, dropBlock)).toBeNull();
+      expect(
+        window.localStorage.getItem(stampedInterviewKey(keepBlock)),
+      ).not.toBeNull();
+      expect(
+        window.localStorage.getItem(stampedInterviewKey(dropBlock)),
+      ).toBeNull();
+    } finally {
+      useAuthStore.setState({
+        status: "signed-out",
+        contextMetadata: null,
+        profile: null,
+      });
+    }
   });
   it("tracks checkpoint restore action and lifecycle frames", () => {
     const harness = createHarness();
@@ -14312,6 +14343,93 @@ describe("the chat's port forwards", () => {
     expect(
       harness.handle.store.getState().portForwards.map((f) => f.forwardId),
     ).toEqual(["forward-live"]);
+    harness.handle.dispose();
+  });
+});
+
+describe("the chat's Codex goal", () => {
+  function goalHarness(goal: CodexGoal | null | undefined): Harness {
+    const harness = createHarness();
+    emitSnapshotFrame({
+      callbacks: harness.callbacks(),
+      access: "owner",
+      messages: [],
+      queue: { status: "idle", items: [] },
+      pendingFileEditApprovals: [],
+      codexGoal: goal,
+    });
+    return harness;
+  }
+
+  function goalChanged(
+    callbacks: ChatStreamCallbacks,
+    goal: CodexGoal | null,
+    chatId: string,
+  ): void {
+    callbacks.onCodexGoalChanged({
+      kind: "codexGoalChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId,
+      codexGoal: goal,
+    });
+  }
+
+  it("takes the goal from the snapshot", () => {
+    const goal = codexGoal({ status: "paused" });
+    const harness = goalHarness(goal);
+
+    expect(harness.handle.store.getState().codexGoal).toEqual(goal);
+    harness.handle.dispose();
+  });
+
+  it("reads null from a snapshot with no codexGoal key, even after a goal", () => {
+    const harness = goalHarness(codexGoal({}));
+
+    // The host came back below `chat.subscribe@1.67`: no key at all.
+    emitSnapshotFrame({
+      callbacks: harness.callbacks(),
+      access: "owner",
+      messages: [],
+      queue: { status: "idle", items: [] },
+      pendingFileEditApprovals: [],
+    });
+
+    expect(harness.handle.store.getState().codexGoal).toBeNull();
+    harness.handle.dispose();
+  });
+
+  it("follows codexGoalChanged, to a new status and to no goal", () => {
+    const harness = goalHarness(codexGoal({ status: "active" }));
+    const blocked = codexGoal({ status: "blocked", tokensUsed: 9_000 });
+
+    goalChanged(harness.callbacks(), blocked, CHAT_ID);
+    expect(harness.handle.store.getState().codexGoal).toEqual(blocked);
+
+    goalChanged(harness.callbacks(), null, CHAT_ID);
+    expect(harness.handle.store.getState().codexGoal).toBeNull();
+    harness.handle.dispose();
+  });
+
+  it("ignores a frame addressed to another chat", () => {
+    const goal = codexGoal({ status: "active" });
+    const harness = goalHarness(goal);
+
+    goalChanged(harness.callbacks(), null, "some-other-chat");
+
+    expect(harness.handle.store.getState().codexGoal).toEqual(goal);
+    harness.handle.dispose();
+  });
+
+  it("ignores a frame from a superseded stream", () => {
+    const goal = codexGoal({ status: "active" });
+    const harness = goalHarness(goal);
+    const staleCallbacks = harness.callbacks();
+
+    harness.handle.store.getState().retry();
+    goalChanged(staleCallbacks, null, CHAT_ID);
+
+    expect(harness.handle.store.getState().codexGoal).toEqual(goal);
     harness.handle.dispose();
   });
 });

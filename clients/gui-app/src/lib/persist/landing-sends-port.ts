@@ -23,6 +23,10 @@ import type {
   QueueEditDraftEvidence,
   QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
+import {
+  isStampedDraftKey,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
 import type {
   AuthoredDraftEdit,
   DraftTakeAddress,
@@ -548,11 +552,20 @@ export function prepareDesktopSandboxDraftReturn(
   address: DraftTakeAddress | null,
 ): "ordinary" | "slot" | "displaced" | "held" | "cleared" {
   if (bridge === null || accountId === null) return "ordinary";
+  const stampedAddress =
+    address === null
+      ? null
+      : {
+          kind: address.kind,
+          key: isStampedDraftKey(address.key)
+            ? address.key
+            : stampDraftKey(accountId, address.key),
+        };
   const answer = callLandingRetirement({
     kind: "prepare-sandbox-draft-return",
     sandboxSendId,
     accountId,
-    address,
+    address: stampedAddress,
   });
   heard(answer);
   if (answer.kind !== "chat-draft-send-settled") return "held";

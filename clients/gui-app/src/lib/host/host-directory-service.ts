@@ -20,14 +20,17 @@ import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/
 import {
   fetchRemoteHosts,
   isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
   type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
   IRunnerHost,
   LocalHostSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { lastLocalHostIdKey } from "@/lib/persist";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -383,6 +386,20 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private order = 0;
   /**
+   * Sandbox states a verb's answer wrote onto a cached row, by host, with the
+   * {@link order} reading when it was noted. A refresh started at or before
+   * that reading cannot replace the note; the first one started after it
+   * answers for the host and retires it.
+   */
+  private readonly answeredSandboxNotes = new Map<
+    string,
+    {
+      readonly state: HostSandboxState;
+      readonly identity: string | null;
+      readonly order: number;
+    }
+  >();
+  /**
    * The latest mark. Each observed visibility transition to hidden is a mark;
    * in poll mode each observed transition back to shown is one too. Each push
    * skipped while hidden marks itself, and so does every era change (a
@@ -678,7 +695,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     }
     this.order += 1;
     const startedAt = this.order;
-    const request = this.performRefresh(era).finally(() => {
+    const request = this.performRefresh(era, startedAt).finally(() => {
       // A retired read (one a rotation abandoned, or an identity change
       // superseded) earns no settlement credit; the rows it read may already
       // be committed, by `performRefresh`'s own fences. Whether a credited
@@ -1247,6 +1264,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private async performRefresh(
     era: AuthEra,
+    startedAt: number,
   ): Promise<readonly HostDirectoryEntry[]> {
     // The era goes DOWN to the fetcher, not just into the guards below. A
     // guard can only decide whether to keep an answer; the fetcher is the
@@ -1270,7 +1288,11 @@ export class HostDirectoryService implements IHostDirectoryService {
     );
     const listed =
       outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
-    this.remoteEntries = listed ? [...outcome.entries] : [];
+    this.remoteEntries = this.keepAnsweredSandboxNotes(
+      listed ? [...outcome.entries] : [],
+      era.identity,
+      startedAt,
+    );
     // Tracks BOTH directions. `signed-out` un-observes the listing it once
     // saw: it clears `remoteEntries` without the registry having said a word,
     // so a bearer that rotates out from under a directory holding host A left
@@ -1828,6 +1850,53 @@ export class HostDirectoryService implements IHostDirectoryService {
     });
   }
 
+  /**
+   * The destroy answer for one host, written onto the cached remote row in
+   * the same turn the sandbox list records it. A refresh sent before the note
+   * commits under it; a refresh sent after the note replaces it. No-ops until
+   * `start()` and over rows committed for another identity, and never invents
+   * a sandbox block for a computer that has none.
+   */
+  noteAnsweredSandboxState(hostId: string, state: HostSandboxState): void {
+    if (!this.isStarted() || this.lastCommitIdentity !== this.authContextId())
+      return;
+    this.answeredSandboxNotes.set(hostId, {
+      state,
+      identity: this.lastCommitIdentity,
+      order: this.order,
+    });
+    const next = rewriteAnsweredSandboxEntries(
+      this.remoteEntries,
+      hostId,
+      state,
+    );
+    if (next === this.remoteEntries) return;
+    this.remoteEntries = next;
+    this.emit();
+  }
+
+  /**
+   * The rows a refresh started at `startedAt` commits: a note taken after
+   * that start, for the same identity, still stands over them. A note the
+   * refresh postdates is retired, its host answered by this read, and so is
+   * one taken for another identity.
+   */
+  private keepAnsweredSandboxNotes(
+    entries: readonly HostDirectoryEntry[],
+    identity: string | null,
+    startedAt: number,
+  ): readonly HostDirectoryEntry[] {
+    let next = entries;
+    for (const [hostId, note] of this.answeredSandboxNotes) {
+      if (note.order < startedAt || note.identity !== identity) {
+        this.answeredSandboxNotes.delete(hostId);
+        continue;
+      }
+      next = rewriteAnsweredSandboxEntries(next, hostId, note.state);
+    }
+    return next;
+  }
+
   /** The currently published entries, for synchronous action guards. */
   snapshot(): readonly HostDirectoryEntry[] {
     return this.currentSnapshot().entries;
@@ -1911,6 +1980,49 @@ export class HostDirectoryService implements IHostDirectoryService {
     }
     this.emit();
   }
+}
+
+function rewriteAnsweredSandboxEntries(
+  entries: readonly HostDirectoryEntry[],
+  hostId: string,
+  state: HostSandboxState,
+): readonly HostDirectoryEntry[] {
+  const next = entries.map((entry) =>
+    rewriteAnsweredSandboxEntry(entry, hostId, state),
+  );
+  for (let index = 0; index < entries.length; index += 1) {
+    if (next[index] !== entries[index]) return next;
+  }
+  return entries;
+}
+
+function rewriteAnsweredSandboxEntry(
+  entry: HostDirectoryEntry,
+  hostId: string,
+  state: HostSandboxState,
+): HostDirectoryEntry {
+  if (
+    !isRemoteHostDirectoryEntry(entry) ||
+    entry.hostId !== hostId ||
+    entry.sandbox === null ||
+    entry.sandbox.state === state
+  ) {
+    return entry;
+  }
+  const sandbox = entry.sandbox;
+  // A fresh object. Spreading `sandbox` onto a `HostDirectoryEntry` return
+  // is a compile error: that type has no sandbox field.
+  const next: RemoteHostDirectoryEntry = {
+    ...entry,
+    sandbox: {
+      state,
+      frozen: isSandboxFrozenInEffect(state, sandbox.frozen),
+      profile: sandbox.profile,
+      ownerTeamName: sandbox.ownerTeamName,
+      ownerTeamId: sandbox.ownerTeamId,
+    },
+  };
+  return next;
 }
 
 function loadPersistedLocalHostId(): string | null {

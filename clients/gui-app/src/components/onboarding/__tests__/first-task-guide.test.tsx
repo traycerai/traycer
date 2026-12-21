@@ -16,7 +16,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   EnvironmentReviewEntryV12,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { reviewEntryFixture } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import type { ThisComputer } from "@/components/settings/move/this-computer";
@@ -36,7 +36,7 @@ import {
   moveInvitationIsOutstanding,
   retireOnboardingReminder,
 } from "@/lib/toast/onboarding-reminder-toast";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -287,7 +287,7 @@ function mountGuideWithLifecycleBridge(): {
 }
 
 /** This computer, with a fake host answering `environment.status` with `status`. */
-function computerWithStatus(status: EnvironmentStatusResponseV13): void {
+function computerWithStatus(status: EnvironmentStatusResponseV14): void {
   const { client } = buildEnvironmentClient({
     hostId: "old",
     handlers: {
@@ -305,7 +305,7 @@ function computerWithStatus(status: EnvironmentStatusResponseV13): void {
  * fails. `statusReads` counts the reads the host has been asked.
  */
 function computerWhoseStatusFailsAfterOneRead(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
 ): { readonly statusReads: () => number } {
   let reads = 0;
   const { client } = buildEnvironmentClient({
@@ -363,7 +363,11 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       hostName: "this computer",
       client: null,
     };
-    useMoveSheetStore.setState({ target: null });
+    useOnePlanMoveStore.setState({
+      request: null,
+      keptLocalHostIds: new Set(),
+      keptLocalByAccount: {},
+    });
     toastState.reset();
     useOnboardingStore.getState().reset();
     useFirstTaskGuideStore.getState().prepare();
@@ -477,9 +481,12 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     expect(options.duration).toBe(Infinity);
 
     act(() => toastState.invokeActionFor(MOVE_INVITATION_TOAST_ID));
-    expect(useMoveSheetStore.getState().target).toEqual({
+    expect(useOnePlanMoveStore.getState().request).toEqual({
       hostId: "old",
-      hostName: "Old laptop",
+      from: "local",
+      to: { kind: "personal" },
+      picked: null,
+      opening: 1,
     });
     expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(true);
     expect(useOnboardingStore.getState().setupReminderDismissed).toBe(true);
@@ -658,7 +665,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     const SETUP_REMINDER_TOAST_ID = "traycer-getting-started";
 
     function computerWhoseStatusChanges(
-      answer: () => EnvironmentStatusResponseV13,
+      answer: () => EnvironmentStatusResponseV14,
     ): void {
       const { client } = buildEnvironmentClient({
         hostId: "old",
@@ -703,11 +710,14 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         "You're all set",
         expect.anything(),
       );
-      // Its action still opens the sheet it named.
+      // Its action still opens the move dialog it named.
       act(() => toastState.invokeActionFor(MOVE_INVITATION_TOAST_ID));
-      expect(useMoveSheetStore.getState().target).toEqual({
+      expect(useOnePlanMoveStore.getState().request).toEqual({
         hostId: "old",
-        hostName: "Old laptop",
+        from: "local",
+        to: { kind: "personal" },
+        picked: null,
+        opening: 1,
       });
     });
 
@@ -857,7 +867,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       expect(toastState.dismiss).toHaveBeenCalledWith(SETUP_REMINDER_TOAST_ID);
 
       act(() => toastState.invokeActionFor(MOVE_INVITATION_TOAST_ID));
-      expect(useMoveSheetStore.getState().target).toBeNull();
+      expect(useOnePlanMoveStore.getState().request).toBeNull();
       expect(useOnboardingStore.getState().setupReminderDismissed).toBe(false);
       expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
       view.unmount();

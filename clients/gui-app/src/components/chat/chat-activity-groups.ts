@@ -483,6 +483,7 @@ export function isMcpAppToolCall(call: {
 function isHostMadeCard(segment: ToolSegment): boolean {
   return (
     segment.connectorProposal !== undefined ||
+    segment.deferredTriggerProposal !== undefined ||
     segment.triggerProposal !== undefined ||
     segment.sandboxSetupProposal !== undefined ||
     segment.sandbox !== undefined ||
@@ -504,9 +505,6 @@ function shouldPromoteToolSegment(
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
-  // So is the bot's reaction to one of their messages: a plain line of its
-  // own, never folded into "Used N tools".
-  if (segment.personReaction !== undefined) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
   // outlives the turn, exactly what the backgrounded-command rule below is for:

@@ -2,6 +2,7 @@ import { useThisComputer } from "@/components/settings/move/this-computer";
 import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 
 /**
  * Whether this computer's move ask holds the feature announcements back: one
@@ -23,7 +24,8 @@ export function useMoveAskHoldsAnnouncements(enabled: boolean): boolean {
   const move = useThisComputersMove(computer, enabled);
   const answered = useOnboardingStore((state) => state.moveInvitationAnswered);
   const sheetOpen = useMoveSheetStore((state) => state.target !== null);
-  if (sheetOpen) return true;
+  const onePlanOpen = useOnePlanMoveStore((state) => state.request !== null);
+  if (sheetOpen || onePlanOpen) return true;
   if (move === "pending") return true;
   return move === "not_moved" && !answered;
 }

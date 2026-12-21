@@ -3,10 +3,13 @@ import {
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsUpgradeV112ToV113,
+  epicListChatRecordsUpgradeV113ToV114,
   epicListChatRecordsUpgradeV17ToV18,
   epicListChatRecordsV111,
   epicListChatRecordsV112,
   epicListChatRecordsV113,
+  epicListChatRecordsV114,
+  epicListChatRecordsV115,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
 } from "@traycer/protocol/host/epic/contracts";
@@ -14,7 +17,11 @@ import {
   chatRecordSummaryV110Schema,
   chatRecordSummaryV111Schema,
   chatRecordSummaryV113Schema,
+  chatRecordSummaryV114Schema,
   chatRecordSummaryV17Schema,
+  hostChatRecordsSubscribeServerFrameSchemaV112,
+  hostChatRecordsSubscribeServerFrameSchemaV113,
+  hostChatRecordsSubscribeServerFrameSchemaV114,
   externalThreadOriginSchema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV17,
@@ -24,6 +31,8 @@ import {
   listChatRecordsResponseV111Schema,
   listChatRecordsResponseV112Schema,
   listChatRecordsResponseV113Schema,
+  listChatRecordsResponseV114Schema,
+  listChatRecordsResponseV115Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -167,7 +176,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(13);
+    expect(line.latestMinor).toBe(15);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -227,7 +236,7 @@ describe("epic.listChatRecords@1.12 external thread metadata", () => {
       major: 1,
       minor: 12,
     });
-    expect(line.latestMinor).toBe(13);
+    expect(line.latestMinor).toBe(15);
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
     expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(
@@ -340,7 +349,7 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(14);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
   });
@@ -443,5 +452,145 @@ describe("epic.listChatRecords@1.13 transfer watermark", () => {
     expect(line.versions[13]?.upgradeFromPreviousVersion).toBe(
       epicListChatRecordsUpgradeV112ToV113,
     );
+  });
+});
+
+describe("epic.listChatRecords@1.14 and host.chatRecords.subscribe@1.13 first message", () => {
+  const rowV113 = { ...row, publicId: null, ownerEpoch: 2 } as const;
+
+  it("takes firstMessageAt as a non-negative integer or null, keeps it absent when unsaid, and the older line strips it", () => {
+    for (const firstMessageAt of [0, 1_700_000_000_000, null] as const) {
+      const stated = { ...rowV113, firstMessageAt };
+      expect(chatRecordSummaryV114Schema.parse(stated)).toEqual(stated);
+      expect(chatRecordSummaryV113Schema.parse(stated)).toEqual(rowV113);
+    }
+    expect(chatRecordSummaryV114Schema.parse(rowV113)).not.toHaveProperty(
+      "firstMessageAt",
+    );
+    for (const bad of [-1, 1.5, "never"]) {
+      expect(
+        chatRecordSummaryV114Schema.safeParse({
+          ...rowV113,
+          firstMessageAt: bad,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("upgrades a @1.13 host snapshot with firstMessageAt absent, never null", () => {
+    const olderSnapshot = listChatRecordsResponseV113Schema.parse({
+      kind: "snapshot",
+      listStamp: stamp,
+      chats: [rowV113],
+      publicationRedirectRevision: null,
+    });
+    const upgraded = listChatRecordsResponseV114Schema.parse(
+      epicListChatRecordsUpgradeV113ToV114.upgradeResponse(olderSnapshot),
+    );
+    expect(upgraded).toEqual(olderSnapshot);
+    expect(
+      upgraded.kind === "snapshot" ? upgraded.chats[0] : null,
+    ).not.toHaveProperty("firstMessageAt");
+
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(line.versions[14]?.contract).toBe(epicListChatRecordsV114);
+    expect(line.versions[14]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV113ToV114,
+    );
+  });
+
+  it("carries firstMessageAt on a @1.13 stream upsert, which a @1.12 subscriber strips", () => {
+    const upsert = {
+      kind: "upsert",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: rowV113.chatId,
+      revision: rowV113.revision,
+      listRevision: { epoch: stamp.epoch, revision: stamp.revision },
+      record: { ...rowV113, firstMessageAt: null },
+    } as const;
+    const parsed = hostChatRecordsSubscribeServerFrameSchemaV113.parse(upsert);
+    expect(parsed.kind === "upsert" ? parsed.record.firstMessageAt : 0).toBe(
+      null,
+    );
+    const older = hostChatRecordsSubscribeServerFrameSchemaV112.parse(upsert);
+    expect(older.kind === "upsert" ? older.record : null).not.toHaveProperty(
+      "firstMessageAt",
+    );
+  });
+});
+
+describe("first-message-without-time record minors", () => {
+  const stated = { ...row, publicId: null, ownerEpoch: 2 };
+  const { docResident: _docResident, evicted: _evicted, ...streamRow } = stated;
+  const snapshot = (fact: object) => ({
+    kind: "snapshot" as const,
+    listStamp: stamp,
+    publicationRedirectRevision: null,
+    chats: [{ ...stated, ...fact }],
+  });
+  const upsert = (fact: object) => ({
+    kind: "upsert" as const,
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: stated.chatId,
+    revision: stated.revision,
+    listRevision: { epoch: stamp.epoch, revision: stamp.revision },
+    record: { ...streamRow, ...fact },
+  });
+  const withoutTime = { firstMessageWithoutTime: true };
+
+  it("leaves list 1.14 and stream 1.13 parsing intact", () => {
+    expect(
+      listChatRecordsResponseV114Schema.parse(snapshot(withoutTime)),
+    ).toEqual(snapshot({}));
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV113.parse(upsert(withoutTime)),
+    ).toEqual(hostChatRecordsSubscribeServerFrameSchemaV113.parse(upsert({})));
+    expect(epicListChatRecordsV114.schemaVersion).toEqual({
+      major: 1,
+      minor: 14,
+    });
+  });
+
+  it("accepts only the exclusive literal in list 1.15 and stream 1.14", () => {
+    expect(epicListChatRecordsV115.schemaVersion).toEqual({
+      major: 1,
+      minor: 15,
+    });
+    expect(
+      listChatRecordsResponseV115Schema.parse(snapshot(withoutTime)),
+    ).toEqual(snapshot(withoutTime));
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV114.parse(upsert(withoutTime)),
+    ).toEqual(upsert(withoutTime));
+    expect(listChatRecordsResponseV115Schema.parse(snapshot({}))).toEqual(
+      snapshot({}),
+    );
+
+    for (const fact of [
+      { firstMessageWithoutTime: false },
+      { ...withoutTime, firstMessageAt: null },
+      { ...withoutTime, firstMessageAt: 0 },
+      { firstMessageAt: -2 },
+    ]) {
+      expect(
+        listChatRecordsResponseV115Schema.safeParse(snapshot(fact)).success,
+      ).toBe(false);
+      expect(
+        hostChatRecordsSubscribeServerFrameSchemaV114.safeParse(upsert(fact))
+          .success,
+      ).toBe(false);
+    }
+    for (const firstMessageAt of [0, null]) {
+      expect(
+        listChatRecordsResponseV115Schema.parse(snapshot({ firstMessageAt })),
+      ).toEqual(snapshot({ firstMessageAt }));
+      expect(
+        hostChatRecordsSubscribeServerFrameSchemaV114.parse(
+          upsert({ firstMessageAt }),
+        ),
+      ).toEqual(upsert({ firstMessageAt }));
+    }
   });
 });

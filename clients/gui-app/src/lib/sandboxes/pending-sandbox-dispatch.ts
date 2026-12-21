@@ -29,6 +29,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import {
   markedPendingSendFacts,
+  pendingSandboxIssueCurrent,
   pendingSandboxSendFacts,
   pendingSandboxSendRecordMatches,
   pendingSandboxSendRecordText,
@@ -52,11 +53,11 @@ export function pendingDispatchInFlight(id: string): boolean {
 
 interface PendingDispatchExecution {
   readonly environment: PendingSendFacts;
-  readonly create: () => Promise<CreateChatResponseV17>;
+  readonly create: (current: () => boolean) => Promise<CreateChatResponseV17>;
   readonly register: () => void;
   readonly refuse: () => void;
   readonly finish: (response: CreateChatResponseV17) => void;
-  readonly fail: (error: unknown) => void;
+  readonly fail: (error: unknown, boundary: number) => void;
 }
 
 /** Resolve only after receipt processing and the in-flight guard are finished. */
@@ -75,18 +76,41 @@ export async function runPendingDispatch(
     }),
   );
   if (!plan.effects.includes("dispatch")) return;
+  // Do not write our boundary over progress another window already made.
+  if (!pendingSandboxIssueCurrent(send, dispatch, send.observationRequestedAt))
+    return;
   dispatchesInFlight.add(send.id);
   try {
-    if (
-      usePendingSandboxSendStore.getState().holdObservation(send.id, plan) ===
-      null
-    )
-      return;
+    const boundary = usePendingSandboxSendStore
+      .getState()
+      .holdObservation(send.id, plan);
+    if (boundary === null) return;
     let response: CreateChatResponseV17;
     try {
-      response = await execution.create();
+      response = await execution.create(() => {
+        const live = readPendingSandboxSend(send.id);
+        if (
+          live === null ||
+          live.observationRequestedAt !== boundary ||
+          !sameDispatch(live, dispatch) ||
+          live.stopRequested ||
+          live.ended ||
+          live.returnRequested !== undefined
+        )
+          return false;
+        const facts = pendingSandboxSendFacts(
+          send.id,
+          UNKNOWN_PENDING_SEND_FACTS,
+        );
+        return (
+          facts.current &&
+          facts.owns &&
+          facts.accountActive &&
+          pendingSandboxIssueCurrent(send, dispatch, boundary)
+        );
+      });
     } catch (error: unknown) {
-      execution.fail(error);
+      execution.fail(error, boundary);
       return;
     }
     if (response.refusal !== undefined) {
@@ -387,8 +411,7 @@ async function recordLatchedMarkedOutcome(
  */
 export async function claimMarkedPendingDispatch(
   send: PendingSandboxSend,
-  input: PendingSandboxSendDispatch["input"],
-  delivery: PendingSandboxSendDispatch["delivery"],
+  claim: PendingSandboxSendDispatch,
   operationCurrent: () => boolean,
 ): Promise<"claimed" | "held" | "uncertain" | "unproved"> {
   if (dispatchesInFlight.has(send.id)) return "unproved";
@@ -407,7 +430,7 @@ export async function claimMarkedPendingDispatch(
           modelReady: true,
           stageCurrent:
             stage?.phase === "handoff" &&
-            stage.createdHostId === input.hostId &&
+            stage.createdHostId === claim.input.hostId &&
             stage.failure === null,
         },
         proof,
@@ -417,11 +440,7 @@ export async function claimMarkedPendingDispatch(
       proof.state === "unclaimed" &&
       decision.effects.includes("persist-claim")
     ) {
-      const claimed: PendingSandboxSendDispatch = structuredClone({
-        input,
-        status: "sending",
-        delivery,
-      });
+      const claimed: PendingSandboxSendDispatch = structuredClone(claim);
       result = proof.claim(
         pendingSandboxSendRecordText({
           ...send,

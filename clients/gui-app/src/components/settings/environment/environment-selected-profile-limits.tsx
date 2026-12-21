@@ -169,6 +169,7 @@ export function EnvironmentSelectedProfileLimits(props: {
         providerId={props.providerId}
         hostName={guard.computer.name}
         canResetCredit={canEdit}
+        manualRefresh
         profileId={hostProfile.profileId}
         usageUpdatedAt={hostProfile.usageUpdatedAt}
         fetchEligible={isRateLimitProfileFetchEligible(

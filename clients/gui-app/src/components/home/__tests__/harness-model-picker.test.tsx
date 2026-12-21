@@ -3146,7 +3146,7 @@ describe("<HarnessModelPicker />", () => {
   });
 
   it.each(["older authenticated report", "current signed-out report"] as const)(
-    "only browses a provider with multiple managed sign-ins after local sign-out with a %s",
+    "offers the remembered account’s own models after local sign-out with a %s",
     async (report) => {
       queryMock.harnessesUpdatedAt = 2000;
       queryMock.providersUpdatedAt =
@@ -3177,23 +3177,24 @@ describe("<HarnessModelPicker />", () => {
           }),
         },
       ];
-      const { store, selections } = renderPicker(undefined);
-
+      queryMock.selectedModelsByProfile.set("claude:personal-profile", [
+        model({
+          harnessId: "claude",
+          slug: "personal-only",
+          label: "Personal model",
+        }),
+      ]);
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordProfileSelection(TEST_HOST_ID, "claude", "personal-profile");
+      const { store } = renderPicker(undefined);
       await openPicker();
-      const claudeTab = screen.getByRole("tab", { name: "Claude" });
-      expect(claudeTab.getAttribute("data-degraded")).toBeNull();
-      fireEvent.click(claudeTab);
-
-      expect(claudeTab.getAttribute("aria-selected")).toBe("true");
-      expect(store.getState().selection.harnessId).toBe("codex");
-      fireEvent.click(screen.getByRole("option", { name: /Claude Opus 4\.7/ }));
-      expect(store.getState().selection.harnessId).toBe("codex");
-      expect(selections).toEqual([]);
-
-      fireEvent.click(screen.getByRole("menuitem", { name: "Personal" }));
-      expect(store.getState().selection).toMatchObject({
+      fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+      fireEvent.click(screen.getByRole("option", { name: "Personal model" }));
+      expect(store.getState().selection).toEqual({
         harnessId: "claude",
         profileId: "personal-profile",
+        modelSlug: "personal-only",
       });
     },
   );
@@ -4535,6 +4536,48 @@ describe("<HarnessModelPicker />", () => {
 
     await openPickerByTriggerName("Select model, Work");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusHarnessId: "claude",
+      focusHostId: "host-b",
+      focusTargetHostId: "host-b",
+      focusProfileId: "work-profile",
+      startSignIn: true,
+    });
+    expect(openSettingsMock).toHaveBeenCalledWith({
+      section: "providers",
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
+  });
+
+  it("starts a listed account's sign-in in Settings from its row in the account list", async () => {
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown().map((profile) =>
+          profile.profileId === "work-profile"
+            ? {
+                ...profile,
+                auth: { ...profile.auth, status: "unauthenticated" },
+              }
+            : profile,
+        ),
+      }),
+    ];
+    renderPicker({
+      selection: {
+        harnessId: "claude",
+        modelSlug: "claude-opus-4-7",
+        profileId: null,
+      },
+      createProfileHostId: "host-b",
+    });
+
+    await openPickerByTriggerName(/^Claude Opus 4\.7/);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Work" }));
 
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "claude",

@@ -6,6 +6,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
+import { needsYouAsk } from "./task-thread-state";
 import { ListNamedByPanelHeaderContext } from "./task-rail-context";
 import type { TaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -102,17 +104,20 @@ export function PanelIconButton(props: {
   );
 }
 
-/** A thread row's needs-you dot, which names itself on hover. */
-export function PanelNeedsYouDot(): ReactNode {
+/** A thread row's needs-you dot, naming what it asks on hover. */
+export function PanelNeedsYouDot(props: {
+  readonly reason: NeedsYouReason;
+}): ReactNode {
   return (
     <TooltipWrapper
-      label="Needs you"
+      label={`Needs you: ${needsYouAsk(props.reason)}`}
       side="top"
       sideOffset={undefined}
       align={undefined}
     >
-      <span className="flex shrink-0">
+      <span data-testid="thread-needs-you-glyph" className="flex shrink-0">
         <NeedsYouDot />
+        <span className="sr-only">Needs you</span>
       </span>
     </TooltipWrapper>
   );

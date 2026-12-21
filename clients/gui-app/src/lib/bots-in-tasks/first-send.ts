@@ -102,7 +102,8 @@ function openingSettings(
 
 function draftTitle(draft: ChatDraft, content: JsonContent): string {
   const prefix = draft.fork?.titlePrefix ?? null;
-  if (prefix === null) return "";
+  // A draft saved by a build before `anchorTitle` reads as untitled.
+  if (prefix === null) return draft.anchorTitle ?? "";
   return prefixedThreadTitle(
     prefix,
     extractPlainTextFromComposerJSONContent(content),

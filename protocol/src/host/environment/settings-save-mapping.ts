@@ -585,12 +585,9 @@ function itemEditOf(
     case "providers.setPackPolicy":
       return packPolicyEdit(save.request.packId, save.request.policy);
     case "config.env.set":
-      // A null value masks an inherited variable on this host only.
-      return save.request.value === null
-        ? LOCAL_ONLY
-        : perOsPut({ kind: "variable", key: save.request.key }, base, {
-            value: save.request.value,
-          });
+      return perOsPut({ kind: "variable", key: save.request.key }, base, {
+        value: save.request.value,
+      });
     case "config.env.delete":
       return perOsRemove({ kind: "variable", key: save.request.key }, base);
     case "providers.setEnvOverride":

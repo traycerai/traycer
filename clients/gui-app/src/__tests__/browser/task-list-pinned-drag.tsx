@@ -135,6 +135,9 @@ const PIN_OPEN_C = makeTask({
   home: "cloud",
   factory: false,
 });
+/** `?pinFactory=1` places Factory One in the sortable Pinned block. */
+const PIN_FACTORY_MODE =
+  new URLSearchParams(window.location.search).get("pinFactory") === "1";
 const PIN_LOCAL_D = makeTask({
   id: "pin-local-d",
   title: "Pin Local D",
@@ -152,7 +155,7 @@ const TASK_1 = makeTask({
 const FACTORY_1 = makeTask({
   id: "factory-1",
   title: "Factory One",
-  pinned: false,
+  pinned: PIN_FACTORY_MODE,
   home: "cloud",
   factory: true,
 });
@@ -183,7 +186,13 @@ const OVERFLOW_PINNED: readonly ListTaskLight[] = Array.from(
 
 const INITIAL_PINNED: readonly ListTaskLight[] = OVERFLOW_MODE
   ? OVERFLOW_PINNED
-  : [PIN_OPEN_A, PIN_CLOSED_B, PIN_OPEN_C, PIN_LOCAL_D];
+  : [
+      PIN_OPEN_A,
+      PIN_CLOSED_B,
+      PIN_OPEN_C,
+      ...(PIN_FACTORY_MODE ? [FACTORY_1] : []),
+      PIN_LOCAL_D,
+    ];
 
 const ALL_TASKS: readonly ListTaskLight[] = OVERFLOW_MODE
   ? [...OVERFLOW_PINNED, TASK_1]

@@ -8,7 +8,10 @@ import {
   type TimedFeedRow,
 } from "@/lib/notifications/notification-feed-window-model";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
+import { startOfLocalDay } from "@/lib/notifications/notification-temporal-group";
 import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
+
+const NO_FEED_ITEMS: readonly NotificationFeedItem[] = [];
 
 export function useAttentionFeedItems(
   ids: readonly string[],
@@ -16,14 +19,19 @@ export function useAttentionFeedItems(
 ): readonly NotificationFeedItem[] {
   const rows = useMergedNotificationRows();
   return useMemo(() => {
+    if (ids.length === 0 && others.length === 0) return NO_FEED_ITEMS;
     const placeByFeedId = new Map<string, AttentionPlace>();
-    for (const row of rows) {
-      const lifecycle = classifyNotificationLifecycle(row);
-      placeByFeedId.set(row.feedId, {
-        createdAt: row.createdAt,
-        blocking:
-          lifecycle.section === "attention" && lifecycle.tier === "blocking",
-      });
+    if (ids.length > 0) {
+      const targetIds = new Set(ids);
+      for (const row of rows) {
+        if (!targetIds.has(row.feedId)) continue;
+        const lifecycle = classifyNotificationLifecycle(row);
+        placeByFeedId.set(row.feedId, {
+          createdAt: row.createdAt,
+          blocking:
+            lifecycle.section === "attention" && lifecycle.tier === "blocking",
+        });
+      }
     }
     return attentionFeedItems(ids, others, placeByFeedId);
   }, [ids, others, rows]);
@@ -35,16 +43,17 @@ export function useRecentFeedItems(
   relocatedIds: ReadonlySet<string>,
 ): readonly NotificationFeedItem[] {
   const rows = useMergedNotificationRows();
-  const now = useSampledNow();
+  const todayStart = startOfLocalDay(useSampledNow());
   return useMemo(() => {
+    if (ids.length === 0 && others.length === 0) return NO_FEED_ITEMS;
     const createdAtByFeedId = new Map<string, number>();
     for (const row of rows) createdAtByFeedId.set(row.feedId, row.createdAt);
     return recentFeedItems({
       ids,
       others,
       createdAtByFeedId,
-      now,
+      now: todayStart,
       relocatedIds,
     });
-  }, [ids, now, others, relocatedIds, rows]);
+  }, [ids, others, relocatedIds, rows, todayStart]);
 }

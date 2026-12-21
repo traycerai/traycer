@@ -46,6 +46,7 @@ import {
   readProvidersList,
   type ProviderListState,
 } from "../internal/profile-target";
+import { antigravityOpenedBrowser } from "../../../shared/providers/antigravity-login";
 import { providerPackReasonRetryable } from "../../../shared/providers/provider-pack-retry";
 import {
   AMBIENT_AUTH_PENDING_REPOLL_CAP,
@@ -558,7 +559,10 @@ async function runLogin(
         message: notStarted,
       });
     }
-    const acceptsPastedCode = declares(state.loginCapability?.codePaste);
+    const acceptsPastedCode =
+      providerId === "antigravity" && typeof answer.acceptsCode === "boolean"
+        ? answer.acceptsCode
+        : declares(state.loginCapability?.codePaste);
     const stopPaste = acceptsPastedCode
       ? acceptPastedCode(ctx, io, providerId, heldProfileId, interrupt)
       : null;
@@ -833,7 +837,15 @@ function announce(
   ctx.output.humanRequired(lines.join("\n"));
   // A provider that opens its own page already has; a second tab over it is
   // the double-open the capability marker exists to prevent.
-  if (url !== null && !declares(state.loginCapability?.selfOpensBrowser)) {
+  if (
+    url !== null &&
+    !declares(state.loginCapability?.selfOpensBrowser) &&
+    !antigravityOpenedBrowser(
+      state.providerId,
+      answer.acceptsCode === true,
+      url,
+    )
+  ) {
     io.openUrl(url);
   }
 }

@@ -7,7 +7,7 @@
 import "@traycer-clients/shared/platform/install-socket-tos-guard";
 import "./net/install-env-proxy";
 import "./store/windows-cli-entry-image";
-import "./sentry";
+import { selectSandboxReportSpool } from "./sentry";
 import * as Sentry from "@sentry/node";
 import {
   Command,
@@ -3588,7 +3588,7 @@ function registerWorktreeCommands(program: Command): void {
 function registerSandboxCommands(program: Command): void {
   const sandbox = program
     .command("sandbox")
-    .description("Manage sandboxes waiting for capacity");
+    .description("Manage sandboxes waiting for room");
   withRunner(
     sandbox
       .command("waits")
@@ -3600,9 +3600,7 @@ function registerSandboxCommands(program: Command): void {
       .command("cancel-wake")
       .argument("<sandbox-id>", "Sandbox ID from traycer sandbox waits")
       .argument("<operation-id>", "Operation ID of the wait to cancel")
-      .description(
-        "Cancel a start or resume that is still waiting for capacity",
-      ),
+      .description("Cancel a start or resume that is still waiting for room"),
     (_opts, [sandboxId, operationId]) =>
       cancelSandboxWakeCommand(sandboxId ?? "", operationId ?? ""),
   );
@@ -4265,6 +4263,7 @@ async function executeWindowsHostStopRequest(
       exitCode: 1,
     });
   }
+  selectSandboxReportSpool(config.environment);
   const worker: HostStopWorker = { command: request.command, outcome: null };
   hostStopWorker = worker;
   try {
@@ -4421,6 +4420,9 @@ if (
         await finishAndExit(1);
         return;
       }
+      // Inside a sandbox, reports go to the host's spool from here on: it is
+      // under the data root, and the slot refresh and parsing below can fail.
+      selectSandboxReportSpool(config.environment);
       // A person at a terminal hears about a populated default data folder
       // that is not a known migration backup (Desktop shows its own notice);
       // a service or Desktop-spawned invocation does not repeat it.

@@ -10,6 +10,7 @@ import type {
   SandboxCancelWakeFetchResult,
   SandboxControlFailure,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxFetchResult,
   SandboxListFetchResult,
   SandboxVerbFetchResult,
@@ -34,7 +35,7 @@ type OpenSandboxAutomation = (
 ) => Promise<SandboxAutomationOpenFetchResult>;
 type DestroySandbox = (
   sandboxId: string,
-  onlyIfIdle: boolean,
+  onlyIfIdle: SandboxDestroyGuard,
   answerOnceRecorded: boolean | void,
 ) => Promise<SandboxVerbFetchResult>;
 type PatchSandbox = (

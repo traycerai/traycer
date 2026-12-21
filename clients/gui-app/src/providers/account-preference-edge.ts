@@ -37,6 +37,7 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { forgetKeptLocal } from "@/stores/settings/one-plan-move-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
@@ -321,6 +322,7 @@ export function releaseRetiredAccountLocally(
   const legacyEmail =
     target.legacyEmail ?? (sameAccount ? bound.legacyEmail : null);
   discardRetiredLocalBuckets(accountId, legacyEmail);
+  forgetKeptLocal(accountId);
   if (!sameAccount) return;
   const state = useAuthStore.getState();
   const still =

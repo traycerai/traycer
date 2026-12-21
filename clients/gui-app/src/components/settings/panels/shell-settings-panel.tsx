@@ -1,3 +1,4 @@
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -68,13 +69,32 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
+import {
+  isAllOs,
+  sameConfigurationOs,
+} from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationVariablesQuery } from "@/hooks/environment/team/use-variables-query";
+import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { configurationShellValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
-import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import {
+  useCanEditConfiguration,
+  useConfigurationEnvironmentId,
+} from "@/components/settings/environment/configuration-source";
+import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
+import {
+  DiffersOnLink,
+  SetForOneHostButton,
+} from "@/components/settings/environment/environment-host-controls";
+import {
+  EnvironmentScopedMatchContext,
+  diffingHostIdsFor,
+  useEnvironmentOverrideHosts,
+  type OverrideScopeMatch,
+} from "@/components/settings/environment/environment-host-controls-model";
 import { VariablesIntroduction } from "@/components/settings/environment/configuration-introduction";
 import { ConfigurationOsPicker } from "@/components/settings/environment/configuration-os-picker";
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
@@ -91,6 +111,7 @@ import {
   failureInScope,
   pendingWriteInScope,
   shellWriteScope,
+  textWriteScope,
   type ConfigurationItemWrites,
   type ConfigurationItemWrite,
   type PendingItemWrite,
@@ -226,10 +247,18 @@ function HostShellSettingsPanel() {
   // that is not an explicit, resolved pick.
   const scopedBinding = useScopedHostBinding(scope);
   const fallbackReason = localConfigFallbackReason(scope.host, supported);
+  const pick = useEnvironmentPick();
+  const localHostName =
+    pick.kind === "local" &&
+    scope.host !== null &&
+    scope.host.hostId === pick.hostId &&
+    scope.host.name.trim().length > 0
+      ? scope.host.name.trim()
+      : null;
+  const localReachLine = useEnvironmentReachLine(localHostName);
   const description =
-    useEnvironmentPick().kind === "personal"
-      ? PERSONAL_PANEL_DESCRIPTION
-      : PANEL_DESCRIPTION;
+    localReachLine ??
+    (pick.kind === "personal" ? PERSONAL_PANEL_DESCRIPTION : PANEL_DESCRIPTION);
   // Both `false` outcomes below — the bridge fallback and the remote capability
   // notice — park every host read this page owns, which would also park the
   // handshake that overturns the verdict. The probe is what keeps the answer
@@ -262,6 +291,7 @@ function HostShellSettingsPanel() {
     >
       <HostScopeGate
         scope={scope}
+        loading={<SettingsPageLoading />}
         skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
       >
         <ShellSettingsPanelOverRpc scope={scope} supported={supported} />
@@ -1210,9 +1240,10 @@ function pendingOnAnotherOs(
   os: EnvironmentOs,
   items: readonly ConfigurationItem[] | undefined,
 ): PendingItemWrite | null {
-  if (pending === null || (pending.write.os ?? "any") === os) return null;
+  if (pending === null || sameConfigurationOs(pending.write.os, os))
+    return null;
   if (
-    os === "any" &&
+    isAllOs(os) &&
     pending.write.kind === "variable" &&
     (pending.accepted !== null ||
       pending.write.original !== null ||
@@ -1223,6 +1254,13 @@ function pendingOnAnotherOs(
 }
 
 function ServiceShellSettingsPanel(): ReactNode {
+  const environmentId = useConfigurationEnvironmentId();
+  const reachLine = useEnvironmentReachLine(null);
+  const overrideHosts = useEnvironmentOverrideHosts();
+  const overrideSummary = useHostOverridesSummaryReadQuery({
+    environmentId,
+    enabled: environmentId !== null,
+  });
   const query = useConfigurationVariablesQuery();
   const read = useBoundedRead(query);
   const items = query.data;
@@ -1234,12 +1272,75 @@ function ServiceShellSettingsPanel(): ReactNode {
   const pendingElsewhere = pendingOnAnotherOs(writes.pending, os, items);
   const shell =
     items?.find(
-      (item) => item.kind === "shell" && item.key === "shell" && item.os === os,
+      (item) =>
+        item.kind === "shell" &&
+        item.key === "shell" &&
+        sameConfigurationOs(item.os, os),
     ) ?? null;
+  const returnTo = {
+    section: "shell" as const,
+    label: "Variables & shells",
+    providerId: null,
+  };
+  const shellDiffingIds = diffingHostIdsFor(overrideSummary.data, {
+    kinds: ["shell"],
+    exactKey: "shell",
+    keyPrefix: null,
+    keys: null,
+    envOs: os,
+  });
+  const visibleVarItems = (items ?? []).filter(
+    textWriteScope("variable", os, null),
+  );
+  const pickerScopes: readonly OverrideScopeMatch[] = [
+    ...visibleVarItems.map((item): OverrideScopeMatch => ({
+      kinds: ["variable"],
+      exactKey: item.key,
+      keyPrefix: null,
+      keys: null,
+      envOs: item.os,
+    })),
+    {
+      kinds: ["shell"],
+      exactKey: "shell",
+      keyPrefix: null,
+      keys: null,
+      envOs: os,
+    },
+    {
+      kinds: ["host_variable"],
+      exactKey: null,
+      keyPrefix: null,
+      keys: null,
+      envOs: null,
+    },
+  ];
   return (
     <SettingsPanelShell
       title="Variables & shells"
-      description={<VariablesIntroduction />}
+      description={reachLine ?? <VariablesIntroduction />}
+      headerAction={
+        <EnvironmentScopedMatchContext.Provider value={pickerScopes}>
+          <SetForOneHostButton
+            tab="variables"
+            providerId={null}
+            segment={null}
+            focusKey={null}
+            returnTo={returnTo}
+            scope={{
+              kinds: ["variable", "host_variable", "shell"],
+              exactKey: null,
+              keyPrefix: null,
+              keys: null,
+              envOs: os,
+            }}
+            hostFilterLabel="Variables & shell"
+            providerOff={false}
+            providerDisplayName={null}
+            selectedOs={os}
+          />
+        </EnvironmentScopedMatchContext.Provider>
+      }
       bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
     >
       <ConfigurationOsPicker value={os} onChange={setOs} />
@@ -1266,7 +1367,11 @@ function ServiceShellSettingsPanel(): ReactNode {
           onRetry={read.retry}
         />
       ) : null}
-      {read.pending ? <MutedAgentSpinner /> : null}
+      {read.pending ? (
+        <SettingsPageLoading>
+          Loading variables &amp; shells…
+        </SettingsPageLoading>
+      ) : null}
       {items === undefined ? null : (
         <>
           <h2 className="text-ui-sm font-medium">Variables</h2>
@@ -1276,7 +1381,29 @@ function ServiceShellSettingsPanel(): ReactNode {
             os={os}
             providerId={null}
             writes={writes}
-            renderDetails={() => null}
+            renderDetails={(item) => {
+              const rowDiffingIds = diffingHostIdsFor(overrideSummary.data, {
+                kinds: ["variable"],
+                exactKey: item.key,
+                keyPrefix: null,
+                keys: null,
+                envOs: item.os,
+              });
+              if (rowDiffingIds.length === 0) return null;
+              return (
+                <DiffersOnLink
+                  hosts={overrideHosts}
+                  diffingHostIds={rowDiffingIds}
+                  tab="variables"
+                  providerId={null}
+                  segment={null}
+                  focusKey={item.key}
+                  returnTo={returnTo}
+                  hostFilterLabel={item.key}
+                  className={undefined}
+                />
+              );
+            }}
           />
           <h2 className="text-ui-sm font-medium">Shell</h2>
           <ServiceShellAdapter
@@ -1285,6 +1412,21 @@ function ServiceShellSettingsPanel(): ReactNode {
             os={os}
             writes={writes}
           />
+          {shellDiffingIds.length > 0 ? (
+            <div>
+              <DiffersOnLink
+                hosts={overrideHosts}
+                diffingHostIds={shellDiffingIds}
+                tab="variables"
+                providerId={null}
+                segment={null}
+                focusKey="control:shell"
+                returnTo={returnTo}
+                hostFilterLabel="Shell"
+                className={undefined}
+              />
+            </div>
+          ) : null}
         </>
       )}
     </SettingsPanelShell>

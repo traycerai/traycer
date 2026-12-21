@@ -324,6 +324,7 @@ async function refusedThreadDraftSend() {
       hostId: HOST_ID,
       thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
       fork: null,
+      anchorTitle: null,
     },
     null,
   );

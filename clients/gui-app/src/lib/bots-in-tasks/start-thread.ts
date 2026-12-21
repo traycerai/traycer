@@ -14,23 +14,31 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
+  CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
   readNegotiatedMethodVersion,
 } from "@/lib/host/read-negotiated-method-version";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createChatDraft,
   closeChatDraft,
+  readChatDraft,
+  useChatDrafts,
+  type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
+import { contentHasInput } from "@/lib/composer/composer-content";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   NEW_THREAD_TITLE,
   openCreatedThread,
   openInBotsPaneOnLeft,
   openInSidePane,
+  openThread,
   taskChatTileRef,
 } from "./open-task-pane";
 import { olderComputerCreateRefusal } from "./older-computer";
@@ -39,6 +47,7 @@ import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   prefixedThreadTitle,
+  threadNameFromAnchor,
   threadPreviewLine,
   threadPreviewTitle,
 } from "./thread-title";
@@ -51,7 +60,7 @@ export interface BotThreadAnchor {
   readonly messageId: string;
   /** When the bubble was sent, in ms, or `null` when the transcript does not say. */
   readonly at: number | null;
-  /** The displayed text, used for replies. */
+  /** The displayed text, used for replies and to name a thread from it. */
   readonly text: string;
 }
 
@@ -60,7 +69,18 @@ const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
 
 /** Whether the host can represent a thread. First Send requires 1.8 at dispatch. */
 export function createsThreads(version: NegotiatedMethodVersion): boolean {
-  const required = CREATE_CHAT_THREAD_REQUIREMENT.version;
+  return negotiatedAtLeast(version, CREATE_CHAT_THREAD_REQUIREMENT.version);
+}
+
+/** Whether the host takes a chat draft's first Send (`useEpicSendChatDraft`). */
+export function sendsThreadDrafts(version: NegotiatedMethodVersion): boolean {
+  return negotiatedAtLeast(version, CREATE_CHAT_DRAFT_SEND_REQUIREMENT.version);
+}
+
+function negotiatedAtLeast(
+  version: NegotiatedMethodVersion,
+  required: { readonly major: number; readonly minor: number },
+): boolean {
   return (
     version !== null &&
     version !== false &&
@@ -84,10 +104,14 @@ export interface ThreadFork {
 
 function openDraft(
   epicId: string,
-  thread: CreateChatThread | null,
-  fork: ThreadFork | null,
+  target: {
+    readonly thread: CreateChatThread | null;
+    readonly fork: ThreadFork | null;
+    readonly anchorTitle: string | null;
+  },
   quote: JsonContent | null,
 ): void {
+  const { thread, fork, anchorTitle } = target;
   const handle = getOpenEpicRegistry().peek(epicId);
   const userId = useAuthStore.getState().profile?.userId;
   const initialCanvas = useEpicCanvasStore.getState();
@@ -101,59 +125,171 @@ function openDraft(
     toast.error("Open this task and sign in to start a conversation.");
     return;
   }
-  let hostId = handle.hostId;
-  if (thread !== null) {
-    const chats = handle.store.getState().chats.byId;
-    const bot = Object.hasOwn(chats, thread.botChatId)
-      ? chats[thread.botChatId]
-      : null;
-    if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
-      toast.error(
-        "This bot or its computer is unavailable. Reopen the bot and try again.",
-      );
-      return;
-    }
-    hostId = bot.hostId;
-    const powers = readChatPowers(handle, bot.id, hostId);
-    if (powers !== "full") {
-      toast.error(chatPowersNotice(powers, "bot"));
-      return;
-    }
-  }
-  void createChatDraft({ epicId, userId, hostId, thread, fork }, quote)
-    .then((draft) => {
-      const canvas = useEpicCanvasStore.getState();
-      if (
-        useAuthStore.getState().profile?.userId !== userId ||
-        canvas.resolveTabIdForEpic(epicId) !== tabId ||
-        !canvas.openTabOrder.includes(tabId)
-      ) {
-        return closeChatDraft(userId, draft.id);
-      }
+  const hostId = draftHostOf(handle, thread);
+  if (hostId === null) return;
+  const stillOpen = (): boolean => {
+    const canvas = useEpicCanvasStore.getState();
+    return (
+      useAuthStore.getState().profile?.userId === userId &&
+      canvas.resolveTabIdForEpic(epicId) === tabId &&
+      canvas.openTabOrder.includes(tabId)
+    );
+  };
+  const open = (ref: ChatDraftTileRef): void => {
+    if (thread) openInSidePane(epicId, ref);
+    else openInBotsPaneOnLeft(epicId, ref);
+  };
+  const createAndOpen = () =>
+    createChatDraft(
+      { epicId, userId, hostId, thread, fork, anchorTitle },
+      quote,
+    ).then((draft) => {
+      if (!stillOpen()) return closeChatDraft(userId, draft.id);
       const initialTitle =
         fork === null || fork.titlePrefix === null
-          ? ""
+          ? (anchorTitle ?? "")
           : prefixedThreadTitle(
               fork.titlePrefix,
               extractPlainTextFromComposerJSONContent(draft.content),
             );
-      const ref: ChatDraftTileRef = {
+      open({
         type: "chat-draft",
         id: draft.id,
         instanceId: uuidv4(),
         hostId,
         name: displayTitle(initialTitle, thread ? "thread" : "bot"),
-      };
-      if (thread) openInSidePane(epicId, ref);
-      else openInBotsPaneOnLeft(epicId, ref);
+      });
+    });
+  // A plain new bot or fresh thread focuses one of its kind already open here
+  // and unused, rather than opening another; a second press while the first
+  // is still opening its tab does nothing.
+  const reusable =
+    fork === null &&
+    quote === null &&
+    (thread === null || thread.anchorMessageId === null);
+  const key = JSON.stringify([epicId, thread?.botChatId ?? null]);
+  if (reusable && openingDrafts.has(key)) return;
+  if (reusable) openingDrafts.add(key);
+  void (
+    reusable
+      ? unusedDraftTab({ epicId, tabId, userId, hostId, thread })
+      : Promise.resolve(null)
+  )
+    .then((unused) => {
+      if (unused === null) return createAndOpen();
+      if (!stillOpen()) return;
+      const live =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          unused.instanceId
+        ];
+      if (
+        live?.type === "chat-draft" &&
+        live.instanceId === unused.instanceId &&
+        live.id === unused.id &&
+        live.hostId === unused.hostId
+      ) {
+        open(live);
+        return;
+      }
+      return createAndOpen();
     })
     .catch(() =>
       toast.error("Couldn't save the draft on this device. Try again."),
+    )
+    .finally(() => {
+      if (reusable) openingDrafts.delete(key);
+    });
+}
+
+/** Plain new bots and fresh threads being opened, by task and bot. */
+const openingDrafts = new Set<string>();
+
+/**
+ * The computer a new draft is for: the task's, or for a thread its bot's.
+ * `null`, having said why, when the bot cannot take a thread.
+ */
+function draftHostOf(
+  handle: OpenEpicStoreHandle,
+  thread: CreateChatThread | null,
+): string | null {
+  if (thread === null) return handle.hostId;
+  const chats = handle.store.getState().chats.byId;
+  const bot = Object.hasOwn(chats, thread.botChatId)
+    ? chats[thread.botChatId]
+    : null;
+  if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
+    toast.error(
+      "This bot or its computer is unavailable. Reopen the bot and try again.",
     );
+    return null;
+  }
+  const powers = readChatPowers(handle, bot.id, bot.hostId);
+  if (powers !== "full") {
+    toast.error(chatPowersNotice(powers, "bot"));
+    return null;
+  }
+  return bot.hostId;
+}
+
+/**
+ * This person's draft tab open in the task's view tab `tabId` for the same new
+ * bot (`thread` null) or fresh thread of the same bot, with nothing typed,
+ * attached or sent in it; `null` when there is none.
+ */
+async function unusedDraftTab(input: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly userId: string;
+  readonly hostId: string;
+  readonly thread: CreateChatThread | null;
+}): Promise<ChatDraftTileRef | null> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[input.tabId];
+  if (canvas === undefined) return null;
+  for (const ref of Object.values(canvas.tilesByInstanceId)) {
+    if (ref?.type !== "chat-draft" || ref.hostId !== input.hostId) continue;
+    const draft =
+      useChatDrafts.getState().get(ref.id) ??
+      (await readChatDraft(input.userId, ref.id));
+    if (
+      draft !== undefined &&
+      draft.hostId === ref.hostId &&
+      unusedDraftFor(draft, input)
+    )
+      return ref;
+  }
+  return null;
+}
+
+function unusedDraftFor(
+  draft: ChatDraft,
+  target: {
+    readonly epicId: string;
+    readonly userId: string;
+    readonly thread: CreateChatThread | null;
+  },
+): boolean {
+  const sameTarget =
+    target.thread === null
+      ? draft.thread === null
+      : draft.thread?.botChatId === target.thread.botChatId &&
+        draft.thread.anchorMessageId === null;
+  return (
+    sameTarget &&
+    draft.userId === target.userId &&
+    draft.epicId === target.epicId &&
+    draft.fork === null &&
+    draft.submission === null &&
+    draft.destination === null &&
+    draft.transfer === null &&
+    draft.files.length === 0 &&
+    draft.crops.length === 0 &&
+    draft.browserAnnotations.length === 0 &&
+    !contentHasInput(draft.content)
+  );
 }
 
 export function createTaskBot(taskId: string): void {
-  openDraft(taskId, null, null, null);
+  openDraft(taskId, { thread: null, fork: null, anchorTitle: null }, null);
 }
 
 export function startFreshThread(taskId: string, botChatId: string): void {
@@ -169,6 +305,57 @@ export function createBotThread(
   createBotThreadWithDraft(taskId, botChatId, anchor, { draft: null, fork });
 }
 
+/**
+ * Whether `chat` is the person's own live thread of `bot` from the message
+ * `anchorMessageId`, on the bot's computer.
+ */
+export function isViewersThreadAt(
+  chat: ChatProjection,
+  bot: {
+    readonly id: string;
+    readonly hostId: string | null;
+    readonly userId: string | null;
+  },
+  anchorMessageId: string,
+): boolean {
+  return (
+    threadListedUnderBot(
+      { threadOf: chat.threadOf, hostId: chat.hostId, userId: chat.userId },
+      bot,
+    ) &&
+    chat.anchorMessageId === anchorMessageId &&
+    chat.ownedByViewer &&
+    chat.archivedAt === null &&
+    chat.hostId === bot.hostId
+  );
+}
+
+/**
+ * The person's thread of `botChatId` from the message `anchorMessageId`: the
+ * earliest created, which is the one the host adds a first Send from that
+ * message to. `null` when the app knows of none.
+ */
+export function viewersThreadAt(
+  chats: Readonly<Record<string, ChatProjection>>,
+  botChatId: string,
+  anchorMessageId: string,
+): ChatProjection | null {
+  if (!Object.hasOwn(chats, botChatId)) return null;
+  const bot = chats[botChatId];
+  let earliest: ChatProjection | null = null;
+  for (const chat of Object.values(chats)) {
+    if (!isViewersThreadAt(chat, bot, anchorMessageId)) continue;
+    if (earliest === null || chat.createdAt < earliest.createdAt)
+      earliest = chat;
+  }
+  return earliest;
+}
+
+/**
+ * For a plain anchored open, open the person's thread from `anchor` when the
+ * app knows of one, with its box as it is; otherwise open a draft of a new
+ * one, created at its first Send. `null` makes a fresh thread.
+ */
 export function createBotThreadWithDraft(
   taskId: string,
   botChatId: string,
@@ -178,17 +365,39 @@ export function createBotThreadWithDraft(
     readonly fork: ThreadFork | null;
   },
 ): void {
+  if (anchor !== null && start.fork === null && start.draft === null) {
+    const chats = getOpenEpicRegistry().peek(taskId)?.store.getState()
+      .chats.byId;
+    const existing =
+      chats === undefined
+        ? null
+        : viewersThreadAt(chats, botChatId, anchor.messageId);
+    if (existing !== null) {
+      openThread(taskId, existing.id);
+      return;
+    }
+  }
   openDraft(
     taskId,
     {
-      botChatId,
-      anchorMessageId: anchor?.messageId ?? null,
-      anchorAt:
-        anchor === null || anchor.at === null ? null : Math.round(anchor.at),
+      thread: {
+        botChatId,
+        anchorMessageId: anchor?.messageId ?? null,
+        anchorAt:
+          anchor === null || anchor.at === null ? null : Math.round(anchor.at),
+      },
+      fork: start.fork,
+      anchorTitle: anchorTitle(anchor),
     },
-    start.fork,
     start.draft,
   );
+}
+
+/** The name `anchor` gives a thread from it, or `null` when it gives none. */
+function anchorTitle(anchor: BotThreadAnchor | null): string | null {
+  if (anchor === null) return null;
+  const name = threadNameFromAnchor(anchor.text);
+  return name.length === 0 ? null : name;
 }
 
 export type SideConversation =
@@ -196,98 +405,20 @@ export type SideConversation =
   | { readonly kind: "refused"; readonly message: string }
   | { readonly kind: "fork" };
 
-/** A worker can be forked. Failure to resolve a bot never authorizes a fork. */
+const FORK: SideConversation = { kind: "fork" };
+
+/**
+ * Where `/btw`, `/side` and Cross Question send a fork of `chatId`: the same
+ * place as an explicit Fork ({@link forkDestinationOf}), except that the
+ * person's own bot asked from another computer than its own, or from a chat
+ * that is not that person's, is refused rather than forked without a word.
+ */
 export function sideConversationOf(
   taskId: string,
   chatId: string,
   hostId: string,
 ): SideConversation {
-  const handle = getOpenEpicRegistry().peek(taskId);
-  if (!handle)
-    return {
-      kind: "refused",
-      message: "Reopen this conversation and try again.",
-    };
-  const chats = handle.store.getState().chats.byId;
-  if (!Object.hasOwn(chats, chatId))
-    return {
-      kind: "refused",
-      message: "Start a thread from a bot you own in this task.",
-    };
-  const source = chats[chatId];
-  if (source.chatKind === "agent") return { kind: "fork" };
-  const botId = source.chatKind === "thread" ? source.threadOf : source.id;
-  if (!botId || !Object.hasOwn(chats, botId))
-    return {
-      kind: "refused",
-      message: "The bot for this conversation is unavailable.",
-    };
-  const bot = chats[botId];
-  if (!bot.ownedByViewer || bot.userId !== source.userId)
-    return {
-      kind: "refused",
-      message: "You can only start a thread on your own bot.",
-    };
-  if (bot.archivedAt !== null)
-    return {
-      kind: "refused",
-      message: "Restore the bot before starting a thread.",
-    };
-  if (bot.hostId !== hostId || source.hostId !== hostId) {
-    return {
-      kind: "refused",
-      message: "Start the thread from your bot on its own computer.",
-    };
-  }
-  const powers = readChatPowers(handle, bot.id, hostId);
-  if (powers !== "full")
-    return { kind: "refused", message: chatPowersNotice(powers, "bot") };
-  if (bot.chatKind !== "bot")
-    return {
-      kind: "refused",
-      message: "The bot for this conversation is unavailable.",
-    };
-  return threadDestination(taskId, hostId, bot.id);
-}
-
-function threadDestination(
-  taskId: string,
-  hostId: string,
-  botChatId: string,
-): SideConversation {
-  const version = readNegotiatedMethodVersion(hostId, "epic.createChat");
-  if (version === null)
-    return {
-      kind: "refused",
-      message: "Reconnect to the bot's computer and try again.",
-    };
-  if (!createsThreads(version))
-    return { kind: "refused", message: THREAD_NEEDS_NEWER_COMPUTER_MESSAGE };
-  const older = olderComputerCreateRefusal(taskId, hostId);
-  if (older !== null) return { kind: "refused", message: older };
-  return { kind: "thread", botChatId };
-}
-
-function sameHostLiveViewerBot(
-  bot: {
-    readonly ownedByViewer: boolean;
-    readonly userId: string | null;
-    readonly archivedAt: number | null;
-    readonly hostId: string | null;
-  },
-  source: {
-    readonly userId: string | null;
-    readonly hostId: string | null;
-  },
-  hostId: string,
-): boolean {
-  return (
-    bot.ownedByViewer &&
-    bot.userId === source.userId &&
-    bot.archivedAt === null &&
-    bot.hostId === hostId &&
-    source.hostId === hostId
-  );
+  return threadOrForkOf(taskId, chatId, hostId, "side");
 }
 
 /**
@@ -301,29 +432,51 @@ export function forkDestinationOf(
   chatId: string,
   hostId: string,
 ): SideConversation {
+  return threadOrForkOf(taskId, chatId, hostId, "fork");
+}
+
+function threadOrForkOf(
+  taskId: string,
+  chatId: string,
+  hostId: string,
+  action: "side" | "fork",
+): SideConversation {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (!handle) return { kind: "fork" };
+  if (!handle) return FORK;
   const chats = handle.store.getState().chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return { kind: "fork" };
+  if (!Object.hasOwn(chats, chatId)) return FORK;
   const source = chats[chatId];
-  if (source.chatKind === "agent") return { kind: "fork" };
+  if (source.chatKind === "agent") return FORK;
   const botId = source.chatKind === "thread" ? source.threadOf : source.id;
-  if (!botId || !Object.hasOwn(chats, botId)) return { kind: "fork" };
+  if (!botId || !Object.hasOwn(chats, botId)) return FORK;
   const bot = chats[botId];
-  if (!sameHostLiveViewerBot(bot, source, hostId)) return { kind: "fork" };
+  if (bot.chatKind !== "bot" || !bot.ownedByViewer || bot.archivedAt !== null) {
+    return FORK;
+  }
+  const mismatch = threadMismatch(bot, source, hostId);
+  if (mismatch !== null)
+    return action === "fork" ? FORK : { kind: "refused", message: mismatch };
+  if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
+    return FORK;
   const powers = readChatPowers(handle, bot.id, hostId);
   if (powers !== "full")
     return { kind: "refused", message: chatPowersNotice(powers, "bot") };
-  if (
-    bot.chatKind !== "bot" ||
-    !createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat"))
-  ) {
-    return { kind: "fork" };
-  }
   const older = olderComputerCreateRefusal(taskId, hostId);
   return older === null
     ? { kind: "thread", botChatId: bot.id }
     : { kind: "refused", message: older };
+}
+
+function threadMismatch(
+  bot: ChatProjection,
+  source: ChatProjection,
+  hostId: string,
+): string | null {
+  if (bot.userId !== source.userId)
+    return "You can only start a thread on your own bot.";
+  if (bot.hostId !== hostId || source.hostId !== hostId)
+    return "Start the thread from your bot on its own computer.";
+  return null;
 }
 
 /**

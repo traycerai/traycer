@@ -31,6 +31,8 @@ import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-wo
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
+import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type {
   ArtifactProjection,
@@ -150,6 +152,27 @@ function selectMentionSlice(state: {
   };
 }
 
+/**
+ * The Bots page's own copy of `bots` in the person's Bots order, `null` while
+ * none is served. Root search ranks `bots` as they are, and at an equal match
+ * keeps their order, so it is not reordered in place.
+ */
+function useBotPageEntries(
+  active: boolean,
+  epicId: string | null,
+  bots: ReadonlyArray<EpicChatMentionEntry>,
+): ReadonlyArray<EpicChatMentionEntry> | null {
+  // A closed picker reads no order, so an order moving redraws no composer.
+  const order = useTaskBotOrder(active && epicId !== null ? epicId : "");
+  return useMemo(
+    () =>
+      order === null
+        ? null
+        : ownBotsInOrder(bots, (entry) => entry.chatId, order),
+    [bots, order],
+  );
+}
+
 export function useMentionItems(params: UseMentionItemsParams): void {
   const {
     pickerStore,
@@ -202,6 +225,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentChatId,
     });
   }, [active, handle, currentEpicId, currentChatId]);
+  const botPageEntries = useBotPageEntries(
+    active,
+    currentEpicId,
+    taskBotEntries.bots,
+  );
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and
@@ -405,6 +433,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       teamMembers: [],
       botEntries: EMPTY_CHAT_ENTRIES,
+      botPageEntries: null,
       threadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
       workerEntries: EMPTY_CHAT_ENTRIES,
@@ -428,6 +457,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       teamMembers: [],
       botEntries: EMPTY_CHAT_ENTRIES,
+      botPageEntries: null,
       threadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
       workerEntries: EMPTY_CHAT_ENTRIES,
@@ -575,6 +605,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       teamMembers: collaborators.data?.ownerTeam?.members ?? [],
       botEntries: taskBotEntries.bots,
+      botPageEntries,
       threadEntries: taskBotEntries.threads,
       unlistedChatEntries: taskBotEntries.unlisted,
       workerEntries: taskBotEntries.workers,
@@ -589,6 +620,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       collaborators.data,
       taskBotEntries,
+      botPageEntries,
       epicTerminalEntries,
       epicAttachedRoots,
       browserTabEntries,

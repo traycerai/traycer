@@ -3,6 +3,7 @@ import {
   isBotGreetingMessageId,
 } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -71,9 +72,10 @@ export interface CourierTranscriptInput {
  *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
- * - each send the agent made to a bot or a thread of the task that finished
- *   cleanly, as a copy of its segment marked with the chat its line names
- *   (`courierExchangeOf`) and timed by its send, with no clock of its own;
+ * - each send the agent made to a bot or a thread of the task that went out
+ *   or is known not to have arrived, as a copy of its segment marked with the
+ *   chat its line names (`courierExchangeOf`) and whether it arrived, timed
+ *   by its send, with no clock of its own;
  *   sends one after another with nothing kept between them in one turn are
  *   one line, on the first, naming each chat once (across turns, see
  *   {@link joinCourierLinesAcrossRows});
@@ -98,6 +100,10 @@ export interface CourierTranscriptInput {
  *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its
  *   settled card;
+ * - stamped setup proposals and created sandbox cards, including those
+ *   lifted from subagents, with the live cards' original identities;
+ * - connector and trigger proposals, including settled ones and those under
+ *   a subagent, as requests at their original position;
  * - a tool call stamped with a request (a question raised for the person),
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
@@ -626,6 +632,27 @@ function agentReceiverOf(segment: ToolSegment): string | null {
 }
 
 /**
+ * What a send to another agent is known to have done: `"reached"` when it
+ * completed and its delivery to another computer did not fail or expire,
+ * `"failed"` only on evidence that it did not arrive (the call errored or was
+ * refused, or its delivery failed or expired), and `null` when nothing says:
+ * still going out, or cut off by a Stop or a steer before its result. A
+ * completion that carries a receipt reached the agent even if an earlier
+ * error on the same block is still set. A delivery still queued, even to a
+ * computer seen offline, is not a failure.
+ */
+function sendOutcome(segment: ToolSegment): "reached" | "failed" | null {
+  const delivery = segment.agentMessageDelivery?.state;
+  if (delivery === "failed" || delivery === "expired") return "failed";
+  if (segment.status === "completed") {
+    return segment.error === null || segment.agentMessageReceipt !== null
+      ? "reached"
+      : "failed";
+  }
+  return segment.status === "errored" && !segment.stopped ? "failed" : null;
+}
+
+/**
  * Only a completed call with no error reached the person. A refused send ends
  * `errored`, and its error text can be null, so `status` decides, not `error`
  * alone.
@@ -660,6 +687,8 @@ function projectRow(
             direction: "received",
             peers: [peer],
             messages: 1,
+            failed: 0,
+            failedPeers: [],
             messageId: row.id,
           },
         );
@@ -846,14 +875,24 @@ function projectToolSegment(
   exchangePeers: CourierExchangePeers,
 ): ReadonlyArray<MessageSegment> {
   // A question the agent raised for the person, open or settled: its own card.
-  if (segment.request !== undefined) return [segment];
+  if (segment.request !== undefined) {
+    // A setup stamp would win in AssistantSegment, even though the reduced
+    // transcript keeps only the request. Leave the original full row intact.
+    if (segment.sandboxSetupProposal === undefined) return [segment];
+    const request = { ...segment };
+    delete request.sandboxSetupProposal;
+    return [request];
+  }
   const receiver = agentReceiverOf(segment);
   if (receiver !== null) {
-    // A message to a bot or a thread that went out: a line naming it. One to
-    // a worker, or one that did not go out, is not drawn.
-    // It keeps its send's time, for the day it is drawn in, and shows none.
+    // A message to a bot or a thread that went out or is known not to have
+    // arrived: a line naming it, counting the second as failed. One to a
+    // worker, or one whose outcome is unknown, is not drawn. It keeps its
+    // send's time, for the day it is drawn in, and shows none.
     const peer = exchangePeers.get(receiver);
-    return peer !== undefined && finishedCleanly(segment)
+    const outcome = sendOutcome(segment);
+    const failed = outcome === "failed";
+    return peer !== undefined && outcome !== null
       ? [
           timed(
             markCourierExchange(
@@ -862,6 +901,8 @@ function projectToolSegment(
                 direction: "sent",
                 peers: [peer],
                 messages: 1,
+                failed: failed ? 1 : 0,
+                failedPeers: failed ? [peer] : [],
                 messageId: segment.agentMessageReceipt?.messageId ?? null,
               },
             ),
@@ -898,7 +939,29 @@ function projectToolSegment(
   if (segment.skillChange !== undefined) {
     return [timed(skillLine(segment, segment.skillChange), segment.startedAt)];
   }
-  return segment.artifact === null ? [] : [timed(segment, segment.startedAt)];
+  return projectToolCard(segment, false);
+}
+
+function projectToolCard(
+  segment: ToolSegment,
+  nested: boolean,
+): ReadonlyArray<ToolSegment> {
+  const unclaimed =
+    segment.request === undefined && segment.agentMessageSend === null;
+  if (
+    unclaimed &&
+    (segment.deferredTriggerProposal !== undefined ||
+      segment.triggerProposal !== undefined ||
+      segment.connectorProposal !== undefined)
+  ) {
+    return [timed(segment, segment.startedAt)];
+  }
+  if (
+    segment.artifact === null &&
+    (!unclaimed || focusedSandboxCard(segment) === null)
+  )
+    return [];
+  return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
 /** A copy of a skill card's segment, marked to draw as a line. */
@@ -911,10 +974,10 @@ function skillLine(
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * a send to the person, an artifact call and a skill card by the call's own
- * start, a documents line by its first change, and the person's file-edit
- * decision by its event. A segment the data
- * gives no time is absent, and its turn's other times stand around it.
+ * sends, artifacts, proposals, sandbox and skill cards by the call's start, a
+ * documents line by its first change, and the person's file-edit decision by
+ * its event. A segment without a time is absent, and its turn's other times
+ * stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -1057,9 +1120,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * The artifact-stamped calls, the skill cards and the clean sends to the
- * person a subagent made, at any depth, in block order, each send as the text
- * the person reads.
+ * A subagent's artifact calls, proposals, sandbox cards, skill cards and
+ * clean sends to the person, at any depth, in block order, each send as
+ * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */
@@ -1080,7 +1143,7 @@ function nestedKeptCalls(
     if (child.skillChange !== undefined) {
       return [skillLine(child, child.skillChange)];
     }
-    return child.artifact === null ? [] : [child];
+    return projectToolCard(child, true);
   });
 }
 

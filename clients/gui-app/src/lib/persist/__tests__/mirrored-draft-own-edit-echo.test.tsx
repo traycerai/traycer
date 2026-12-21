@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -157,7 +158,9 @@ function caretAfter(text: string) {
 
 /** Main's saved row for the test's chat, as its record keeps it. */
 async function savedRow(main: DesktopStateTestMain) {
-  const saved = (await savedComposerState(main)).drafts[KEY];
+  const saved = (await savedComposerState(main)).drafts[
+    stampDraftKey(identity.userId, KEY)
+  ];
   if (saved === undefined) throw new Error("main saved no row");
   return JSON.parse(saved) as {
     readonly content: JsonContent;

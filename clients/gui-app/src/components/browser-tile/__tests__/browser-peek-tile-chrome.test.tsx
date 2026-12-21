@@ -1,6 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -26,7 +26,6 @@ import {
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
-import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 import { isMac } from "@/lib/keybindings/platform";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
@@ -234,18 +233,6 @@ function armedTileAttributeName(): string {
   throw new Error("expected armed tile attribute");
 }
 
-function historyRouter(): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: ["/"] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
-}
-
 function settingsChord(): KeyboardEventInit {
   if (isMac()) {
     return { code: "Comma", key: ",", metaKey: true, ctrlKey: false };
@@ -347,7 +334,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     },
   );
 
-  it("reports the whole pane once and sends nothing when Take over appears and goes away over a fixed preset", async () => {
+  it("reports the whole pane once and sends nothing when an agent holds the size and then lets go over a fixed preset", async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
@@ -397,7 +384,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
     const view = renderPeekTile(tile(watching("another-viewer")));
     liveStream();
     await act(() => vi.advanceTimersByTimeAsync(250));
-    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
     expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
       { claim: false, geometry: { width: 1000, height: 700 } },
     ]);
@@ -407,7 +393,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
     );
     await act(() => vi.advanceTimersByTimeAsync(250));
 
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     expect(reportViewport).toHaveBeenCalledTimes(1);
     expect(setViewport).not.toHaveBeenCalled();
   });
@@ -426,7 +411,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     });
     try {
       renderPeekTile(
-        <KeybindingProvider router={historyRouter()}>
+        <KeybindingProvider router={buildProviderRouterSource("/")}>
           <BrowserPeekTile
             scope={{ kind: "epic", epicId: "epic-1" }}
             visible={hookState.visible}

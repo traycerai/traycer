@@ -17,6 +17,7 @@ import { applyEntryZoom } from "./browser-view-entry-factory";
 interface ViewportEntry {
   latest: BrowserViewElectronViewport;
   confirmed: BrowserViewElectronViewport | null;
+  unconfirmedAfterFailure: boolean;
   confirmedZoom: number | null;
   work: Promise<void>;
 }
@@ -57,6 +58,7 @@ export class BrowserViewViewport {
     const state = this.states.get(entry) ?? {
       latest: input,
       confirmed: null,
+      unconfirmedAfterFailure: false,
       confirmedZoom: null,
       work: Promise.resolve(),
     };
@@ -72,7 +74,13 @@ export class BrowserViewViewport {
     this.states.set(entry, state);
     const applied = state.work.then(async () => {
       this.requireCurrent(entry, state, input);
-      await this.annotations.preserveBeforeViewportChange(entry);
+      if (
+        isLocalFitResize(state.confirmed, state.unconfirmedAfterFailure, input)
+      ) {
+        await this.annotations.awaitInFlightCapture(entry);
+      } else {
+        await this.annotations.preserveBeforeViewportChange(entry);
+      }
       this.requireCurrent(entry, state, input);
       const before = state.confirmed ?? {
         ...input,
@@ -88,6 +96,7 @@ export class BrowserViewViewport {
           await entry.debugSession?.setTouchEmulation(input.touch === true);
         this.requireCurrent(entry, state, input);
         state.confirmed = { ...input, geometry };
+        state.unconfirmedAfterFailure = false;
         state.confirmedZoom = entry.webContents.getZoomFactor();
         return geometry;
       } catch (error) {
@@ -102,6 +111,7 @@ export class BrowserViewViewport {
           error instanceof ViewportNotDrawnError
         ) {
           state.confirmed = null;
+          state.unconfirmedAfterFailure = true;
           throw error;
         }
         if (this.entries.isCurrent(entry)) {
@@ -111,6 +121,7 @@ export class BrowserViewViewport {
               await entry.debugSession?.setTouchEmulation(before.touch);
           } catch (rollbackError) {
             state.confirmed = null;
+            state.unconfirmedAfterFailure = true;
             // The guest holds the rollback request and lays it out once the
             // window draws, so the reason worth reporting is the first one.
             if (rollbackError instanceof ViewportNotDrawnError) throw error;
@@ -430,6 +441,26 @@ export class BrowserViewViewport {
     });
     return acknowledged.finally(() => drawing?.release());
   }
+}
+
+/**
+ * A local pane resize while staying in Fit mode: the guest reflows in place
+ * without switching viewport presets, so an open annotation session stays
+ * active instead of auto-attaching and closing.
+ */
+function isLocalFitResize(
+  confirmed: BrowserViewElectronViewport | null,
+  unconfirmedAfterFailure: boolean,
+  next: BrowserViewElectronViewport,
+): boolean {
+  if (next.intent.mode !== "fit" || next.remoteHolder) return false;
+  if (unconfirmedAfterFailure) return false;
+  if (confirmed === null) return !next.touch;
+  return (
+    confirmed.intent.mode === "fit" &&
+    !confirmed.remoteHolder &&
+    confirmed.touch === next.touch
+  );
 }
 
 function withinNativePixel(

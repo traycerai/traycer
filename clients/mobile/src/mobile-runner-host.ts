@@ -194,6 +194,10 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type {
+  ConnectorReturnDelivery,
+  ConnectorReturnStore,
+} from "@traycer-clients/shared/platform/connector-return";
 import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
@@ -216,6 +220,7 @@ import {
   type SandboxCostFetchResult,
   type SandboxFetchResult,
   type SandboxCreateFetchResult,
+  type SandboxDestroyGuard,
   type SandboxListFetchResult,
   type SandboxCancelWakeFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -264,6 +269,8 @@ import type {
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
+import type { MobileConnectorReturns } from "./connector-returns";
+import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
 import { approveVisibleScreen } from "./sentry";
@@ -424,10 +431,10 @@ export interface MobileRunnerHostOptions {
   /**
    * OS-delivered link-login codes (a QR scanned by the system camera), or
    * `null` on the web entry, which no OS opens URLs into. Constructed and
-   * STARTED by the entry point: the capture has to be listening before this
-   * host is even built, since a cold launch delivers the URL once.
+   * started by the entry point to buffer arrivals before the host exists.
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  readonly connectorReturns: MobileConnectorReturns | null;
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
    * usage image, a Mermaid PNG, a chat image), or `null` where the plugins it
@@ -561,6 +568,8 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly linkCodeScanner: ILinkCodeScanner | null;
   readonly deviceDescriber: IDeviceDescriber | null;
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  private readonly connectorReturns: MobileConnectorReturns | null;
+  readonly connectorReturnStore: ConnectorReturnStore;
   readonly deviceFlow: MobileDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
   private readonly voiceAudio: MobileVoiceAudio | null;
@@ -645,6 +654,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.linkCodeScanner = options.linkCodeScanner;
     this.deviceDescriber = options.deviceDescriber;
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
+    this.connectorReturns = options.connectorReturns;
     this.fileSave = options.fileSave;
     this.canCopyImages = options.canCopyImages;
     this.systemBack = options.systemBack;
@@ -665,6 +675,7 @@ export class MobileRunnerHost implements IRunnerHost {
           },
     );
     this.tokenStore = this.mobileTokenStore;
+    this.connectorReturnStore = this.mobileTokenStore.connectorReturnStore;
     let observedCredentialVersion = this.mobileTokenStore.credentialVersion();
     this.mobileTokenStore.subscribeCommits(() => {
       const version = this.mobileTokenStore.credentialVersion();
@@ -1606,7 +1617,7 @@ export class MobileRunnerHost implements IRunnerHost {
   async destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
     answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult> {
     return destroySandboxViaHttp(
@@ -1667,6 +1678,7 @@ export class MobileRunnerHost implements IRunnerHost {
     timeoutMs: number,
     waitForCapacity: boolean | void,
     answerOnceRecorded: boolean | void,
+    force: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1678,6 +1690,7 @@ export class MobileRunnerHost implements IRunnerHost {
       timeoutMs,
       waitForCapacity,
       answerOnceRecorded,
+      force,
     );
   }
 
@@ -1811,6 +1824,16 @@ export class MobileRunnerHost implements IRunnerHost {
 
   async openFullDiskAccessSettings(): Promise<void> {
     // No Full Disk Access pane, and no login import, on mobile.
+  }
+
+  get connectorReturnScheme(): string | null {
+    return this.connectorReturns?.connectorReturnScheme ?? null;
+  }
+
+  onConnectorReturn(
+    handler: (delivery: ConnectorReturnDelivery) => void,
+  ): Disposable {
+    return this.connectorReturns?.onConnectorReturn(handler) ?? disposable();
   }
 
   onAuthCallback(handler: () => void): Disposable {
@@ -2186,6 +2209,7 @@ function isMissingStorageItem(error: unknown): boolean {
  * in one tab is not seen by another until that tab reloads.
  */
 class MobileTokenStore implements ITokenStore {
+  readonly connectorReturnStore: MobileConnectorReturnStore;
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
   private readonly commitListeners = new Set<
     (commit: CredentialCommit) => void
@@ -2216,7 +2240,12 @@ class MobileTokenStore implements ITokenStore {
     private readonly secureStorage: ISecureStorage,
     private readonly authnBaseUrl: string,
     private readonly onSignInEnded: (() => void) | null,
-  ) {}
+  ) {
+    this.connectorReturnStore = new MobileConnectorReturnStore(
+      authnBaseUrl,
+      (run) => this.serialize(async () => run(await this.get())),
+    );
+  }
 
   subscribeSignInStorageLow(): Disposable {
     return { dispose: () => undefined };
@@ -2429,6 +2458,7 @@ class MobileTokenStore implements ITokenStore {
     this.cachedCredential = Promise.resolve(null);
     this.onSignInEnded?.();
     this.commit(null, true);
+    await this.connectorReturnStore.endSession();
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {
@@ -2534,7 +2564,8 @@ class MobileTokenStore implements ITokenStore {
       if (guard !== null && !guard(current)) {
         return false;
       }
-      if (current !== null && !sameLogin(current, credentials)) {
+      const replaced = current !== null && !sameLogin(current, credentials);
+      if (replaced) {
         await this.prepareDestructiveChange(current);
       }
       try {
@@ -2551,6 +2582,7 @@ class MobileTokenStore implements ITokenStore {
         this.onSignInEnded?.();
       }
       this.commit(credentials, true);
+      if (replaced) await this.connectorReturnStore.endSession();
       return true;
     });
   }

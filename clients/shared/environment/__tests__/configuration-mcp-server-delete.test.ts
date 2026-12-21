@@ -6,11 +6,14 @@ import {
   disconnectConfigurationMcpServer,
   putConfigurationMcpServer,
 } from "../configuration-settings";
+import { ConnectorStartRefusal } from "../configuration-connectors";
 import type { EnvironmentConfigurationMcpServerPutRequestV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   createEnvironmentCloud,
   MCP_SERVER_BODY,
 } from "./environment-cloud-test-support";
+
+const GITHUB_CONNECT_REQUIRED_MESSAGE = "Connect GitHub in Connectors.";
 
 const ENVIRONMENT_ID = "env-1";
 const ENVIRONMENT_URL = `https://authn.example.test/api/v3/environments/${ENVIRONMENT_ID}`;
@@ -137,6 +140,66 @@ describe("an MCP server row's DELETE", () => {
       actionSnapshot,
     });
   });
+
+  it("maps a managed delete refusal after the item read", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      if (init?.method === "GET") return Response.json({ items: [] });
+      return Response.json(
+        { code: "github_connect_required" },
+        { status: 409 },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      deleteConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        { environmentId: ENVIRONMENT_ID, serverId: MCP_SERVER_BODY.server.id },
+        null,
+      ),
+    ).rejects.toMatchObject({
+      name: "EnvironmentCloudError",
+      kind: "refused",
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
+    });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      `${ENVIRONMENT_URL}/items?kind=mcp_server`,
+      SERVER_URL,
+    ]);
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("DELETE");
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe("{}");
+  });
+});
+
+it("throws the Atlassian catalogue refusal from its fenced POST", async () => {
+  const atlassianConnect = vi.fn<typeof fetch>(async () =>
+    Response.json({ code: "environment_not_found" }, { status: 404 }),
+  );
+  vi.stubGlobal("fetch", atlassianConnect);
+  const atlassianResult = connectConfigurationMcpServer(
+    createEnvironmentCloud("bearer"),
+    ENVIRONMENT_ID,
+    MCP_SERVER_BODY.server.id,
+    {
+      catalogueId: "atlassian",
+      actionSnapshot: { tools: null, install: null },
+    },
+  );
+  await expect(atlassianResult).rejects.toBeInstanceOf(ConnectorStartRefusal);
+  await expect(atlassianResult).rejects.toMatchObject({
+    code: "environment_not_found",
+  });
+  expect(atlassianConnect).toHaveBeenCalledTimes(1);
+  expect(atlassianConnect.mock.calls[0]?.[1]?.method).toBe("POST");
+  expect(String(atlassianConnect.mock.calls[0]?.[0])).toBe(
+    `${SERVER_URL}/connect`,
+  );
+  expect(JSON.parse(String(atlassianConnect.mock.calls[0]?.[1]?.body))).toEqual(
+    {
+      catalogueId: "atlassian",
+      actionSnapshot: { tools: null, install: null },
+    },
+  );
 });
 
 describe("a write without a rendered snapshot", () => {
@@ -255,6 +318,119 @@ describe("a write without a rendered snapshot", () => {
 
     expect(sentBody(fetchMock, "PATCH", SERVER_URL)).toBe(
       '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[],"toolToggles":{"claude":{"search":true}},"item":{"key":"docs","value":{"mcpServerId":"server-1","toolToggles":{"claude":{"search":true}}},"revision":3,"retire":null}}',
+    );
+  });
+
+  it("maps a managed edit refusal from the server PATCH", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) =>
+      init?.method === "GET"
+        ? Response.json({ items: [] })
+        : Response.json({ code: "github_connect_required" }, { status: 409 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      putConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
+        null,
+        null,
+      ),
+    ).rejects.toMatchObject({
+      name: "EnvironmentCloudError",
+      kind: "refused",
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
+    });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      `${ENVIRONMENT_URL}/items?kind=mcp_server`,
+      SERVER_URL,
+    ]);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "PATCH",
+    ]);
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
+      '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[]}',
+    );
+  });
+
+  it("returns an item_invalid refusal for a non-GitHub edit", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) =>
+      init?.method === "GET"
+        ? Response.json({ items: [] })
+        : Response.json({ code: "item_invalid" }, { status: 400 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      putConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
+        null,
+        null,
+      ),
+    ).resolves.toEqual({
+      outcome: "refused",
+      reason: "item_invalid",
+      serverId: null,
+    });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      `${ENVIRONMENT_URL}/items?kind=mcp_server`,
+      SERVER_URL,
+    ]);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "PATCH",
+    ]);
+  });
+
+  it("maps a managed connect refusal", async () => {
+    const connectFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ code: "github_connect_required" }, { status: 409 }),
+    );
+    vi.stubGlobal("fetch", connectFetch);
+
+    await expect(
+      connectConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        ENVIRONMENT_ID,
+        MCP_SERVER_BODY.server.id,
+        null,
+      ),
+    ).rejects.toMatchObject({
+      name: "EnvironmentCloudError",
+      kind: "refused",
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
+    });
+    expect(connectFetch).toHaveBeenCalledTimes(1);
+    expect(connectFetch.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(String(connectFetch.mock.calls[0]?.[0])).toBe(
+      `${SERVER_URL}/connect`,
+    );
+  });
+
+  it("maps a managed disconnect refusal to the GitHub Connect guidance", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({ code: "github_connect_required" }, { status: 409 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      disconnectConfigurationMcpServer(
+        createEnvironmentCloud("bearer"),
+        ENVIRONMENT_ID,
+        MCP_SERVER_BODY.server.id,
+        null,
+      ),
+    ).rejects.toMatchObject({
+      name: "EnvironmentCloudError",
+      kind: "refused",
+      message: GITHUB_CONNECT_REQUIRED_MESSAGE,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      `${SERVER_URL}/disconnect`,
     );
   });
 

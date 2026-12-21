@@ -540,6 +540,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // conversation through the feed the first page resumes.
   "host.communicationGraph.readPairPage": { ...LATEST_SCHEDULING, poll: null },
   "host.doctor": { ...LATEST_SCHEDULING, poll: null },
+  "host.effectiveSettings.read": { ...LATEST_SCHEDULING, poll: null },
   "host.update.check": {
     ...LATEST_SCHEDULING,
     poll: defineConditionPolicy("host.update.check", {
@@ -1613,6 +1614,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // A person's goal controls run in the order they were pressed: pause then
+  // resume must not arrive as resume then pause.
+  "chat.codexGoal": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A feedback draft's preview is read when the user opens "View"; the
   // decision is a click that may send, so each one runs, in order.
   "chat.feedbackDraft.preview": { ...LATEST_SCHEDULING, poll: null },
@@ -2558,6 +2566,11 @@ export const HOST_METHOD_POLL_TABLE = {
   "environment.builtInSkills.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.builtInSkills.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.accept": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.move.execute": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

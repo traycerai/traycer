@@ -352,6 +352,11 @@ vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
 vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
   useAgentStop: () => ({ mutate: () => undefined }),
 }));
+// Keep the auth store unified with the mocked composer-draft-store across
+// `vi.resetModules()`, since Vitest caches `vi.mock` factories per file.
+vi.mock("@/stores/auth/auth-store", async (importOriginal) =>
+  importOriginal<typeof import("@/stores/auth/auth-store")>(),
+);
 // The authored-edit seam is observed at the module boundary and still runs.
 vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
   const actual =
@@ -478,6 +483,7 @@ export function installChatTileStartupHandoffHooks(): void {
     useAuthStore.setState({
       status: "signed-in",
       profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
+      contextMetadata: { userId: USER, username: USER },
     });
     keys.keepStartupKeys(window);
     keys.bindStartupKeysToChat(TILE);
@@ -492,7 +498,11 @@ export function installChatTileStartupHandoffHooks(): void {
     window.removeEventListener("keydown", noteKey);
     resetDraftMirrorCoordinatorForTests();
     window.localStorage.clear();
-    useAuthStore.setState({ status: "signed-out", profile: null });
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
   });
 }
 
@@ -599,6 +609,7 @@ export function surfaceProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: {
       accessRole: "owner",
       activeHostId: "host-1",

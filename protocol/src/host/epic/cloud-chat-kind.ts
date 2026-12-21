@@ -3,6 +3,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   chatKindSchema,
   chatOldHistorySchema,
+  chatRecordFirstMessageAtSchema,
+  chatRecordFirstMessageWithoutTimeSchema,
+  refineChatRecordFirstMessage,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   cloudChatSummarySchema,
@@ -44,6 +47,51 @@ export const listCloudChatsResponseV13Schema = lazySchema(() =>
 );
 export type ListCloudChatsResponseV13 = z.infer<
   typeof listCloudChatsResponseV13Schema
+>;
+
+/**
+ * The `@1.4` cloud chat summary: the `@1.3` summary plus two facts the owning
+ * host stated on the chat's record row. An absent key is a server or host
+ * that does not say.
+ *
+ * - `firstMessageAt` (`chatRecordFirstMessageAtSchema`): `null` when nothing
+ *   was ever sent in the chat. Absent reads as written.
+ * - `anchorMessageId`: the message a thread was started from; `null` when the
+ *   chat was not started from a message. Absent reads as not known, never as
+ *   not anchored.
+ */
+export const cloudChatSummaryV14Schema = lazySchema(() =>
+  cloudChatSummaryV13Schema.extend({
+    firstMessageAt: chatRecordFirstMessageAtSchema,
+    anchorMessageId: z.string().min(1).nullable().optional(),
+  }),
+);
+export type CloudChatSummaryV14 = z.infer<typeof cloudChatSummaryV14Schema>;
+
+export const listCloudChatsResponseV14Schema = lazySchema(() =>
+  z.object({
+    chats: z.array(cloudChatSummaryV14Schema),
+  }),
+);
+export type ListCloudChatsResponseV14 = z.infer<
+  typeof listCloudChatsResponseV14Schema
+>;
+
+/** The @1.4 cloud row plus positive evidence of writing without a known time. */
+export const cloudChatSummaryV15Schema = lazySchema(() =>
+  cloudChatSummaryV14Schema
+    .extend({
+      firstMessageWithoutTime: chatRecordFirstMessageWithoutTimeSchema,
+    })
+    .superRefine(refineChatRecordFirstMessage),
+);
+export type CloudChatSummaryV15 = z.infer<typeof cloudChatSummaryV15Schema>;
+
+export const listCloudChatsResponseV15Schema = lazySchema(() =>
+  z.object({ chats: z.array(cloudChatSummaryV15Schema) }),
+);
+export type ListCloudChatsResponseV15 = z.infer<
+  typeof listCloudChatsResponseV15Schema
 >;
 
 export const resolveCloudChatHeadResponseV13Schema = lazySchema(() =>

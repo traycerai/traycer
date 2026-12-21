@@ -92,7 +92,10 @@ import {
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
-import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import {
+  McpServersSettingsPanel,
+  ProvidersSettingsPanel,
+} from "@/components/settings/panels/providers-settings-panel";
 import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
@@ -110,7 +113,7 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { world } from "./local-pick-computer-away-mocks";
 import {
@@ -312,6 +315,13 @@ const PAGES: readonly EnvironmentPage[] = [
     Panel: ShellSettingsPanel,
     ownFailure: "Couldn't read this host's shell settings.",
     body: () => screen.findByRole("button", { name: "Add a variable" }),
+  },
+  {
+    name: "Connectors",
+    section: "mcp-servers",
+    Panel: McpServersSettingsPanel,
+    ownFailure: "Connecting to the remote host…",
+    body: () => screen.findByText("No providers reported by the host."),
   },
 ];
 
@@ -662,7 +672,7 @@ const MOVE_IN_PROGRESS_CASES: ReadonlyArray<{
   readonly name: string;
   readonly line: string;
   readonly testId: string;
-  readonly status: EnvironmentStatusResponseV13;
+  readonly status: EnvironmentStatusResponseV14;
   /** Longer than the status read's poll lane for this state. */
   readonly pollWaitMs: number;
 }> = [
@@ -675,6 +685,7 @@ const MOVE_IN_PROGRESS_CASES: ReadonlyArray<{
       planes: { records: "local", broker: "local", room: "local" },
       consent: null,
       setup: { stage: "moving_settings", state: "running" },
+      moveDestination: { kind: "personal" },
     }),
     pollWaitMs: 3000,
   },
@@ -696,7 +707,6 @@ const MOVE_PAGES: ReadonlyArray<{
   readonly name: string;
   readonly section: SettingsSectionId;
 }> = [
-  { name: "Connectors", section: "mcp-servers" },
   { name: "Sandboxes", section: "sandboxes" },
   { name: "Storage", section: "storage" },
 ];
@@ -788,7 +798,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
       away: false,
     },
   ])(
-    "Connectors on a computer $name",
+    "Sandboxes on a computer $name",
     async ({ connectivity, version, servingLease, away }) => {
       world.minimumHostVersion = "1.4.0";
       world.awayAppVersion = version;
@@ -814,7 +824,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        render(settingsPage(harness, "mcp-servers"));
+        render(settingsPage(harness, "sandboxes"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -854,7 +864,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   );
 
   it.each(MOVE_IN_PROGRESS_CASES)(
-    "$name: Connectors keeps showing $line when the computer goes away, and sends it no further request",
+    "$name: Sandboxes keeps showing $line when the computer goes away, and sends it no further request",
     async (move) => {
       recordRegionManifests();
       localPick();
@@ -877,7 +887,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
       });
       try {
-        const { rerender } = render(probedSettingsPage(harness, "mcp-servers"));
+        const { rerender } = render(probedSettingsPage(harness, "sandboxes"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });
@@ -899,7 +909,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
         // G drops off the HOSTS list, inside the relay grace.
         setHostLists({ awayConnectivity: "offline", leases: [] });
         world.clients.set(AWAY_HOST_ID, awayClient().client);
-        rerender(probedSettingsPage(harness, "mcp-servers"));
+        rerender(probedSettingsPage(harness, "sandboxes"));
         await act(async () => {
           await vi.advanceTimersByTimeAsync(0);
         });

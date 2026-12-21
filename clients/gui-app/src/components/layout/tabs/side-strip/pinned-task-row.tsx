@@ -13,6 +13,7 @@ import { Pin } from "lucide-react";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   ContextMenu,
@@ -33,6 +34,7 @@ import type { SideTabLiveAgents } from "./agent-meter";
 import { TaskHoverCard } from "./task-hover-card";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { TaskListRow } from "./task-list-row";
+import type { TaskFailures } from "./task-failures";
 
 const NO_LIVE_AGENTS: SideTabLiveAgents = {
   turn: 0,
@@ -40,8 +42,15 @@ const NO_LIVE_AGENTS: SideTabLiveAgents = {
   coverage: "covered",
 };
 
-function drawNotFailed(draw: (failed: boolean) => ReactNode): ReactNode {
-  return draw(false);
+/** A closed pin's card, the same whatever the row's failure reading. */
+function cardOf(card: ReactNode): () => ReactNode {
+  return () => card;
+}
+
+function drawNotFailed(
+  draw: (failed: TaskFailures | null) => ReactNode,
+): ReactNode {
+  return draw(null);
 }
 
 /** Sortable drag wiring for a cloud pinned row; `null` for a local pin. */
@@ -104,10 +113,13 @@ export function SortablePinnedTaskRow(
 /**
  * A row in the task list's Pinned block for a task that is not open as a lone
  * tab here (either closed, or open only inside a split pair). Painted with
- * `TaskListRow` without live marks, Alt-digit badge or close cross.
+ * `TaskListRow` without live marks, Alt-digit badge or close cross. Its name
+ * is bold as the split's row is, from the task's unread reply the strip reads
+ * for every open task; a closed task's is not read, so it stays regular.
  */
 export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
   const { task, row, dragSlot } = props;
+  const unread = useUnreadReply({ epicId: row.id }, null);
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const colors = useTaskLabelColors(row.id);
@@ -169,6 +181,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
               title={row.title}
               selected={false}
               draft={false}
+              unread={unread}
               peopleMark={props.peopleMark}
               needsYouCount={0}
               agents={NO_LIVE_AGENTS}
@@ -183,7 +196,8 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
               dropIndicator={null}
               pairPreview={null}
               dragSource={false}
-              card={
+              lifted={dragSlot?.isDragging ?? false}
+              card={cardOf(
                 <TaskHoverCard
                   task={{
                     id: row.id,
@@ -197,9 +211,11 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
                       row.kind === "factory" ? { color: row.badgeColor } : null,
                     environmentName: props.environmentName,
                     close: null,
+                    // A closed pin's row draws no pings, so its card says none.
+                    counts: null,
                   }}
-                />
-              }
+                />,
+              )}
               cardEnabled={!stripDragging && !props.anyDragging}
             />
           </div>

@@ -246,11 +246,182 @@ test("signing in, pads the code panel's foot as much as its head", async ({
   );
 });
 
+// The phone shell's open tabs are a plain list. The desktop list keeps its
+// section headers; the phone strip keeps strip order and the same row status.
+test.describe("the phone strip's open tabs", () => {
+  const PHONE_SCENE_STRIP = `${fixture("side-tab-strip")}?edge=left&scene=sections&form=expanded`;
+
+  async function openPhoneSceneStrip(page: Page, query: string): Promise<void> {
+    await page.goto(`${PHONE_SCENE_STRIP}${query}`);
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    await nextFrames(page, 4);
+  }
+
+  const titleText = (page: Page, id: string): Locator =>
+    row(page, id)
+      .getByTestId("side-tab-title")
+      .locator(".header-tab-title-text");
+
+  test("gives bold weight only to tasks with unread replies, not to approval, question, or failure alone", async ({
+    page,
+  }) => {
+    await openPhoneSceneStrip(page, "&replies=1");
+
+    for (const id of ["staging", "onboarding", "migration"]) {
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
+    }
+    for (const id of ["react", "launch", "release"]) {
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
+    }
+  });
+
+  // Keep this in Chromium: computed theme colors depend on browser-loaded stylesheets.
+  test("draws a non-bold phone-row title at the unselected desktop task-list strength", async ({
+    page,
+  }) => {
+    await openPhoneSceneStrip(page, "");
+    const phoneTitle = titleText(page, "cookie");
+    const phoneColor = await phoneTitle.evaluate(
+      (node) => getComputedStyle(node).color,
+    );
+
+    await page.goto(`${fixture("side-tab-strip")}?edge=left&scene=sections`);
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    await nextFrames(page, 4);
+    const desktopTitle = page
+      .locator('[data-task-list-row="fixture-cookie"]')
+      .locator("[data-task-row-name-text]");
+    await expect(desktopTitle).toBeVisible();
+    const desktopColor = await desktopTitle.evaluate(
+      (node) => getComputedStyle(node).color,
+    );
+
+    expect(phoneColor).toBe(desktopColor);
+  });
+
+  // A plain row keeps its meter on hover, as the Layered view always has:
+  // only the Activity view's one-line rows gave it up to the close.
+  test("keeps a plain row's meter on hover, the close joining after it inside the row, and the title's start does not move", async ({
+    page,
+  }) => {
+    await openPhoneSceneStrip(page, "");
+    const cookie = row(page, "cookie");
+    const meter = cookie.getByTestId("side-tab-meter");
+    const close = closeWrapper(page, "cookie");
+    await expect(meter).toBeVisible();
+    await expect(close).toHaveCSS("opacity", "0");
+    const titleAtRest = await boxOf(titleText(page, "cookie"));
+
+    await cookie.hover();
+
+    await expect(close).toHaveCSS("opacity", "1");
+    await expect(meter.locator("xpath=../..")).toHaveCSS("opacity", "1");
+    const meterBox = await boxOf(meter);
+    const closeBox = await boxOf(close);
+    const rowBox = await boxOf(cookie);
+    expect(closeBox.x).toBeGreaterThanOrEqual(
+      meterBox.x + meterBox.width - 0.5,
+    );
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(
+      rowBox.x + rowBox.width + 0.5,
+    );
+    const titleHovered = await boxOf(titleText(page, "cookie"));
+    expect(titleHovered.x).toBeCloseTo(titleAtRest.x, 1);
+  });
+
+  test("draws a row's meter pips as 6px dots, never as two tall bars", async ({
+    page,
+  }) => {
+    await openPhoneSceneStrip(page, "");
+    const pips = await row(page, "cookie")
+      .getByTestId("side-tab-meter")
+      .locator("[data-pip]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const box = node.getBoundingClientRect();
+          return {
+            width: box.width,
+            height: box.height,
+            radius: getComputedStyle(node).borderRadius,
+          };
+        }),
+      );
+    expect(pips.length).toBeGreaterThan(1);
+    for (const pip of pips) {
+      expect([pip.width, pip.height]).toEqual([6, 6]);
+      expect(parseFloat(pip.radius)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test("cuts a long title short before the trailing pings and close, inside the row", async ({
+    page,
+  }) => {
+    await openPhoneSceneStrip(page, "&titles=long");
+    expect((await boxOf(page.getByTestId("side-tab-strip"))).width).toBe(240);
+    const staging = row(page, "staging");
+    const title = titleText(page, "staging");
+    const needs = staging.getByTestId("side-tab-needs-you-ping");
+
+    expect(
+      await title.evaluate((node) => node.scrollWidth > node.clientWidth),
+      "the title is wider than its box",
+    ).toBe(true);
+    const titleBox = await boxOf(title);
+    const needsBox = await boxOf(needs);
+    expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(needsBox.x);
+    const rowBox = await boxOf(staging);
+
+    await staging.hover();
+    await nextFrames(page, 2);
+
+    const closeBox = await boxOf(
+      staging.getByTestId("tab-close-epic-fixture-staging"),
+    );
+    const needsBoxHovered = await boxOf(needs);
+    expect(needsBoxHovered.x + needsBoxHovered.width).toBeLessThanOrEqual(
+      closeBox.x + 0.5,
+    );
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(
+      rowBox.x + rowBox.width,
+    );
+  });
+
+  test("nests a waiting task's agents beneath its row", async ({ page }) => {
+    await page.goto(
+      `${fixture("side-tab-strip")}?edge=left&scene=sections&agents=waiting&form=expanded`,
+    );
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    await nextFrames(page, 4);
+    const staging = page.getByTestId("tab-epic-fixture-staging");
+    const agent = page.getByTestId("strip-agent-fixture-staging-chat");
+    await expect(staging.getByTestId("side-tab-needs-you-ping")).toBeVisible();
+    const rowBox = await staging.boundingBox();
+    const agentBox = await agent.boundingBox();
+    expect(rowBox).not.toBeNull();
+    expect(agentBox).not.toBeNull();
+    if (agentBox !== null && rowBox !== null) {
+      expect(agentBox.y).toBeGreaterThanOrEqual(rowBox.y + rowBox.height);
+    }
+  });
+
+  test("keeps the desktop collapsed rail sectioned", async ({ page }) => {
+    await page.goto(
+      `${fixture("side-tab-strip")}?edge=left&scene=sections&rail=1`,
+    );
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    await nextFrames(page, 4);
+    await expect(
+      page.getByTestId("side-strip-rail-section-separator"),
+    ).toHaveCount(4);
+  });
+});
+
 // The phone shell's strip keeps the open tabs' rows (`form=expanded`), always
 // at its default width: the Activity view's two-line rows under their section
 // headers, a waiting task's request and time on its second line, and a
 // working task's meter.
-test.describe("the phone strip's open tabs", () => {
+// The sections are off on the phone for now, see useSectionedStrip.
+test.describe.skip("the phone strip's sectioned open tabs", () => {
   const PHONE_STRIP = `${STRIP}&form=expanded`;
 
   async function openPhoneStrip(page: Page, query: string): Promise<void> {
@@ -265,15 +436,36 @@ test.describe("the phone strip's open tabs", () => {
       .getByTestId("side-tab-title")
       .locator(".header-tab-title-text");
 
-  test("draws Needs you and To review rows 52px tall and Working and Idle rows 32px tall", async ({
+  test("gives bold weight only to tasks with unread replies, not to approval, question, or failure alone", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "&replies=1");
+
+    for (const id of ["staging", "onboarding", "migration"]) {
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
+    }
+    for (const id of ["react", "launch", "release"]) {
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
+    }
+  });
+
+  test("draws Needs you and failed To review rows 52px tall, and an unread reply's To review row and Working and Idle rows 32px tall", async ({
     page,
   }) => {
     await openPhoneStrip(page, "");
 
-    for (const id of ["staging", "onboarding", "release", "migration"]) {
+    for (const id of ["staging", "onboarding", "migration"]) {
       expect((await boxOf(row(page, id))).height, id).toBe(52);
     }
-    for (const id of ["gui", "cookie", "host", "layout", "launch", "react"]) {
+    for (const id of [
+      "release",
+      "gui",
+      "cookie",
+      "host",
+      "layout",
+      "launch",
+      "react",
+    ]) {
       expect((await boxOf(row(page, id))).height, id).toBe(32);
     }
   });
@@ -471,4 +663,19 @@ test("the desktop list draws a Tasks line with a + that starts a task, and no em
   ).toHaveCount(0);
   await expect(page.getByTestId("task-list-header")).toContainText("Tasks");
   await expect(page.getByRole("button", { name: "New task" })).toBeVisible();
+});
+
+test("bolds task names with unread replies in the desktop list", async ({
+  page,
+}) => {
+  await openStrip(page);
+  const title = (name: string) => page.getByText(name, { exact: true });
+  await expect(title("Release checklist")).toHaveCSS("font-weight", "700");
+  for (const name of [
+    "Migration dry run",
+    "Onboarding copy",
+    "Host watcher fix",
+  ]) {
+    await expect(title(name)).toHaveCSS("font-weight", "400");
+  }
 });

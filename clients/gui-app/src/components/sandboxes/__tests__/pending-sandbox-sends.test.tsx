@@ -23,6 +23,8 @@ import {
   START_TARGET,
   TEAM_TARGET,
   answerHost,
+  answerReadySettings,
+  answerSettingsUnsupported,
   answerSandboxRows,
   notifyAnswerListeners,
   CODEX_DOWNLOADING,
@@ -38,6 +40,7 @@ import {
   seed,
   RUNNER_HOST,
   mount,
+  mountDroppableStrip,
   mountInChat,
   waitForCreateChats,
   createChatCalls,
@@ -56,7 +59,13 @@ import {
 } from "./pending-sandbox-send-fixture";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import type { SandboxCancelWakeFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 
+import {
+  canvasDraftKey,
+  readWindowCanvasRecords,
+} from "@/stores/composer/composer-canvas-persistence";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
 
@@ -142,6 +151,7 @@ import {
   handPendingSandboxSend,
   returnPendingSandboxMessage,
   returnPendingSandboxSend,
+  resumePendingSandboxMessageReturn,
   returnPendingSandboxSendToDraft,
   pendingSandboxRecoveryDraftId,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -155,10 +165,16 @@ import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-conten
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import {
+  hostRpcRegistry,
+  useHostBinding,
+  type HostRpcRegistry,
+} from "@/lib/host";
+import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
 import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
+import * as hostClients from "@/hooks/host/use-host-client-for-host-id";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readStagedSandbox,
@@ -169,6 +185,7 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import {
   NEW_CONVERSATION_DRAFTS_KEY,
   readNewConversationAnnotations,
+  setNewConversationAnnotations,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -193,9 +210,22 @@ import {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { recordMapStorageKey } from "@/lib/persist/keys";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import {
+  afterPhoneDraftSave,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  phoneDraftLifetimeKey,
+  phoneDraftRowKey,
+} from "@/lib/persist/phone-draft-journal";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 
 import {
   PendingSandboxSendsDriver,
+  PendingSandboxSendStrip,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
@@ -204,6 +234,8 @@ import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-re
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 
+import { v5 as uuidv5 } from "uuid";
+import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   makeOpenableNodeRef,
@@ -360,6 +392,15 @@ describe("the empty task canvas while its first sandbox send waits", () => {
     expect(
       await screen.findByRole("combobox", { name: "Open into pane" }),
     ).toBeDefined();
+  });
+
+  it("delivers to a host that answers the settings read as unsupported, as main does", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    answerSettingsUnsupported();
+    mount();
+
+    await waitForCreateChats(1);
   });
 
   it("shows the chat after delivery", async () => {
@@ -609,6 +650,43 @@ function createNamedDefaultToolbar(hostId: string, profileId: string) {
     profileId,
   });
   return toolbar;
+}
+
+function expectPlacedTerminal(
+  sendId: string,
+  provenance: "user" | "automatic",
+): void {
+  const name = `pending-sandbox-send:${sendId}`;
+  const terminalId = `term-${uuidv5(`${name}:terminal`, uuidv5.URL)}`;
+  expect(mocks.openTile.mock.calls).toMatchObject([
+    [
+      {
+        node: {
+          type: "terminal",
+          authority: "host",
+          hostId: SANDBOX_HOST,
+          id: terminalId,
+          instanceId: uuidv5(`${name}:terminal-tile`, uuidv5.URL),
+          legacyFallback: { cwd: "/home/sandbox" },
+        },
+        target: { tabId: "tab-1" },
+        gesture: "explicit",
+        source: "direct_ui",
+      },
+      provenance,
+    ],
+  ]);
+  expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+    {
+      status: "accepted",
+      request: {
+        hostId: SANDBOX_HOST,
+        terminalId,
+        epicId: "epic-1",
+        cwd: "/home/sandbox",
+      },
+    },
+  ]);
 }
 
 describe("a send waiting for the requested agent on its sandbox", () => {
@@ -1254,6 +1332,8 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state: "awake",
+      guestConfigured: true,
+      phase: "ready",
     });
     mocks.listSandboxes.mockResolvedValue(listAnswers([awake]));
     answerSandboxRows([{ ...awake, state: "suspended" }], Date.now() + 120_000);
@@ -1367,12 +1447,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       within(line).getByRole("button", { name: "Open terminal instead" }),
     );
 
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(mocks.openTile.mock.calls[0]?.[1]).toBe("user");
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(SEND_ID);
+    expectPlacedTerminal(SEND_ID, "user");
   });
 
   it("shows the setup line above the pending message, and the line opens to its steps", () => {
@@ -1397,6 +1472,18 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     ).toContain("Delivering your message");
   });
 
+  it("names the delivering step Opening your terminal for a pending terminal send", () => {
+    seed({ ...SEEDED, send: { request: { kind: "terminal" }, text: "" } });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+
+    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+
+    const step = screen.getByTestId("sandbox-setup-step-delivering");
+    expect(step.textContent).toContain("Opening your terminal");
+    expect(step.textContent).not.toContain("Delivering your message");
+  });
+
   it("opens a terminal on the staged sandbox once it is up, sends no agent, and ends the send", async () => {
     seed({
       ...SEEDED,
@@ -1409,19 +1496,16 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
     mount();
 
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(SEND_ID);
+    expectPlacedTerminal(SEND_ID, "automatic");
     expect(createChatCalls()).toEqual([]);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox(SURFACE)).toBeNull();
@@ -1614,6 +1698,7 @@ describe("a send that survives a reload", () => {
           hostId: SANDBOX_HOST,
           state: "awake",
           guestConfigured: true,
+          phase: "ready",
         }),
       ]),
     );
@@ -1683,6 +1768,7 @@ describe("a send that survives a reload", () => {
           hostId: SANDBOX_HOST,
           state: "awake",
           guestConfigured: true,
+          phase: "ready",
         }),
       ]),
     );
@@ -2122,6 +2208,9 @@ describe("a send whose sandbox cannot take it", () => {
         }),
       );
 
+      await act(async () => {
+        await resumePendingSandboxMessageReturn(SEND_ID);
+      });
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       expect(readStagedSandbox(SURFACE)).toBeNull();
       expect(
@@ -2221,6 +2310,8 @@ describe("a send at its handoff whose sandbox is gone", () => {
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
         state: "awake",
+        guestConfigured: true,
+        phase: "ready",
       }),
     ];
     mount();
@@ -2411,6 +2502,8 @@ describe("a send whose task may not exist yet", () => {
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
         state: "awake",
+        guestConfigured: true,
+        phase: "ready",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
       mocks.listReadSentAt = fresh + 2;
@@ -2759,6 +2852,8 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state,
+      guestConfigured: state === "awake" ? true : null,
+      phase: state === "awake" ? "ready" : null,
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
@@ -2792,7 +2887,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       );
     });
     const setupLine = screen.getByTestId("sandbox-setup-line");
-    expect(setupLine.textContent).toContain("Waiting for capacity");
+    expect(setupLine.textContent).toContain("Waiting for room in this region");
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
     );
@@ -2805,6 +2900,494 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       "fix the login bug",
     );
     expect(createChatCalls()).toEqual([]);
+  });
+
+  it("offers Don’t open terminal for a signed-in client that cannot cancel the wait", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      send: { request: { kind: "terminal" }, text: "" },
+      phase: "creating",
+      created: true,
+      elapsedSeconds: 240,
+    });
+    const queued = {
+      ...rowIn("resuming"),
+      capacityWait: {
+        operationId: "550e8400-e29b-41d4-a716-446655440000",
+        since: Date.now() - 240_000,
+      },
+      wakeOperationId: "550e8400-e29b-41d4-a716-446655440000",
+      capacityWaitSupported: true as const,
+    } satisfies SandboxSummary;
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [queued];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
+    const listed = Promise.withResolvers<void>();
+    const unsubscribe = useStagedSandboxStore.subscribe(() => {
+      if (
+        readStagedSandbox(SURFACE)?.wakeOperationId === queued.wakeOperationId
+      )
+        listed.resolve();
+    });
+    onTestFinished(unsubscribe);
+    const { client } = mountDroppableStrip();
+    // Ownership mounts the driver whose effect reports the wake ID.
+    const ownership = holdPendingSandboxSendOwnership(SEND_ID);
+    try {
+      await act(async () => {
+        expect(await ownership.ready).toBe(true);
+      });
+    } finally {
+      ownership.release();
+    }
+    await act(async () => listed.promise);
+    const binding = renderHook(() => useHostBinding()).result.current;
+    if (binding === null) throw new Error("Expected a host binding");
+    expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+      "Waiting for room in this region",
+    );
+    const withdraw = screen.getByRole("button", {
+      name: "Don’t open terminal",
+    });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Cancel the message" }),
+    ).toBeNull();
+
+    fireEvent.click(withdraw);
+
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID],
+    ).toBeUndefined();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(
+      client.getQueryData(sandboxQueryKeys.list(binding.auth, "user-1")),
+    ).toMatchObject({
+      sandboxes: [
+        {
+          id: queued.id,
+          capacityWait: { operationId: queued.wakeOperationId },
+        },
+      ],
+    });
+    expect(mocks.cancelSandboxWake).not.toHaveBeenCalled();
+  });
+
+  describe("where the wait can be cancelled", () => {
+    const OPERATION_ID = "550e8400-e29b-41d4-a716-446655440000";
+
+    async function mountQueued(
+      send: (typeof SEND_BY_KIND)[keyof typeof SEND_BY_KIND] | null,
+    ): Promise<{
+      readonly client: QueryClient;
+      readonly dropStrip: () => void;
+    }> {
+      mocks.capacityWaitSupported = true;
+      userSignedIn();
+      onTestFinished(installImmediateExclusiveLocks());
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        ...(send === null ? {} : { send }),
+        phase: "creating",
+        created: true,
+        elapsedSeconds: 240,
+      });
+      const queued = {
+        ...rowIn("resuming"),
+        capacityWait: {
+          operationId: OPERATION_ID,
+          since: Date.now() - 240_000,
+        },
+        wakeOperationId: OPERATION_ID,
+        capacityWaitSupported: true as const,
+      } satisfies SandboxSummary;
+      mocks.listReadAt = FRESH;
+      mocks.sandboxes = [queued];
+      mocks.listSandboxes.mockResolvedValue(listAnswers([queued]));
+      const view = mountDroppableStrip();
+      await waitFor(() => {
+        expect(readStagedSandbox(SURFACE)?.wakeOperationId).toBe(OPERATION_ID);
+      });
+      return view;
+    }
+
+    it("draws one Cancel for a pending terminal send, and its press cancels the wait and ends the send", async () => {
+      await mountQueued({ request: { kind: "terminal" }, text: "" });
+
+      expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+      expect(
+        screen.queryByRole("button", { name: "Cancel the message" }),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(
+          undefined,
+        );
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+        "sbx-1",
+        OPERATION_ID,
+      );
+    });
+
+    it.each([
+      ["409", "sandbox_transition_conflict"],
+      ["404", "sandbox_not_found"],
+    ])(
+      "keeps a pending terminal send when the cancel answers a %s refusal",
+      async (status, code) => {
+        const answer = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+        mocks.cancelSandboxWake.mockReturnValueOnce(answer.promise);
+        await mountQueued({ request: { kind: "terminal" }, text: "" });
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => {
+          expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+        });
+        await act(async () => {
+          answer.resolve(refusal(Number(status), code));
+          await answer.promise;
+        });
+        // The press is idle again once its mutation has answered.
+        await waitFor(() => {
+          expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
+            "disabled",
+            false,
+          );
+        });
+
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeDefined();
+      },
+    );
+
+    /** The terminal send's Cancel is pressed and its answer is held. */
+    async function pressHeldCancel(): Promise<{
+      readonly held: PromiseWithResolvers<SandboxCancelWakeFetchResult>;
+      readonly client: QueryClient;
+      readonly dropStrip: () => void;
+    }> {
+      const held = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+      mocks.cancelSandboxWake.mockReturnValueOnce(held.promise);
+      const { client, dropStrip } = await mountQueued({
+        request: { kind: "terminal" },
+        text: "",
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      });
+      return { held, client, dropStrip };
+    }
+
+    async function answerOk(
+      held: PromiseWithResolvers<SandboxCancelWakeFetchResult>,
+      client: QueryClient,
+    ): Promise<void> {
+      const mutationKey = sandboxMutationKeys.cancelWake(
+        "user-1",
+        SANDBOX_ID,
+        OPERATION_ID,
+      );
+      expect(client.isMutating({ mutationKey })).toBe(1);
+      const idle = Promise.withResolvers<void>();
+      const unsubscribe = client.getMutationCache().subscribe(() => {
+        if (client.isMutating({ mutationKey }) === 0) idle.resolve();
+      });
+      try {
+        await act(async () => {
+          held.resolve({ kind: "ok" });
+          await idle.promise;
+        });
+      } finally {
+        unsubscribe();
+      }
+    }
+
+    it("leaves the send alone when its stage holds a newer start by the time the cancel answers", async () => {
+      const { held, client } = await pressHeldCancel();
+      const older = readStagedSandbox(SURFACE)?.clientRequestId;
+      act(() => {
+        useStagedSandboxStore.getState().stage(SURFACE, RESUME_TARGET);
+      });
+      expect(readStagedSandbox(SURFACE)?.clientRequestId).not.toBe(older);
+
+      await answerOk(held, client);
+
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    });
+
+    it.each([
+      ["before Retry populates wakeOperationId", false],
+      ["after Retry populates a new wakeOperationId", false],
+      ["before Retry populates wakeOperationId", true],
+      ["after Retry populates a new wakeOperationId", true],
+    ] as const)(
+      "keeps a pending terminal send on Retry with the same clientRequestId (%s, press after Retry: %s) when the first wake's cancel settles late",
+      async (timing, cancelAfterRetry) => {
+        const OPERATION_ID_B = "660e8400-e29b-41d4-a716-446655440001";
+        mocks.capacityWaitSupported = true;
+        userSignedIn();
+        onTestFinished(installImmediateExclusiveLocks());
+
+        const wakeA = Promise.withResolvers<
+          | import("@traycer-clients/shared/host-client/sandbox-control").SandboxWakeOutcome
+          | null
+        >();
+        const wakeB = Promise.withResolvers<
+          | import("@traycer-clients/shared/host-client/sandbox-control").SandboxWakeOutcome
+          | null
+        >();
+        onTestFinished(() => {
+          wakeA.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+          wakeB.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+        });
+        mocks.wake.mockReset();
+        mocks.wake
+          .mockReturnValueOnce(wakeA.promise)
+          .mockReturnValueOnce(wakeB.promise);
+
+        // A terminal request handed over now starts its own wake run.
+        const sourceSurface = "retry-after-late-cancel";
+        useStagedSandboxStore.getState().stage(sourceSurface, RESUME_TARGET);
+        const sendId = handPendingSandboxSend({
+          fromSurfaceKey: sourceSurface,
+          epicId: "epic-1",
+          request: { kind: "terminal" },
+          content: MESSAGE_CONTENT,
+          text: "",
+          settings: PICKED_SETTINGS,
+          epicConfirmed: true,
+          now: Date.now(),
+        });
+        if (sendId === null) throw new Error("expected a staged terminal send");
+        const surfaceKey = pendingSendSurfaceKey(sendId);
+        const queuedA = {
+          ...rowIn("resuming"),
+          capacityWait: {
+            operationId: OPERATION_ID,
+            since: Date.now() - 240_000,
+          },
+          wakeOperationId: OPERATION_ID,
+          capacityWaitSupported: true as const,
+        } satisfies SandboxSummary;
+        const resting = {
+          ...rowIn("suspended"),
+          capacityWaitSupported: true as const,
+        } satisfies SandboxSummary;
+        answerSandboxRows([resting], FRESH);
+        mocks.listSandboxes.mockResolvedValue(listAnswers([resting]));
+
+        const binding = renderHook(() => useHostBinding()).result.current;
+        if (binding === null) throw new Error("Expected a host binding");
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+        });
+        client.setQueryData(sandboxQueryKeys.list(binding.auth, "user-1"), {
+          sandboxes: [resting],
+        });
+        render(
+          <RunnerHostContext.Provider value={RUNNER_HOST}>
+            <QueryClientProvider client={client}>
+              <PendingSandboxSendsDriver />
+              <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+            </QueryClientProvider>
+          </RunnerHostContext.Provider>,
+        );
+        await waitFor(() => {
+          expect(mocks.wake).toHaveBeenCalledTimes(1);
+        });
+        act(() => {
+          answerSandboxRows([queuedA], FRESH + 1);
+          client.setQueryData(sandboxQueryKeys.list(binding.auth, "user-1"), {
+            sandboxes: [queuedA],
+          });
+        });
+        act(() => {
+          useStagedSandboxStore
+            .getState()
+            .report(surfaceKey, { wakeOperationId: OPERATION_ID });
+        });
+        const createKey = readStagedSandbox(surfaceKey)?.clientRequestId;
+        expect(createKey).not.toBeNull();
+
+        const heldCancel =
+          Promise.withResolvers<SandboxCancelWakeFetchResult>();
+        mocks.cancelSandboxWake.mockReturnValueOnce(heldCancel.promise);
+        const heldRefresh = Promise.withResolvers<void>();
+        vi.spyOn(client, "invalidateQueries").mockImplementationOnce(
+          () => heldRefresh.promise,
+        );
+
+        async function pressCancelForA() {
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+          await waitFor(() => {
+            expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+          });
+          expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+            SANDBOX_ID,
+            OPERATION_ID,
+          );
+        }
+        if (!cancelAfterRetry) await pressCancelForA();
+
+        act(() => {
+          answerSandboxRows([resting], Date.now() + 1_000);
+        });
+        await act(async () => {
+          wakeA.resolve({
+            kind: "stopped",
+            detail: "capacity-wait-cancelled",
+          });
+          await wakeA.promise;
+        });
+
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        fireEvent.click(retry);
+        await waitFor(() => {
+          expect(mocks.wake).toHaveBeenCalledTimes(2);
+        });
+        expect(readStagedSandbox(surfaceKey)).toMatchObject({
+          phase: "creating",
+          clientRequestId: createKey,
+          wakeOperationId: null,
+        });
+
+        if (cancelAfterRetry) {
+          act(() => answerSandboxRows([queuedA], Date.now() + 1_001));
+          expect(readStagedSandbox(surfaceKey)?.wakeOperationId).toBeNull();
+          await pressCancelForA();
+        }
+
+        if (timing === "after Retry populates a new wakeOperationId") {
+          const queuedB = {
+            ...rowIn("resuming"),
+            capacityWait: {
+              operationId: OPERATION_ID_B,
+              since: Date.now() - 10_000,
+            },
+            wakeOperationId: OPERATION_ID_B,
+            capacityWaitSupported: true as const,
+          } satisfies SandboxSummary;
+          act(() => {
+            answerSandboxRows([queuedB], Date.now() + 2_000);
+            client.setQueryData(sandboxQueryKeys.list(binding.auth, "user-1"), {
+              sandboxes: [queuedB],
+            });
+          });
+          act(() => {
+            useStagedSandboxStore
+              .getState()
+              .report(surfaceKey, { wakeOperationId: OPERATION_ID_B });
+          });
+          expect(readStagedSandbox(surfaceKey)?.wakeOperationId).toBe(
+            OPERATION_ID_B,
+          );
+        } else {
+          expect(readStagedSandbox(surfaceKey)?.wakeOperationId).toBeNull();
+        }
+
+        await act(async () => {
+          heldCancel.resolve({ kind: "ok" });
+          await heldCancel.promise;
+        });
+        await act(async () => {
+          heldRefresh.resolve();
+          await heldRefresh.promise;
+        });
+        await waitFor(() => {
+          expect(
+            client.isMutating({
+              mutationKey: sandboxMutationKeys.cancelWake(
+                "user-1",
+                SANDBOX_ID,
+                OPERATION_ID,
+              ),
+            }),
+          ).toBe(0);
+        });
+        await act(async () => {});
+
+        expect(
+          usePendingSandboxSendStore.getState().sends[sendId],
+        ).toBeDefined();
+        expect(readStagedSandbox(surfaceKey)).toMatchObject({
+          phase: "creating",
+          clientRequestId: createKey,
+        });
+      },
+    );
+
+    it("still ends the send when the wait line is gone before the cancel answers", async () => {
+      const { held, client } = await pressHeldCancel();
+      act(() => {
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { failure: { kind: "rested" } });
+      });
+
+      await answerOk(held, client);
+
+      expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(
+        undefined,
+      );
+    });
+
+    it("ends nothing when the strip is gone before the cancel answers", async () => {
+      const { held, client, dropStrip } = await pressHeldCancel();
+      act(() => {
+        dropStrip();
+      });
+      expect(screen.queryByTestId("pending-sandbox-send")).toBeNull();
+
+      await answerOk(held, client);
+
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    });
+
+    it("keeps a pending message send's Cancel the message beside the wait's Cancel, and only the wait's sends the cancel", async () => {
+      await mountQueued(null);
+
+      expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => {
+        expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledWith(
+        "sbx-1",
+        OPERATION_ID,
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Cancel the message" }),
+      );
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(
+          undefined,
+        );
+      });
+      expect(mocks.cancelSandboxWake).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("holds a reloaded message on 'Wake cancelled' when its own saved wait was cancelled while the app was away, never sending it", async () => {
@@ -2991,8 +3574,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
 
   it("does not wake a sandbox that is awake", async () => {
     seed({ ...SEEDED, phase: "handoff", created: true });
-    mocks.listReadAt = FRESH;
-    mocks.sandboxes = [rowIn("awake")];
+    answerSandboxRows([rowIn("awake")], FRESH);
     answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
     mount();
     await act(async () => {
@@ -3041,6 +3623,27 @@ function reportTitleOfToast(options: ExternalToast | undefined): string | null {
   return useDesktopDialogStore.getState().reportIssueContext?.title ?? null;
 }
 
+function savedReturnRetry(): () => void {
+  const notice = vi
+    .mocked(toast.error)
+    .mock.calls.find(
+      ([, options]) => options?.id === "phone-draft-save-failed",
+    );
+  const action = notice?.[1]?.action;
+  if (
+    !action ||
+    typeof action !== "object" ||
+    !("onClick" in action) ||
+    typeof action.onClick !== "function"
+  )
+    throw new Error("Missing draft save Retry");
+  return () => {
+    Reflect.apply(action.onClick, action, [
+      new MouseEvent("click", { cancelable: true }),
+    ]);
+  };
+}
+
 describe("a message for an existing chat whose sandbox rests", () => {
   const FRESH = Date.now() + 60_000;
   const MESSAGE_REQUEST = { kind: "message", chatId: "existing-chat" } as const;
@@ -3050,6 +3653,8 @@ describe("a message for an existing chat whose sandbox rests", () => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state,
+      guestConfigured: state === "awake" ? true : null,
+      phase: state === "awake" ? "ready" : null,
       environmentId: PERSONAL_ENVIRONMENT_ID,
     });
   }
@@ -3228,80 +3833,117 @@ describe("a message for an existing chat whose sandbox rests", () => {
     },
   );
 
+  /** Hands an annotated message for the resting chat to its sandbox and returns the pending record. */
+  function handOffAnnotatedBoundSend(sourceKind: "browser" | "canvas") {
+    const originalHash = "a".repeat(64);
+    const captureHash = "b".repeat(64);
+    const imageAtom = (
+      id: string,
+      hash: string,
+      b64content: string | null,
+    ) => ({
+      id,
+      fileName: `${id}.png`,
+      hash,
+      mimeType: "image/png",
+      size: 4,
+      b64content,
+    });
+    const pageLocation = {
+      tabId: "capture-tab",
+      sessionId: "capture-session",
+      origin: "https://example.test",
+      pageUrl: "https://example.test/details",
+      pageTitle: "Details",
+    };
+    const common = {
+      kind: "browser-annotation" as const,
+      annotationId: "page-capture",
+      capturedAt: 1,
+      comment: "Review this page",
+      counts: { elements: 1, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: captureHash,
+      droppedElementCount: 0,
+    };
+    // A canvas card lives in the window's session sidecar, a page card in the
+    // chat's saved row.
+    const page: BrowserAnnotationRecord =
+      sourceKind === "browser"
+        ? {
+            ...common,
+            ...pageLocation,
+            source: { kind: "browser", ...pageLocation },
+          }
+        : {
+            ...common,
+            source: {
+              kind: "canvas",
+              artifactId: "board-1",
+              artifactTitle: "Board",
+              boardPath: "board.html",
+              canvasPage: null,
+            },
+          };
+    const rawContent = appendImageAttachmentAtoms(MESSAGE_CONTENT, [
+      imageAtom("original-image", originalHash, null),
+    ]);
+    const submittedContent = appendImageAttachmentAtoms(MESSAGE_CONTENT, [
+      imageAtom("original-image", originalHash, "AQIDBA=="),
+      imageAtom("page-crop", captureHash, "BQYHCA=="),
+    ]);
+    const target: RestingChatSandbox = {
+      kind: "resting",
+      sandbox: { ...rowIn("suspended"), guestConfigured: true },
+      configuration: { kind: "personal" },
+    };
+    const { result } = renderHook(() =>
+      useBoundSandboxSend({
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        target,
+      }),
+    );
+    expect(
+      result.current({
+        content: submittedContent,
+        contentText: "fix the login bug",
+        attachments: [],
+        settings: PICKED_SETTINGS,
+        deliveryPolicy: "auto",
+        restartConfirmed: false,
+        restore: {
+          content: rawContent,
+          browserAnnotations: [page],
+        },
+      }),
+    ).toBe(true);
+
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends).toHaveLength(1);
+    const [handed] = sends;
+    return {
+      originalHash,
+      captureHash,
+      rawContent,
+      submittedContent,
+      page,
+      handed,
+    };
+  }
+
   it("returns an annotated bound send's editor document and cards to its chat", async () => {
     const restoreLocks = installImmediateExclusiveLocks();
     try {
-      const originalHash = "a".repeat(64);
-      const captureHash = "b".repeat(64);
-      const imageAtom = (
-        id: string,
-        hash: string,
-        b64content: string | null,
-      ) => ({
-        id,
-        fileName: `${id}.png`,
-        hash,
-        mimeType: "image/png",
-        size: 4,
-        b64content,
-      });
-      const pageLocation = {
-        tabId: "capture-tab",
-        sessionId: "capture-session",
-        origin: "https://example.test",
-        pageUrl: "https://example.test/details",
-        pageTitle: "Details",
-      };
-      const page: BrowserAnnotationRecord = {
-        kind: "browser-annotation",
-        annotationId: "page-capture",
-        ...pageLocation,
-        source: { kind: "browser", ...pageLocation },
-        capturedAt: 1,
-        comment: "Review this page",
-        counts: { elements: 1, regions: 0, strokes: 0 },
-        elements: [],
-        imageFileName: "crop.png",
-        imageHash: captureHash,
-        droppedElementCount: 0,
-      };
-      const rawContent = appendImageAttachmentAtoms(MESSAGE_CONTENT, [
-        imageAtom("original-image", originalHash, null),
-      ]);
-      const submittedContent = appendImageAttachmentAtoms(MESSAGE_CONTENT, [
-        imageAtom("original-image", originalHash, "AQIDBA=="),
-        imageAtom("page-crop", captureHash, "BQYHCA=="),
-      ]);
-      const target: RestingChatSandbox = {
-        kind: "resting",
-        sandbox: { ...rowIn("suspended"), guestConfigured: true },
-        configuration: { kind: "personal" },
-      };
-      const { result } = renderHook(() =>
-        useBoundSandboxSend({
-          epicId: "epic-1",
-          chatId: "existing-chat",
-          target,
-        }),
-      );
-      expect(
-        result.current({
-          content: submittedContent,
-          contentText: "fix the login bug",
-          attachments: [],
-          settings: PICKED_SETTINGS,
-          deliveryPolicy: "auto",
-          restartConfirmed: false,
-          restore: {
-            content: rawContent,
-            browserAnnotations: [page],
-          },
-        }),
-      ).toBe(true);
-
-      const sends = Object.values(usePendingSandboxSendStore.getState().sends);
-      expect(sends).toHaveLength(1);
-      const [handed] = sends;
+      const {
+        originalHash,
+        captureHash,
+        rawContent,
+        submittedContent,
+        page,
+        handed,
+      } = handOffAnnotatedBoundSend("browser");
       expect(handed.content).toEqual(submittedContent);
       expect(handed.restoreContent).toEqual(rawContent);
 
@@ -3323,6 +3965,642 @@ describe("a message for an existing chat whose sandbox rests", () => {
     }
   });
 
+  describe("a cancelled annotated bound send while the account's draft save is blocked", () => {
+    const pendingRecordKey = (id: string): string =>
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+
+    function signInAsOtherAccount(): void {
+      act(() => {
+        useAuthStore.getState().setSignedOut();
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "other", userName: "Other", email: "other@example.test" },
+            { userId: "other", username: "Other" },
+            [],
+          );
+      });
+    }
+
+    // The owner's saved row for the chat, read from the storage a reload
+    // reads, never from memory or from the pending record.
+    function durableChatRow(owner: string): Record<string, unknown> | null {
+      const stamped = stampDraftKey(
+        owner,
+        chatDraftKey(epic1Chat("existing-chat")),
+      );
+      const raw = localStorage.getItem(
+        phoneDraftRowKey(
+          persistKey(STORE_KEYS.composerDraftByTask),
+          owner,
+          "drafts",
+          stamped,
+        ),
+      );
+      if (raw === null) return null;
+      const parsed: unknown = JSON.parse(raw);
+      const state = isRecord(parsed) ? parsed.state : null;
+      const drafts = isRecord(state) ? state.drafts : null;
+      const row = isRecord(drafts) ? drafts[stamped] : null;
+      return isRecord(row) ? row : null;
+    }
+
+    // Any key outside the pending record holding the card is a saved copy.
+    function savedCopiesOf(annotationId: string): string[] {
+      const pendingRecords = persistKey(STORE_KEYS.pendingSandboxSend);
+      return Object.keys(localStorage).filter(
+        (key) =>
+          !key.startsWith(pendingRecords) &&
+          (localStorage.getItem(key) ?? "").includes(annotationId),
+      );
+    }
+
+    // The owner holds the send before the account grant is blocked, as the
+    // app's own window does.
+    async function ownBeforeBlocking(id: string): Promise<void> {
+      const owner = holdPendingSandboxSendOwnership(id);
+      onTestFinished(owner.release);
+      expect(await owner.ready).toBe(true);
+    }
+
+    it.each(["held", "denied"] as const)(
+      "keeps the pending message and its cards through sign-out and reload while the draft save is %s, and returns them only to the original owner",
+      async (mode) => {
+        const locks = installFakeWebLocks();
+        onTestFinished(locks.restore);
+        const { rawContent, page, handed } =
+          handOffAnnotatedBoundSend("browser");
+        await ownBeforeBlocking(handed.id);
+        const unblock =
+          mode === "held" ? locks.holdGrants() : locks.refuseRequests();
+        onTestFinished(unblock);
+        const key = pendingRecordKey(handed.id);
+
+        const attempt = returnPendingSandboxMessage(handed.id, false, false);
+        const draftId =
+          useComposerDraftStore.getState().drafts[
+            chatDraftKey(epic1Chat("existing-chat"))
+          ]?.draftId;
+        if (!draftId) throw new Error("Missing returned chat draft");
+        const saving = pendingPhoneDraftWrite(draftId);
+        expect(saving).not.toBeNull();
+        if (mode === "denied") expect(await saving).toBe(false);
+
+        // Retiring the record or recording the return before the text and the
+        // cards are durable would leave the sign-out below with no copy.
+        const kept = localStorage.getItem(key);
+        expect(kept).not.toBe("null");
+        expect(kept).toContain("returnRequested");
+        expect(kept).toContain(page.annotationId);
+        expect(
+          usePendingSandboxSendStore.getState().sends[handed.id]
+            ?.returnRequested,
+        ).toMatchObject({ saveInDrafts: false });
+        expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual(
+          {},
+        );
+
+        signInAsOtherAccount();
+        unblock();
+        expect(await saving).toBe(false);
+        expect(await attempt).toEqual({ kind: "none" });
+        await requireAccountStorageLock(() => undefined);
+        expect(localStorage.getItem(key)).toBe(kept);
+        expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual(
+          {},
+        );
+        expect(savedCopiesOf(page.annotationId)).toEqual([]);
+        expect(durableChatRow("user-1")).toBeNull();
+        expect(durableChatRow("other")).toBeNull();
+
+        await reloadPendingSandboxStores();
+        expect(localStorage.getItem(key)).toBe(kept);
+        act(() => userSignedIn());
+        const resumed = await resumePendingSandboxMessageReturn(handed.id);
+
+        expect(resumed).toMatchObject({
+          kind: "chat",
+          chatId: "existing-chat",
+        });
+        const restored =
+          useComposerDraftStore.getState().drafts[
+            chatDraftKey(epic1Chat("existing-chat"))
+          ];
+        expect(restored?.content).toEqual(rawContent);
+        expect(restored?.browserAnnotations).toEqual([page]);
+        expect(durableChatRow("user-1")).toMatchObject({
+          content: rawContent,
+          browserAnnotations: [{ annotationId: page.annotationId }],
+        });
+        expect(durableChatRow("other")).toBeNull();
+        expect(localStorage.getItem(key)).toBe("null");
+        expect(
+          Object.keys(useStoppedSandboxSendReceiptStore.getState().receipts),
+        ).toEqual([handed.id]);
+      },
+    );
+
+    it("returns the message and its cards once when the same owner retries after a refused save", async () => {
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const warning = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        warning.mockRestore();
+      });
+      const { rawContent, page, handed } = handOffAnnotatedBoundSend("browser");
+      await ownBeforeBlocking(handed.id);
+      const unblock = locks.refuseRequests();
+      onTestFinished(unblock);
+      const key = pendingRecordKey(handed.id);
+      const completed = Promise.withResolvers<void>();
+      const receipts: string[] = [];
+      onTestFinished(
+        useStoppedSandboxSendReceiptStore.subscribe((next, prior) => {
+          for (const [id, receipt] of Object.entries(next.receipts)) {
+            if (receipt === prior.receipts[id]) continue;
+            receipts.push(id);
+            completed.resolve();
+          }
+        }),
+      );
+      expect(
+        await returnPendingSandboxMessage(handed.id, false, false),
+      ).toEqual({ kind: "none" });
+      expect(localStorage.getItem(key)).toContain("returnRequested");
+      expect(
+        usePendingSandboxSendStore.getState().sends[handed.id]?.returnRequested,
+      ).toMatchObject({ saveInDrafts: false });
+      expect(receipts).toEqual([]);
+      const retry = savedReturnRetry();
+      unblock();
+      await act(async () => {
+        retry();
+        retry();
+        await completed.promise;
+        await requireAccountStorageLock(() => undefined);
+      });
+      expect(localStorage.getItem(key)).toBe("null");
+      const restored =
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat("existing-chat"))
+        ];
+      expect(restored?.content).toEqual(rawContent);
+      expect(restored?.browserAnnotations).toEqual([page]);
+      expect(durableChatRow("user-1")).toMatchObject({
+        content: rawContent,
+        browserAnnotations: [{ annotationId: page.annotationId }],
+      });
+      expect(receipts).toEqual([handed.id]);
+    });
+
+    describe("with a canvas card", () => {
+      beforeEach(() => {
+        sessionStorage.clear();
+      });
+      const chatKey = (): string => chatDraftKey(epic1Chat("existing-chat"));
+
+      function sidecarCards(): string[] {
+        const { drafts } = useComposerDraftStore.getState();
+        return Object.entries(readWindowCanvasRecords()).flatMap(
+          ([location, cards]) =>
+            canvasDraftKey(location, drafts) === chatKey()
+              ? (cards ?? []).map((card) => card.annotationId)
+              : [],
+        );
+      }
+
+      function strandedInSession(imageHash: string): string[] {
+        return Object.keys(sessionStorage).filter((key) =>
+          (sessionStorage.getItem(key) ?? "").includes(imageHash),
+        );
+      }
+
+      it("keeps the card off a sibling that fills the chat before the grant, and keeps the message", async () => {
+        const locks = installFakeWebLocks();
+        onTestFinished(locks.restore);
+        const { page, handed, captureHash, rawContent } =
+          handOffAnnotatedBoundSend("canvas");
+        await ownBeforeBlocking(handed.id);
+        const release = locks.holdGrants();
+        onTestFinished(release);
+        const key = pendingRecordKey(handed.id);
+        const attempt = returnPendingSandboxMessage(handed.id, false, false);
+        expect(localStorage.getItem(key)).toContain("returnRequested");
+        // The card is not in the window's sidecar before its grant.
+        expect(sidecarCards()).toEqual([]);
+        expect(strandedInSession(captureHash)).toEqual([]);
+
+        // While the returned message is held, a second card is added to it.
+        const address = epic1Chat("existing-chat");
+        const second: BrowserAnnotationRecord = {
+          ...page,
+          annotationId: "second-capture",
+          imageHash: "d".repeat(64),
+        };
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .addBrowserAnnotation(address, second);
+        });
+        const cardIds = (): string[] =>
+          (
+            useComposerDraftStore.getState().drafts[chatKey()]
+              ?.browserAnnotations ?? []
+          )
+            .map((card) => card.annotationId)
+            .sort();
+        expect(cardIds()).toEqual([second.annotationId]);
+
+        // A second tab writes a distinct draft, not an edit of the waiting return.
+        const held = useComposerDraftStore.getState().drafts[chatKey()];
+        if (!held?.draftId) throw new Error("Missing chat return");
+        const stamped = stampDraftKey("user-1", chatKey());
+        const rowKey = phoneDraftRowKey(
+          persistKey(STORE_KEYS.composerDraftByTask),
+          "user-1",
+          "drafts",
+          stamped,
+        );
+        const sibling = {
+          ...held,
+          draftId: "sibling-f",
+          content: OCCUPIED_NEW_CHAT_CONTENT,
+          browserAnnotations: [],
+        };
+        localStorage.setItem(
+          rowKey,
+          JSON.stringify({ state: { drafts: { [stamped]: sibling } } }),
+        );
+        release();
+        expect(await attempt).toEqual({ kind: "none" });
+        await requireAccountStorageLock(() => undefined);
+        const expectSibling = () => {
+          expect(
+            useComposerDraftStore.getState().drafts[chatKey()],
+          ).toMatchObject({
+            draftId: "sibling-f",
+            content: OCCUPIED_NEW_CHAT_CONTENT,
+            browserAnnotations: [],
+          });
+          expect(sidecarCards()).toEqual([]);
+        };
+        expectSibling();
+        await useComposerDraftStore.persist.rehydrate();
+        expectSibling();
+        expect(durableChatRow("user-1")).toMatchObject({
+          draftId: "sibling-f",
+          content: OCCUPIED_NEW_CHAT_CONTENT,
+          browserAnnotations: [],
+        });
+        expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual(
+          {},
+        );
+        expect(localStorage.getItem(key)).toBe("null");
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+        // The sibling then adds a card of its own, which stays its own.
+        const siblings: BrowserAnnotationRecord = {
+          ...page,
+          annotationId: "sibling-capture",
+          imageHash: "e".repeat(64),
+        };
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .addBrowserAnnotation(address, siblings);
+        });
+        await requireAccountStorageLock(() => undefined);
+        expect(cardIds()).toEqual([siblings.annotationId]);
+        expect(sidecarCards()).toEqual([siblings.annotationId]);
+
+        // When the sibling frees the slot, recovery reunites only this
+        // window's two cards with their own document, and not the sibling's.
+        localStorage.removeItem(rowKey);
+        await useComposerDraftStore.persist.rehydrate();
+        await requireAccountStorageLock(() => undefined);
+        const both = [page.annotationId, second.annotationId].sort();
+        const expectReunited = () => {
+          expect(
+            useComposerDraftStore.getState().drafts[chatKey()],
+          ).toMatchObject({
+            draftId: held.draftId,
+            content: rawContent,
+          });
+          expect(cardIds()).toEqual(both);
+          expect(sidecarCards().sort()).toEqual(both);
+        };
+        expectReunited();
+        // Each card comes back once through a reload, and the sibling's does not.
+        await reloadPendingSandboxStores();
+        await useComposerDraftStore.persist.rehydrate();
+        await requireAccountStorageLock(() => undefined);
+        expectReunited();
+        expect(sidecarCards()).not.toContain(siblings.annotationId);
+        expect(createChatCalls()).toEqual([]);
+      });
+
+      it("keeps both cards on the held draft through hash settlement, a caret move, the sibling's release and a reload when it holds a pending inline paste", async () => {
+        const locks = installFakeWebLocks();
+        onTestFinished(locks.restore);
+        const { page, handed, rawContent } =
+          handOffAnnotatedBoundSend("canvas");
+        await ownBeforeBlocking(handed.id);
+        const release = locks.holdGrants();
+        onTestFinished(release);
+        const key = pendingRecordKey(handed.id);
+        const attempt = returnPendingSandboxMessage(handed.id, false, false);
+        expect(localStorage.getItem(key)).toContain("returnRequested");
+        const address = epic1Chat("existing-chat");
+        const second: BrowserAnnotationRecord = {
+          ...page,
+          annotationId: "second-capture",
+          imageHash: "d".repeat(64),
+        };
+        const both = [page.annotationId, second.annotationId].sort();
+        const cardIds = (): string[] =>
+          (
+            useComposerDraftStore.getState().drafts[chatKey()]
+              ?.browserAnnotations ?? []
+          )
+            .map((card) => card.annotationId)
+            .sort();
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .addBrowserAnnotation(address, second);
+        });
+        // A paste is still waiting on its hash: only memory holds its bytes.
+        const pastedHash = "f".repeat(64);
+        const pasted = (inline: boolean) =>
+          appendImageAttachmentAtoms(rawContent, [
+            {
+              id: "pasted-image",
+              fileName: "paste.png",
+              hash: pastedHash,
+              mimeType: "image/png",
+              size: 4,
+              b64content: inline ? "AQIDBA==" : null,
+            },
+          ]);
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(address, pasted(true), { from: 1, to: 1 });
+        });
+        const held = useComposerDraftStore.getState().drafts[chatKey()];
+        if (!held?.draftId) throw new Error("Missing chat return");
+        expect(cardIds()).toEqual([second.annotationId]);
+
+        // The sibling wins the saved row while this window holds the draft.
+        const stamped = stampDraftKey("user-1", chatKey());
+        const rowKey = phoneDraftRowKey(
+          persistKey(STORE_KEYS.composerDraftByTask),
+          "user-1",
+          "drafts",
+          stamped,
+        );
+        const sibling = {
+          ...held,
+          draftId: "sibling-f",
+          content: OCCUPIED_NEW_CHAT_CONTENT,
+          browserAnnotations: [],
+        };
+        localStorage.setItem(
+          rowKey,
+          JSON.stringify({ state: { drafts: { [stamped]: sibling } } }),
+        );
+        release();
+        expect(await attempt).toEqual({ kind: "none" });
+        await requireAccountStorageLock(() => undefined);
+        expect(localStorage.getItem(key)).toBe("null");
+        expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual(
+          {},
+        );
+        // The held draft is still what this window shows, with its cards.
+        const expectHeld = () => {
+          expect(
+            useComposerDraftStore.getState().drafts[chatKey()]?.draftId,
+          ).toBe(held.draftId);
+          expect(cardIds()).toEqual(both);
+          expect(sidecarCards().sort()).toEqual(both);
+        };
+        expectHeld();
+
+        // The paste's hash settles, then the caret moves.
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(address, pasted(false), { from: 1, to: 1 });
+        });
+        await requireAccountStorageLock(() => undefined);
+        expectHeld();
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .setSelection(address, { from: 2, to: 2 }, SANDBOX_HOST);
+        });
+        await requireAccountStorageLock(() => undefined);
+        expectHeld();
+
+        // The sibling releases the slot; each card comes back once, through
+        // a reload too.
+        localStorage.removeItem(rowKey);
+        await act(async () => {
+          await useComposerDraftStore.persist.rehydrate();
+        });
+        await requireAccountStorageLock(() => undefined);
+        expectHeld();
+        expect(durableChatRow("user-1")).toMatchObject({
+          draftId: held.draftId,
+          content: pasted(false),
+        });
+        await reloadPendingSandboxStores();
+        await act(async () => {
+          await useComposerDraftStore.persist.rehydrate();
+        });
+        await requireAccountStorageLock(() => undefined);
+        expect(cardIds()).toEqual(both);
+        expect(sidecarCards().sort()).toEqual(both);
+        expect(createChatCalls()).toEqual([]);
+      });
+
+      it("leaves no sidecar for another account when the owner signs out before the grant, and returns the card once to the owner", async () => {
+        const locks = installFakeWebLocks();
+        onTestFinished(locks.restore);
+        const { rawContent, page, handed, captureHash } =
+          handOffAnnotatedBoundSend("canvas");
+        await ownBeforeBlocking(handed.id);
+        const release = locks.holdGrants();
+        onTestFinished(release);
+        const key = pendingRecordKey(handed.id);
+        const attempt = returnPendingSandboxMessage(handed.id, false, false);
+        const kept = localStorage.getItem(key);
+        expect(kept).toContain("returnRequested");
+        expect(sidecarCards()).toEqual([]);
+        expect(strandedInSession(captureHash)).toEqual([]);
+
+        signInAsOtherAccount();
+        release();
+        expect(await attempt).toEqual({ kind: "none" });
+        await requireAccountStorageLock(() => undefined);
+
+        expect(localStorage.getItem(key)).toBe(kept);
+        expect(sidecarCards()).toEqual([]);
+        expect(strandedInSession(captureHash)).toEqual([]);
+        expect(
+          useComposerDraftStore.getState().drafts[chatKey()]
+            ?.browserAnnotations ?? [],
+        ).toEqual([]);
+
+        await reloadPendingSandboxStores();
+        act(() => userSignedIn());
+        const resumed = await resumePendingSandboxMessageReturn(handed.id);
+
+        expect(resumed).toMatchObject({
+          kind: "chat",
+          chatId: "existing-chat",
+        });
+        expect(
+          useComposerDraftStore.getState().drafts[chatKey()]?.content,
+        ).toEqual(rawContent);
+        expect(sidecarCards()).toEqual([page.annotationId]);
+        // A lone sidecar must not make the chat read as occupied.
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        expect(localStorage.getItem(key)).toBe("null");
+        expect(
+          Object.keys(useStoppedSandboxSendReceiptStore.getState().receipts),
+        ).toEqual([handed.id]);
+      });
+
+      it("repairs the card from the retained send after only the session write was refused, and keeps the person's edit", async () => {
+        const locks = installFakeWebLocks();
+        onTestFinished(locks.restore);
+        const { rawContent, page, handed } =
+          handOffAnnotatedBoundSend("canvas");
+        await ownBeforeBlocking(handed.id);
+        const key = pendingRecordKey(handed.id);
+        const write = localStorage.setItem.bind(localStorage);
+        const refuse = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation(function (this: Storage, name, value) {
+            if (this === window.sessionStorage)
+              throw new Error("session storage is full");
+            write(name, value);
+          });
+        onTestFinished(() => {
+          refuse.mockRestore();
+        });
+
+        expect(
+          await returnPendingSandboxMessage(handed.id, false, false),
+        ).toEqual({ kind: "none" });
+
+        // The chat holds the text, its row committed, without the card, and
+        // the send stays so a replay can attach it.
+        expect(
+          useComposerDraftStore.getState().drafts[chatKey()]?.content,
+        ).toEqual(rawContent);
+        expect(localStorage.getItem(key)).not.toBe("null");
+        expect(localStorage.getItem(key)).toContain(page.annotationId);
+        expect(sidecarCards()).toEqual([]);
+
+        // Editing while session storage is still unavailable must not mask a broken replay.
+        act(() => {
+          useComposerDraftStore
+            .getState()
+            .replaceDraft(
+              epic1Chat("existing-chat"),
+              OCCUPIED_NEW_CHAT_CONTENT,
+              null,
+            );
+        });
+        await requireAccountStorageLock(() => undefined);
+        await useComposerDraftStore.persist.rehydrate();
+        expect(sidecarCards()).toEqual([]);
+        refuse.mockRestore();
+        const replayed = await resumePendingSandboxMessageReturn(handed.id);
+
+        expect(replayed).toMatchObject({
+          kind: "chat",
+          chatId: "existing-chat",
+        });
+        const shown = useComposerDraftStore.getState().drafts[chatKey()];
+        expect(shown?.content).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+        expect(shown?.browserAnnotations).toEqual([page]);
+        expect(sidecarCards()).toEqual([page.annotationId]);
+        expect(localStorage.getItem(key)).toBe("null");
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        // Another replay adds no second card and keeps the newer edit.
+        await resumePendingSandboxMessageReturn(handed.id);
+        await useComposerDraftStore.persist.rehydrate();
+        expect(
+          useComposerDraftStore.getState().drafts[chatKey()]
+            ?.browserAnnotations,
+        ).toEqual([page]);
+        expect(sidecarCards()).toEqual([page.annotationId]);
+        expect(
+          useComposerDraftStore.getState().drafts[chatKey()]?.content,
+        ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+        expect(
+          Object.keys(useStoppedSandboxSendReceiptStore.getState().receipts),
+        ).toEqual([handed.id]);
+      });
+    });
+
+    it("returns nothing when a sibling tab clears drafts while the return waits for its grant", async () => {
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const { page, handed } = handOffAnnotatedBoundSend("browser");
+      await ownBeforeBlocking(handed.id);
+      const release = locks.holdGrants();
+      onTestFinished(release);
+      const key = pendingRecordKey(handed.id);
+      const receipts: string[] = [];
+      onTestFinished(
+        useStoppedSandboxSendReceiptStore.subscribe((next, prior) => {
+          for (const id of Object.keys(next.receipts))
+            if (next.receipts[id] !== prior.receipts[id]) receipts.push(id);
+        }),
+      );
+      const attempt = returnPendingSandboxMessage(handed.id, false, false);
+      // The return is requested and owned before the sibling clears.
+      expect(localStorage.getItem(key)).toContain("returnRequested");
+      expect(
+        usePendingSandboxSendStore.getState().sends[handed.id]?.returnRequested,
+      ).toMatchObject({ saveInDrafts: false });
+
+      // The sibling's sweep and its new lifetime token reach this tab while
+      // its own grant is still queued.
+      localStorage.clear();
+      localStorage.setItem(phoneDraftLifetimeKey, "sibling-clear");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          storageArea: localStorage,
+          key: phoneDraftLifetimeKey,
+          newValue: "sibling-clear",
+        }),
+      );
+      release();
+      expect(await attempt).toEqual({ kind: "none" });
+      await requireAccountStorageLock(() => undefined);
+      await reloadPendingSandboxStores();
+      act(() => userSignedIn());
+
+      expect(localStorage.getItem(key) ?? "null").toBe("null");
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      expect(durableChatRow("user-1")).toBeNull();
+      expect(savedCopiesOf(page.annotationId)).toEqual([]);
+      expect(
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat("existing-chat"))
+        ],
+      ).toBeUndefined();
+      expect(receipts).toEqual([]);
+      expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual({});
+      expect(createChatCalls()).toEqual([]);
+    });
+  });
+
   describe("refused by its woken sandbox", () => {
     const BOUND_REMEDIES = [
       "Choose a model",
@@ -3341,8 +4619,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, answers);
     }
@@ -3670,8 +4947,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, CODEX_READY);
     }
@@ -3687,6 +4963,37 @@ describe("a message for an existing chat whose sandbox rests", () => {
       return ids.join("");
     }
 
+    it("does not send a claimed chat message when a live negative settings receipt arrives before the session opens", async () => {
+      seedAwakeMessage();
+      mount();
+
+      await waitFor(() => {
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+        ).toMatchObject({ status: "sending" });
+      });
+      expect(sendFrames()).toEqual([]);
+
+      // Simulate a negative poll landing in QueryCache before React re-renders.
+      mocks.settingsStatus = {
+        principal: { kind: "personal" },
+        items: [{ kind: "variable", status: "failed" }],
+      };
+      mocks.settingsReady = false;
+
+      act(() => {
+        session.openAsOwner();
+      });
+      await settleAsyncWork();
+      expect(sendFrames()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([rowIn("awake")], FRESH + 1);
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+    });
+
     it("resolves a folded account alias for a bound message before sending it through the chat session", async () => {
       const settings = {
         ...PICKED_SETTINGS,
@@ -3700,8 +5007,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
       session.openAsOwner();
@@ -4042,8 +5348,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         created: true,
       });
       mocks.wake.mockResolvedValue({ kind: "awake" });
-      mocks.listReadAt = FRESH;
-      mocks.sandboxes = [rowIn("awake")];
+      answerSandboxRows([rowIn("awake")], FRESH);
       mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
       // Managed 1 is installed; the line a new chat would start on, Managed 2,
       // failed to set up. The chat itself is recorded on line 1.
@@ -4391,7 +5696,29 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     });
   });
 
-  it("returns a failed sandbox create's capture to the original owner's task draft across reload and sign-in", async () => {
+  const returnedOwnerKey = recordMapStorageKey(
+    recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+    JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+  );
+  const pendingKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    SEND_ID,
+  );
+
+  function switchAwayFromCaptureOwner() {
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "other", userName: "Other", email: "other@example.test" },
+          { userId: "other", username: "Other" },
+          [],
+        );
+    });
+  }
+
+  async function failedCapture() {
     const restoreLocks = installImmediateExclusiveLocks();
     onTestFinished(restoreLocks);
     const capture = await capturedMessage("png");
@@ -4407,28 +5734,340 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     ).toMatchObject({
       browserAnnotations: [capture],
     });
+    return { capture, useTask };
+  }
+
+  it.each(["held", "denied"] as const)(
+    "retains a failed sandbox create's capture across sign-out and reload while the draft save is %s",
+    async (mode) => {
+      const { capture, useTask } = await failedCapture();
+      const original = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const unblock =
+        mode === "held" ? locks.holdGrants() : locks.refuseRequests();
+      onTestFinished(unblock);
+      fireEvent.click(useTask);
+      expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+      const id =
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+          ?.draftId;
+      if (!id) throw new Error("The task did not accept the capture");
+      const saving = pendingPhoneDraftWrite(id);
+      expect(saving).not.toBeNull();
+      if (mode === "denied") expect(await saving).toBe(false);
+      expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+      const held = localStorage.getItem(pendingKey);
+      switchAwayFromCaptureOwner();
+      unblock();
+      expect(await saving).toBe(false);
+      await requireAccountStorageLock(() => undefined);
+      expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+      expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+      expect(JSON.parse(held ?? "null")).toMatchObject({
+        returnRequested: { saveInDrafts: false },
+        userId: "user-1",
+        delivery: null,
+        request: { browserAnnotations: [capture] },
+      });
+      expect(localStorage.getItem(pendingKey)).toBe(held);
+      expect(landingLiveImageRootHashes().has(capture.imageHash)).toBe(true);
+      await reloadPendingSandboxStores();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
+      ).toMatchObject({ saveInDrafts: false });
+      act(() => userSignedIn());
+      mount();
+      await waitFor(() =>
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toBeUndefined(),
+      );
+      expect(localStorage.getItem(pendingKey)).toBe("null");
+      expect(localStorage.getItem(returnedOwnerKey)).toContain(
+        capture.imageHash,
+      );
+      switchAwayFromCaptureOwner();
+      act(() => userSignedIn());
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+          ?.content,
+      ).toEqual(original.restoreContent ?? original.content);
+      expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+      expect(landingLiveImageRootHashes().has(capture.imageHash)).toBe(true);
+      expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  it("retires the failed create once after typing into a held return", async () => {
+    const { capture, useTask } = await failedCapture();
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const release = locks.holdGrants();
+    onTestFinished(release);
     fireEvent.click(useTask);
+    const resumed = resumePendingSandboxMessageReturn(SEND_ID);
+    act(() =>
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT),
+    );
+    expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+    await act(async () => {
+      release();
+      expect(await resumed).toMatchObject({ kind: "task", epicId: "epic-1" });
+    });
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    await reloadPendingSandboxStores();
+    switchAwayFromCaptureOwner();
+    act(() => userSignedIn());
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
     expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID],
     ).toBeUndefined();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
 
-    act(() => {
-      useAuthStore.getState().setSignedOut();
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          { userId: "other", userName: "Other", email: "other@example.test" },
-          { userId: "other", username: "Other" },
-          [],
-        );
+  it("keeps an unrelated identical capture with different settings separate on return replay", async () => {
+    const { capture, useTask } = await failedCapture();
+    const original = usePendingSandboxSendStore.getState().sends[SEND_ID];
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const release = locks.holdGrants();
+    onTestFinished(release);
+    fireEvent.click(useTask);
+    switchAwayFromCaptureOwner();
+    release();
+    await requireAccountStorageLock(() => undefined);
+    await reloadPendingSandboxStores();
+    act(() => userSignedIn());
+    const modal = useNewConversationModalStore.getState();
+    const settings = { ...PICKED_SETTINGS, model: "different" };
+    modal.setContent("epic-1", original.restoreContent ?? original.content);
+    modal.setSettings("epic-1", settings);
+    setNewConversationAnnotations("epic-1", "user-1", [capture]);
+    const before = await requireAccountStorageLock(() =>
+      localStorage.getItem(returnedOwnerKey),
+    );
+    expect(before).toContain("different");
+    mount();
+    await waitFor(() =>
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined(),
+    );
+    expect(localStorage.getItem(returnedOwnerKey)).toBe(before);
+    const separate = useLandingDraftStore
+      .getState()
+      .drafts.find(
+        (item) => item.id === pendingSandboxRecoveryDraftId(SEND_ID),
+      );
+    if (!separate)
+      throw new Error("The original capture needs its own recovery draft");
+    expect(
+      imageNodes(separate.content).map((node) => node.attrs?.hash),
+    ).toEqual([capture.imageHash]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("keeps a failed create through save denial until the owner retries in place", async () => {
+    const { capture, useTask } = await failedCapture();
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const warning = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      warning.mockRestore();
     });
-    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
-    const saved = localStorage.getItem(NEW_CONVERSATION_DRAFTS_KEY);
+    const allow = locks.refuseRequests();
+    fireEvent.click(useTask);
+    const id =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.draftId;
+    if (!id) throw new Error("Missing task draft");
+    expect(await pendingPhoneDraftWrite(id)).toBe(false);
+    const retry = savedReturnRetry();
+    expect(localStorage.getItem(pendingKey)).toContain(capture.imageHash);
+    expect(localStorage.getItem(returnedOwnerKey)).toBeNull();
+    const committed = Promise.withResolvers<void>();
+    afterPhoneDraftSave(id, committed.resolve);
+    allow();
+    await act(async () => {
+      retry();
+      await committed.promise;
+    });
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(localStorage.getItem(returnedOwnerKey)).toContain(capture.imageHash);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it.each(["saved edit", "journaled edit", "other draft"] as const)(
+    "honors a sibling's %s during delayed task recovery",
+    async (mode) => {
+      const { capture, useTask } = await failedCapture();
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const release = locks.holdGrants();
+      onTestFinished(release);
+      fireEvent.click(useTask);
+      const modal = useNewConversationModalStore;
+      const held = modal.getState().draftPatchesByEpicId["epic-1"];
+      if (!held?.draftId) throw new Error("No held draft");
+      const key = "@user-1/epic-1";
+      const field = "draftPatchesByEpicId";
+      const sibling = {
+        ...held,
+        draftId: mode === "other draft" ? "sibling" : held.draftId,
+        content: OCCUPIED_NEW_CHAT_CONTENT,
+        generation: held.generation + 1,
+        revision: held.revision + 1,
+        captures: mode === "other draft" ? undefined : held.captures,
+      };
+      const value = JSON.stringify({ state: { [field]: { [key]: sibling } } });
+      if (mode === "journaled edit") {
+        const active = recordMapStorageKey(
+          recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+          JSON.stringify(["pending", "active"]),
+        );
+        localStorage.setItem(
+          active,
+          JSON.stringify({
+            lifetime: "initial",
+            changes: [
+              {
+                key,
+                field,
+                value,
+                before: null,
+                authored: true,
+                fresh: "unused",
+              },
+            ],
+          }),
+        );
+      } else localStorage.setItem(returnedOwnerKey, value);
+      const returned = resumePendingSandboxMessageReturn(SEND_ID);
+      await act(async () => {
+        release();
+        await returned;
+      });
+      expect(localStorage.getItem(pendingKey)).toBe("null");
+      expect(localStorage.getItem(returnedOwnerKey)).toBe(value);
+      switchAwayFromCaptureOwner();
+      act(() => userSignedIn());
+      expect(modal.getState().draftPatchesByEpicId["epic-1"]).toMatchObject({
+        draftId: sibling.draftId,
+        content: OCCUPIED_NEW_CHAT_CONTENT,
+      });
+      if (mode === "other draft") {
+        expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+        await act(async () => {
+          modal.getState().clearDraft("epic-1", null);
+          await requireAccountStorageLock(() => undefined);
+        });
+        expect(modal.getState().draftPatchesByEpicId["epic-1"]).toMatchObject({
+          draftId: held.draftId,
+          content: held.content,
+        });
+      }
+      expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  it("drains a journaled return behind an occupied task before choosing another recovery", async () => {
+    const { capture } = await failedCapture();
+    const owner = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(owner.release);
+    expect(await owner.ready).toBe(true);
+    cleanup();
+    const modal = useNewConversationModalStore;
+    modal.getState().setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+    await requireAccountStorageLock(() => undefined);
+    const sibling = modal.getState().draftPatchesByEpicId["epic-1"];
+    if (!sibling?.draftId) throw new Error("Missing occupied draft");
+    expect(
+      usePendingSandboxSendStore.getState().beginReturn(SEND_ID, false, null),
+    ).toBe(true);
+    const key = "@user-1/epic-1";
+    const field = "draftPatchesByEpicId";
+    const draftId = pendingSandboxRecoveryDraftId("new-chat:" + SEND_ID);
+    const value = JSON.stringify({
+      state: {
+        [field]: {
+          [key]: {
+            ...sibling,
+            draftId,
+            content: MESSAGE_CONTENT,
+            captures: { userId: "user-1", records: [capture] },
+          },
+        },
+      },
+    });
+    const active = recordMapStorageKey(
+      recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+      JSON.stringify(["pending", "active"]),
+    );
+    localStorage.setItem(
+      active,
+      JSON.stringify({
+        lifetime: "initial",
+        changes: [
+          { key, field, value, before: null, authored: true, fresh: draftId },
+        ],
+      }),
+    );
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const release = locks.holdGrants();
+    onTestFinished(release);
+    await modal.persist.rehydrate();
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]?.draftId).toBe(
+      sibling.draftId,
+    );
+    const returned = resumePendingSandboxMessageReturn(SEND_ID);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested
+        ?.saveInDrafts,
+    ).toBe(false);
+    release();
+    await returned;
+    expect(localStorage.getItem(active)).toBeNull();
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    modal.getState().clearDraft("epic-1", null);
+    await requireAccountStorageLock(() => undefined);
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]?.draftId).toBe(
+      draftId,
+    );
+    expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("returns a failed sandbox create's capture to the original owner's task draft across reload and sign-in", async () => {
+    const { capture, useTask } = await failedCapture();
+    fireEvent.click(useTask);
+    expect(readNewConversationAnnotations("epic-1")).toEqual([capture]);
+    const saved = await requireAccountStorageLock(() =>
+      localStorage.getItem(returnedOwnerKey),
+    );
     if (saved === null) throw new Error("No durable new-chat draft");
+    await waitFor(() =>
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined(),
+    );
+    switchAwayFromCaptureOwner();
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
+    expect(localStorage.getItem(returnedOwnerKey)).toBe(saved);
     await act(async () => {
       useNewConversationModalStore.getState().resetForTests();
-      localStorage.setItem(NEW_CONVERSATION_DRAFTS_KEY, saved);
+      localStorage.setItem(returnedOwnerKey, saved);
       await useNewConversationModalStore.persist.rehydrate();
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
@@ -4673,12 +6312,17 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     const real = await vi.importActual<typeof epicChatMutations>(
       "@/hooks/epic/use-epic-chat-mutations",
     );
+    const resolveClient = hostClients.useHostClientForHostId;
+    const byHost = vi
+      .spyOn(hostClients, "useHostClientForHostId")
+      .mockImplementation((hostId) =>
+        hostId === SANDBOX_HOST ? targetClient : resolveClient(hostId),
+      );
     const useCreate = vi
       .spyOn(epicChatMutations, "useEpicCreateChatForPendingSandbox")
-      .mockImplementation((_client, owner) =>
-        real.useEpicCreateChatForPendingSandbox(targetClient, owner),
-      );
+      .mockImplementation(real.useEpicCreateChatForPendingSandbox);
     onTestFinished(() => {
+      byHost.mockRestore();
       useCreate.mockRestore();
     });
     recordNegotiatedHostManifest(SANDBOX_HOST, {
@@ -4771,7 +6415,20 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
   });
 
-  it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", async () => {
+  it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", () =>
+    heldAttachment("settings"));
+
+  it("does not claim a message with the previous wake’s true guest while the new phase is not ready, and Cancel returns its text", () =>
+    heldAttachment("wake"));
+
+  it("returns the message on Cancel when the guest never reports configuration", () =>
+    heldAttachment("guest"));
+  it("returns the message on Cancel when the guest never reports a phase", () =>
+    heldAttachment("phase"));
+
+  async function heldAttachment(
+    change: "settings" | "wake" | "guest" | "phase",
+  ) {
     const hash = await putAndEnd(
       landingImageStore.startImageWrite(),
       IMAGE_BYTES,
@@ -4806,11 +6463,21 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
     ).toBeNull();
 
-    mocks.settingsStatus = {
-      principal: { kind: "personal" },
-      items: [{ kind: "variable", status: "pending" }],
-    };
-    notifyAnswerListeners();
+    if (change === "settings") {
+      mocks.settingsReady = false;
+      mocks.settingsStatus = {
+        principal: { kind: "personal" },
+        items: [{ kind: "variable", status: "pending" }],
+      };
+      notifyAnswerListeners();
+    } else {
+      const [awake] = mocks.sandboxes;
+      expect(awake).toMatchObject({ phase: "ready", guestConfigured: true });
+      const next = { ...awake, lastTransitionAt: Date.now() };
+      if (change === "guest") next.guestConfigured = null;
+      else next.phase = change === "phase" ? null : "proxy-reachable";
+      answerSandboxRows([next], Date.now() + 60_000);
+    }
     const cancel = await screen.findByRole("button", {
       name: /Cancel/i,
     });
@@ -4837,7 +6504,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(returned).toEqual(content);
     if (!returned) throw new Error("the message was not returned");
     expect(composerDisplayPlainText(returned)).toBe("see this");
-  });
+  }
 
   it("resumes an owner image upload after A to B to A during the held image read", async () => {
     const hash = await putAndEnd(
@@ -5278,9 +6945,9 @@ describe("a terminal request handed to a staged sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
 
     mount();
@@ -5291,10 +6958,7 @@ describe("a terminal request handed to a staged sandbox", () => {
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(
-      SANDBOX_HOST,
-    );
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(sendId);
+    expectPlacedTerminal(sendId, "automatic");
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox(surfaceKey)).toBeNull();
   });
@@ -5323,9 +6987,9 @@ describe("a terminal request handed to a staged sandbox", () => {
       hostId: SANDBOX_HOST,
       state: "awake",
       guestConfigured: true,
+      phase: "ready",
     });
-    mocks.listReadAt = Date.now() + 60_000;
-    mocks.sandboxes = [ready];
+    answerSandboxRows([ready], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([ready]));
 
     mount();
@@ -5336,7 +7000,6 @@ describe("a terminal request handed to a staged sandbox", () => {
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(JSON.stringify(mocks.openTile.mock.calls[0][0])).toContain(sendId);
-    expect(mocks.openTile.mock.calls[0]?.[1]).toBe("automatic");
+    expectPlacedTerminal(sendId, "automatic");
   });
 });

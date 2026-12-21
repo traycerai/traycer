@@ -102,6 +102,9 @@ export function proposalCardView(input: {
   if (entry === undefined || (entry.tools === null && entry.events === null)) {
     return { kind: "hidden" };
   }
+  if (entry.catalogueId === "github" && !("github" in entry)) {
+    return { kind: "dismiss-only", name };
+  }
   if (offeredConnectorConnected(entry)) return { kind: "connected", name };
   return {
     kind: "connect",
