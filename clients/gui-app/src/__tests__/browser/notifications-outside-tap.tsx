@@ -105,10 +105,10 @@ export function Page(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <div className="flex h-screen bg-background text-foreground">
+      <div className="flex h-safe-dvh bg-background text-foreground">
         <MobileStripFormContext.Provider value="rail">
           <ColumnEdgeContext.Provider value="left">
-            <nav className="relative flex h-screen w-15 shrink-0 flex-col gap-1 p-2">
+            <nav className="relative flex h-full w-15 shrink-0 flex-col gap-1 p-2">
               <SideStripNavRows variant="collapsed" />
             </nav>
           </ColumnEdgeContext.Provider>

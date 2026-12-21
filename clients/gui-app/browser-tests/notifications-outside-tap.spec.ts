@@ -108,6 +108,18 @@ test("a tap on the canvas beside the center reaches the app page and closes it, 
   const center = await openCenter(page, "canvas");
   const point = await pointBeside(center, page);
 
+  // The map is there and keeps the whole stage, so the routing below is the
+  // map's and not a missing one's.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const map = window.__canvasTouchMap;
+        return map !== undefined && map.areas.length > 0
+          ? JSON.stringify(map.exclusions) === JSON.stringify(map.areas)
+          : null;
+      }),
+    )
+    .toBe(true);
   await expect.poll(() => targetAt(page, point.x, point.y)).toBe("app page");
   await touch(page, point);
   await expect(center).toBeHidden();
