@@ -3,14 +3,14 @@
  * from `chat-tree-test-support` because a factory runs while the tree itself
  * is still importing, and must not import the tree back.
  */
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import type { HostKind } from "@traycer-clients/shared/host-client/host-directory";
 
 const USER_ID = "user-1";
 
 interface MockCloudList {
-  readonly chats: readonly CloudChatSummary[];
+  readonly chats: readonly CloudChatSummaryV16[];
   readonly sharingDefault?: "task" | "private";
 }
 
@@ -36,7 +36,7 @@ export function setOwnerReachability(
  * The cloud chats `useCloudChatList` answers with. The answer keeps its
  * identity between renders, as a settled query's data does.
  */
-export function setCloudChats(chats: readonly CloudChatSummary[]): void {
+export function setCloudChats(chats: readonly CloudChatSummaryV16[]): void {
   cloudList.current = { chats };
 }
 

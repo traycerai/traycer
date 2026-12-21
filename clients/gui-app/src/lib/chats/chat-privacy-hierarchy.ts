@@ -145,7 +145,9 @@ function countPhrase(counts: ChatCounts): string {
 
 /** Make private's confirm, for a bot with chats collaborators see now. */
 export function makeBotPrivateDescription(counts: ChatCounts): string {
-  return `Its ${countPhrase(counts)} will also become private. Collaborators keep any copies they already cloned.`;
+  const existingCopies = "Collaborators keep any copies they already cloned.";
+  if (countsAreEmpty(counts)) return existingCopies;
+  return `Its ${countPhrase(counts)} will also become private. ${existingCopies}`;
 }
 
 /** What Share with task leaves private, or `null` when it shares everything. */

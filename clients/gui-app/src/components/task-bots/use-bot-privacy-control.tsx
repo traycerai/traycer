@@ -13,7 +13,6 @@ import {
   countsAreEmpty,
   makeBotPrivateDescription,
   shareBotKeepsPrivateNote,
-  type ChatCounts,
 } from "@/lib/chats/chat-privacy-hierarchy";
 import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
 import { displayTitle } from "@/lib/display-title";
@@ -27,7 +26,6 @@ interface MakePrivateConfirm {
   /** False while it closes, so focus goes back to its opener first. */
   readonly open: boolean;
   readonly botName: string;
-  readonly counts: ChatCounts;
   readonly opener: HTMLElement | null;
 }
 
@@ -131,7 +129,6 @@ export function useBotPrivacy(args: {
             setConfirm({
               open: true,
               botName: displayTitle(args.botTitle, "bot"),
-              counts: counts.becomingPrivate,
               opener,
             });
           },
@@ -148,9 +145,21 @@ export function useBotPrivacy(args: {
           }}
           returnFocusTo={confirm.opener}
           onPresent={args.onConfirmPresent}
-          onFocusReturnComplete={args.onConfirmFocusReturned}
+          onFocusReturnComplete={() => {
+            setConfirm((current) => (current?.open === true ? current : null));
+            args.onConfirmFocusReturned?.();
+          }}
           title={`Make ${confirm.botName} private?`}
-          description={makeBotPrivateDescription(confirm.counts)}
+          description={
+            bot === null
+              ? null
+              : makeBotPrivateDescription(
+                  botPrivacyCounts(
+                    bot.identity.chatId,
+                    sharing.ownCloudChatByCloudId,
+                  ).becomingPrivate,
+                )
+          }
           cascadeSummary={null}
           actionLabel="Make private"
           isPending={pending}

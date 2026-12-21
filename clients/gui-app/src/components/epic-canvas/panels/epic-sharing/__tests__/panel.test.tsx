@@ -70,6 +70,7 @@ interface TestState {
     readonly isOwnedByViewer: boolean;
   }>;
   cloudChatListSuccess: boolean;
+  cloudChatListError: boolean;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
@@ -98,6 +99,7 @@ const testState = vi.hoisted<TestState>(() => ({
   setSharingDefault: { mutate: vi.fn(), isPending: false },
   ownCloudChats: [],
   cloudChatListSuccess: true,
+  cloudChatListError: false,
 }));
 
 vi.mock("sonner", () => ({
@@ -175,7 +177,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
   return {
     ...actual,
     useCloudChatList: () =>
-      testState.cloudChatListSuccess
+      testState.cloudChatListSuccess || testState.cloudChatListError
         ? {
             data: {
               chats: testState.ownCloudChats,
@@ -184,8 +186,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
                 : { sharingDefault: testState.sharingDefault }),
             },
             isEnabled: true,
-            isSuccess: true,
-            isError: false,
+            isSuccess: testState.cloudChatListSuccess,
+            isError: testState.cloudChatListError,
           }
         : {
             data: undefined,
@@ -341,6 +343,7 @@ function resetTestState(): void {
   testState.setSharingDefault = { mutate: vi.fn(), isPending: false };
   testState.ownCloudChats = [];
   testState.cloudChatListSuccess = true;
+  testState.cloudChatListError = false;
 }
 
 function renderSharingPanel(): void {
@@ -1186,7 +1189,7 @@ describe("<SharingPanel /> My agents", () => {
       expect(screen.queryByTestId("epic-sharing-my-agents-apply")).toBeNull();
     });
 
-    it("disables the override while a sharing write is in flight or before the list has answered", () => {
+    it("disables the override while a sharing write is in flight", () => {
       testState.sharingDefaultSupported = true;
       testState.sharingDefault = "task";
       testState.ownCloudChats = [
@@ -1202,17 +1205,21 @@ describe("<SharingPanel /> My agents", () => {
       expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
     });
 
-    it("gives the override no way in before the list has answered", () => {
+    it("disables the override if a failed refresh retains the previous list", () => {
       testState.sharingDefaultSupported = true;
       testState.sharingDefault = "task";
       testState.ownCloudChats = [
         { visibility: "private", isOwnedByViewer: true },
       ];
       testState.cloudChatListSuccess = false;
+      testState.cloudChatListError = true;
 
       renderSharingPanel();
 
-      expect(screen.queryByTestId("epic-sharing-my-agents-apply")).toBeNull();
+      const apply = screen.getByTestId("epic-sharing-my-agents-apply");
+      expect(apply.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(apply);
+      expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
     });
   });
 

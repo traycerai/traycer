@@ -506,7 +506,7 @@ describe("a bot row's privacy entry", () => {
     ]);
   });
 
-  it("confirms Make private with the exact counts and the non-retroactivity sentence, then sends it on confirm", async () => {
+  it("updates the Make private counts while the dialog is open and sends only on confirm", async () => {
     useHierarchyHost();
     setHierarchyList([
       botCloud("task", {}),
@@ -520,7 +520,7 @@ describe("a bot row's privacy entry", () => {
         identity: { taskId: EPIC_ID, chatId: "th-other", ownerUserId: "x" },
       }),
     ]);
-    mountBotsList([bot("a", 20)]);
+    const { view, panelTree } = mountBotsList([bot("a", 20)]);
     const user = userEvent.setup();
 
     await openMore("a");
@@ -531,6 +531,18 @@ describe("a bot row's privacy entry", () => {
     expect(
       within(dialog).getByText(
         "Its 2 threads and 1 worker will also become private. Collaborators keep any copies they already cloned.",
+      ),
+    ).not.toBeNull();
+    setHierarchyList([
+      botCloud("task", {}),
+      threadCloud("th1", {}),
+      workerCloud("w1", "th1", {}),
+    ]);
+    view.rerender(panelTree("visible"));
+
+    expect(
+      within(dialog).getByText(
+        "Its 1 thread and 1 worker will also become private. Collaborators keep any copies they already cloned.",
       ),
     ).not.toBeNull();
     expect(privacy.setVisibility).not.toHaveBeenCalled();
