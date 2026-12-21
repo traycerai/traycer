@@ -2053,7 +2053,9 @@ export function testLateRefusals(
           email: "b@example.test",
         },
       });
-      const expectedDuringSwitch = newer ?? {
+      // Task drafts are scoped per account: account-a's `newer` draft must not
+      // appear while account-b is signed in, either before or after the refusal.
+      const expectedDuringSwitch = {
         type: "doc",
         content: [{ type: "paragraph" }],
       };

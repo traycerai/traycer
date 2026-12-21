@@ -14,6 +14,7 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
 import {
@@ -747,6 +748,16 @@ function courierRequestItem(
         <ProposalRequestShell request={request} askedAt={segment.startedAt} />
       </CourierRequestBubble>
     );
+    if (segment.deferredTriggerProposal !== undefined) {
+      return (
+        <DeferredTriggerProposal
+          key={itemKey}
+          blockId={segment.id}
+          proposal={segment.deferredTriggerProposal}
+          renderRequest={renderRequest}
+        />
+      );
+    }
     if (segment.triggerProposal !== undefined) {
       return (
         <TriggerProposalLive
@@ -984,6 +995,7 @@ function CourierTextItem({
         react={<CourierSendReactPicker blockId={segment.id} />}
         edit={null}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
+        rowId={liftedFrom === null ? messageId : null}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
           <CourierMessageDetailsButton
@@ -2256,6 +2268,7 @@ export function AssistantSegment({
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
           triggerProposal={segment.triggerProposal}
+          deferredTriggerProposal={segment.deferredTriggerProposal}
           sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           personNextSteps={

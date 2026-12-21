@@ -1189,7 +1189,9 @@ every host?" (`personalRemoveText`); a local entry's keeps its own config or dis
 text.
 
 Service-backed Variables and shells, on Personal and on a team
-(`EnvOverrideEditor`), keep a saved row as the name, the value, and Remove. The value is labelled
+(`EnvOverrideEditor`), show the name, Set or Unset, the value, and Remove.
+Unset hides an inherited variable from new processes. Set with a blank value
+passes an empty string. Remove restores inheritance. The value is labelled
 "Value for {name}" and commits on blur. Typing a new name and saving renames
 the variable in one step, keeping its value: one save that names the old row
 (`from`), refused with nothing written when the old row moved or the new name

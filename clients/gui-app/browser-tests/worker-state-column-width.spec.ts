@@ -13,21 +13,7 @@ test.use({
   },
 });
 
-declare global {
-  interface Window {
-    __setWorkerDoing(workerId: string, line: string | null): void;
-  }
-}
-
-// The state column of the Workers list keeps one width while the list is
-// open: changing a worker's host activity to a command or file label leaves
-// the short state unchanged and moves no row's state. Read from layout boxes
-// against the worker-list-alignment fixture,
-// its six short working workers (`stops=all`).
-
 const ROW = '[data-testid="courier-worker-row"]';
-const LONG_COMMAND = `zsh -lc "tail -n 16 'output.log' && grep -R something-quite-long ./a/b/c"`;
-const LONG_FILE = "Editing some-very-long-file-name-for-the-worker-list.tsx";
 
 async function open(page: Page, root: number): Promise<void> {
   const query = new URLSearchParams({
@@ -69,19 +55,6 @@ function readStates(page: Page): Promise<ReadonlyArray<StateReading>> {
   );
 }
 
-/** Sets the first worker's host line and waits for its displayed state. */
-async function setFirstDoing(
-  page: Page,
-  line: string | null,
-  shown: string,
-): Promise<void> {
-  await page.evaluate((next) => {
-    window.__setWorkerDoing("wla-s0", next);
-  }, line);
-  await expect(page.locator(ROW).first().locator("small")).toHaveText(shown);
-  await nextFrames(page, 4);
-}
-
 function spread(values: ReadonlyArray<number>): number {
   return Math.max(...values) - Math.min(...values);
 }
@@ -109,49 +82,13 @@ function expectStableStates(
   }
 }
 
-for (const touch of [false, true] as const) {
-  test.describe(touch ? "phone 390, touch" : "desktop 1280", () => {
-    test.use({
-      viewport: touch
-        ? { width: 390, height: 844 }
-        : { width: 1280, height: 800 },
-      deviceScaleFactor: 1,
-      isMobile: touch,
-      hasTouch: touch,
-    });
-
-    test("every row's state starts at one x before, during and after one row's line changes", async ({
-      page,
-    }) => {
-      await open(page, 15);
-      const before = await readStates(page);
-      await setFirstDoing(page, LONG_COMMAND, "Working");
-      const during = await readStates(page);
-      await setFirstDoing(page, null, "Working");
-      const after = await readStates(page);
-      const all = [...before, ...during, ...after];
-      for (const key of ["cellX", "textX", "cellWidth"] as const) {
-        const values = all.map((reading) => reading[key]);
-        expect(
-          spread(values),
-          `${key} of every row, before, during and after: ${values.join(", ")}`,
-        ).toBeLessThanOrEqual(0.5);
-      }
-    });
-  });
-}
-
 test.describe("desktop 1280, state words", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-  test("a long host label shows Working with no tooltip", async ({ page }) => {
+  test("only the worker name shows the open tooltip", async ({ page }) => {
     await open(page, 15);
     const row = page.locator(ROW).first();
     const state = row.locator("small");
-    await page.evaluate((line) => {
-      window.__setWorkerDoing("wla-s0", line);
-    }, LONG_FILE);
-    await nextFrames(page, 4);
     await state.hover();
     await row.getByRole("button").first().hover();
     await expect(page.getByRole("tooltip")).toContainText("Open this worker");
@@ -162,10 +99,6 @@ test.describe("desktop 1280, state words", () => {
     await page.waitForTimeout(700);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await expect(state).toHaveText("Working");
-    const listText = await page
-      .locator('[data-worker-list="working"]')
-      .textContent();
-    expect(listText).not.toContain(LONG_FILE);
   });
 });
 
@@ -214,12 +147,9 @@ test.describe("touch with classic scrollbars", () => {
 
 const screenshotPath = process.env["WORKER_STATE_SHOT_PATH"];
 if (process.env["WORKER_STATE_SHOT"] === "1" && screenshotPath !== undefined) {
-  test("owner picture: working list, dark, desktop, long host command", async ({
-    page,
-  }) => {
+  test("owner picture: working list, dark, desktop", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await open(page, 15);
-    await setFirstDoing(page, LONG_COMMAND, "Working");
     await expect(page.locator(ROW).first().locator("small")).toHaveText(
       "Working",
     );

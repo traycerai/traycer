@@ -462,7 +462,8 @@ function toolCallBlockContentVersion(
   const receipt = absentAsNull(block.agentMessageReceipt);
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
-  const triggerProposal = block.triggerProposal;
+  const triggerProposal =
+    block.triggerProposal ?? block.deferredTriggerProposal;
   if (
     delivery === null &&
     receipt === null &&
@@ -6045,6 +6046,9 @@ function toolCallSegment(
     ...(block.connectorProposal === undefined
       ? {}
       : { connectorProposal: block.connectorProposal }),
+    ...(block.deferredTriggerProposal === undefined
+      ? {}
+      : { deferredTriggerProposal: block.deferredTriggerProposal }),
     ...(block.triggerProposal === undefined
       ? {}
       : { triggerProposal: block.triggerProposal }),
@@ -6131,6 +6135,7 @@ const BLOCK_HANDLERS: {
     // The host stamps a separate card. Never render the agent's arguments
     // as a second proposal alongside it.
     (block.triggerProposal === undefined &&
+      block.deferredTriggerProposal === undefined &&
       /^(?:mcp__traycer_a2a__|traycer_a2a(?:__|[/._]))?traycer_propose_trigger$/.test(
         block.toolName,
       ))

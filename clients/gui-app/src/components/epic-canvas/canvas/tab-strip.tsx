@@ -10,6 +10,7 @@ import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -198,9 +199,8 @@ export interface TabStripProps {
   readonly tabId: string;
   readonly groupId: string;
   readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
-  // For the auto-scroll effect only. Per-tab active/preview/globally-active
-  // state is read inside `TabItem` via `useTabActivation`, NOT threaded through
-  // the map - see the `tabs.map(...)` note below.
+  // Only auto-scroll needs the active id. Passing it to every row would
+  // invalidate siblings whose own activation flags stayed equal.
   readonly activeTabId: string | null;
   readonly onSelectTab: (groupId: string, tabId: string) => void;
   readonly onCloseTab: (groupId: string, tabId: string) => void;
@@ -389,20 +389,12 @@ export function TabStrip(props: TabStripProps) {
             onDoubleClick={handleStripEndDoubleClick}
             className="no-scrollbar flex min-w-0 flex-1 touch-pan-x items-stretch overflow-x-auto overscroll-x-contain"
           >
-            {/*
-            Per-tab active/preview/globally-active state is read inside TabItem
-            via `useTabActivation`, NOT computed here from `activeTabId`. If it
-            were a map dep, React Compiler would re-run this whole map on every
-            active/preview change and re-render every tab. Keeping the map's
-            deps to `tabs` + stable handlers means a pure active-switch
-            re-renders only the two tabs whose flags flip.
-          */}
             <LayoutGroup id={`epic-tab-strip-${groupId}`}>
               {tabs.map((tab, index) => {
                 return (
                   <TabItem
                     key={tab.instanceId}
-                    domRef={setTabRef(tab.instanceId)}
+                    setTabRef={setTabRef}
                     tab={tab}
                     epicId={epicId}
                     tabId={tabId}
@@ -415,12 +407,8 @@ export function TabStrip(props: TabStripProps) {
                     onPromotePreview={onPromotePreview}
                     canRenameTabs={canRenameTabs}
                     taskPane={taskPane}
-                    menuProps={{
-                      groupId,
-                      tabId: tab.instanceId,
-                      canCloseRight: index < tabs.length - 1,
-                      ...menuHandlers,
-                    }}
+                    menuHandlers={menuHandlers}
+                    canCloseRight={index < tabs.length - 1}
                   />
                 );
               })}
@@ -729,16 +717,9 @@ interface TabItemProps {
   readonly canRenameTabs: boolean;
   /** Chat tabs draw a mascot, and the active tab keeps its close button. */
   readonly taskPane: boolean;
-  readonly menuProps: Omit<
-    TabStripContextMenuProps,
-    | "canRename"
-    | "revealRow"
-    | "onCopyFilePath"
-    | "onEditTitle"
-    | "onOpenUsage"
-    | "chatRouting"
-  >;
-  readonly domRef: (el: HTMLElement | null) => void;
+  readonly menuHandlers: TabStripProps["menuHandlers"];
+  readonly canCloseRight: boolean;
+  readonly setTabRef: (id: string) => (el: HTMLElement | null) => void;
 }
 
 // The chat cost line: the tab's own overflow (this context menu),
@@ -783,7 +764,7 @@ function useChatUsageMenuHandler(
   ]);
 }
 
-function TabItem(props: TabItemProps) {
+const TabItem = memo(function TabItem(props: TabItemProps) {
   if (props.tab.type === "browser-session") {
     return <BrowserTabItem {...props} tab={props.tab} />;
   }
@@ -801,7 +782,7 @@ function TabItem(props: TabItemProps) {
       <TerminalTabItem {...props} tab={props.tab} />
     </TabHostProvider>
   );
-}
+});
 
 function BrowserTabItem(
   props: Omit<TabItemProps, "tab"> & { readonly tab: BrowserSessionTileRef },
@@ -851,17 +832,15 @@ function useTabRenameControl(args: {
   readonly epicId: string;
   /** The view (canvas) tab id the tile's persisted snapshot lives under. */
   readonly viewTabId: string;
-  readonly groupId: string;
   readonly canRenameTabs: boolean;
   readonly terminalControl: TerminalTabControl | null;
   readonly browserPresentation: BrowserTabPresentation | null;
-  readonly onRename: TabItemProps["menuProps"]["onRename"];
+  readonly onRename: TabItemProps["menuHandlers"]["onRename"];
 }) {
   const {
     tab,
     epicId,
     viewTabId,
-    groupId,
     canRenameTabs,
     terminalControl,
     browserPresentation,
@@ -920,7 +899,7 @@ function useTabRenameControl(args: {
       renameTerminalMutate({ sessionId: tab.id, title: trimmed });
       return;
     }
-    onRename(groupId, tab.instanceId, next);
+    onRename(tab, next);
   };
   const rename = useInlineRename({
     value: displayTitle,
@@ -1029,12 +1008,10 @@ function TabItemBody(
     onPromotePreview,
     canRenameTabs,
     taskPane,
-    menuProps,
-    domRef,
+    menuHandlers,
+    canCloseRight,
+    setTabRef,
   } = props;
-  // Read this tab's active/preview/globally-active state per tab so the strip's
-  // map need not depend on the group's `activeTabId`; an active-switch then
-  // re-renders only the two tabs whose flags flip. See `makeSelectTabActivation`.
   const { isActive, isPreview, isGloballyActive } = useTabActivation(
     tabId,
     groupId,
@@ -1085,13 +1062,12 @@ function TabItemBody(
     // mask the adjacent tab that should drive the next insertion boundary.
     disabled: dropDisabled,
   });
-  const { onRename } = menuProps;
+  const { onRename } = menuHandlers;
   const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
       tab,
       epicId,
       viewTabId: tabId,
-      groupId,
       canRenameTabs,
       terminalControl: props.terminalControl,
       browserPresentation: props.browserPresentation,
@@ -1104,8 +1080,8 @@ function TabItemBody(
     tabHostId(tab),
   );
   const setRef = useMemo(
-    () => mergeRefs<HTMLElement>(domRef, dragRef, dropRef),
-    [domRef, dragRef, dropRef],
+    () => mergeRefs<HTMLElement>(setTabRef(tab.instanceId), dragRef, dropRef),
+    [setTabRef, tab.instanceId, dragRef, dropRef],
   );
 
   const { copy } = useClipboardCopy({
@@ -1271,7 +1247,10 @@ function TabItemBody(
         </ContextMenuTrigger>
       </TabItemMotionFrame>
       <TabStripContextMenu
-        {...menuProps}
+        groupId={groupId}
+        tab={tab}
+        canCloseRight={canCloseRight}
+        {...menuHandlers}
         canRename={canRename}
         revealRow={revealedPanelRowOf(tab)}
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}

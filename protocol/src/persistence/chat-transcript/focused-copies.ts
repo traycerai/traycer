@@ -1,6 +1,7 @@
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
+  DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
@@ -176,6 +177,7 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     externalReply: undefined,
     connectorProposal: undefined,
     triggerProposal: undefined,
+    deferredTriggerProposal: undefined,
     nextSteps: undefined,
     skillChange: undefined,
   };
@@ -215,7 +217,11 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
   }
   if (block.skillChange !== undefined) return "skill";
   if (send === null) {
-    if (block.triggerProposal !== undefined) return "trigger";
+    if (
+      block.triggerProposal !== undefined ||
+      block.deferredTriggerProposal !== undefined
+    )
+      return "trigger";
     if (block.connectorProposal !== undefined) return "connector";
     const card = focusedSandboxCard(block);
     if (card !== null) return card;
@@ -282,6 +288,12 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "request" && request !== null
         ? requestStampCopy(request)
         : null,
+    deferredTriggerProposal:
+      payload === "trigger" &&
+      block.triggerProposal === undefined &&
+      block.deferredTriggerProposal !== undefined
+        ? deferredTriggerProposalCopy(block.deferredTriggerProposal)
+        : undefined,
     triggerProposal:
       payload === "trigger" && block.triggerProposal !== undefined
         ? triggerProposalCopy(block.triggerProposal)
@@ -370,15 +382,13 @@ function installSnapshotCopy(snapshot: InstallSnapshot): InstallSnapshot {
   return disconnected;
 }
 
-function triggerProposalCopy(
-  stamp: TriggerProposalStamp,
-): Every<TriggerProposalStamp> {
+function triggerRuleCopy(
+  stamp: DeferredTriggerProposalStamp | TriggerProposalStamp,
+): Every<Omit<DeferredTriggerProposalStamp, "state">> {
   return {
     catalogueId: stamp.catalogueId,
-    dismissed: stamp.dismissed,
     reason: NEUTRAL_ID,
     scopeKey: stamp.scopeKey,
-    scopeLabel: stamp.scopeLabel,
     eventKind: stamp.eventKind,
     filters: Object.fromEntries(
       Object.entries(stamp.filters).map(([key, value]) => [
@@ -386,6 +396,22 @@ function triggerProposalCopy(
         Array.isArray(value) ? [...value] : value,
       ]),
     ),
+  };
+}
+
+function deferredTriggerProposalCopy(
+  stamp: DeferredTriggerProposalStamp,
+): Every<DeferredTriggerProposalStamp> {
+  return { ...triggerRuleCopy(stamp), state: stamp.state };
+}
+
+function triggerProposalCopy(
+  stamp: TriggerProposalStamp,
+): Every<TriggerProposalStamp> {
+  return {
+    ...triggerRuleCopy(stamp),
+    dismissed: stamp.dismissed,
+    scopeLabel: stamp.scopeLabel,
     installSnapshot: installSnapshotCopy(stamp.installSnapshot),
   };
 }

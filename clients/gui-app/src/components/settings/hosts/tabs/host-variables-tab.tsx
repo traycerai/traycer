@@ -25,6 +25,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   configurationShellValueSchema,
   configurationTextValueSchema,
+  configurationVariableValueSchema,
 } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
@@ -46,7 +47,6 @@ import {
   HostSaveAndNextArrivalFocus,
   HostSaveFeedbackConsumer,
   HostSavedOnBadge,
-  type HostOverrideDraft,
   type HostOverrideDrafts,
   type HostOverrideWriteFailure,
   type HostSaveQueueFeedback,
@@ -108,6 +108,11 @@ function readTextValue(value: unknown): string {
   return parsed.success ? parsed.data.value : "";
 }
 
+function readVariableValue(value: unknown): string | null {
+  const parsed = configurationVariableValueSchema.safeParse(value);
+  return parsed.success ? parsed.data.value : "";
+}
+
 function readShell(value: unknown) {
   const parsed = hostShellOverrideSchema.safeParse(value);
   return parsed.success ? parsed.data : { path: "", args: [] };
@@ -122,7 +127,7 @@ function shellDisplayLabel(path: string): string {
 function HostInheritedVariableRow(props: {
   readonly item: ConfigurationItem;
   readonly overrideRow: HostOverrideRow | null;
-  readonly currentValue: string;
+  readonly currentValue: string | null;
   readonly savedHostLabel: string | null;
   readonly failure: HostOverrideWriteFailure | null;
   readonly hostDisplayName: string;
@@ -138,7 +143,7 @@ function HostInheritedVariableRow(props: {
   const effectiveValue =
     overrideRow !== null
       ? readTextValue(overrideRow.value)
-      : readTextValue(item.value);
+      : readVariableValue(item.value);
   const dirty = currentValue !== effectiveValue;
   const field: SaveAndNextField = {
     providerId: null,
@@ -166,10 +171,10 @@ function HostInheritedVariableRow(props: {
         <Input
           data-focus-key={item.key}
           data-save-and-next-target={`var:${item.key}`}
-          value={currentValue}
+          value={currentValue ?? ""}
           disabled={pending}
           readOnly={!canEdit}
-          placeholder="value"
+          placeholder={currentValue === null ? "Unset" : "value"}
           aria-label={`Value for ${item.key} on ${props.hostDisplayName}`}
           font="mono"
           size="xs"
@@ -896,7 +901,7 @@ function HostVariablesTabBody(
   const updateDraft = (
     draftKey: string,
     value: string,
-    effective: HostOverrideDraft,
+    effective: { value: string | null; revision: string | null },
   ): void => {
     if (!canEdit) return;
     setDrafts((prev) => {
@@ -1194,7 +1199,7 @@ function HostVariablesTabBody(
               const effectiveValue =
                 overrideRow !== null
                   ? readTextValue(overrideRow.value)
-                  : readTextValue(item.value);
+                  : readVariableValue(item.value);
               const draftKey = `variable:${item.key}`;
               const effective = {
                 value: effectiveValue,
@@ -1222,6 +1227,7 @@ function HostVariablesTabBody(
                       kind: "variable",
                       key: item.key,
                       ...draft,
+                      value: draft.value ?? "",
                       issueKey: draftKey,
                       action,
                       expectedAddGen: null,

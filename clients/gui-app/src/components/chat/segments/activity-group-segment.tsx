@@ -498,6 +498,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
           triggerProposal={segment.triggerProposal}
+          deferredTriggerProposal={segment.deferredTriggerProposal}
           sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           variant="row"

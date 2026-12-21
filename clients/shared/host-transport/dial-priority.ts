@@ -94,6 +94,7 @@ const BACKGROUND_METHODS: ReadonlySet<string> = new Set([
   // From the re-measure (lever 6). Evidence per method in the table above.
   "providers.list",
   "epic.recordViewed",
+  "host.notifications.watch",
   "host.notifications.markRead",
   "host.chatFork.get",
   "host.notifications.feed.subscribe",

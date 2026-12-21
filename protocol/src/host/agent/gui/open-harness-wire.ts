@@ -101,6 +101,7 @@ import {
   toolCallCompletedEventSchemaPreNextSteps,
   toolCallCompletedEventSchemaPreSkillChange,
   toolCallCompletedEventSchemaPreTriggerProposal,
+  toolCallCompletedEventSchemaPreDeferredTriggerProposal,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -154,6 +155,7 @@ export {
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
+  openMessageSchemaPreDeferredTriggerProposal,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -419,7 +421,8 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreConnectorProposal
     | typeof toolCallCompletedEventSchemaPreNextSteps
     | typeof toolCallCompletedEventSchemaPreSkillChange
-    | typeof toolCallCompletedEventSchemaPreTriggerProposal,
+    | typeof toolCallCompletedEventSchemaPreTriggerProposal
+    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -540,6 +543,14 @@ export const openRuntimeEventSchemaPreSkillChange = lazySchema(() =>
 export const openRuntimeEventSchemaPreTriggerProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openRuntimeEvents(toolCallCompletedEventSchemaPreTriggerProposal),
+    requestStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaPreDeferredTriggerProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(
+      toolCallCompletedEventSchemaPreDeferredTriggerProposal,
+    ),
     requestStampedEventSchema,
   ]),
 );

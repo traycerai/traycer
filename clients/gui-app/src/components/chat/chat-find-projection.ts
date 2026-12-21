@@ -856,6 +856,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // The proposal card paints the catalogue name and is `data-find-skip`.
   if (
     segment.connectorProposal !== undefined ||
+    segment.deferredTriggerProposal !== undefined ||
     segment.triggerProposal !== undefined
   )
     return [];

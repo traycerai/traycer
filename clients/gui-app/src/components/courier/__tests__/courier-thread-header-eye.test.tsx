@@ -141,6 +141,9 @@ function header(owner: TileChatOwner): ReactNode {
       sessionHostId={HOST}
       owner={owner}
       instanceId="thread-tile"
+      live
+      sessionOwnerUserId={owner.userId}
+      readSessionOwnerUserId={() => owner.userId}
     />
   );
 }

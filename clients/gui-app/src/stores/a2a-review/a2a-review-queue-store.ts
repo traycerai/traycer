@@ -61,10 +61,8 @@ interface A2aReviewQueueState {
 
 /**
  * The review queue dialog's target, and each opening's lifetime. A store
- * rather than component state: what opens the queue (a notification's
- * activation, today nothing public) is not in the dialog's subtree, and may
- * run outside any component; and closing must end the opening synchronously,
- * not when the dialog next renders.
+ * so Settings and notification activation can open the dialog from outside
+ * its subtree. Closing ends the opening synchronously.
  */
 export const useA2aReviewQueueStore = create<A2aReviewQueueState>(
   (set, get) => {

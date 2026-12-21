@@ -1696,6 +1696,7 @@ export class MobileRunnerHost implements IRunnerHost {
     timeoutMs: number,
     waitForCapacity: boolean | void,
     answerOnceRecorded: boolean | void,
+    force: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
@@ -1707,6 +1708,7 @@ export class MobileRunnerHost implements IRunnerHost {
       timeoutMs,
       waitForCapacity,
       answerOnceRecorded,
+      force,
     );
   }
 

@@ -227,7 +227,12 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // one level back, and a character typed on a row sent to its search
   // field. Named keys and typed text, not registered chords.
   "gui-app/src/components/organization/task-labels-panel.tsx": 12,
-  "gui-app/src/components/providers/profile-dropdown.tsx": 4,
+  // The open menu keeps its own navigation keys, R refreshes the previewed
+  // row's usage, ArrowRight moves from a row to its switch or sign-in button,
+  // and that button hands Left, Up, Down, Home and End back to its row. Named
+  // keys and a visible label's accelerator, not registered chords.
+  "gui-app/src/components/providers/profile-dropdown.tsx": 5,
+  "gui-app/src/components/providers/profile-picker-list.tsx": 7,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,

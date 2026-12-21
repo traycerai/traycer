@@ -4,6 +4,7 @@
  * fake is the browser's storage refusing the landing drafts' snapshot, the
  * way a full quota does.
  */
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   pendingSandboxRecoveryDraftId,
@@ -45,7 +46,7 @@ const NEWER_DRAFT = {
     },
   ],
 };
-const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+let restoreLocks: () => void;
 
 /** The landing drafts' snapshot does not fit; every other key does. */
 function refuseLandingDraftWrites(): () => void {
@@ -78,6 +79,7 @@ async function owned(): Promise<() => void> {
 }
 
 beforeEach(() => {
+  restoreLocks = installFakeWebLocks().restore;
   localStorage.clear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   usePendingSandboxSendStore.setState({ sends: {} });
@@ -89,16 +91,6 @@ beforeEach(() => {
       { userId: "user-1", username: "U" },
       [],
     );
-  Object.defineProperty(navigator, "locks", {
-    configurable: true,
-    value: {
-      request: (
-        _name: string,
-        _options: LockOptions,
-        callback: () => Promise<void>,
-      ) => callback(),
-    },
-  });
   // A message to an existing chat, on that chat's sandbox, whose composer
   // now holds newer text: Cancel saves it as a draft.
   useComposerDraftStore.getState().replaceDraft(ADDRESS, NEWER_DRAFT, null);
@@ -118,11 +110,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  if (originalLocks === undefined) {
-    Reflect.deleteProperty(navigator, "locks");
-  } else {
-    Object.defineProperty(navigator, "locks", originalLocks);
-  }
+  restoreLocks();
 });
 
 it("keeps the pending message and its return through a reload when its draft cannot be saved, and saves it once storage has room", async () => {

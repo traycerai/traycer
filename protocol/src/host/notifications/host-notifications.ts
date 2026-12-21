@@ -3164,6 +3164,22 @@ export const hostNotificationsListDowngradeV27ToV10 = defineDowngradePath<
   }),
 });
 
+const watchMode = z.enum(["automatic", "watch", "mentions", "mute"]);
+const notificationWatchRequest = z.strictObject({
+  epicId: z.string().min(1).max(191),
+  chatId: z.string().min(1).max(191).nullable(),
+  mode: watchMode.optional(),
+});
+export type NotificationWatchRequest = z.infer<typeof notificationWatchRequest>;
+export type NotificationWatchMode = z.infer<typeof watchMode>;
+
+export const hostNotificationsWatch = defineRpcContract({
+  method: "host.notifications.watch",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: notificationWatchRequest,
+  responseSchema: z.strictObject({ mode: watchMode }),
+});
+
 export const hostNotificationsMarkRead = defineRpcContract({
   method: "host.notifications.markRead",
   schemaVersion: { major: 1, minor: 0 } as const,

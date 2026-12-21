@@ -3416,18 +3416,17 @@ function signedInTerminalCodex(): ProviderCliState {
   });
 }
 
-/** Picks a Codex account through the composer's model picker. */
-async function pickCodexAccount(name: string): Promise<void> {
+async function pickSignedOutLocalCodexAccount(): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
   fireEvent.keyDown(await screen.findByRole("button", { name: / profile: / }), {
     key: "Enter",
   });
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: new RegExp(`^${name}`) }),
+    await screen.findByRole("menuitem", { name: /^Local sign-in/ }),
   );
   expect(
     await screen.findByRole("button", {
-      name: new RegExp(` profile: ${name}`),
+      name: / profile: Local sign-in/,
     }),
   ).not.toBeNull();
 }
@@ -4284,6 +4283,49 @@ describe("<ChatTile />", () => {
     draftImageResolverTestState.bytes = null;
     draftImageResolverTestState.calls.length = 0;
     resetNegotiatedManifests();
+  });
+
+  it("does not render a thread header for a non-thread live chat tile", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+  });
+
+  it("renders a direct thread header through a live chat tile", async () => {
+    const threadId = CHAT_ARTIFACT.id;
+    renderChatTile();
+    await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (epic === null) throw new Error("expected the task session");
+    const thread = chatProjection(threadId, {
+      hostId: HOST_ID,
+      userId: "owner-1",
+      chatKind: "thread",
+      threadOf: "bot-of-thread",
+    });
+    act(() => {
+      epic.store.setState({
+        chats: { allIds: [threadId], byId: { [threadId]: thread } },
+      });
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        chatId: threadId,
+        chatParentId: "bot-of-thread",
+        chatRole: { kind: "thread" },
+        access: "owner",
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await screen.findByTestId("courier-thread-header");
+
+    expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+    expect(
+      screen.queryByRole("navigation", { name: "Thread path" }),
+    ).toBeNull();
   });
 
   afterEach(() => {
@@ -10145,7 +10187,7 @@ describe("<ChatTile />", () => {
           : row,
     );
     const first = await openHydratedChat(BLANK_CHAT);
-    await pickCodexAccount("Local sign-in");
+    await pickSignedOutLocalCodexAccount();
     const composer = getFocusedComposerControls();
     if (composer === null) {
       throw new Error("expected focused composer controls");

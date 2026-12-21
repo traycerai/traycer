@@ -345,4 +345,87 @@ describe("<AddProfileWaitingStep />", () => {
       }
     }
   });
+
+  it("does not auto-open a localhost-redirect Google link for personal Antigravity, but copies, reopens and takes a pasted code", async () => {
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const writeText = vi.fn((_value: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    // The CLI already opened this link in the default browser; its redirect is
+    // the CLI's own loopback callback, which a second tab would race.
+    const loginUrl =
+      "https://accounts.google.com/o/oauth2/auth?access_type=offline" +
+      "&client_id=123456789012-syntheticclientid.apps.googleusercontent.com" +
+      "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" +
+      "&code_challenge_method=S256" +
+      "&redirect_uri=http%3A%2F%2Flocalhost%3A54321%2Fauth%2Fcallback" +
+      "&response_type=code&scope=openid%20email%20profile" +
+      "&state=synthetic-state-0123456789";
+    const onOpenExternalLink = vi.fn();
+    const submit = vi.fn<(code: string) => void>();
+
+    try {
+      render(
+        <AddProfileWaitingStep
+          loginUrl={loginUrl}
+          userCode={null}
+          loginCapability={{
+            oauthArgs: [],
+            token: null,
+            codePaste: null,
+            terminalLogin: null,
+            remoteSafe: null,
+            selfOpensBrowser: null,
+          }}
+          isLocalHost
+          queuePending={false}
+          startingCopy={null}
+          cancelRequested={false}
+          cancelPending={false}
+          cancelDisabled={false}
+          waiting
+          codePaste={{
+            ...DISABLED_CODE_PASTE,
+            providerId: "antigravity",
+            enabled: true,
+            submit,
+          }}
+          onOpenExternalLink={onOpenExternalLink}
+          onCancel={() => {}}
+        />,
+      );
+
+      expect(onOpenExternalLink).not.toHaveBeenCalled();
+      expect(screen.getByText(/sign-in finishes automatically/i)).toBeDefined();
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Copy sign-in link" }),
+        );
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledWith(loginUrl);
+
+      fireEvent.click(screen.getByRole("button", { name: "Open browser" }));
+      expect(onOpenExternalLink.mock.calls).toEqual([[loginUrl]]);
+
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "4/0AbCdEf-gh_IjKl" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Submit code" }));
+      expect(submit.mock.calls).toEqual([["4/0AbCdEf-gh_IjKl"]]);
+    } finally {
+      cleanup();
+      if (clipboardDescriptor === undefined) {
+        Reflect.deleteProperty(navigator, "clipboard");
+      } else {
+        Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+      }
+    }
+  });
 });

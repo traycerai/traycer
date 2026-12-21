@@ -1,3 +1,4 @@
+import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   focusedEncodedBytes,
@@ -68,6 +69,15 @@ const TRIGGER_PROPOSAL_STAMP = {
     installKeys: ["install-a", "install-b"],
   },
   dismissed: false,
+};
+
+const DEFERRED_STAMP: DeferredTriggerProposalStamp = {
+  catalogueId: "sentry",
+  scopeKey: "project:checkout-web",
+  eventKind: "issue.created",
+  filters: { levels: ["fatal", "error"] },
+  reason: "PRIVATE-DEFERRED-REASON",
+  state: "waiting",
 };
 
 const SANDBOX_SETUP_PROPOSAL_STAMP = {
@@ -1078,4 +1088,113 @@ describe("focused-copies tool calls", () => {
       150,
     );
   });
+});
+
+describe("focused copies of a waiting trigger card", () => {
+  it("copies the stamp without its reason or aliasing, and none on a neutral copy", () => {
+    const card = parseTool({
+      blockId: "t-deferred",
+      toolName: "traycer_propose_trigger",
+      inputSummary: "PRIVATE-RAW-SUMMARY",
+      deferredTriggerProposal: DEFERRED_STAMP,
+    });
+
+    const copy = toolCallCopy(card);
+
+    expect(copy.deferredTriggerProposal).toEqual({
+      ...DEFERRED_STAMP,
+      reason: "-",
+    });
+    expect(copy.deferredTriggerProposal?.filters.levels).not.toBe(
+      card.deferredTriggerProposal?.filters.levels,
+    );
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
+    expect(neutralToolCallCopy(card).deferredTriggerProposal).toBeUndefined();
+  });
+
+  it("lets a send to the person win over the waiting stamp", () => {
+    const send = parseTool({
+      blockId: "t-send",
+      toolName: "traycer_send_message",
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "public reply",
+        responseId: "PRIVATE-ROUTING",
+        expectReply: true,
+      },
+    });
+    // The two never parse together; the call is built past the schema.
+    const both = { ...send, deferredTriggerProposal: DEFERRED_STAMP };
+
+    const copy = toolCallCopy(both);
+
+    expect(copy.agentMessageSend?.message).toBe("public reply");
+    expect(copy.deferredTriggerProposal).toBeUndefined();
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
+  });
+
+  it("draws top-level and lifts out of a card, as the copy of it does", () => {
+    const plain = parseTool({ blockId: "t-plain", toolName: "Read" });
+    const card = parseTool({ blockId: "card-subagent", toolName: "Agent" });
+    const top = parseTool({
+      blockId: "t-top",
+      toolName: "traycer_propose_trigger",
+      deferredTriggerProposal: DEFERRED_STAMP,
+    });
+    const nested = parseTool({
+      blockId: "t-nested",
+      parentBlockId: card.blockId,
+      toolName: "traycer_propose_trigger",
+      deferredTriggerProposal: { ...DEFERRED_STAMP, state: "disconnected" },
+    });
+
+    const original = sliceModelFor([plain, top, card, nested]).drawnIds;
+
+    expect(original).toEqual(["t-top", "t-nested"]);
+    expect(
+      sliceModelFor([plain, toolCallCopy(top), card, toolCallCopy(nested)])
+        .drawnIds,
+    ).toEqual(original);
+  });
+
+  it.each([
+    {
+      cards: "a setup proposal",
+      stamps: { sandboxSetupProposal: SANDBOX_SETUP_PROPOSAL_STAMP },
+    },
+    { cards: "a created sandbox", stamps: { sandbox: CREATED_SANDBOX_STAMP } },
+  ])(
+    "lets the waiting stamp win over $cards, top-level and nested",
+    ({ stamps }) => {
+      const card = parseTool({ blockId: "card-subagent", toolName: "Agent" });
+      // Wire parsing rejects mixed payloads. Exercise the projection on an in-memory block.
+      const top = {
+        ...parseTool({
+          blockId: "t-top",
+          toolName: "traycer_propose_trigger",
+          ...stamps,
+        }),
+        deferredTriggerProposal: DEFERRED_STAMP,
+      };
+      const nested = {
+        ...top,
+        blockId: "t-nested",
+        parentBlockId: card.blockId,
+      };
+      const copies = [toolCallCopy(top), toolCallCopy(nested)];
+      for (const copy of copies) {
+        expect(copy.deferredTriggerProposal).toEqual({
+          ...DEFERRED_STAMP,
+          reason: "-",
+        });
+        expect(copy.sandboxSetupProposal).toBeUndefined();
+        expect(copy.sandbox).toBeNull();
+      }
+      const original = sliceModelFor([top, card, nested]).drawnIds;
+      expect(original).toEqual(["t-top", "t-nested"]);
+      expect(sliceModelFor([copies[0], card, copies[1]]).drawnIds).toEqual(
+        original,
+      );
+    },
+  );
 });

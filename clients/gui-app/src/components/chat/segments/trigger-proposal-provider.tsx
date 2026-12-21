@@ -21,6 +21,7 @@ import { sendBotConnectorRead } from "@/hooks/bot-connectors/bot-connector-setti
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { connectorSettingsIntent } from "@/lib/settings-navigation";
+import type { WaitingTriggers } from "@/stores/chats/waiting-triggers";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
 
 const ConnectorSettingsVisit = lazy(
@@ -43,9 +44,42 @@ export function TriggerProposalProvider(props: {
   readonly bot: ConnectorBotKey | null;
   readonly hostId: string;
   readonly canEdit: boolean;
+  readonly waitingTriggers?: WaitingTriggers | undefined;
+  readonly surfaceId?: string;
   readonly children: ReactNode;
 }) {
   const { bot, hostId, canEdit, children } = props;
+  const { waitingTriggers, surfaceId } = props;
+  const ownerUserId = bot?.botOwnerKey;
+  const epicId = bot?.taskId;
+  const chatId = bot?.botChatId;
+  useLayoutEffect(() => {
+    if (
+      !canEdit ||
+      !waitingTriggers ||
+      surfaceId === undefined ||
+      epicId === undefined ||
+      chatId === undefined ||
+      ownerUserId === undefined
+    )
+      return;
+    waitingTriggers.setEditor(surfaceId, {
+      hostId,
+      epicId,
+      chatId,
+      ownerUserId,
+    });
+    return () => waitingTriggers.setEditor(surfaceId, null);
+  }, [
+    canEdit,
+    waitingTriggers,
+    surfaceId,
+    hostId,
+    epicId,
+    chatId,
+    ownerUserId,
+  ]);
+
   const address = JSON.stringify([
     hostId,
     bot?.taskId,
@@ -122,6 +156,7 @@ export function TriggerProposalProvider(props: {
           canEdit,
           connect,
           confirmation,
+          waitingTriggers,
           connecting: current !== null,
         };
   return (

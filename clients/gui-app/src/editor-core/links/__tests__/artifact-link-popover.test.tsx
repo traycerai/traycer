@@ -16,7 +16,7 @@ import Collaboration from "@tiptap/extension-collaboration";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import * as floatingUi from "@floating-ui/dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -24,7 +24,6 @@ import { useLayoutEffect, useState } from "react";
 import { artifactDocumentBundle } from "@/editor-core";
 import { artifactLinkExtension } from "@/editor-core/artifact-document-bundle";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
-import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import {
   ArtifactLinkPopover,
@@ -120,18 +119,6 @@ function renderPopover(editor: Editor, editable: boolean) {
 function setCaretAndRender(editor: Editor, editable: boolean) {
   editor.commands.setTextSelection(2);
   return renderPopover(editor, editable);
-}
-
-function makeKeybindingRouter(): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: ["/"] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
 }
 
 function transformY(element: HTMLElement): number {
@@ -1269,7 +1256,7 @@ describe("ArtifactLinkPopover", () => {
     );
     try {
       render(
-        <KeybindingProvider router={makeKeybindingRouter()}>
+        <KeybindingProvider router={buildProviderRouterSource("/")}>
           <EditorContent editor={editor} />
           <ArtifactLinkPopover
             editor={editor}

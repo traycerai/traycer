@@ -4,6 +4,7 @@ import {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -68,6 +69,7 @@ import {
   chatSubscribeV165,
   chatSubscribeV166,
   chatSubscribeV167,
+  chatSubscribeV168,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -982,6 +984,8 @@ import {
   epicListCloudChatsV15,
   epicListCloudChatsUpgradeV13ToV14,
   epicListCloudChatsUpgradeV14ToV15,
+  epicListCloudChatsV16,
+  epicListCloudChatsUpgradeV15ToV16,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1040,6 +1044,8 @@ import {
   epicSetChatArchivedUpgradeV10ToV11,
   epicSetChatSharingDefaultV10,
   epicSetCloudChatVisibilityV11,
+  epicSetCloudChatVisibilityV12,
+  epicSetCloudChatVisibilityUpgradeV11ToV12,
   epicSetCommentThreadResolvedV10,
   epicSetCommentThreadResolvedV11,
   epicSetCommentThreadResolvedUpgradeV10ToV11,
@@ -1301,6 +1307,7 @@ import {
   hostNotificationsMarkAllRead,
   hostNotificationsMarkAllReadUpgradeV10ToV11,
   hostNotificationsMarkAllReadV11,
+  hostNotificationsWatch,
   hostNotificationsMarkRead,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
@@ -8794,6 +8801,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "host.notifications.watch": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostNotificationsWatch,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "host.notifications.markRead": {
     degrade: { kind: "unsupported" },
     1: {
@@ -11172,10 +11192,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // has nothing a user can do about except update it.,
   // @1.4 adds `firstMessageAt` and `anchorMessageId` to each row, optional
   // keys; a @1.3 peer's rows upgrade with both absent, which reads as not
-  // known. @1.5 adds positive evidence of writing without a known time.
+  // known. @1.5 adds positive evidence of writing without a known time. @1.6
+  // adds optional `ownVisibility` per row and `sharingDefault` beside them; a
+  // @1.5 peer's answer upgrades with both absent, a server that does not say.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
@@ -11189,6 +11211,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         5: {
           contract: epicListCloudChatsV15,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV14ToV15,
+        },
+        6: {
+          contract: epicListCloudChatsV16,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV15ToV16,
+          // No `responseGrowthProjectionGated`: zod strips both keys for a 1.5 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -11299,13 +11326,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // the five reads above (new names, so they must not enter the released
   // floor). A host that predates them answers E_HOST_UNSUPPORTED and the
   // client hides Share / Mark-all-private rather than rendering a failure.
+  // @1.2 answers the chat as a list row and adds `changedChats`; a @1.1
+  // peer's schema strips both.
   "epic.setCloudChatVisibility": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         1: {
           contract: epicSetCloudChatVisibilityV11,
           upgradeFromPreviousVersion: null,
+        },
+        2: {
+          contract: epicSetCloudChatVisibilityV12,
+          upgradeFromPreviousVersion: epicSetCloudChatVisibilityUpgradeV11ToV12,
+          // No `responseGrowthProjectionGated`: zod strips the new keys for a 1.1 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -17478,7 +17512,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_CODEX_GOAL_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17771,6 +17805,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.67: a Codex chat's `codexGoal` and `codexGoalChanged` (stripped/withheld below).
         [CHAT_SUBSCRIBE_CODEX_GOAL_MINOR]: {
           contract: chatSubscribeV167,
+        },
+        // @1.68: deferred trigger cards, foreground resolution and dismissal.
+        [CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV168,
         },
       },
     },

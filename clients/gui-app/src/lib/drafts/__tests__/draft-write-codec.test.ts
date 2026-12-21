@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   blobHashesFromContent,
   composerDraftWrite,
@@ -45,6 +46,26 @@ describe("portable composer writes", () => {
 });
 
 describe("interview answers across the host round-trip", () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
+  });
+
+  afterEach(() => {
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
+  });
+
   it("keeps questionIdentity and selectedOptionIndices on both legs", () => {
     const target = requiredChatTarget({
       epicId: "epic-1",

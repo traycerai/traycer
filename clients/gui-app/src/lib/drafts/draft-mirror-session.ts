@@ -1,4 +1,9 @@
 import {
+  afterPhoneDraftSave,
+  observePhoneDraftCommits,
+  pendingPhoneDraftWrite,
+} from "@/lib/persist/phone-draft-commits";
+import {
   sendOnPress,
   writePressEnded,
   type WritePress,
@@ -87,6 +92,7 @@ export interface DraftListing {
   queueUpsert(
     document: DraftDocument,
     stillCurrent: () => boolean,
+    sessionOwner: string | null,
   ): Promise<QueuedDraftUpsert>;
   /** Install the rows queued so far, in the order they were queued. */
   install(): void;
@@ -114,6 +120,7 @@ export interface DraftMirrorSink {
   applyUpsert(
     document: DraftDocument,
     stillCurrent: () => boolean,
+    sessionOwner: string | null,
   ): Promise<void>;
   openListing(): DraftListing;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
@@ -186,6 +193,8 @@ export interface DraftMirrorSessionOptions {
   readonly timing: Partial<DraftMirrorTiming> | undefined;
   readonly now: (() => number) | undefined;
   readonly onStopped?: () => void;
+  /** The authenticated account this session was opened for, when known. */
+  readonly sessionOwner?: string | null;
 }
 
 type PendingFlush = {
@@ -196,12 +205,13 @@ type PendingFlush = {
 };
 
 /** One active write and at most one latest, not-yet-started snapshot. */
+type CollectedWrite = DraftDirtyWrite & { readonly changed: Set<string> };
 type PendingSend = {
   promise: Promise<void>;
   highestGeneration: number;
   signal: AbortSignal;
   next: {
-    readonly entry: DraftDirtyWrite;
+    readonly entry: CollectedWrite;
     readonly signal: AbortSignal;
   } | null;
 };
@@ -267,6 +277,7 @@ export class DraftMirrorSession {
   private closed = false;
   /** See `start()`: the account this session was established for. */
   private sessionOwner: string | null = null;
+  private readonly explicitSessionOwner: string | null | undefined;
   private capabilityMissing = false;
   /** See {@link hasStopped}. */
   private stopped = false;
@@ -295,6 +306,11 @@ export class DraftMirrorSession {
     };
     this.now = options.now ?? Date.now;
     this.onStopped = options.onStopped;
+    this.explicitSessionOwner = options.sessionOwner;
+    this.sessionOwner =
+      this.explicitSessionOwner !== undefined
+        ? this.explicitSessionOwner
+        : currentDraftBlobOwnerId();
   }
 
   start(): void {
@@ -306,7 +322,14 @@ export class DraftMirrorSession {
     // gets the answer B, and installs A's private text under B with each check
     // agreeing. A session cannot be told whose it is by its own frames; it
     // knows because it was started by someone.
-    this.sessionOwner = currentDraftBlobOwnerId();
+    this.sessionOwner =
+      this.explicitSessionOwner !== undefined
+        ? this.explicitSessionOwner
+        : currentDraftBlobOwnerId();
+    if (this.sessionOwnerChanged()) {
+      this.close();
+      return;
+    }
     void this.bootstrap();
   }
 
@@ -393,7 +416,8 @@ export class DraftMirrorSession {
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
-    this.sendFlushFrame(ids, signal);
+    const saved = ids.filter((id) => pendingPhoneDraftWrite(id) === null);
+    if (saved.length) this.sendFlushFrame(saved, signal);
   }
 
   /**
@@ -424,7 +448,11 @@ export class DraftMirrorSession {
         revision: response.draft.revision,
       });
       if (!this.applyIsCurrent()) return;
-      await this.sink.applyUpsert(response.draft, this.applyIsCurrent);
+      await this.sink.applyUpsert(
+        response.draft,
+        this.applyIsCurrent,
+        this.sessionOwner,
+      );
       if (!this.applyIsCurrent()) return;
       this.sink.rememberSynced(
         response.draft.draftId,
@@ -763,6 +791,7 @@ export class DraftMirrorSession {
     const frame = parsed.data;
     if (frame.kind === "pong") return;
     if (frame.kind === "scope") {
+      if (this.sessionOwnerChanged()) return;
       this.listedScopeId = frame.scopeId;
       this.sink.applyCloudScope(this.hostId, frame.scopeId);
       return;
@@ -792,7 +821,11 @@ export class DraftMirrorSession {
         kind: "row",
         revision: frame.revision,
       });
-      await this.sink.applyUpsert(frame.draft, this.applyIsCurrent);
+      await this.sink.applyUpsert(
+        frame.draft,
+        this.applyIsCurrent,
+        this.sessionOwner,
+      );
       // Re-checked on the far side of the apply's own awaits, like the
       // bootstrap's row loop: the switch can land inside the blob read.
       if (!this.applyIsCurrent()) return;
@@ -893,11 +926,16 @@ export class DraftMirrorSession {
     // Adopt lazily on the first debounced sync, not on mount.
     await this.sink.adoptUnadoptedLandingDrafts(this.hostId, wanted);
     if (!this.isCurrentWrite(signal)) return;
-    const writes = await this.sink.collectDirtyWrites(this.hostId);
-    for (const entry of writes) {
-      if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
-      if (!this.isCurrentWrite(signal)) return;
-      await this.sendUpsert(entry, signal);
+    const view = observePhoneDraftCommits();
+    try {
+      const writes = await this.sink.collectDirtyWrites(this.hostId);
+      for (const entry of writes) {
+        if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
+        if (!this.isCurrentWrite(signal)) return;
+        await this.sendUpsert({ ...entry, changed: view.changed }, signal);
+      }
+    } finally {
+      view.close();
     }
   }
 
@@ -908,7 +946,7 @@ export class DraftMirrorSession {
    * behind it - re-sending it would hand the host the older document last.
    */
   private sendUpsert(
-    entry: DraftDirtyWrite,
+    entry: CollectedWrite,
     signal: AbortSignal,
   ): Promise<void> {
     const draftId = entry.write.draftId;
@@ -956,48 +994,99 @@ export class DraftMirrorSession {
     return pending.promise;
   }
 
+  private async prepareAndSend(entry: CollectedWrite, signal: AbortSignal) {
+    const draftId = entry.write.draftId;
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+      return null;
+    if (entry.changed.has(draftId)) return "refresh";
+    const prepared = await this.sink.prepareWrite(
+      this.hostId,
+      entry.write,
+      signal,
+    );
+    // Blob preparation is asynchronous. Submission can fence the row while
+    // this write is waiting there, so gate again at actual RPC dispatch.
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+      return null;
+    if (pendingPhoneDraftWrite(draftId) !== null) {
+      this.scheduleRetry(draftId);
+      return null;
+    }
+
+    if (entry.changed.has(draftId)) return "refresh";
+    return this.rpc.upsert(prepared, signal);
+  }
+
+  private async latestWrite(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+  ): Promise<CollectedWrite | null> {
+    const { changed } = entry;
+    const draftId = entry.write.draftId;
+    const saving = pendingPhoneDraftWrite(draftId);
+    if (saving === null && !changed.has(draftId)) return entry;
+    if (saving !== null && !(await saving)) {
+      afterPhoneDraftSave(draftId, () => {
+        if (this.isCurrentWrite(signal)) this.noteDirty(draftId);
+      });
+      return null;
+    }
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+      return null;
+    changed.delete(draftId);
+    const writes = await this.sink.collectDirtyWrites(this.hostId);
+    const latest = writes.find((item) => item.write.draftId === draftId);
+    return latest === undefined ? null : { ...latest, changed };
+  }
+
+  private async sendCurrent(entry: CollectedWrite, signal: AbortSignal) {
+    // Bound immediate recollection. Continued typing uses the normal debounce.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ready = await this.latestWrite(entry, signal);
+      if (ready === null) return null;
+      const response = await this.prepareAndSend(ready, signal);
+      if (response === "refresh") continue;
+      return response === null ? null : { response, ready };
+    }
+    if (this.isCurrentWrite(signal)) this.noteDirty(entry.write.draftId);
+    return null;
+  }
+
+  private async sameCommittedEdit(ready: CollectedWrite): Promise<boolean> {
+    const { draftId } = ready.write;
+    ready.changed.delete(draftId);
+    const writes = await this.sink.collectDirtyWrites(this.hostId);
+    const live = writes.find((entry) => entry.write.draftId === draftId);
+    if (
+      !live ||
+      ready.changed.has(draftId) ||
+      pendingPhoneDraftWrite(draftId) !== null
+    )
+      return false;
+    // Moving the caret changes the timestamp but does not publish a revision.
+    const comparable = (write: DraftWrite) =>
+      JSON.stringify({
+        ...write,
+        lastTouchedAt: 0,
+        portable: { ...write.portable, selection: null },
+      });
+    return (
+      live.generation === ready.generation &&
+      comparable(live.write) === comparable(ready.write)
+    );
+  }
+
   private async runUpsert(
-    entry: DraftDirtyWrite,
+    entry: CollectedWrite,
     signal: AbortSignal,
   ): Promise<void> {
     if (!this.isCurrentWrite(signal)) return;
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     try {
-      const prepared = await this.sink.prepareWrite(
-        this.hostId,
-        entry.write,
-        signal,
-      );
-      // Blob preparation is asynchronous. Submission can fence the row while
-      // this write is waiting there, so gate again at actual RPC dispatch.
-      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
-      const response = await this.rpc.upsert(prepared, signal);
-      if (!this.isCurrentWrite(signal)) return;
-      // A committed write still advances the host frontier after retirement.
-      // Deletion derives its tombstone from this frontier, and another stream
-      // may already have delivered a newer row or tombstone while RPC awaited.
-      if (response.draft.revision > this.revisionOfHeld(draftId)) {
-        this.held.set(draftId, {
-          kind: "row",
-          revision: response.draft.revision,
-        });
-      }
-      if (this.writeIsRetired(draftId)) return;
-      this.sink.rememberSynced(
-        response.draft.draftId,
-        response.draft.revision,
-        entry.generation,
-        response.draft.ownerHostId,
-      );
-      // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
-      // this draft while the upsert was in flight, and a bare map delete
-      // leaves that handle out of `clearAllTimers()`'s reach - it would then
-      // fire after `close()`.
-      this.clearTimer(draftId);
-      if (this.sink.isDirty(response.draft.draftId)) {
-        this.schedule(response.draft.draftId);
-      }
+      const sent = await this.sendCurrent(entry, signal);
+      if (sent === null || !this.isCurrentWrite(signal)) return;
+      await this.acceptUpsert(sent.ready, sent.response, signal);
     } catch (error: unknown) {
       if (!draftMirrorWriteIsCurrent(signal)) return;
       if (isDraftsCapabilityMissing(error)) {
@@ -1015,8 +1104,52 @@ export class DraftMirrorSession {
     }
   }
 
+  private async acceptUpsert(
+    ready: CollectedWrite,
+    response: DraftsUpsertResponse,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const draftId = ready.write.draftId;
+    // A committed write still advances the host frontier after retirement.
+    // Deletion derives its tombstone from this frontier, and another stream
+    // may already have delivered a newer row or tombstone while RPC awaited.
+    if (response.draft.revision > this.revisionOfHeld(draftId)) {
+      this.held.set(draftId, {
+        kind: "row",
+        revision: response.draft.revision,
+      });
+    }
+    if (this.writeIsRetired(draftId)) return;
+    if (ready.changed.has(draftId)) {
+      const same = await this.sameCommittedEdit(ready);
+      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
+      if (!same || ready.changed.has(draftId)) {
+        this.noteDirty(draftId);
+        return;
+      }
+    }
+    this.sink.rememberSynced(
+      response.draft.draftId,
+      response.draft.revision,
+      ready.generation,
+      response.draft.ownerHostId,
+    );
+    // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
+    // this draft while the upsert was in flight, and a bare map delete
+    // leaves that handle out of `clearAllTimers()`'s reach - it would then
+    // fire after `close()`.
+    this.clearTimer(draftId);
+    if (this.sink.isDirty(response.draft.draftId)) {
+      this.schedule(response.draft.draftId);
+    }
+  }
+
   private isCurrentWrite(signal: AbortSignal): boolean {
-    return draftMirrorWriteIsCurrent(signal) && !this.isAbandoned();
+    return (
+      draftMirrorWriteIsCurrent(signal) &&
+      !this.isAbandoned() &&
+      !this.sessionOwnerChanged()
+    );
   }
 
   private writeIsRetired(draftId: string): boolean {
@@ -1027,13 +1160,36 @@ export class DraftMirrorSession {
 
   private async retryPendingDeletes(signal: AbortSignal): Promise<void> {
     for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
-      if (!draftMirrorWriteIsCurrent(signal)) return;
-      const outcome = pending.retract
-        ? await this.retractOnHostOutcome(pending.draftId)
-        : await this.deleteOnHostOutcome(pending.draftId, null);
-      if (outcome !== "failed" && this.isCurrentWrite(signal)) {
-        this.sink.settleDelete(this.hostId, pending.draftId, outcome);
+      if (!this.isCurrentWrite(signal)) return;
+      const saving = pendingPhoneDraftWrite(pending.draftId);
+      if (saving !== null && !(await saving)) {
+        afterPhoneDraftSave(pending.draftId, () => {
+          void this.retryDelete(pending, signal, true);
+        });
+        continue;
       }
+      if (!this.isCurrentWrite(signal)) return;
+      await this.retryDelete(pending, signal, saving !== null);
+    }
+  }
+
+  private async retryDelete(
+    captured: PendingHostDelete,
+    signal: AbortSignal,
+    recheck: boolean,
+  ): Promise<void> {
+    if (!this.isCurrentWrite(signal)) return;
+    const pending = recheck
+      ? this.sink
+          .pendingDeletesForHost(this.hostId)
+          .find((item) => item.draftId === captured.draftId)
+      : captured;
+    if (pending === undefined) return;
+    const outcome = pending.retract
+      ? await this.retractOnHostOutcome(pending.draftId)
+      : await this.deleteOnHostOutcome(pending.draftId, null);
+    if (outcome !== "failed" && this.isCurrentWrite(signal)) {
+      this.sink.settleDelete(this.hostId, pending.draftId, outcome);
     }
   }
 
@@ -1166,6 +1322,7 @@ export class DraftMirrorSession {
         const { installed } = await listing.queueUpsert(
           document,
           this.applyIsCurrent,
+          bootOwner,
         );
         queued.push({
           document,

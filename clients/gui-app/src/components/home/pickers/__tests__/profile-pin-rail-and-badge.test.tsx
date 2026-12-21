@@ -170,6 +170,15 @@ describe("profile pin on the rail and the composer badge", () => {
     expect(dotInitial(tab)).toBe("W");
   });
 
+  it("uses the matching local sign-in when there is no separate Terminal row", () => {
+    const tab = renderRail({
+      profiles: [side, { ...work, terminalOnThisComputer: true }],
+      removed: [],
+      activeProfileId: null,
+    });
+    expect(dotInitial(tab)).toBe("W");
+  });
+
   it("the rail dot is absent when the removed list names the pin", () => {
     const tab = renderRail({
       profiles: [side, work],

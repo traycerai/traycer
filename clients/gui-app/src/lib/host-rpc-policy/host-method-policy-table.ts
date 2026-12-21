@@ -662,6 +662,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.notifications.watch": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Marking one notification read persists its acknowledgement.
   "host.notifications.markRead": {
     mode: "fifo",

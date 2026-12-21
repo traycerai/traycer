@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   composerDocument,
   listDrafts,
   seedComposerRow,
+  savedDraftEntries,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
 import {
@@ -10,19 +11,34 @@ import {
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { STORE_KEYS, persistKey } from "@/lib/persist/keys";
+import {
+  STORE_KEYS,
+  persistKey,
+  recordMapStorageKey,
+} from "@/lib/persist/keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftIsDirty,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const COMPOSER_KEY = recordMapStorageKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  "user-1",
+);
 const PRIMER_ID = "unrelated-draft";
 
 /** Build the composer store's `DraftIdIndex` on its current `drafts` record. */
 function primeComposerIndex(): void {
   composerDraftIsDirty(PRIMER_ID);
 }
+
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
 
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
@@ -31,6 +47,7 @@ afterEach(() => {
     pendingSubmittedDraftDeletes: {},
   });
   resetLandingDraftRetirementsForTests();
+  useAuthStore.getState().setSignedOut();
   vi.restoreAllMocks();
 });
 
@@ -103,10 +120,10 @@ describe("two composer rows carrying one draft id", () => {
       "shared-id",
       1,
     );
-    const saved = window.localStorage.getItem(COMPOSER_KEY);
-    if (saved === null) throw new Error("the store persisted nothing");
+    const saved = savedDraftEntries(COMPOSER_KEY);
+    expect(saved.size).toBeGreaterThan(0);
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(COMPOSER_KEY, saved);
+    for (const [key, value] of saved) window.localStorage.setItem(key, value);
 
     await useComposerDraftStore.persist.rehydrate();
 

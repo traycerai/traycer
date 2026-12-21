@@ -1556,6 +1556,8 @@ function useChatSessionBinding(
           result.client.autoPermissionModeProtocolSupported(),
         ultracodeProtocolSupported: () =>
           result.client.ultracodeProtocolSupported(),
+        deferredTriggerProtocolSupported: () =>
+          result.client.deferredTriggerProtocolSupported(),
         requestsProtocolSupported: () =>
           result.client.requestsProtocolSupported(),
         queuePauseReasonProtocolSupported: () =>

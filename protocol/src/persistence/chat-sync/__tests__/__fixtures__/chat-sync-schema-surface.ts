@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 26
+              "const": 27
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 26
+              "const": 27
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 26
+              "const": 27
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 26
+              "const": 27
             }
           },
           "required": [
@@ -5164,6 +5164,83 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "reason",
                                                 "installSnapshot",
                                                 "dismissed"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "deferredTriggerProposal": {
+                                              "type": "object",
+                                              "properties": {
+                                                "catalogueId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "scopeKey": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "eventKind": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "filters": {
+                                                  "type": "object",
+                                                  "propertyNames": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 255
+                                                  },
+                                                  "additionalProperties": {
+                                                    "anyOf": [
+                                                      {
+                                                        "type": "string",
+                                                        "maxLength": 2048
+                                                      },
+                                                      {
+                                                        "type": "number"
+                                                      },
+                                                      {
+                                                        "type": "boolean"
+                                                      },
+                                                      {
+                                                        "maxItems": 64,
+                                                        "type": "array",
+                                                        "items": {
+                                                          "type": "string",
+                                                          "maxLength": 2048
+                                                        }
+                                                      }
+                                                    ]
+                                                  }
+                                                },
+                                                "reason": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 300,
+                                                  "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
+                                                },
+                                                "state": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "waiting",
+                                                    "disconnected",
+                                                    "unavailable",
+                                                    "dismissed"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "catalogueId",
+                                                "scopeKey",
+                                                "eventKind",
+                                                "filters",
+                                                "reason",
+                                                "state"
                                               ],
                                               "additionalProperties": false
                                             }

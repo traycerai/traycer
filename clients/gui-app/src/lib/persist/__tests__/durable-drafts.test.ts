@@ -211,6 +211,13 @@ describe("landing drafts saved by 1.5.x", () => {
           expect(renderer.landing.landingDraftIsDirty(draftId)).toBe(true);
         }
         let authoredId: string | null = null;
+        if (!switchesAccount) {
+          const { useAuthStore } = await import("@/stores/auth/auth-store");
+          useAuthStore.setState({
+            status: "signed-in",
+            contextMetadata: { userId: ACCOUNT_A, username: ACCOUNT_A },
+          });
+        }
         if (switchesAccount) {
           const { useAuthStore } = await import("@/stores/auth/auth-store");
           const { draftRuntimeRegistry } =

@@ -1,4 +1,4 @@
-import { CornerUpLeft, File } from "lucide-react";
+import { CornerUpLeft, File, UserRound, UsersRound } from "lucide-react";
 import type { ReactElement } from "react";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import type {
@@ -81,6 +81,7 @@ export type MentionProviderId =
   | "pull-requests"
   | "issues"
   | "epic"
+  | "members"
   | "bots"
   | "threads"
   | "workers"
@@ -109,6 +110,11 @@ export type MentionMenuAction =
       readonly clearQuery?: boolean;
     }
   | { readonly kind: "back" }
+  | {
+      readonly kind: "mention-user";
+      readonly userId: string;
+      readonly label: string;
+    }
   | { readonly kind: "complete"; readonly mention: MentionAttachment }
   /**
    * A tab on another host: attach snapshot context (text line + screenshot)
@@ -277,6 +283,12 @@ export interface ComposerMentionProviderContext {
   readonly workspaceEntries: ReadonlyArray<WorkspaceEntry>;
   readonly epicEntries: ReadonlyArray<EpicMentionEntry>;
   readonly currentEpicId: string | null;
+  readonly teamMembers: ReadonlyArray<{
+    readonly userId: string | null;
+    readonly displayName: string;
+    readonly handle: string;
+    readonly email: string;
+  }>;
   /**
    * The open Task's bots as its Bots tab lists them, less the composer's own
    * bot.
@@ -412,7 +424,7 @@ export const ROOT_MENTION_STEP: MentionFlowStep = { kind: "root" };
 export abstract class ComposerMentionProvider {
   abstract readonly id: MentionProviderId;
   /**
-   * The category's place in the root list, lowest first. Bots and Artifacts
+   * The category's place in the root list, lowest first. Bots, team members and artifacts
    * lead: they are what a message in a task most often points at, and the
    * last categories in the list sit below the menu's fold.
    */
@@ -864,6 +876,73 @@ class EpicMentionProvider extends ComposerMentionProvider {
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
     return { header: "Tasks", empty: "No matching tasks" };
+  }
+}
+
+class TeamMemberMentionProvider extends ComposerMentionProvider {
+  readonly id = "members" as const;
+  readonly rootOrder = 1;
+  protected readonly label = "Team members";
+  protected readonly description = "People on this team";
+
+  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
+    if (
+      context.currentEpicId === null ||
+      !context.teamMembers.some((member) => member.userId !== null)
+    )
+      return null;
+    return providerEntry({
+      id: "provider:members",
+      label: this.label,
+      description: this.description,
+      icon: <UsersRound className={MENU_ICON_CLASS} />,
+      step: this.providerStep("root", null),
+    });
+  }
+
+  rootSearchEntries(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    if (context.currentEpicId === null) return [];
+    const query = context.query.trim().toLowerCase();
+    const seen = new Set<string>();
+    return context.teamMembers
+      .flatMap<MentionMenuEntry>((member) => {
+        const { userId, displayName, handle, email } = member;
+        if (userId === null || seen.has(userId)) return [];
+        if (
+          ![displayName, handle, email].some((value) =>
+            value.toLowerCase().includes(query),
+          )
+        )
+          return [];
+        seen.add(userId);
+        return [
+          {
+            id: `user:${userId}`,
+            labelPrefix: null,
+            label: displayName,
+            detail: handle || email,
+            description: handle ? email : "",
+            searchText: null,
+            disabledReason: null,
+            icon: <UserRound className={MENU_ICON_CLASS} />,
+            action: { kind: "mention-user", userId, label: displayName },
+            updatedAt: null,
+            archived: false,
+            dormant: false,
+            preview: null,
+          },
+        ];
+      })
+      .slice(0, context.limit);
+  }
+
+  stepEntries(
+    _step: MentionFlowStep,
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return [backEntry("Mentions"), ...this.rootSearchEntries(context)];
   }
 }
 
@@ -1554,6 +1633,7 @@ export const mentionProviderRegistry = new MentionProviderRegistry([
   new GithubMentionProvider("issues"),
   new EpicMentionProvider(),
   new TaskBotMentionProvider(),
+  new TeamMemberMentionProvider(),
   new TaskThreadMentionProvider(),
   new WorkerMentionProvider(),
   new BrowserTabMentionProvider(),

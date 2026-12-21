@@ -122,8 +122,8 @@ export interface HarnessModelPickerPanelBodyProps {
    *  dropdown's "Add a profile" row, which opens the add-profile flow in
    *  its own global host, not Settings. */
   readonly onClosePicker: () => void;
-  /** Starts a sign-in of the browsed account; see `ModelRowsState`. */
-  readonly onSignInProfile: (() => void) | null;
+  /** Starts a sign-in of one of the browsed provider's accounts. */
+  readonly onSignInProfile: ((profileId: string | null) => void) | null;
   readonly localSignIn?: ReactElement | null;
   /** Lists the browsed account's models again; see `ModelRowsState`. */
   readonly onRetryModels: (() => void) | null;
@@ -431,6 +431,9 @@ export function HarnessModelPickerPanelBody(
             <>
               <div className="shrink-0 border-b p-2">
                 <PickerProfileDropdown
+                  key={resolvedActiveProviderId}
+                  onManageProfiles={() => onOpenProviderSettings("usage")}
+                  onSignInProfile={onSignInProfile}
                   providerId={resolvedActiveProviderId}
                   providerLabel={activeProviderLabel}
                   profiles={activeProviderProfiles}
@@ -525,10 +528,11 @@ export function HarnessModelPickerPanelBody(
               // The model list's refusal and the account row are separate
               // reads: a row that now reads waiting withholds the sign-in.
               onSignInProfile={
-                browsedProfileRow !== null &&
-                profileSignInWithheld(browsedProfileRow)
+                onSignInProfile === null ||
+                (browsedProfileRow !== null &&
+                  profileSignInWithheld(browsedProfileRow))
                   ? null
-                  : onSignInProfile
+                  : () => onSignInProfile(activeProfileId)
               }
               onChooseAccount={
                 showsProfileDropdown

@@ -2,8 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { useRef, type ReactElement } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createMemoryHistory } from "@tanstack/react-router";
-import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
@@ -80,20 +79,6 @@ function InlineDialogAddressProbe(): ReactElement {
       </div>
     </div>
   );
-}
-
-function buildProviderRouterSource(
-  initialPathname: string,
-): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: [initialPathname] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
 }
 
 function platformModKeys(): {

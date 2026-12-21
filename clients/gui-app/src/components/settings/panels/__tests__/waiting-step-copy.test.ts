@@ -17,7 +17,7 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: false,
         deviceCode: false,
-        manualCode: false,
+        antigravityCode: null,
       }),
     ).toEqual(STARTING_COPY);
   });
@@ -30,7 +30,7 @@ describe("waitingStepCopy", () => {
         startingCopy: null,
         cancelRequested: false,
         deviceCode: false,
-        manualCode: false,
+        antigravityCode: null,
       }),
     ).toEqual({
       title: "Opening the sign-in page…",
@@ -48,7 +48,7 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: true,
         deviceCode: false,
-        manualCode: false,
+        antigravityCode: null,
       }),
     ).toEqual({
       title: "Cancelling sign-in",
@@ -68,7 +68,7 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: false,
         deviceCode: false,
-        manualCode: false,
+        antigravityCode: null,
       }),
     ).toEqual({
       title: "Approve sign-in in your browser",
@@ -85,7 +85,7 @@ describe("waitingStepCopy", () => {
         startingCopy: null,
         cancelRequested: false,
         deviceCode: false,
-        manualCode: true,
+        antigravityCode: "required",
       }),
     ).toEqual({
       title: "Approve sign-in in your browser",
@@ -101,7 +101,7 @@ describe("waitingStepCopy", () => {
         startingCopy: STARTING_COPY,
         cancelRequested: false,
         deviceCode: false,
-        manualCode: false,
+        antigravityCode: null,
       }),
     ).toEqual({ title: "Checking approval…", guidance: null });
   });

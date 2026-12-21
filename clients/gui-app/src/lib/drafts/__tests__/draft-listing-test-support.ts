@@ -232,3 +232,14 @@ export function storedInterview(
     syncedGeneration: 1,
   };
 }
+
+export function savedDraftEntries(prefix: string): Map<string, string> {
+  const rows = new Map<string, string>();
+  for (let i = 0; i < window.localStorage.length; i++) {
+    const key = window.localStorage.key(i);
+    if (key === null || !key.startsWith(prefix + ":records:")) continue;
+    const raw = window.localStorage.getItem(key);
+    if (raw !== null) rows.set(key, raw);
+  }
+  return rows;
+}

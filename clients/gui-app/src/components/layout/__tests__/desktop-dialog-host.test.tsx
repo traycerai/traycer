@@ -18,7 +18,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { create } from "zustand";
+import { create, createStore } from "zustand";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -551,6 +551,7 @@ function createDirtyEpicHandle(
 ): OpenEpicStoreHandle {
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
+  const chatRecordListAnswerSequence = createStore<number>(() => 0);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
     displayedWriterByArtifactId: {},
@@ -563,7 +564,6 @@ function createDirtyEpicHandle(
     poolTaskUnserved: null,
     poolReplacementWriteEvidence: null,
     poolReplacementReparentFailures: [],
-    chatIngestSeq: 0,
     chatSnapshotIncompleteSeq: 0,
     chatDeltaIncompleteSeq: 0,
     ...EMPTY_PROJECTED_SLICES,
@@ -580,7 +580,7 @@ function createDirtyEpicHandle(
     chatPublicationRedirectRevision: null,
     chatPublicationRedirectRevisionSupported: false,
     chatPublicationTargetCoverage: [],
-    chatRecordListAnswerSequence: 0,
+    chatRecordListAnswerSequence,
     chatRetractions: {},
     holdsPendingChatCreations: false,
     recordStandIns: EMPTY_RECORD_STAND_INS,
@@ -693,7 +693,6 @@ function createDirtyEpicHandle(
       set({
         chatPublicationRedirectRevision: revision,
         chatPublicationRedirectRevisionSupported: supported,
-        chatRecordListAnswerSequence: answerSequence,
         ...(snapshotChatIds === null
           ? {}
           : {
@@ -702,6 +701,7 @@ function createDirtyEpicHandle(
               ],
             }),
       });
+      chatRecordListAnswerSequence.setState(answerSequence);
     },
     applyChatRecordDelta: () => undefined,
     applyChatRecordRefDelta: () => undefined,

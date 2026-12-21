@@ -46,9 +46,6 @@ import {
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
-import type { AuthenticatedUser } from "@traycer/protocol/auth";
-import { composeRequestAbort } from "@traycer-clients/shared/auth/request-abort";
-import { validateAuthTokenIdentityAccessOnceAbortable } from "../../../shared/auth/auth-validation";
 import {
   isProcessAlive,
   matchLiveProcessStartIdentity,
@@ -73,7 +70,6 @@ import {
 } from "./host-door-words";
 import { currentCliAuthMode } from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
-import { printable } from "./profile-target";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -121,7 +117,7 @@ const itemRowsSchema = z.object({
   items: z.array(itemRowSchema),
 });
 
-const variableValueSchema = z.object({ value: z.string() });
+const variableValueSchema = z.object({ value: z.string().nullable() });
 
 const shellValueSchema = z.object({
   path: z.string().min(1),
@@ -141,59 +137,6 @@ export interface EnvironmentTarget {
   readonly hostId: string;
   readonly session: CliEnvironmentCloud;
   readonly userId: string;
-}
-
-/** How long a refusal already decided waits to name its environment's page. */
-const SETTINGS_PAGE_READ_MS = 3_000;
-
-/**
- * Where in the app a setting of `target`'s environment is changed, as its
- * host says it: "Settings ▸ Personal", "Settings ▸ " and a team's name as the
- * app's picker shows it (its slug), "Settings ▸ your team" while the sign-in
- * record names no slug for it, or "Settings" while the kind is unknown. It is
- * one access-only read on the command's own bearer, bounded so it cannot hold
- * up the refusal: nothing is refreshed, and nothing is left running.
- */
-export async function settingsPageOf(
-  target: EnvironmentTarget,
-): Promise<string> {
-  let auth: HostAuth;
-  try {
-    auth = pinnedHostAuth(target);
-  } catch {
-    return "Settings";
-  }
-  const deadline = composeRequestAbort(null, SETTINGS_PAGE_READ_MS);
-  try {
-    const read = await validateAuthTokenIdentityAccessOnceAbortable({
-      authnBaseUrl: auth.authnBaseUrl,
-      token: auth.token,
-      signal: deadline.signal,
-    });
-    return read.kind === "valid" && read.user.user.id === auth.userId
-      ? settingsPageIn(read.user, target.environmentId)
-      : "Settings";
-  } finally {
-    deadline.clear();
-  }
-}
-
-function settingsPageIn(
-  user: AuthenticatedUser,
-  environmentId: string,
-): string {
-  if (user.environments.personal === environmentId)
-    return "Settings ▸ Personal";
-  const team = user.environments.teams.find(
-    (row) => row.environmentId === environmentId,
-  );
-  if (team === undefined) return "Settings";
-  const slug = user.teamSubscriptions.find(
-    (subscription) => subscription.team.id === team.teamId,
-  )?.team.slug;
-  return slug === undefined || slug.trim().length === 0
-    ? "Settings ▸ your team"
-    : `Settings ▸ ${printable(slug)}`;
 }
 
 /** `local`: today's way (a running host, else the shared file). */
@@ -871,7 +814,7 @@ function rowsInForce<T>(
 export async function putEnvironmentVariable(
   target: EnvironmentTarget,
   key: string,
-  value: string,
+  value: string | null,
 ): Promise<void> {
   const rows = await readItemRows(target, "variable");
   await putItem(target, rows, "variable", key, { value });
@@ -886,12 +829,12 @@ export async function deleteEnvironmentVariable(
   return deleteItem(target, rows, "variable", key);
 }
 
-/** A value that is not `{ value: string }` is skipped. */
+/** Preserve null masks so they take precedence over the local file. */
 export async function listEnvironmentVariables(
   target: EnvironmentTarget,
-): Promise<ReadonlyMap<string, string>> {
+): Promise<ReadonlyMap<string, string | null>> {
   const rows = await readItemRows(target, "variable");
-  const merged = new Map<string, string>();
+  const merged = new Map<string, string | null>();
   for (const [key, { value }] of rowsInForce(rows, variableValueSchema)) {
     merged.set(key, value);
   }
