@@ -810,6 +810,7 @@ function EnvironmentsMasterDetailFrame(props: {
   }
   return (
     <SettingsMasterDetail
+      phoneDetailHidden={false}
       railLabel="Environments"
       mobileSelect={null}
       rail={props.leftListPane}

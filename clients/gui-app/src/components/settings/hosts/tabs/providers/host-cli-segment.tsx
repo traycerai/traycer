@@ -55,6 +55,10 @@ import {
 } from "./host-env-segment";
 import { resetHostFormOnSwitch, useHostFormScope } from "./use-host-form-scope";
 import type { HostLiveReadiness } from "./use-host-live-readiness";
+import {
+  HostValueSource,
+  UseDefaultButton,
+} from "@/components/settings/environment/host-value-source";
 
 interface HostProviderFocusContextValue {
   readonly focusKey: string | null;
@@ -302,6 +306,8 @@ function HostCliCandidateRow(props: {
   readonly incompatible: boolean;
   readonly requiresReplacement: boolean;
   readonly providerName: string;
+  /** What the host uses without its own choice: the managed CLI, or a CLI found on PATH. */
+  readonly inheritedCli: string;
   readonly hostDisplayName: string;
   readonly environmentName: string;
   readonly canEdit: boolean;
@@ -367,24 +373,27 @@ function HostCliCandidateRow(props: {
       </div>
       {showOverrideAccent ? (
         <div className="flex flex-wrap items-center gap-2 pl-6">
-          <span data-host-override-only-tag="">
-            {props.providerName} on {props.hostDisplayName} only
-          </span>
+          <HostValueSource
+            kind={isCustom ? "host-only" : "overridden"}
+            environmentName={props.environmentName}
+            className={undefined}
+          />
           {props.requiresReplacement ? (
             <span className="text-ui-xs text-muted-foreground">
               Select another path before removing this one.
             </span>
           ) : null}
           {showReset ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
+            <UseDefaultButton
+              hostName={props.hostDisplayName}
+              environmentName={props.environmentName}
+              settingName={`the ${props.providerName} CLI path`}
+              current={{ text: path, mono: true }}
+              fallback={{ text: props.inheritedCli, mono: false }}
+              confirmLabel={`Use ${props.inheritedCli} on ${props.hostDisplayName}`}
               disabled={pending}
-              onClick={props.onResetToManaged}
-            >
-              Use {props.environmentName}&apos;s value
-            </Button>
+              onConfirm={props.onResetToManaged}
+            />
           ) : null}
         </div>
       ) : null}
@@ -438,6 +447,7 @@ function HostCliCustomPathForm(props: {
   readonly cliOverride: HostOverrideRow | null;
   readonly nextHost: NextCliHost | null;
   readonly providerId: ProviderId;
+  readonly hostDisplayName: string;
   readonly readiness: HostLiveReadiness;
   readonly pending: boolean;
   readonly canEdit: boolean;
@@ -538,6 +548,7 @@ function HostCliCustomPathForm(props: {
           className="min-w-0 flex-1"
         />
         <Button
+          className="max-w-full min-w-0 shrink"
           type="button"
           size="sm"
           variant="secondary"
@@ -547,7 +558,7 @@ function HostCliCustomPathForm(props: {
           }}
         >
           {pending ? <MutedAgentSpinner /> : null}
-          Save
+          <span className="truncate">Save for {props.hostDisplayName}</span>
         </Button>
         {props.nextHost !== null ? (
           <CliSaveAndNext
@@ -871,6 +882,11 @@ function HostCliPathsTable(props: {
               incompatible={presentation.incompatible}
               requiresReplacement={requiresReplacement}
               providerName={props.providerName}
+              inheritedCli={
+                props.supportsManaged
+                  ? `the managed ${props.providerName} CLI`
+                  : `${props.providerName} from PATH`
+              }
               hostDisplayName={props.hostDisplayName}
               environmentName={props.environmentName}
               canEdit={props.canEdit}
@@ -915,6 +931,7 @@ function HostCliPathsTable(props: {
           <HostCliCustomPathForm
             nextHost={props.nextHost}
             providerId={props.providerId}
+            hostDisplayName={props.hostDisplayName}
             readiness={props.readiness}
             pending={props.pending}
             canEdit={props.canEdit}

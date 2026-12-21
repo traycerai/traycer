@@ -295,7 +295,7 @@ function publish(next: HostListItem): void {
 }
 
 function open(): void {
-  fireEvent.click(screen.getByTestId("environment-picker-trigger"));
+  fireEvent.click(screen.getByRole("button", { name: "Manage environments" }));
 }
 
 it("shows a computer’s own settings after it is claimed back", async () => {

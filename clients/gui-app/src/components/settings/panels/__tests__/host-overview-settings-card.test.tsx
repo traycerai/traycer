@@ -1632,7 +1632,6 @@ describe("<HostOverviewSettingsCard /> follows the rail", () => {
           duplicateShortId: null,
           duplicateNameCount: 0,
           versionFacts: null,
-          overrideEntries: [],
         },
       },
     );

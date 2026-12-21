@@ -533,9 +533,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     expect(
       screen.getByTestId("host-identity-short-id").textContent,
     ).toHaveLength(4);
-    expect(screen.getByTestId("host-overview-name-row").textContent).toContain(
-      "2 hosts share this name",
-    );
+    expect(screen.getByText("2 hosts share this name")).toBeTruthy();
   });
 
   it("keeps the other Personal computers selectable while the saved Mac is unread", async () => {

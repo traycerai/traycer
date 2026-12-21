@@ -19,9 +19,11 @@ import {
   type EnvironmentConfigurationItemWriteResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
+import { ConfigurationScopePanel } from "@/components/settings/environment/configuration-scope-panel";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { negotiateMethodsOn, reachableHost } from "./mcp-skills-test-support";
 import {
@@ -39,6 +41,269 @@ import {
 } from "./team-providers-test-support";
 
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
+  it("retains Claude and Env when a tab click is promoted", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {},
+    });
+    useSettingsScopeStore.getState().reset();
+    const view = render(<EnvironmentProviderSource />, {
+      wrapper: harness.Wrapper,
+    });
+
+    await screen.findByRole("navigation", { name: "Providers" });
+    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+    await waitFor(() => {
+      expect(
+        useSettingsScopeStore.getState().entries.providers?.provider,
+      ).toEqual({
+        providerId: "claude-code",
+        segment: "env",
+        environmentTab: "env",
+      });
+    });
+    useSettingsScopeStore.getState().beginHandoff();
+    view.unmount();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    expect(
+      await screen.findByRole("tab", { name: "Env", selected: true }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the selected host and provider through a modal promotion handoff", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [enabledOn("codex", 1)],
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: [
+            {
+              ...reachableHost,
+              hostId: "host-scope",
+              hostLabel: "Scope host",
+            },
+          ],
+        }),
+      },
+    });
+    useSettingsScopeStore.setState({
+      entries: { providers: null, shell: null },
+      handoffPending: false,
+    });
+    const view = render(<EnvironmentProviderSource />, {
+      wrapper: harness.Wrapper,
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Choose host" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /Scope host/ }),
+    );
+    expect(useSettingsScopeStore.getState().entries.providers).toMatchObject({
+      hostId: "host-scope",
+    });
+    expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
+    await userEvent.click(railButton("Codex"));
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Permissions" }),
+    );
+    await waitFor(() => {
+      expect(
+        useSettingsScopeStore.getState().entries.providers?.provider,
+      ).toEqual({
+        providerId: "codex",
+        segment: "permissions",
+        environmentTab: null,
+      });
+    });
+    useSettingsScopeStore.getState().beginHandoff();
+    view.unmount();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Host: Scope host" }),
+    ).toBeTruthy();
+    const rail = screen.getByRole("navigation", { name: "Providers" });
+    expect(
+      within(rail)
+        .getByRole("button", { name: "Codex" })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("tab", { name: "Permissions", selected: true }),
+    ).toBeTruthy();
+    expect(useSettingsScopeStore.getState().handoffPending).toBe(false);
+  });
+
+  it("waits for the environment host list before rejecting a remembered host", async () => {
+    const hosts = Promise.withResolvers<{ hosts: [] }>();
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {
+        "environment.host.list": () => hosts.promise,
+      },
+    });
+    useSettingsScopeStore.getState().reset();
+    const view = render(
+      <ConfigurationScopePanel section="providers" environmentId="env-a">
+        {(scope) => (
+          <>
+            <button
+              type="button"
+              onClick={() => scope.chooseHost("removed-host", null)}
+            >
+              Pick removed host
+            </button>
+            <div data-testid="editable-host-content">Editable host row</div>
+          </>
+        )}
+      </ConfigurationScopePanel>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Pick removed host" }),
+    );
+    expect(
+      await screen.findByRole("status", { name: "Loading hosts" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Changes apply only to/)).toBeNull();
+    expect(screen.queryByTestId("editable-host-content")).toBeNull();
+    act(() => hosts.resolve({ hosts: [] }));
+    expect(
+      await screen.findByText(
+        "This host isn’t available in this environment. Choose another host or select Environment.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("editable-host-content")).toBeNull();
+    view.unmount();
+  });
+
+  it("shows a host-list retry state when the environment host list fails", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {
+        "environment.host.list": () => {
+          throw new Error("host list unavailable");
+        },
+      },
+    });
+    useSettingsScopeStore.getState().reset();
+    const view = render(
+      <ConfigurationScopePanel section="providers" environmentId="env-a">
+        {(scope) => (
+          <>
+            <button
+              type="button"
+              onClick={() => scope.chooseHost("removed-host", null)}
+            >
+              Pick removed host
+            </button>
+            <div data-testid="editable-host-content">Editable host row</div>
+          </>
+        )}
+      </ConfigurationScopePanel>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Pick removed host" }),
+    );
+    expect(
+      await screen.findByText("Couldn’t load this environment’s hosts."),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("editable-host-content")).toBeNull();
+    expect(screen.queryByText(/Changes apply only to/)).toBeNull();
+    view.unmount();
+  });
+
+  it("opens the same provider’s CLI tab from its host-only path row", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [enabledOn("opencode", 1)],
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: [
+            {
+              ...reachableHost,
+              hostId: "host-linux",
+              hostLabel: "Linux box",
+              hostPlatform: "linux" as const,
+            },
+            {
+              ...reachableHost,
+              hostId: "host-mac",
+              hostLabel: "Studio",
+              hostPlatform: "darwin" as const,
+            },
+          ],
+        }),
+      },
+    });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("OpenCode");
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    const pathRow = await screen.findByTestId("environment-cli-path-row");
+    await userEvent.click(
+      within(pathRow).getByRole("button", { name: "Choose host" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /Linux box/ }),
+    );
+    expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "CLI & Args", selected: true }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      "Host: Linux box",
+    );
+  });
+
+  it("keeps the provider and mapped Env tab when choosing an OS-matched host", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [enabledOn("opencode", 1)],
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: [
+            {
+              ...reachableHost,
+              hostId: "host-linux",
+              hostLabel: "Linux box",
+              hostPlatform: "linux" as const,
+            },
+            {
+              ...reachableHost,
+              hostId: "host-mac",
+              hostLabel: "Studio",
+              hostPlatform: "darwin" as const,
+            },
+          ],
+        }),
+      },
+    });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("OpenCode");
+    await userEvent.click(screen.getByRole("tab", { name: "Env" }));
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(await screen.findByRole("option", { name: "Linux" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Choose host" }),
+    );
+    const linux = await screen.findByRole("menuitem", { name: /Linux box/ });
+    expect(screen.queryByRole("menuitem", { name: /Studio/ })).toBeNull();
+    await userEvent.click(linux);
+    expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Env", selected: true }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      "Host: Linux box",
+    );
+  });
+
   it("never dials providers.list across offline/unborrowed computers and suspended sandboxes, and enforces provider_enabled defaults + last-enabled guard", async () => {
     const itemsList: EnvironmentConfigurationItem[] = [
       configurationItem({
@@ -223,22 +488,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(codex.getAttribute("data-settings-provider-enabled")).toBe("false");
     expect(railPieces("Codex").subtitle).toBe("off");
 
-    // Disabled provider renders inert body and disabled SetForOneHostOffState without double-dimming.
+    // The provider settings stay inert and the scope picker is disabled.
     await userEvent.click(codex);
     await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
     const inertBody = document.querySelector("[data-host-override-inert-body]");
     expect(inertBody).not.toBeNull();
-    const offHostButton = screen.getByTestId("set-for-one-host-off");
-    expect(offHostButton.closest("[data-host-override-inert-body]")).toBe(
-      inertBody,
-    );
-    expect(
-      offHostButton.closest("[data-host-override-set-host]"),
-    ).not.toBeNull();
-    expect(within(offHostButton).getByRole("button")).toHaveProperty(
-      "disabled",
-      true,
-    );
+    const offHostButton = screen.getByTestId("settings-scope-host-off");
+    expect(offHostButton).toHaveProperty("disabled", true);
     expect(
       screen
         .getByTestId("cloud-provider-enabled-switch")
@@ -424,9 +680,12 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         }),
       ]);
     });
+    const hostPickerOff = screen.getByTestId("settings-scope-host-off");
+    expect(hostPickerOff).toHaveProperty("disabled", true);
 
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId="host-offline"
         canEdit

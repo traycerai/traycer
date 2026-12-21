@@ -7,6 +7,7 @@ import {
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   listHostOverrides,
+  type HostOverrideKind,
   type HostOverrideRow,
 } from "@traycer-clients/shared/environment/host-overrides";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -81,6 +82,26 @@ export function useHostOverridesQuery(args: {
         ? null
         : (cloud) =>
             listHostOverrides(cloud, environmentId, { hostId, kind: null }),
+    select: answerAsIs,
+    enabled: args.enabled,
+  });
+}
+
+/** Every host's values of one kind in an environment, in one read of authn. */
+export function useEnvironmentHostOverridesOfKindQuery(args: {
+  readonly environmentId: string | null;
+  readonly kind: HostOverrideKind;
+  readonly enabled: boolean;
+}): UseQueryResult<readonly HostOverrideRow[]> {
+  const { environmentId, kind } = args;
+  return useHostOverrideCloudRead({
+    queryKey: (viewerId) =>
+      hostOverrideQueryKeys.kind(environmentId ?? "", kind, viewerId),
+    read:
+      environmentId === null
+        ? null
+        : (cloud) =>
+            listHostOverrides(cloud, environmentId, { hostId: null, kind }),
     select: answerAsIs,
     enabled: args.enabled,
   });

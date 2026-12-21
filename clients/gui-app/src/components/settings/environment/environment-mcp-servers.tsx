@@ -446,7 +446,6 @@ function connectorServicesGate(props: {
           returnTo={{
             section: "mcp-servers",
             label: "Connectors",
-            providerId: null,
           }}
           scope={{
             kinds: ["mcp_server_toggle", "host_mcp_server"],
@@ -456,9 +455,6 @@ function connectorServicesGate(props: {
             envOs: null,
           }}
           hostFilterLabel="Connectors"
-          providerOff={false}
-          providerDisplayName={null}
-          selectedOs="any"
         />
       }
     >
@@ -1555,7 +1551,6 @@ function EnvironmentMcpServers({
             returnTo={{
               section: "mcp-servers",
               label: "Connectors",
-              providerId: null,
             }}
             scope={{
               kinds: ["mcp_server_toggle", "host_mcp_server"],
@@ -1565,9 +1560,6 @@ function EnvironmentMcpServers({
               envOs: null,
             }}
             hostFilterLabel="Connectors"
-            providerOff={false}
-            providerDisplayName={null}
-            selectedOs="any"
           />
         </EnvironmentConnectorOverridesContext.Provider>
       }
@@ -2035,7 +2027,6 @@ function McpServerRow(props: {
             returnTo={{
               section: "mcp-servers",
               label: "Connectors",
-              providerId: null,
             }}
             hostFilterLabel={props.displayName}
             className={undefined}

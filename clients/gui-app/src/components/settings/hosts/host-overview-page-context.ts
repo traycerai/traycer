@@ -1,5 +1,4 @@
 import { createContext, useContext } from "react";
-import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
 import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
 
 export interface HostOverviewPageContextValue {
@@ -15,7 +14,6 @@ export interface HostOverviewPageContextValue {
   readonly duplicateNameCount: number;
   /** The selected row's update facts, which its Auto-update row reads. */
   readonly versionFacts: HostRowVersionFacts | null;
-  readonly overrideEntries: readonly HostOverrideSummaryEntry[];
 }
 
 export const HostOverviewPageContext =

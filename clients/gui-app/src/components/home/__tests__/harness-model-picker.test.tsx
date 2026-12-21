@@ -4369,6 +4369,7 @@ describe("<HarnessModelPicker />", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
 
     expect(useProvidersFocusStore.getState().focusHarnessId).toBe("openrouter");
+    expect(useProvidersFocusStore.getState().focusTab).toBe("account");
     expect(openSettingsMock).toHaveBeenCalledWith({
       section: "providers",
       resetToGeneral: false,

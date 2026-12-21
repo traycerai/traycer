@@ -868,6 +868,65 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     );
   });
 
+  it("switches directly from the sidebar and leaves a team-only section when returning to Personal", async () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    const onSelect = vi.fn();
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "members", onSelect }}
+        variant="rail"
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "Switch environment" });
+    fireEvent.click(trigger);
+    const current = await screen.findByRole("option", { name: "Acme Eng" });
+    expect(current.getAttribute("data-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("option", { name: "Personal" }));
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(onSelect.mock.calls).toEqual([["providers"]]);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("finds a specific same-named Local computer and keeps the current Providers page", async () => {
+    const localRows = ["desk-alpha", "desk-beta"].map((hostId) =>
+      makeLocalRow({
+        hostId,
+        name: "Studio",
+        verb: "move_to_personal",
+        defaultsToLocal: true,
+      }),
+    );
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: { defaultPick: PERSONAL_PICK, localRows },
+    };
+    const onSelect = vi.fn();
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "providers", onSelect }}
+        variant="rail"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
+    const input = await screen.findByPlaceholderText("Find an environment");
+    fireEvent.change(input, { target: { value: "BETA" } });
+    const result = await screen.findByRole("option", { name: /Studio · beta/ });
+    expect(screen.queryByRole("option", { name: /Studio · lpha/ })).toBeNull();
+    fireEvent.click(result);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: "desk-beta",
+      hostName: "Studio",
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("switches environment on explicit Open click, maps returnSection, and restores This Mac via sidebar button", () => {
     const localMacRow = makeLocalRow({
       hostId: "host-mac",
@@ -906,7 +965,9 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const spies = makeModalApiSpies();
     setSystemTabModalApi(spies.api);
     renderWithProviders(<SidebarAndPage />);
-    fireEvent.click(screen.getByTestId("environment-picker-trigger"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Manage environments" }),
+    );
     expect(useEnvironmentsPageStore.getState().returnSection).toBe("providers");
     expect(screen.queryByTestId("environment-return-this-mac")).toBeNull();
 
@@ -1164,7 +1225,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     renderWithProviders(<RouterProvider router={router} />);
     await act(() => router.load());
     await mounted;
-    const trigger = screen.getByTestId("environment-picker-trigger");
+    const trigger = screen.getByRole("link", { name: "Manage environments" });
     for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
       // Suppress browser navigation after the router handles the click.
       window.addEventListener("click", (event) => event.preventDefault(), {

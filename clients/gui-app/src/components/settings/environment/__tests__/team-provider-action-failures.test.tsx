@@ -17,7 +17,10 @@ import { TeamPackItem } from "@/components/settings/environment/team-provider-it
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
+import {
+  hostOverrideMutationKeys,
+  hostOverrideQueryKeys,
+} from "@/lib/query-keys/host-override-keys";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -538,11 +541,6 @@ describe("Cloud provider writes", () => {
         kind: "environment",
         hosts: [],
         summary: undefined,
-        returnTo: {
-          section: "providers",
-          label: "Providers",
-          providerId: "opencode",
-        },
       },
       [openAI],
     );
@@ -579,13 +577,12 @@ describe("Cloud provider writes", () => {
     );
   });
 
-  it("reports a host visibility conflict and a refused reset without dropping the override", async () => {
+  it("deletes a host visibility override when the switch returns to the environment value", async () => {
     const harness = await editor({});
     const path = `/api/v3/environments/env-a/host-overrides/${hostMode.hostId}/model_provider_config`;
-    harness.cloudResponses.set(`PUT ${path}`, () =>
-      authnAnswer(409, { code: "revision_conflict", current: null }),
+    harness.cloudResponses.set(`DELETE ${path}`, () =>
+      authnAnswer(200, { outcome: "saved", revision: 5 }),
     );
-    harness.cloudResponses.set(`DELETE ${path}`, () => authnAnswer(403, {}));
     renderModels(
       harness,
       {
@@ -607,13 +604,12 @@ describe("Cloud provider writes", () => {
       name: "Show OpenAI in Traycer",
     });
     await userEvent.click(toggle);
-    await screen.findByText("Changed by another member a moment ago");
-    const reset = screen.getByRole("button", { name: "Use Acme's value" });
-    await waitFor(() => expect(reset).toHaveProperty("disabled", false));
-    await userEvent.click(reset);
-    await screen.findByText(
-      "You no longer have access to change these settings.",
-    );
+    await waitFor(() => {
+      const deletion = harness.queryClient
+        .getMutationCache()
+        .find({ mutationKey: hostOverrideMutationKeys.delete() });
+      expect(deletion?.state.data).toMatchObject({ outcome: "saved" });
+    });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   });
 

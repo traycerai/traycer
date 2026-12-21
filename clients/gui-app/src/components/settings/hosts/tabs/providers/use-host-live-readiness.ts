@@ -270,7 +270,9 @@ function buildStandaloneTabMeta(args: {
     hostName,
     hostDisplayName,
     hostOs: args.hostOs,
-    environmentName: args.envLabel ?? "Personal",
+    // Named as `useConfigurationName` names it until the list answers.
+    environmentName:
+      args.envLabel ?? (args.isPersonalEnvironment ? "Personal" : "this team"),
   };
 }
 

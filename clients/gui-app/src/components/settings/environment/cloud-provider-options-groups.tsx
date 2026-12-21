@@ -1,4 +1,11 @@
-import { useId, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { SESSION_NAME_TEMPLATE_MAX_LENGTH } from "@traycer/protocol/config/session-name-template";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
@@ -7,7 +14,6 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import type {
   HostOverrideRow,
-  HostOverrideSummaryHostRead,
   HostOverrideWriteAnswer,
 } from "@traycer-clients/shared/environment/host-overrides";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
@@ -32,20 +38,19 @@ import {
   usePutProviderEnvironmentItemMutation,
   type ProviderOptionsValue,
 } from "@/hooks/environment/use-provider-environment-items";
+import { useEnvironmentHostOverridesOfKindQuery } from "@/hooks/environment/use-host-overrides-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { SaveAndNextButton } from "@/components/settings/hosts/save-and-next";
 import { cn } from "@/lib/utils";
-import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import {
   configurationWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
-import { DiffersOnLink } from "./environment-host-controls";
-import {
-  diffingHostIdsFor,
-  type EnvironmentOverrideHost,
-} from "./environment-host-controls-model";
+import { UsedByHostsLabel } from "./environment-host-controls";
+import { useConfigurationName } from "./team-pick-label";
+import { HostValueSource, UseDefaultButton } from "./host-value-source";
+import type { EnvironmentOverrideHost } from "./environment-host-controls-model";
 
 const DEFAULT_TIMEOUT_SECONDS = 60;
 
@@ -109,6 +114,31 @@ function omitOptionKeys(
   return Object.fromEntries(entries);
 }
 
+/** What a switch reads when no value is stored. */
+const SWITCH_DEFAULTS: Partial<Readonly<Record<ProviderOptionKey, boolean>>> = {
+  nativeSubagents: true,
+  nativeMemory: true,
+  claudeArtifacts: true,
+  claudeAgentLaunchNativeMemory: true,
+  claudeAgentLaunchLeanSkills: false,
+};
+
+/**
+ * A host value set back to what the environment says stops overriding it,
+ * so later environment changes reach this host again.
+ */
+function withoutValuesMatchingEnvironment(
+  next: ProviderOptionsValue,
+  written: Partial<ProviderOptionsValue>,
+  environment: ProviderOptionsValue,
+): ProviderOptionsValue {
+  const matching = OPTION_KEYS.filter((key) => {
+    if (written[key] === undefined) return false;
+    return written[key] === (environment[key] ?? SWITCH_DEFAULTS[key]);
+  });
+  return matching.length === 0 ? next : omitOptionKeys(next, matching);
+}
+
 function parseOverrideOptions(
   row: HostOverrideRow | null,
 ): ProviderOptionsValue {
@@ -135,8 +165,6 @@ export type CloudProviderOptionsMode =
   | {
       readonly kind: "environment";
       readonly hosts: readonly EnvironmentOverrideHost[];
-      readonly summary: readonly HostOverrideSummaryHostRead[] | undefined;
-      readonly returnTo: HostPageReturn;
     }
   | {
       readonly kind: "host";
@@ -154,9 +182,99 @@ export interface CloudProviderOptionsGroupsProps {
   readonly mode: CloudProviderOptionsMode;
 }
 
+const OPTION_NAMES: Readonly<Record<ProviderOptionKey, string>> = {
+  nativeSubagents: "Allow native subagents",
+  nativeMemory: "Use this provider’s memories",
+  claudeArtifacts: "Allow Claude artifacts",
+  claudeAgentLaunchNativeMemory:
+    "Use memories in agents started by another agent",
+  claudeAgentLaunchLeanSkills: "Use a shorter skill list",
+  claudeSessionNameTemplate: "Session name template",
+  catalogProbeTimeoutSeconds: "Model list timeout",
+};
+
+const GROUP_NAMES: Partial<Readonly<Record<ProviderOptionKey, string>>> = {
+  claudeAgentLaunchNativeMemory: "Agents started by another agent",
+};
+
+/**
+ * The environment's options and the options this view shows, for a reset
+ * preview; on the Environment view, the hosts that set each option themselves
+ * (null until authn answers).
+ */
+const OptionValuesContext = createContext<{
+  readonly environment: ProviderOptionsValue;
+  readonly effective: ProviderOptionsValue;
+  readonly hostsSettingOption: ReadonlyMap<
+    ProviderOptionKey,
+    readonly string[]
+  > | null;
+}>({ environment: {}, effective: {}, hostsSettingOption: null });
+
+/** Per option, the hosts whose own `provider_options` value sets it. */
+function hostsSettingEachOption(
+  rows: readonly HostOverrideRow[],
+  harnessId: string,
+): ReadonlyMap<ProviderOptionKey, readonly string[]> {
+  const byKey = new Map<ProviderOptionKey, string[]>();
+  for (const row of rows) {
+    if (row.kind !== "provider_options" || row.key !== harnessId) continue;
+    const options = parseOverrideOptions(row);
+    for (const key of OPTION_KEYS) {
+      if (options[key] === undefined) continue;
+      const ids = byKey.get(key) ?? [];
+      ids.push(row.hostId);
+      byKey.set(key, ids);
+    }
+  }
+  return byKey;
+}
+
+function describeOption(
+  key: ProviderOptionKey,
+  value: ProviderOptionsValue,
+): string {
+  switch (key) {
+    case "claudeSessionNameTemplate":
+      return value.claudeSessionNameTemplate ?? "Not set";
+    case "catalogProbeTimeoutSeconds":
+      return `${value.catalogProbeTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS} s`;
+    case "claudeAgentLaunchLeanSkills":
+      return value.claudeAgentLaunchLeanSkills === true ? "On" : "Off";
+    default:
+      return value[key] === false ? "Off" : "On";
+  }
+}
+
+function describeOptions(keys: ResetKeys, value: ProviderOptionsValue): string {
+  if (keys.length === 1) return describeOption(keys[0], value);
+  return keys
+    .map((key) => `${OPTION_NAMES[key]}: ${describeOption(key, value)}`)
+    .join(" · ");
+}
+
+function resetConfirmLabel(args: {
+  readonly keys: ResetKeys;
+  readonly isSwitch: boolean;
+  readonly fallback: string;
+  readonly hostName: string;
+  readonly environmentName: string;
+}): string | null {
+  if (args.isSwitch) {
+    return `Turn ${args.fallback === "On" ? "on" : "off"} for ${args.hostName}`;
+  }
+  if (args.keys.length > 1) {
+    return `Use ${args.environmentName}’s settings on ${args.hostName}`;
+  }
+  // A template is free text: the preview shows it, the button names whose it is.
+  if (args.keys[0] === "claudeSessionNameTemplate") {
+    return `Use ${args.environmentName}’s template on ${args.hostName}`;
+  }
+  return null;
+}
+
 function OptionGroupFrame(props: {
   readonly overridden: boolean;
-  readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
   readonly pending: OptionWrite | null;
@@ -164,34 +282,71 @@ function OptionGroupFrame(props: {
   readonly onReset: ResetOptions;
   readonly children: ReactNode;
 }): ReactNode {
-  const { overridden, providerName, mode, canEdit, pending } = props;
-  const resetting = pending === `reset:${props.resetKeys[0]}`;
+  const { overridden, mode, canEdit, pending, resetKeys } = props;
+  const values = useContext(OptionValuesContext);
+  const setting = values.hostsSettingOption;
+  const resetting = pending === `reset:${resetKeys[0]}`;
   const showHostBar = mode.kind === "host" && overridden;
+  const fallback = describeOptions(resetKeys, values.environment);
+  const isSwitch =
+    resetKeys.length === 1 &&
+    resetKeys[0] !== "claudeSessionNameTemplate" &&
+    resetKeys[0] !== "catalogProbeTimeoutSeconds";
   return (
     <div
       data-host-override-row={showHostBar ? "" : undefined}
       className={cn(showHostBar && "pl-3")}
     >
       {props.children}
-      {mode.kind === "host" && overridden ? (
+      {mode.kind === "environment" ? (
+        <UsedByHostsLabel
+          hosts={mode.hosts}
+          diffingHostIds={
+            setting === null
+              ? null
+              : resetKeys.flatMap((key) => setting.get(key) ?? [])
+          }
+          row={null}
+          className="pt-1"
+        />
+      ) : null}
+      {mode.kind === "host" ? (
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <span data-host-override-only-tag="">
-            {providerName} on {mode.hostDisplayName} only
-          </span>
-          {canEdit ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={pending !== null}
-              aria-busy={resetting}
-              onClick={() => {
-                void props.onReset(props.resetKeys);
-              }}
-            >
+          <HostValueSource
+            kind={overridden ? "overridden" : "inherited"}
+            environmentName={mode.environmentName}
+            className={undefined}
+          />
+          {canEdit && overridden ? (
+            <>
               {resetting ? <MutedAgentSpinner /> : null}
-              Use {mode.environmentName}&apos;s value
-            </Button>
+              <UseDefaultButton
+                hostName={mode.hostDisplayName}
+                environmentName={mode.environmentName}
+                settingName={
+                  GROUP_NAMES[resetKeys[0]] ?? OPTION_NAMES[resetKeys[0]]
+                }
+                current={{
+                  text: describeOptions(resetKeys, values.effective),
+                  mono: resetKeys[0] === "claudeSessionNameTemplate",
+                }}
+                fallback={{
+                  text: fallback,
+                  mono: resetKeys[0] === "claudeSessionNameTemplate",
+                }}
+                confirmLabel={resetConfirmLabel({
+                  keys: resetKeys,
+                  isSwitch,
+                  fallback,
+                  hostName: mode.hostDisplayName,
+                  environmentName: mode.environmentName,
+                })}
+                disabled={pending !== null}
+                onConfirm={() => {
+                  void props.onReset(resetKeys);
+                }}
+              />
+            </>
           ) : null}
         </div>
       ) : null}
@@ -235,7 +390,6 @@ function NativeToggleOptionGroups(props: {
       {NATIVE_SUBAGENTS_PROVIDERS.has(providerId) ? (
         <OptionGroupFrame
           overridden={subagentsOverridden}
-          providerName={providerName}
           mode={mode}
           canEdit={canEdit}
           pending={pending}
@@ -280,7 +434,6 @@ function NativeToggleOptionGroups(props: {
       {NATIVE_MEMORY_PROVIDERS.has(providerId) ? (
         <OptionGroupFrame
           overridden={memoryOverridden}
-          providerName={providerName}
           mode={mode}
           canEdit={canEdit}
           pending={pending}
@@ -323,7 +476,6 @@ function NativeToggleOptionGroups(props: {
 function ClaudeSessionNameOptionGroup(props: {
   readonly effectiveTemplate: string;
   readonly overridden: boolean;
-  readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
   readonly pending: OptionWrite | null;
@@ -332,14 +484,15 @@ function ClaudeSessionNameOptionGroup(props: {
 }): ReactNode {
   const { effectiveTemplate, mode, canEdit, pending, writeOptions } = props;
   const sessionTemplateInputId = useId();
+  const environmentName = useConfigurationName();
+  const target = mode.kind === "host" ? mode.hostDisplayName : environmentName;
   const [templateDraft, setTemplateDraft] = useState<string | null>(null);
   const displayedTemplate =
     templateDraft === null ? effectiveTemplate : templateDraft;
   const templateChanged =
     templateDraft !== null && templateDraft !== effectiveTemplate;
   const trimmed = displayedTemplate.trim();
-  const emptyHostDraft =
-    mode.kind === "host" && !props.overridden && trimmed.length === 0;
+  const emptyHostDraft = mode.kind === "host" && trimmed.length === 0;
   const clearingInherited = emptyHostDraft && effectiveTemplate.length > 0;
   const canSave = templateChanged && canEdit && !emptyHostDraft;
   const saving = pending === "claudeSessionNameTemplate";
@@ -358,7 +511,6 @@ function ClaudeSessionNameOptionGroup(props: {
   return (
     <OptionGroupFrame
       overridden={props.overridden}
-      providerName={props.providerName}
       mode={mode}
       canEdit={canEdit}
       pending={pending}
@@ -378,11 +530,6 @@ function ClaudeSessionNameOptionGroup(props: {
       >
         <SettingsRow
           row={PROVIDERS.definitions.sessionNameTemplate}
-          status={
-            clearingInherited
-              ? "This host inherits the environment’s template. Enter a template to override it."
-              : undefined
-          }
           control={
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -403,6 +550,7 @@ function ClaudeSessionNameOptionGroup(props: {
               {canSave ? (
                 <>
                   <Button
+                    className="max-w-full min-w-0 shrink"
                     type="button"
                     size="sm"
                     disabled={pending !== null}
@@ -412,7 +560,7 @@ function ClaudeSessionNameOptionGroup(props: {
                     }}
                   >
                     {saving ? <MutedAgentSpinner /> : null}
-                    Save
+                    <span className="truncate">Save for {target}</span>
                   </Button>
                   {mode.kind === "host" ? (
                     <SaveAndNextButton
@@ -435,7 +583,6 @@ function ClaudeOnlyOptionsGroups(props: {
   readonly effective: ProviderOptionsValue;
   readonly hostOptions: ProviderOptionsValue;
   readonly hasHostOverride: boolean;
-  readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
   readonly pending: OptionWrite | null;
@@ -446,7 +593,6 @@ function ClaudeOnlyOptionsGroups(props: {
     effective,
     hostOptions,
     hasHostOverride,
-    providerName,
     mode,
     canEdit,
     pending,
@@ -470,7 +616,6 @@ function ClaudeOnlyOptionsGroups(props: {
     <>
       <OptionGroupFrame
         overridden={artifactsOverridden}
-        providerName={providerName}
         mode={mode}
         canEdit={canEdit}
         pending={pending}
@@ -510,7 +655,6 @@ function ClaudeOnlyOptionsGroups(props: {
 
       <OptionGroupFrame
         overridden={launchOverridden}
-        providerName={providerName}
         mode={mode}
         canEdit={canEdit}
         pending={pending}
@@ -579,7 +723,6 @@ function ClaudeOnlyOptionsGroups(props: {
       <ClaudeSessionNameOptionGroup
         effectiveTemplate={effective.claudeSessionNameTemplate ?? ""}
         overridden={sessionOverridden}
-        providerName={providerName}
         mode={mode}
         canEdit={canEdit}
         pending={pending}
@@ -594,7 +737,6 @@ function ModelListTimeoutGroup(props: {
   readonly customTimeout: number | null;
   readonly environmentTimeout: number | undefined;
   readonly overridden: boolean;
-  readonly providerName: string;
   readonly mode: CloudProviderOptionsMode;
   readonly canEdit: boolean;
   readonly pending: OptionWrite | null;
@@ -607,19 +749,12 @@ function ModelListTimeoutGroup(props: {
   // separate wire value for bypassing it in favour of the shared default.
   const environmentTimeout =
     props.mode.kind === "host" ? props.environmentTimeout : undefined;
-  let timeoutStatus: string | undefined;
-  if (environmentTimeout !== undefined) {
-    timeoutStatus = props.overridden
-      ? `Resetting uses the environment’s ${environmentTimeout} s timeout.`
-      : `Inherited from the environment (${environmentTimeout} s).`;
-  }
   const shownTimeout = customTimeout ?? DEFAULT_TIMEOUT_SECONDS;
   const timeoutOptions = catalogTimeoutOptions(null, shownTimeout);
 
   return (
     <OptionGroupFrame
       overridden={props.overridden}
-      providerName={props.providerName}
       mode={props.mode}
       canEdit={canEdit}
       pending={pending}
@@ -661,7 +796,6 @@ function ModelListTimeoutGroup(props: {
         />
         <SettingsRow
           row={PROVIDERS.definitions.modelListSameForAll}
-          status={timeoutStatus}
           control={
             <div className="flex items-center gap-2">
               {pending === "sameForAll" ? <MutedAgentSpinner /> : null}
@@ -759,11 +893,28 @@ export function CloudProviderOptionsGroups(
         );
         return answer.outcome === "saved";
       }
-      return await putHostOptionsValue(
-        mode.hostId,
+      const next = withoutValuesMatchingEnvironment(
         stripUndefinedFields({ ...hostOptions, ...patch }),
-        hostOverrideRow?.revision ?? null,
+        patch,
+        envOptions,
       );
+      if (Object.keys(next).length > 0) {
+        return await putHostOptionsValue(
+          mode.hostId,
+          next,
+          hostOverrideRow?.revision ?? null,
+        );
+      }
+      if (hostOverrideRow === null) return true;
+      const answer = await deleteHost.mutateAsync({
+        environmentId,
+        hostId: mode.hostId,
+        kind: "provider_options",
+        key: harnessId,
+        revision: hostOverrideRow.revision,
+      });
+      setIssue(hostOverrideIssue(answer));
+      return answer.outcome === "saved";
     } catch {
       setIssue({ kind: "refused", line: failedLine });
       return false;
@@ -805,78 +956,67 @@ export function CloudProviderOptionsGroups(
     }
   };
 
-  const diffingIds =
-    mode.kind === "environment"
-      ? diffingHostIdsFor(mode.summary, {
-          kinds: ["provider_options"],
-          exactKey: harnessId,
-          keyPrefix: null,
-          keys: null,
-          envOs: null,
-        })
-      : [];
+  const hostRows = useEnvironmentHostOverridesOfKindQuery({
+    environmentId,
+    kind: "provider_options",
+    enabled: mode.kind === "environment",
+  }).data;
+  const hostsSettingOption = useMemo(
+    () =>
+      hostRows === undefined
+        ? null
+        : hostsSettingEachOption(hostRows, harnessId),
+    [harnessId, hostRows],
+  );
 
   const hasHostOverride = mode.kind === "host" && hostOverrideRow !== null;
   const timeoutOverridden =
     hasHostOverride && hostOptions.catalogProbeTimeoutSeconds !== undefined;
 
   return (
-    <div className="flex flex-col gap-4" data-testid="cloud-provider-options">
-      <ConfigurationWriteFeedback issue={issue} />
-      {mode.kind === "environment" && diffingIds.length > 0 ? (
-        <div className="flex items-center">
-          <DiffersOnLink
-            hosts={mode.hosts}
-            diffingHostIds={diffingIds}
-            tab="providers"
-            providerId={providerId}
-            segment="cli"
-            focusKey="provider_options"
-            returnTo={mode.returnTo}
-            hostFilterLabel={`${providerName} · CLI & Args`}
-            className={undefined}
-          />
-        </div>
-      ) : null}
+    <OptionValuesContext.Provider
+      value={{ environment: envOptions, effective, hostsSettingOption }}
+    >
+      <div className="flex flex-col gap-4" data-testid="cloud-provider-options">
+        <ConfigurationWriteFeedback issue={issue} />
 
-      <NativeToggleOptionGroups
-        providerId={providerId}
-        providerName={providerName}
-        effective={effective}
-        hostOptions={hostOptions}
-        hasHostOverride={hasHostOverride}
-        mode={mode}
-        canEdit={canEdit}
-        pending={pending}
-        writeOptions={writeOptions}
-        onReset={resetHostOptions}
-      />
-
-      {providerId === "claude-code" ? (
-        <ClaudeOnlyOptionsGroups
+        <NativeToggleOptionGroups
+          providerId={providerId}
+          providerName={providerName}
           effective={effective}
           hostOptions={hostOptions}
           hasHostOverride={hasHostOverride}
-          providerName={providerName}
           mode={mode}
           canEdit={canEdit}
           pending={pending}
           writeOptions={writeOptions}
           onReset={resetHostOptions}
         />
-      ) : null}
 
-      <ModelListTimeoutGroup
-        customTimeout={effective.catalogProbeTimeoutSeconds ?? null}
-        environmentTimeout={envOptions.catalogProbeTimeoutSeconds}
-        overridden={timeoutOverridden}
-        providerName={providerName}
-        mode={mode}
-        canEdit={canEdit}
-        pending={pending}
-        writeOptions={writeOptions}
-        onReset={resetHostOptions}
-      />
-    </div>
+        {providerId === "claude-code" ? (
+          <ClaudeOnlyOptionsGroups
+            effective={effective}
+            hostOptions={hostOptions}
+            hasHostOverride={hasHostOverride}
+            mode={mode}
+            canEdit={canEdit}
+            pending={pending}
+            writeOptions={writeOptions}
+            onReset={resetHostOptions}
+          />
+        ) : null}
+
+        <ModelListTimeoutGroup
+          customTimeout={effective.catalogProbeTimeoutSeconds ?? null}
+          environmentTimeout={envOptions.catalogProbeTimeoutSeconds}
+          overridden={timeoutOverridden}
+          mode={mode}
+          canEdit={canEdit}
+          pending={pending}
+          writeOptions={writeOptions}
+          onReset={resetHostOptions}
+        />
+      </div>
+    </OptionValuesContext.Provider>
   );
 }

@@ -220,7 +220,6 @@ it("withholds a fallback row from Overview until the detail host matches", () =>
   expect(resolveHostOverviewRow(envHosts[0], "host-a")).toBeNull();
   expect(resolveHostOverviewRow(envHosts[0], "host-b")).toMatchObject({
     versionFacts: { currentVersion: "2.0.0" },
-    overrideEntries: [OVERRIDE],
   });
 });
 
