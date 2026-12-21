@@ -747,3 +747,180 @@ describe("stream compatibility", () => {
     expect(terminalAsClient.ok).toBe(true);
   });
 });
+
+describe("retired whole-document stream compatibility", () => {
+  const liveHostManifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  const roomlessHostManifest = { ...liveHostManifest };
+  delete roomlessHostManifest["epic.subscribe"];
+  delete roomlessHostManifest["notifications.subscribe"];
+  const retiredMethods = [
+    ...Array.from({ length: 7 }, (_, minor) => ({
+      method: "epic.subscribe",
+      minor,
+      reason: "Update Traycer to open this task.",
+    })),
+    ...Array.from({ length: 3 }, (_, minor) => ({
+      method: "notifications.subscribe",
+      minor,
+      reason: "Update Traycer to open your inbox.",
+    })),
+  ];
+
+  it.each(retiredMethods)(
+    "$method@1.$minor directs the client to update on both sides of the handshake",
+    ({ method, minor, reason }) => {
+      const mixedClientManifest = {
+        ...roomlessHostManifest,
+        [method]: { major: 1, minor },
+      };
+      const hostRole = checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        roomlessHostManifest,
+        mixedClientManifest,
+        "host",
+        method,
+      );
+      const clientRole = checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        mixedClientManifest,
+        roomlessHostManifest,
+        "client",
+        method,
+      );
+      const expected = {
+        ok: false,
+        details: {
+          code: "INCOMPATIBLE",
+          reason,
+          incompatibleMethods: null,
+          upgradeGuidance: {
+            clientShouldUpgrade: true,
+            hostShouldUpgrade: false,
+          },
+        },
+      };
+      expect(hostRole).toEqual(expected);
+      expect(clientRole).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { method: "epic.subscribe", major: 1, minor: 7 },
+    { method: "notifications.subscribe", major: 1, minor: 3 },
+    { method: "epic.subscribe", major: 2, minor: 0 },
+    { method: "notifications.subscribe", major: 2, minor: 0 },
+    { method: "future.room.subscribe", major: 1, minor: 0 },
+  ])(
+    "does not apply room guidance to $method@$major.$minor",
+    ({ method, major, minor }) => {
+      const peerManifest = {
+        ...roomlessHostManifest,
+        [method]: { major, minor },
+      };
+      const result = checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        roomlessHostManifest,
+        peerManifest,
+        "host",
+        method,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        details: {
+          code: "INCOMPATIBLE",
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        },
+      });
+    },
+  );
+
+  it.each([
+    "epic.state.subscribe",
+    "epic.status.subscribe",
+    "artifact.subscribe",
+    "chat.subscribe",
+    "terminal.subscribe",
+  ])(
+    "keeps available split/editor and non-room method %s compatible",
+    (method) => {
+      const mixedClientManifest = {
+        ...roomlessHostManifest,
+        "epic.subscribe": { major: 1, minor: 6 },
+        "notifications.subscribe": { major: 1, minor: 2 },
+      };
+      expect(
+        checkStreamMethodCompatibility(
+          hostStreamRpcRegistry,
+          roomlessHostManifest,
+          mixedClientManifest,
+          "host",
+          method,
+        ),
+      ).toEqual({ ok: true });
+    },
+  );
+
+  it.each([
+    { missing: ["epic.subscribe"], newerChat: false },
+    { missing: ["notifications.subscribe"], newerChat: false },
+    {
+      missing: ["epic.subscribe", "notifications.subscribe"],
+      newerChat: false,
+    },
+    { missing: ["epic.subscribe", "notifications.subscribe"], newerChat: true },
+  ])(
+    "preserves full-manifest details for $missing and newer chat $newerChat",
+    ({ missing, newerChat }) => {
+      const host = { ...liveHostManifest };
+      const client: typeof liveHostManifest = {
+        ...liveHostManifest,
+        "epic.subscribe": { major: 1, minor: 6 },
+        "notifications.subscribe": { major: 1, minor: 1 },
+        ...(newerChat ? { "chat.subscribe": { major: 2, minor: 0 } } : {}),
+      };
+      for (const method of missing) delete host[method];
+      const incompatibleMethods = missing.map((method) => ({
+        method,
+        clientCanonical: client[method],
+        hostCanonical: null,
+        blocking: "host-missing-method",
+      }));
+      const expected = {
+        ok: false,
+        details: {
+          code: "INCOMPATIBLE",
+          reason: `Incompatible methods: ${[...(newerChat ? ["chat.subscribe"] : []), ...missing].join(", ")}`,
+          incompatibleMethods: [
+            ...(newerChat
+              ? [
+                  {
+                    method: "chat.subscribe",
+                    clientCanonical: client["chat.subscribe"],
+                    hostCanonical: host["chat.subscribe"],
+                    blocking: "no-bridge",
+                  },
+                ]
+              : []),
+            ...incompatibleMethods,
+          ],
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        },
+      };
+      expect(
+        checkStreamCompatibility(hostStreamRpcRegistry, host, client, "host"),
+      ).toEqual(expected);
+      expect(
+        checkStreamCompatibility(hostStreamRpcRegistry, client, host, "client"),
+      ).toEqual(expected);
+    },
+  );
+});
