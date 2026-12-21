@@ -105,6 +105,7 @@ function mount(input: {
         runTargetHostId={host.hostId}
         admissionByProfileId={null}
         onManageProfiles={() => undefined}
+        onSignInProfile={null}
         openHandle={null}
       />
     </host.Wrapper>,

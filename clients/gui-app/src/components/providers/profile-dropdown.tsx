@@ -1,6 +1,6 @@
 import { ProfilePickerList } from "@/components/providers/profile-picker-list";
 import { ProfileUsageSignInMenuItem } from "@/components/providers/profile-usage-sign-in-menu-item";
-import { CheckIcon, ChevronDown, Plus } from "lucide-react";
+import { CheckIcon, ChevronDown, LogIn, Plus } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,6 +27,7 @@ import {
   profileAuthStatusText,
   profileRowStatusSuffix,
   profileOtherNames,
+  profilePickerSection,
   profileTerminalAccountLine,
   type ProfilePinResolution,
   type ProfileRowAdmission,
@@ -163,17 +164,20 @@ export interface ProfileDropdownOpenHandle {
 interface PickerControls {
   readonly openHandle: Ref<ProfileDropdownOpenHandle>;
   readonly onManageProfiles: () => void;
+  /** Starts a sign-in of one listed account; null offers none. */
+  readonly onSignInProfile: ((profileId: string | null) => void) | null;
 }
 
 export function ProfileDropdownWithOpenHandle({
   openHandle,
   onManageProfiles,
+  onSignInProfile,
   ...props
 }: ProfileDropdownProps & PickerControls) {
   return (
     <ProfileDropdownView
       props={props}
-      picker={{ openHandle, onManageProfiles }}
+      picker={{ openHandle, onManageProfiles, onSignInProfile }}
     />
   );
 }
@@ -244,7 +248,7 @@ function ProfileDropdownView({
 
   const rowContext: ProfileDropdownRowContext = {
     checkedProfile,
-    picker: picker !== null,
+    picker,
     rowIdPrefix,
     onAnchorRemoved,
     onPreview: (id, anchor) => {
@@ -346,8 +350,7 @@ function ProfileDropdownView({
         container={contentContainer}
         className={cn(
           "min-w-[var(--radix-dropdown-menu-trigger-width)]",
-          picker !== null &&
-            "flex max-h-[min(40dvh,var(--radix-dropdown-menu-content-available-height))] flex-col overflow-hidden",
+          picker !== null && "flex flex-col overflow-hidden",
         )}
         onCloseAutoFocus={(event) => {
           if (onCloseAutoFocus === null) return;
@@ -495,7 +498,7 @@ function ProfileTriggerContents(props: {
 }
 
 interface ProfileDropdownRowContext {
-  readonly picker: boolean;
+  readonly picker: PickerControls | null;
   readonly checkedProfile: ProviderProfile | null;
   readonly rowIdPrefix: string;
   readonly onAnchorRemoved: (anchor: HTMLElement) => void;
@@ -580,13 +583,27 @@ function ProfileDropdownRow(props: {
       role="group"
       aria-label={`${state.identity.label} profile controls`}
       className={cn(
-        "flex w-full items-center gap-1 rounded-sm pr-1",
+        "group/profile-row flex w-full items-center gap-1 rounded-sm pr-1",
         !props.grouped &&
           profileRowFaded(props.profile, state, enablementPending) &&
           "opacity-60",
+        // A disabled, refused or updating row is already faded by its menu item.
+        props.grouped &&
+          props.profile.enabled &&
+          !state.rowDisabled &&
+          !enablementPending &&
+          "opacity-60 focus-within:opacity-100 hover:opacity-100",
       )}
     >
-      {admissionTooltipRow(state.admission, selection)}
+      {refusalTooltipRow(state, props.grouped, selection)}
+      <ProfileRowSignIn
+        profile={props.profile}
+        grouped={props.grouped}
+        commitId={state.commitId}
+        label={state.identity.label}
+        selectionId={selectionId}
+        picker={props.context.picker}
+      />
       <ProfileEnablementSwitch
         controls={props.context.eligibilityControls}
         profile={props.profile}
@@ -598,6 +615,67 @@ function ProfileDropdownRow(props: {
         className={undefined}
       />
     </div>
+  );
+}
+
+/** Keys that send focus from a row's sign-in button back to the row; all but ArrowLeft then move on from it. */
+const ROW_RETURN_KEYS = new Set([
+  "ArrowLeft",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+]);
+
+/** Shown while its row is hovered or focused, and always where nothing hovers. */
+function ProfileRowSignIn(props: {
+  readonly profile: ProviderProfile;
+  readonly grouped: boolean;
+  readonly commitId: string | null;
+  readonly label: string;
+  readonly selectionId: string;
+  readonly picker: PickerControls | null;
+}): ReactNode {
+  const onSignInProfile = props.picker?.onSignInProfile ?? null;
+  if (
+    onSignInProfile === null ||
+    !props.grouped ||
+    profilePickerSection(props.profile) !== "Needs sign-in"
+  ) {
+    return null;
+  }
+  return (
+    <TooltipWrapper
+      label="Sign in"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <button
+        type="button"
+        data-profile-sign-in=""
+        aria-label={`Sign in to ${props.label}`}
+        tabIndex={-1}
+        className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none group-focus-within/profile-row:opacity-100 group-hover/profile-row:opacity-100 hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground pointer-coarse:size-9 pointer-coarse:opacity-100"
+        onKeyDown={(event) => {
+          const { key } = event;
+          if (!ROW_RETURN_KEYS.has(key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const row = document.getElementById(props.selectionId);
+          if (row === null) return;
+          row.focus();
+          // The menu moves between rows only from a row, so the row takes the key.
+          if (key !== "ArrowLeft")
+            row.dispatchEvent(
+              new KeyboardEvent("keydown", { key, bubbles: true }),
+            );
+        }}
+        onClick={() => onSignInProfile(props.commitId)}
+      >
+        <LogIn className="size-3.5" />
+      </button>
+    </TooltipWrapper>
   );
 }
 
@@ -646,7 +724,7 @@ function ProfileSelectionControl(props: {
       aria-current={state.selected ? "true" : undefined}
       className={cn(
         "min-w-0 flex-1",
-        context.picker && "min-h-8",
+        context.picker !== null && "min-h-8",
         visibleDisabledReason !== null && "flex-col items-start gap-0.5",
       )}
       onFocus={(event) =>
@@ -748,7 +826,10 @@ function ProfileSelectionContents(props: {
           {state.statusSuffix}
         </span>
       ) : null}
-      {state.usageEntry !== undefined && profile.enabled ? (
+      {state.usageEntry !== undefined &&
+      profile.enabled &&
+      // Its row end holds the sign-in button instead.
+      !(props.grouped && profilePickerSection(profile) === "Needs sign-in") ? (
         <ProfileUsageCompactMeter entry={state.usageEntry} />
       ) : null}
       <ProfileShortcut
@@ -907,7 +988,9 @@ function profileSelectionBlocked(
 function focusSiblingProfileSwitch(event: ReactKeyboardEvent<HTMLElement>) {
   if (event.key !== "ArrowRight") return;
   const group = event.currentTarget.closest("[role='group']");
-  const profileSwitch = group?.querySelector("[role='switch']");
+  const profileSwitch = group?.querySelector(
+    "[role='switch'], [data-profile-sign-in]",
+  );
   if (!(profileSwitch instanceof HTMLElement)) return;
   event.preventDefault();
   profileSwitch.focus();
@@ -992,17 +1075,20 @@ function refusedPickReasonOf(
   return disabledPickRefused ? PROFILE_DISABLED_HINT : null;
 }
 
-/** Wraps a disabled-with-reason row in a tooltip; passes an admitted (or
- *  reasonless) row through unchanged. Split out of the row `.map()` purely to
- *  keep that callback's branch count down. */
-function admissionTooltipRow(
-  admission: ProfileRowAdmission | null,
+/** Wraps a row whose pick is refused in a tooltip naming why; passes any other
+ *  row through unchanged. */
+function refusalTooltipRow(
+  state: ProfileDropdownRowState,
+  grouped: boolean,
   row: ReactNode,
 ): ReactNode {
-  if (admission === null || admission.reason === null) return row;
+  // A sectioned row keeps its reason off the row itself.
+  const reason =
+    state.admission?.reason ?? (grouped ? state.refusedPickReason : null);
+  if (reason === null) return row;
   return (
     <TooltipWrapper
-      label={admission.reason}
+      label={reason}
       side="right"
       sideOffset={undefined}
       align={undefined}
