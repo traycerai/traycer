@@ -101,6 +101,45 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     },
   );
 
+  it("projects every answer on a refused copy and retries only the outstanding move", async () => {
+    const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const from = stampedInterviewKey(TASK_A, old, BLOCK);
+    const to = stampedInterviewKey(TASK_A, chatId, BLOCK);
+    const raw = row({ draftId: "first" });
+    const storage = window.localStorage;
+    storage.setItem(from, raw);
+    storage.setItem(
+      stampedInterviewKey(TASK_B, CHAT, "other"),
+      row({ draftId: "second" }),
+    );
+    const write = storage.setItem.bind(storage);
+    const refusal = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === to) throw new Error("quota");
+        write(key, value);
+      });
+    for (const attempt of [1, 2]) {
+      rehydrateInterviewDraftsFromStorage();
+      await withAccountStorageLock(() => undefined);
+      expect(
+        readInterviewDraftSnapshot({ epicId: TASK_A, chatId }, BLOCK)?.draftId,
+      ).toBe("first");
+      expect(
+        readInterviewDraftSnapshot({ epicId: TASK_B, chatId: CHAT }, "other")
+          ?.draftId,
+      ).toBe("second");
+      if (attempt === 1) {
+        expect(storage.getItem(from)).toBe(raw);
+        expect(storage.getItem(to)).toBeNull();
+        refusal.mockRestore();
+      }
+    }
+    expect(storage.getItem(from)).toBeNull();
+    expect(storage.getItem(to)).toBe(raw);
+  });
+
   it("moves the stamped task-keyed answer without leaving a stale copy", async () => {
     const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
     const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";

@@ -587,6 +587,48 @@ describe("worktree-intent-staging-store", () => {
     ).toBeNull();
   });
 
+  it("clearing the winning phase pick cannot revive the old pick or dispatch guard", async () => {
+    const epicId = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90";
+    const from = {
+      ...OWNER_KEY,
+      epicId,
+      ownerId: `${epicId}-phase-conversation`,
+    };
+    const current = {
+      ...from,
+      ownerId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+    };
+    const old = worktreeStagingKeyString(from);
+    const target = worktreeStagingKeyString(current);
+    window.localStorage.setItem(
+      worktreeIntentStagingKey(null),
+      JSON.stringify({
+        version: 2,
+        state: {
+          intentByKey: {
+            [old]: { entries: [worktreeEntry("/old")] },
+            [target]: { entries: [worktreeEntry("/chosen")] },
+          },
+          consumeIdBySlot: { [old]: "obsolete" },
+        },
+      }),
+    );
+    await useWorktreeIntentStagingStore.persist.rehydrate();
+    expect(readStagedWorktreeIntent(current)?.entries[0]?.workspacePath).toBe(
+      "/chosen",
+    );
+    expect(
+      useWorktreeIntentStagingStore.getState().consumeIdBySlot[target],
+    ).toBeUndefined();
+    useWorktreeIntentStagingStore.getState().clear(current);
+    await useWorktreeIntentStagingStore.persist.rehydrate();
+    expect(readStagedWorktreeIntent(current)).toBeNull();
+    expect(readStagedWorktreeIntent(from)).toBeNull();
+    expect(useWorktreeIntentStagingStore.getState().consumeIdBySlot).toEqual(
+      {},
+    );
+  });
+
   it("restores a persisted pending pick on rehydrate", async () => {
     const ownerId = worktreeStagingKeyString(OWNER_KEY);
     window.localStorage.setItem(

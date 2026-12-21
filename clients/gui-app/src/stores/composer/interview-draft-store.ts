@@ -391,16 +391,24 @@ function restoredInterviewAddress(
   if (held !== undefined && held !== raw) return address;
   const from = stampDraftKey(owner, desktopEntryOf(key));
   const to = stampDraftKey(owner, desktopEntryOf(target));
-  if (draftsOnDesktop) {
-    sendDraftFieldEdits(INTERVIEW_DRAFTS_KEY, [
-      { kind: "set", path: ["drafts", to], value: raw },
-      { kind: "delete", path: ["drafts", from] },
-    ]);
-  } else if (mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)) {
-    const prefix = interviewDraftKeyPrefix();
-    const storage = window.localStorage;
-    if (held === undefined) storage.setItem(prefix + to, raw);
-    storage.removeItem(prefix + from);
+  try {
+    if (draftsOnDesktop) {
+      sendDraftFieldEdits(INTERVIEW_DRAFTS_KEY, [
+        { kind: "set", path: ["drafts", to], value: raw },
+        { kind: "delete", path: ["drafts", from] },
+      ]);
+    } else if (mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)) {
+      const prefix = interviewDraftKeyPrefix();
+      const storage = window.localStorage;
+      if (held === undefined) storage.setItem(prefix + to, raw);
+      storage.removeItem(prefix + from);
+    }
+  } catch (error) {
+    // A full store leaves this source available for the next grant.
+    // The answer is already decoded and belongs in this projection.
+    appLogger.warn("[interview-draft] address move failed", {
+      error: describeLogError(error),
+    });
   }
   return { epicId: address.epicId, chatId };
 }

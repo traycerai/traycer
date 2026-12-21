@@ -359,15 +359,16 @@ export function stagingContentsOfRecordState(state: unknown): StagingContents {
     )
       continue;
     const target = `owner:${host}:${task}:chat:${cloudChatIdOf(id)}`;
+    if (target === key) continue;
     if (
-      target === key ||
-      Object.hasOwn(intentByKey, target) ||
-      Object.hasOwn(consumeIdBySlot, target)
-    )
-      continue;
-    if (Object.hasOwn(intentByKey, key)) intentByKey[target] = intentByKey[key];
-    if (Object.hasOwn(consumeIdBySlot, key))
-      consumeIdBySlot[target] = consumeIdBySlot[key];
+      !Object.hasOwn(intentByKey, target) &&
+      !Object.hasOwn(consumeIdBySlot, target)
+    ) {
+      if (Object.hasOwn(intentByKey, key))
+        intentByKey[target] = intentByKey[key];
+      if (Object.hasOwn(consumeIdBySlot, key))
+        consumeIdBySlot[target] = consumeIdBySlot[key];
+    }
     delete intentByKey[key];
     delete consumeIdBySlot[key];
   }
