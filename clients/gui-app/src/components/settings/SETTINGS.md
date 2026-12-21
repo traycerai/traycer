@@ -920,8 +920,8 @@ Live facts, native MCP lists and file previews use `useTeamViewingHost()`: an
 explicit reachable host registered to that team, or no host. The window's own
 host (`useEffectiveHostId()`) counts as reachable whenever the team's list
 holds it, since the cloud's flag lapses for a desktop host that is not
-relay-attached. Viewing a sandbox leaves it asleep. The guide reads the team's room through its serving
-tier without requiring a viewing host. Writes capture the team id and check the
+relay-attached. Viewing a sandbox leaves it asleep. The guide uses the viewing
+host for reads, saves and resets. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
 native skills back from that host.

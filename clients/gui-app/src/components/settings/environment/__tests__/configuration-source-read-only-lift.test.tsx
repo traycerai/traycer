@@ -16,7 +16,7 @@ import { useCanEditConfiguration } from "@/components/settings/environment/confi
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { negotiateMethodsOn } from "./mcp-skills-test-support";
+import { negotiateMethodsOn, reachableHost } from "./mcp-skills-test-support";
 import {
   mountTeamPage,
   poolSource,
@@ -144,12 +144,14 @@ function mountBoundary(options: {
   readonly environments: readonly EnvironmentDescriptorV11[];
   readonly activeHost: RemoteHostDirectoryEntry;
 }): void {
-  negotiateMethodsOn(options.activeHost.hostId, {
+  negotiateMethodsOn(reachableHost.hostId, {
+    "environment.configuration.guide.get": VERSION_1,
     "environment.configuration.guide.set": VERSION_1,
     "environment.configuration.guide.reset": VERSION_1,
   });
   const harness = mountTeamPage(poolSource("admin"), {
     "environment.list": () => ({ environments: [...options.environments] }),
+    "environment.host.list": () => ({ hosts: [reachableHost] }),
     "environment.configuration.guide.get": () => ({
       outcome: "unset",
       revision: "rev-1",

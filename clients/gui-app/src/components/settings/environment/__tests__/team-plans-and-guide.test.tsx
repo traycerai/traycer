@@ -116,6 +116,7 @@ describe("TeamGuide", () => {
   // A build with no pool: the window's host serves the guide and advertises its writes.
   beforeEach(() => {
     negotiateMethods({
+      "environment.configuration.guide.get": { major: 1, minor: 0 },
       "environment.configuration.guide.set": { major: 1, minor: 0 },
       "environment.configuration.guide.reset": { major: 1, minor: 0 },
     });
@@ -138,7 +139,7 @@ describe("TeamGuide", () => {
     });
   }
 
-  it("says the guide needs a host, exactly, when a build with no pool's host does not serve the team's room", async () => {
+  it("says the guide needs a host, exactly, when the computer does not serve the chosen environment", async () => {
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.host.list": () => ({ hosts: [host] }),
       "environment.list": () => environmentList,

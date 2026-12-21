@@ -5,16 +5,22 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import {
+  useHostMethodSupport,
+  useHostSupportsMethod,
+} from "@/hooks/host/use-host-supports-method";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
   useConfigurationGuideQuery,
   useConfigurationGuideMutations,
-  useConfigurationGuideWritable,
+  type GuideTarget,
 } from "@/hooks/environment/team/use-guide-query";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import {
   useCanEditConfiguration,
-  useConfigurationSource,
+  useConfigurationEnvironmentId,
   useConfigurationIsPersonal,
 } from "./configuration-source";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
@@ -29,32 +35,67 @@ import { ConfigurationReadFailed } from "./team-read-failed";
 
 export function TeamGuide(): ReactNode {
   const scope = useTeamViewingHost();
-  const query = useConfigurationGuideQuery();
+  const viewerId = useCloudChatViewerId();
+  const environmentId = useConfigurationEnvironmentId();
+  const name = useConfigurationName();
+  const [picking, setPicking] = useState(false);
+  const hostId = scope.viewingHost?.hostId ?? null;
+  const supported = useHostMethodSupport(
+    hostId,
+    "environment.configuration.guide.get",
+  );
+  const needsHost = (
+    <TeamContentNeedsHost
+      content="guide"
+      teamName={name}
+      onPickHost={() => setPicking(true)}
+    />
+  );
+  return (
+    <section className="flex h-full min-h-0 flex-col gap-3 p-5">
+      <TeamViewingHostPicker
+        open={picking}
+        onOpenChange={setPicking}
+        configurationName={name}
+      />
+      {scope.client === null ||
+      environmentId === null ||
+      supported === false ? (
+        needsHost
+      ) : (
+        <GuideOnHost
+          key={JSON.stringify([viewerId, environmentId, hostId])}
+          target={{ client: scope.client, environmentId, viewerId }}
+          needsHost={needsHost}
+        />
+      )}
+    </section>
+  );
+}
+
+function GuideOnHost({
+  target,
+  needsHost,
+}: {
+  readonly target: GuideTarget;
+  readonly needsHost: ReactNode;
+}): ReactNode {
+  const query = useConfigurationGuideQuery(target);
   const read = useBoundedRead(query);
   const canEdit = useCanEditConfiguration();
-  const name = useConfigurationName();
-  const writable = useConfigurationGuideWritable(
+  const writable = useHostSupportsMethod(
+    target.client.getActiveHostId(),
     "environment.configuration.guide.set",
   );
-  const [picking, setPicking] = useState(false);
   const [writing, setWriting] = useState(false);
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
-  const data = query.data;
+  const data = environmentReadData(query);
   const editable = canEdit && writable;
   let body: ReactNode = (
     <SettingsPageLoading>Loading agents…</SettingsPageLoading>
   );
-  // A build with no server pool reads the guide from the picked host, which
-  // answers `not_served` when it does not run this configuration.
-  if (data?.outcome === "not_served")
-    body = (
-      <TeamContentNeedsHost
-        content="guide"
-        teamName={name}
-        onPickHost={() => setPicking(true)}
-      />
-    );
-  else if (read.failed && query.data === undefined)
+  if (data?.outcome === "not_served") body = needsHost;
+  else if (read.failed && data === undefined)
     body = (
       <ConfigurationReadFailed page="selection guide" onRetry={read.retry} />
     );
@@ -63,6 +104,7 @@ export function TeamGuide(): ReactNode {
       writing && editable ? (
         <TeamGuideEditor
           key={`unset:${data.revision}`}
+          target={target}
           text=""
           revision={data.revision}
           onIssue={setIssue}
@@ -73,7 +115,8 @@ export function TeamGuide(): ReactNode {
   else if (data?.outcome === "ok") {
     body = editable ? (
       <TeamGuideEditor
-        key={`${scope.viewingHost?.hostId}:${data.revision}`}
+        key={data.revision}
+        target={target}
         text={data.text}
         revision={data.revision}
         onIssue={setIssue}
@@ -91,20 +134,15 @@ export function TeamGuide(): ReactNode {
     );
   }
   return (
-    <section className="flex h-full min-h-0 flex-col gap-3 p-5">
-      <TeamViewingHostPicker
-        open={picking}
-        onOpenChange={setPicking}
-        configurationName={name}
-      />
+    <>
       <ConfigurationWriteFeedback issue={issue} />
       {body}
-    </section>
+    </>
   );
 }
 
 /**
- * A configuration whose room holds no guide yet: its agents get the default
+ * A configuration without a saved guide: its agents get the default
  * until someone saves one. `onWrite` is null for a reader who cannot edit.
  */
 function TeamGuideUnset(props: {
@@ -132,26 +170,27 @@ function TeamGuideUnset(props: {
 }
 
 function TeamGuideEditor(props: {
+  readonly target: GuideTarget;
   readonly text: string;
   readonly revision: string;
   /** A save's or a reset's answer: a lost compare-and-set, or not saved. */
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
-  const source = useConfigurationSource();
+  const { target } = props;
   const personal = useConfigurationIsPersonal();
   const teamName = useConfigurationName();
-  const { set, reset } = useConfigurationGuideMutations();
-  const canReset = useConfigurationGuideWritable(
+  const { set, reset } = useConfigurationGuideMutations(target);
+  const canReset = useHostSupportsMethod(
+    target.client.getActiveHostId(),
     "environment.configuration.guide.reset",
   );
   const [value, setValue] = useState(props.text);
   const [confirm, setConfirm] = useState(false);
   const showResetConfirmation = confirm && canReset;
   const save = (): void => {
-    if (source.kind !== "pool") return;
     set.mutate(
       {
-        environmentId: source.environmentId,
+        environmentId: target.environmentId,
         text: value,
         revision: props.revision,
       },
@@ -202,9 +241,9 @@ function TeamGuideEditor(props: {
         isPending={reset.isPending}
         blockedReason={null}
         onConfirm={() => {
-          if (source.kind === "pool" && canReset)
+          if (canReset)
             reset.mutate(
-              { environmentId: source.environmentId },
+              { environmentId: target.environmentId },
               {
                 onSuccess: (result) => {
                   setConfirm(false);
