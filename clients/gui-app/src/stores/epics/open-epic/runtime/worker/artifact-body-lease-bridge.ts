@@ -251,7 +251,7 @@ interface BodyEntry {
    * which leaves the tier's replace rule unreachable from this arm by
    * construction rather than by luck". A `null` here is the tier's own
    * recorded truth carried one layer further, never a decision this side
-   * made: `artifact-room-tier.ts:325` forbids inventing one, because "a
+   * made: `artifact-body-tier.ts` forbids inventing one, because "a
    * fabricated guid would be indistinguishable from a stated one".
    */
   docGuid: string | null;
@@ -393,7 +393,7 @@ export function createArtifactBodyLeaseBridge(options: {
   /**
    * How long a doc stays live after its last lease.
    *
-   * Passed in from `ARTIFACT_ROOM_LEASE_POLICY.cooldownMs` - the SAME value the
+   * Passed in from `ARTIFACT_BODY_LEASE_POLICY.cooldownMs` - the SAME value the
    * tier's cooldown used - rather than restated here. The UX property is
    * preserved at its original magnitude; a second number beside the first is
    * how one silently becomes the other.

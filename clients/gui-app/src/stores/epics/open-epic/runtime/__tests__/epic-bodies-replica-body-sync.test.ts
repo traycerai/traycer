@@ -4,19 +4,17 @@ import type {
   ProjectionSink,
   RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
-import { createArtifactRoomTier } from "../artifact-room-tier";
+import { createArtifactBodyTier } from "../artifact-body-tier";
 import {
-  createEpicRoomsReplica,
-  type EpicRoomsReplica,
-} from "../epic-rooms-replica";
+  createEpicBodiesReplica,
+  type EpicBodiesReplica,
+} from "../epic-bodies-replica";
 import type { EpicRoomsProjection } from "../epic-runtime-projection";
 import { EMPTY_ROOMS_PROJECTION } from "../epic-runtime-projection";
 import type { EpicSessionFacts } from "../session-facts";
 import type { EpicRoomEvent } from "../epic-runtime-events";
 import { encodeDocStateVectorBase64 } from "../dirty-watermark";
 
-const ROOM = "room-1";
-const OTHER_ROOM = "room-2";
 const ARTIFACT_A = "artifact-a";
 const ARTIFACT_B = "artifact-b";
 
@@ -40,7 +38,7 @@ const session: EpicSessionFacts = {
 };
 
 function snapshotEvent(
-  roomId: string,
+  artifactId: string,
 ): Extract<EpicRoomEvent, { kind: "room-snapshot" }> {
   const doc = new Y.Doc();
   doc.getText("body").insert(0, "hello");
@@ -49,11 +47,11 @@ function snapshotEvent(
   doc.destroy();
   return {
     kind: "room-snapshot",
-    artifactRoomId: roomId,
+    artifactRoomId: artifactId,
     update,
     hostStateVectorBase64,
     seed: "full",
-    docGuid: null,
+    docGuid: `guid-${artifactId}`,
   };
 }
 
@@ -69,7 +67,7 @@ function makeReplica(retainBodySyncOnSeed: boolean) {
     transact: (body) => body(),
     revision: () => publishes,
   };
-  const tier = createArtifactRoomTier({
+  const tier = createArtifactBodyTier({
     environment,
     session,
     send: () => ({ kind: "sent" }),
@@ -77,7 +75,7 @@ function makeReplica(retainBodySyncOnSeed: boolean) {
     isDisposed: () => false,
     budget: null,
   });
-  const replica = createEpicRoomsReplica({
+  const replica = createEpicBodiesReplica({
     environment,
     retainBodySyncOnSeed,
     session,
@@ -85,8 +83,6 @@ function makeReplica(retainBodySyncOnSeed: boolean) {
     sink,
     publishDivergence: () => undefined,
     isDisposed: () => false,
-    artifactIdsForRoom: (roomId) =>
-      roomId === ROOM ? [ARTIFACT_A, ARTIFACT_B] : [],
   });
   return {
     replica,
@@ -104,35 +100,41 @@ afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
 });
 
-function readyRoom() {
+function readyBody() {
   const harness = makeReplica(false);
   disposers.push(harness.dispose);
-  harness.replica.apply(snapshotEvent(ROOM));
+  harness.replica.apply(snapshotEvent(ARTIFACT_A));
   return harness;
 }
 
-function bodySync(state: "syncing" | "synced", roomId: string): EpicRoomEvent {
-  return { kind: "room-body-sync", artifactRoomId: roomId, state };
+function bodySync(
+  state: "syncing" | "synced",
+  artifactId: string,
+): EpicRoomEvent {
+  return { kind: "room-body-sync", artifactRoomId: artifactId, state };
 }
 
 it("serves a late takeover watch from current authority and fences it on reset", async () => {
   const { replica, dispose } = makeReplica(false);
   disposers.push(dispose);
-  replica.acquireLease(ROOM);
-  const frame = { ...snapshotEvent(ROOM), docGuid: "named-authority" };
+  replica.acquireLease(ARTIFACT_A);
+  const frame = { ...snapshotEvent(ARTIFACT_A), docGuid: "named-authority" };
   replica.apply(frame);
 
-  const first = await replica.readTakeoverSeed(ROOM, null);
+  const first = await replica.readTakeoverSeed(ARTIFACT_A, null);
   expect(first).toMatchObject({ generation: 1, docGuid: frame.docGuid });
   expect(first?.update).toEqual(frame.update);
-  await replica.readTakeoverSeed(ROOM, "release");
+  await replica.readTakeoverSeed(ARTIFACT_A, "release");
   replica.apply({
     kind: "room-body-attachment",
-    artifactRoomId: ROOM,
+    artifactRoomId: ARTIFACT_A,
     state: "reset",
   });
-  const awaitingFresh = replica.readTakeoverSeed(ROOM, null);
-  const fresh = { ...snapshotEvent(ROOM), docGuid: "replacement-authority" };
+  const awaitingFresh = replica.readTakeoverSeed(ARTIFACT_A, null);
+  const fresh = {
+    ...snapshotEvent(ARTIFACT_A),
+    docGuid: "replacement-authority",
+  };
   replica.apply(fresh);
   await expect(awaitingFresh).resolves.toMatchObject({
     generation: 2,
@@ -141,35 +143,36 @@ it("serves a late takeover watch from current authority and fences it on reset",
   });
 });
 
-describe("rooms replica bodySyncingByArtifactId", () => {
+describe("bodies replica bodySyncingByArtifactId", () => {
   it("retains a computer body's syncing state across an attachment reset", () => {
-    const { replica, syncing } = readyRoom();
-    replica.apply(bodySync("syncing", ROOM));
+    const { replica, syncing } = readyBody();
+    replica.apply(bodySync("syncing", ARTIFACT_A));
     replica.apply({
       kind: "room-body-attachment",
-      artifactRoomId: ROOM,
+      artifactRoomId: ARTIFACT_A,
       state: "reset",
     });
-    expect(syncing()).toEqual([ARTIFACT_A, ARTIFACT_B]);
-    replica.apply(bodySync("synced", ROOM));
+    expect(syncing()).toEqual([ARTIFACT_A]);
+    replica.apply(bodySync("synced", ARTIFACT_A));
     expect(syncing()).toEqual([]);
   });
-  it("a legacy replica ignores an early frame and accepts the post-seed restatement", () => {
+
+  it("a non-pool replica ignores an early frame and accepts the post-seed restatement", () => {
     const harness = makeReplica(false);
     disposers.push(harness.dispose);
-    harness.replica.apply(bodySync("syncing", ROOM));
+    harness.replica.apply(bodySync("syncing", ARTIFACT_A));
     expect(harness.syncing()).toEqual([]);
-    harness.replica.apply(snapshotEvent(ROOM));
+    harness.replica.apply(snapshotEvent(ARTIFACT_A));
     expect(harness.syncing()).toEqual([]);
-    harness.replica.apply(bodySync("syncing", ROOM));
-    expect(harness.syncing()).toEqual([ARTIFACT_A, ARTIFACT_B]);
+    harness.replica.apply(bodySync("syncing", ARTIFACT_A));
+    expect(harness.syncing()).toEqual([ARTIFACT_A]);
   });
 
   it("drops a pre-seed pool signal when permission is lost", () => {
     const harness = makeReplica(true);
     disposers.push(harness.dispose);
-    harness.replica.apply(bodySync("syncing", ROOM));
-    expect(harness.syncing()).toEqual([ARTIFACT_A, ARTIFACT_B]);
+    harness.replica.apply(bodySync("syncing", ARTIFACT_A));
+    expect(harness.syncing()).toEqual([ARTIFACT_A]);
     expect(harness.replica.dropAllOnViewerDowngrade()).toBe(true);
     expect(harness.syncing()).toEqual([]);
   });
@@ -179,94 +182,99 @@ describe("rooms replica bodySyncingByArtifactId", () => {
     disposers.push(harness.dispose);
     const unavailable = {
       kind: "room-availability",
-      artifactRoomId: ROOM,
+      artifactRoomId: ARTIFACT_A,
       availability: "retrying",
     } as const;
     harness.replica.apply(unavailable);
-    harness.replica.apply(bodySync("syncing", ROOM));
-    expect(harness.syncing()).toEqual([ARTIFACT_A, ARTIFACT_B]);
+    harness.replica.apply(bodySync("syncing", ARTIFACT_A));
+    expect(harness.syncing()).toEqual([ARTIFACT_A]);
     harness.replica.apply(unavailable);
     expect(harness.syncing()).toEqual([]);
   });
 
-  it("syncing on a ready room marks every artifact of the room; synced removes them", () => {
-    const { replica, syncing } = readyRoom();
-    replica.apply(bodySync("syncing", ROOM));
+  it("tracks syncing per artifact independently without cross-artifact fan-out", () => {
+    const { replica, syncing } = readyBody();
+    replica.apply(snapshotEvent(ARTIFACT_B));
+    replica.apply(bodySync("syncing", ARTIFACT_A));
+    expect(syncing()).toEqual([ARTIFACT_A]);
+    replica.apply(bodySync("syncing", ARTIFACT_B));
     expect(syncing()).toEqual([ARTIFACT_A, ARTIFACT_B]);
-    replica.apply(bodySync("synced", ROOM));
+    replica.apply(bodySync("synced", ARTIFACT_A));
+    expect(syncing()).toEqual([ARTIFACT_B]);
+    replica.apply(bodySync("synced", ARTIFACT_B));
     expect(syncing()).toEqual([]);
   });
 
   it("a non-pool snapshot clears the sync state until the host restates it", () => {
-    const { replica, syncing } = readyRoom();
-    replica.apply(bodySync("syncing", ROOM));
-    replica.apply(snapshotEvent(ROOM));
+    const { replica, syncing } = readyBody();
+    replica.apply(bodySync("syncing", ARTIFACT_A));
+    replica.apply(snapshotEvent(ARTIFACT_A));
     expect(syncing()).toEqual([]);
   });
 
   it("a non-ready availability clears it", () => {
-    const { replica, syncing } = readyRoom();
-    replica.apply(bodySync("syncing", ROOM));
+    const { replica, syncing } = readyBody();
+    replica.apply(bodySync("syncing", ARTIFACT_A));
     replica.apply({
       kind: "room-availability",
-      artifactRoomId: ROOM,
+      artifactRoomId: ARTIFACT_A,
       availability: "retrying",
     });
     expect(syncing()).toEqual([]);
   });
 
   it("reset clears it", () => {
-    const { replica, syncing } = readyRoom();
-    replica.apply(bodySync("syncing", ROOM));
+    const { replica, syncing } = readyBody();
+    replica.apply(bodySync("syncing", ARTIFACT_A));
     replica.reset({ origin: "authority", reason: "authority-epoch-changed" });
     expect(syncing()).toEqual([]);
   });
 
   it("dropAllOnViewerDowngrade clears it, and a later republish does not bring it back", () => {
-    const { replica, syncing } = readyRoom();
-    replica.apply(bodySync("syncing", ROOM));
+    const { replica, syncing } = readyBody();
+    replica.apply(bodySync("syncing", ARTIFACT_A));
     expect(replica.dropAllOnViewerDowngrade()).toBe(true);
     expect(syncing()).toEqual([]);
     replica.republishAvailability();
     expect(syncing()).toEqual([]);
   });
 
-  it("a non-pool replica ignores sync state for a room that is not ready", () => {
-    const { replica, syncing } = readyRoom();
-    replica.apply(bodySync("syncing", OTHER_ROOM));
+  it("a non-pool replica ignores sync state for a body that is not ready", () => {
+    const { replica, syncing } = readyBody();
+    replica.apply(bodySync("syncing", ARTIFACT_B));
     expect(syncing()).toEqual([]);
     replica.apply({
       kind: "room-availability",
-      artifactRoomId: ROOM,
+      artifactRoomId: ARTIFACT_A,
       availability: "retrying",
     });
-    replica.apply(bodySync("syncing", ROOM));
+    replica.apply(bodySync("syncing", ARTIFACT_A));
     expect(syncing()).toEqual([]);
   });
 
   it("a repeat of the state already shown does not publish", () => {
-    const { replica, publishes } = readyRoom();
-    replica.apply(bodySync("syncing", ROOM));
+    const { replica, publishes } = readyBody();
+    replica.apply(bodySync("syncing", ARTIFACT_A));
     const afterFirst = publishes();
-    replica.apply(bodySync("syncing", ROOM));
+    replica.apply(bodySync("syncing", ARTIFACT_A));
     expect(publishes()).toBe(afterFirst);
-    replica.apply(bodySync("synced", ROOM));
+    replica.apply(bodySync("synced", ARTIFACT_A));
     const afterSynced = publishes();
     expect(afterSynced).toBeGreaterThan(afterFirst);
-    replica.apply(bodySync("synced", ROOM));
+    replica.apply(bodySync("synced", ARTIFACT_A));
     expect(publishes()).toBe(afterSynced);
   });
 });
 
-describe("rooms replica seed position", () => {
+describe("bodies replica seed position", () => {
   const GUID = "named-authority";
 
-  function positionedRoom(publishedSeq: number | undefined) {
+  function positionedBody(publishedSeq: number | undefined) {
     const harness = makeReplica(false);
     disposers.push(harness.dispose);
-    harness.replica.acquireLease(ROOM);
+    harness.replica.acquireLease(ARTIFACT_A);
     harness.replica.apply({
-      ...snapshotEvent(ROOM),
+      ...snapshotEvent(ARTIFACT_A),
       docGuid: GUID,
       ...(publishedSeq === undefined ? {} : { publishedSeq }),
     });
@@ -279,7 +287,7 @@ describe("rooms replica seed position", () => {
   ): EpicRoomEvent {
     return {
       kind: "room-update",
-      artifactRoomId: ROOM,
+      artifactRoomId: ARTIFACT_A,
       update: Y.encodeStateAsUpdate(new Y.Doc()),
       hostStateVectorBase64: null,
       docGuid,
@@ -288,23 +296,23 @@ describe("rooms replica seed position", () => {
   }
 
   async function seedPosition(
-    replica: EpicRoomsReplica,
+    replica: EpicBodiesReplica,
   ): Promise<number | undefined> {
-    const seed = await replica.readTakeoverSeed(ROOM, null);
-    await replica.readTakeoverSeed(ROOM, "release");
+    const seed = await replica.readTakeoverSeed(ARTIFACT_A, null);
+    await replica.readTakeoverSeed(ARTIFACT_A, "release");
     return seed?.publishedSeq;
   }
 
   it("stores the seed's position with its proof, returns it with the seed and publishes it", async () => {
-    const { replica, positions } = positionedRoom(4);
-    expect(positions()).toEqual({ [ARTIFACT_A]: 4, [ARTIFACT_B]: 4 });
+    const { replica, positions } = positionedBody(4);
+    expect(positions()).toEqual({ [ARTIFACT_A]: 4 });
     expect(await seedPosition(replica)).toBe(4);
   });
 
   it("raises it on an empty refresh of the same document, and never lowers it", async () => {
-    const { replica, positions, publishes } = positionedRoom(4);
+    const { replica, positions, publishes } = positionedBody(4);
     replica.apply(refresh(GUID, 7));
-    expect(positions()).toEqual({ [ARTIFACT_A]: 7, [ARTIFACT_B]: 7 });
+    expect(positions()).toEqual({ [ARTIFACT_A]: 7 });
     expect(await seedPosition(replica)).toBe(7);
     const published = publishes();
     replica.apply(refresh(GUID, 3));
@@ -314,7 +322,7 @@ describe("rooms replica seed position", () => {
   });
 
   it("raises a seed that stated none", async () => {
-    const { replica, positions } = positionedRoom(undefined);
+    const { replica, positions } = positionedBody(undefined);
     expect(positions()).toEqual({});
     expect(await seedPosition(replica)).toBeUndefined();
     replica.apply(refresh(GUID, 2));
@@ -322,24 +330,24 @@ describe("rooms replica seed position", () => {
   });
 
   it("does not raise it on a refresh naming another document", async () => {
-    const { replica, positions } = positionedRoom(4);
+    const { replica, positions } = positionedBody(4);
     replica.apply(refresh("superseded-authority", 9));
-    expect(positions()).toEqual({ [ARTIFACT_A]: 4, [ARTIFACT_B]: 4 });
+    expect(positions()).toEqual({ [ARTIFACT_A]: 4 });
     expect(await seedPosition(replica)).toBe(4);
   });
 
   it("does not carry a refresh across a seed generation", async () => {
-    const { replica, positions } = positionedRoom(4);
+    const { replica, positions } = positionedBody(4);
     replica.apply({
       kind: "room-body-attachment",
-      artifactRoomId: ROOM,
+      artifactRoomId: ARTIFACT_A,
       state: "reset",
     });
     expect(positions()).toEqual({});
     replica.apply(refresh(GUID, 9));
-    replica.apply({ ...snapshotEvent(ROOM), docGuid: GUID });
+    replica.apply({ ...snapshotEvent(ARTIFACT_A), docGuid: GUID });
     expect(positions()).toEqual({});
-    const seed = await replica.readTakeoverSeed(ROOM, null);
+    const seed = await replica.readTakeoverSeed(ARTIFACT_A, null);
     expect(seed).toMatchObject({ generation: 2, docGuid: GUID });
     expect(seed?.publishedSeq).toBeUndefined();
   });

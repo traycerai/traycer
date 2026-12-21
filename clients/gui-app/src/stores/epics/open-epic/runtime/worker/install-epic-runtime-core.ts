@@ -142,8 +142,6 @@ export function epicRuntimeCorePortSourceOf(
         sourceDocGuid,
         targetDocGuid,
       ),
-    encodeForwardOnly: (docKey) =>
-      runtime.encodeArtifactBodyForwardOnly(docKey),
     observeBodyDoc: (docKey, onUpdate) =>
       runtime.observeArtifactBodyDoc(docKey, onUpdate),
     applyBodyAwareness: (docKey, frame, localClientId, docGuid) => {

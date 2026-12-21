@@ -206,7 +206,7 @@ export interface EpicRuntimeWorkerCore {
  *
  * The awaiting answer states nothing it does not know: `docGuid: null` because
  * no bytes were cut so no identity was cut either (and fabricating one is
- * forbidden - `artifact-room-tier.ts:325`), `hostStateVector: null` because
+ * forbidden - `artifact-body-tier.ts`), `hostStateVector: null` because
  * there is no coverage to claim, `awarenessFrames: []` because presence rides
  * an INSTALL and there is no doc for a peer to be present in yet - the retry's
  * own answer carries the real set. `seedMode` is the union's inert `"full"`,
@@ -220,7 +220,7 @@ export interface ArtifactBodyMaterialization {
    * The identity these bytes were cut at, or `null` when the arm states none.
    *
    * `null` is the `@1` arm's truth carried forward, never a value invented
-   * here - `artifact-room-tier.ts:325` forbids fabricating one. A `null` guid
+   * here - `artifact-body-tier.ts` forbids fabricating one. A `null` guid
    * marks the body FORWARD-ONLY: the lease bridge installs it and never posts
    * a demote for it, because `settleColdState` decides its refusal on an
    * identity and would refuse these bytes anyway.

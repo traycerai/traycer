@@ -46,6 +46,7 @@ import {
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import * as Y from "yjs";
 import type {
+  ArtifactBodyReplaySource,
   BodyTarget,
   CutId,
   OwedSource,
@@ -55,7 +56,6 @@ import type {
   OwedRendererEdit,
   StagedBodySettlement,
 } from "./named-body-obligations";
-import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 
 type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }

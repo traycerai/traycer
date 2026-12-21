@@ -12,7 +12,7 @@ import type {
   ServedBlock,
 } from "@/lib/editor/place-uncovered-body-changes";
 import type { HeldBodyStates } from "./held-body-states";
-import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
+import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   bodyBatchContainsProof,
   readBodyBatchProof,

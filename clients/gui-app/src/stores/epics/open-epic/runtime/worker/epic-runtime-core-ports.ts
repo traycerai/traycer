@@ -33,7 +33,7 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import type { ArtifactRoomColdState } from "../artifact-room-tier";
+import type { ArtifactBodyColdState } from "../artifact-body-tier";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
@@ -90,7 +90,7 @@ export interface EpicRuntimeCorePortSource {
    */
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
-  encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  encodeColdState(docKey: string): ArtifactBodyColdState | null;
   bodyAttachment?(docKey: string): AttachmentId | null;
   noteOfferedAttachment?(docKey: string, attachment: AttachmentId): void;
   cancelBodyCarryAvailability?(docKey: string): void;
@@ -116,8 +116,6 @@ export interface EpicRuntimeCorePortSource {
     sourceDocGuid: string | null,
     targetDocGuid: string,
   ): ArtifactBodyReplaySource | null;
-  /** Live bytes for a room that states no identity. See the runtime member. */
-  encodeForwardOnly(docKey: string): Uint8Array | null;
   /**
    * Observe a materialized room's doc. Returns the detach.
    *
@@ -138,7 +136,7 @@ export interface EpicRuntimeCorePortSource {
    *
    * `localClientId` is the main-side `Awareness.clientID` the frame speaks
    * for; the room excludes it from its remote-peer pin. See the runtime
-   * member and `ArtifactRoomReplicaEntry.relayedLocalClientId`.
+   * member and `ArtifactBodyReplicaEntry.relayedLocalClientId`.
    */
   applyBodyAwareness(
     docKey: string,
@@ -812,20 +810,6 @@ export function buildEpicRuntimeCorePorts(
     release: () => void,
     request: RuntimeWorkerCallRequest<"body/materialize">,
   ): ArtifactBodyMaterialization {
-    const forwardOnly = source.encodeForwardOnly(docKey);
-    if (forwardOnly !== null) {
-      namedHolds.delete(docKey);
-      attachBodyObserver(docKey, null, undefined);
-      holdResidentLease(docKey, release);
-      return {
-        docKey,
-        update: forwardOnly,
-        docGuid: null,
-        seedMode: "full",
-        hostStateVector: null,
-        awarenessFrames: source.encodeBodyPeerAwareness(docKey),
-      };
-    }
     holdAwaitingDemand(docKey, release);
     if (request.binding !== undefined) detachBodyObserver(docKey);
     const grant =

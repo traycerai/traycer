@@ -4,9 +4,9 @@ import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-
  * that holds the bytes.
  *
  * Thin on purpose. Everything expensive - the hot/cold tier, the leases, the
- * cooldown, the compaction - lives in `artifact-room-tier.ts` and moved there
- * unchanged. This file is what the tier never had: a replica that decides what
- * a decoded frame means for what the UI can see, and publishes exactly that.
+ * cooldown, the compaction - lives in `artifact-body-tier.ts`. This replica
+ * derives artifact-keyed body availability and authority proofs from
+ * `artifact.subscribe` body events and publishes them to the store.
  */
 import type {
   ClassFreshness,
@@ -31,10 +31,10 @@ import type {
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import type { EpicRoomsProjection } from "./epic-runtime-projection";
 import type {
-  ArtifactRoomReplicaEntry,
-  ArtifactRoomTier,
-  RoomSnapshotOutcome,
-} from "./artifact-room-tier";
+  ArtifactBodyReplicaEntry,
+  ArtifactBodyTier,
+  BodySnapshotOutcome,
+} from "./artifact-body-tier";
 import type { EpicSessionFacts } from "./session-facts";
 import { deriveClassFreshness } from "./plane-freshness";
 
@@ -52,42 +52,21 @@ const BODY_PROOF_FIELDS = [
   "onChainByArtifactId",
 ] as const satisfies readonly (keyof ArtifactRoomsSlice)[];
 
-export interface EpicRoomsReplicaSources {
+export interface EpicBodiesReplicaSources {
   readonly environment: RuntimeEnvironment;
   /** Pool seeds re-state sync explicitly; retain it until that statement. */
   readonly retainBodySyncOnSeed?: boolean;
   readonly session: EpicSessionFacts;
-  readonly tier: ArtifactRoomTier;
+  readonly tier: ArtifactBodyTier;
   readonly sink: ProjectionSink<EpicRoomsProjection>;
   /**
    * Republish the records plane's renderer-local divergence, unconditionally.
-   *
-   * Cross-plane because the divergence the UI reads is root-doc dirtiness OR
-   * any room's. UNGATED on purpose: in the closure these publishes were folded
-   * into the same combined write as the availability change, so they always
-   * reached the store, and gating them here would silently change how often
-   * subscribers are notified.
    */
   readonly publishDivergence: () => void;
   readonly isDisposed: () => boolean;
-  /**
-   * Every artifact whose body lives in `artifactRoomId`, read LIVE off the
-   * records plane's own artifacts slice.
-   *
-   * REQUIRED, no default. A composition that omitted it would publish an empty
-   * availability map for every artifact - which renders as "no body is ever
-   * ready" and would pass any test that did not open a tile. Same rule as
-   * `getDocArm` and `laneSelection`: wrong-by-omission in a direction nobody
-   * notices.
-   *
-   * One-to-MANY by nature: a room hosts one body fragment per artifact assigned
-   * to it. Reads the runtime's OWN projection rather than any main-thread
-   * registry, so this replica stays relocatable to a worker.
-   */
-  readonly artifactIdsForRoom: (artifactRoomId: string) => readonly string[];
 }
 
-export interface EpicRoomsReplica extends Replica<
+export interface EpicBodiesReplica extends Replica<
   EpicRoomEvent,
   EpicRoomsProjection
 > {
@@ -116,7 +95,7 @@ export interface EpicRoomsReplica extends Replica<
    * lease - the demand is what makes the next snapshot materialise it), and
    * `"unavailable"` only when nothing was registered at all.
    */
-  acquireLease(artifactRoomId: string): LeaseGrant<ArtifactRoomReplicaEntry>;
+  acquireLease(artifactId: string): LeaseGrant<ArtifactBodyReplicaEntry>;
   /**
    * Availability of one ARTIFACT's body, for the runtime's synchronous readers.
    *
@@ -155,54 +134,17 @@ export interface EpicRoomsReplica extends Replica<
   dropAllOnViewerDowngrade(): boolean;
 }
 
-export function createEpicRoomsReplica(
-  sources: EpicRoomsReplicaSources,
-): EpicRoomsReplica {
-  const {
-    environment,
-    session,
-    tier,
-    sink,
-    publishDivergence,
-    isDisposed,
-    artifactIdsForRoom,
-  } = sources;
+export function createEpicBodiesReplica(
+  sources: EpicBodiesReplicaSources,
+): EpicBodiesReplica {
+  const { environment, session, tier, sink, publishDivergence, isDisposed } =
+    sources;
 
   const bindingEpoch = createMonotonicSequence();
   /**
-   * Availability as the WIRE states it: one entry per artifact room the host has
-   * reported on, kept room-keyed because that is this arm's addressing.
-   *
-   * Held here rather than read back out of the projection - which is what this
-   * replica used to do - because the projection is now keyed by ARTIFACT and a
-   * room the mapping does not cover yet contributes nothing to it. Reading the
-   * published slice back would therefore forget exactly the frames this map
-   * exists to retain: a `@1` room reports `ready` independently of any snapshot,
-   * so a room frame legitimately arrives before the snapshot naming its
-   * artifacts, and nothing re-delivers it.
-   *
-   * Bounded by the wire: one entry per room the host has ever named, overwritten
-   * in place when it transitions. A retained entry for a room no artifact ever
-   * claims simply never reaches the projection.
-   *
-   * ## Why nothing evicts a single room
-   *
-   * There is no removal signal to evict ON. `EpicArtifactRoomAvailability` is
-   * `ready | unavailable | retrying` and every member is a TRANSITION, not a
-   * terminus - `unavailable` is the ordinary network-blip state a room returns
-   * from, so evicting on it would delete the very state the map exists to
-   * report. And a room that genuinely goes away is never announced: the host's
-   * resolver drops a room that disappears from `listArtifactRooms()` by
-   * detaching its listeners and deleting its mirror, emitting no frame
-   * (`epic-stream-resolver.ts`, "ArtifactRooms that disappear ... get their
-   * update / awareness listeners detached and their state mirror cleared").
-   *
-   * So the bound is the RESET, not a per-room eviction: every path that can
-   * invalidate what these entries claim - replacement, resume-too-old,
-   * user-requested reseed, teardown - runs `resetInternal`, which clears the
-   * map wholesale. Do not add an eviction keyed on "no artifact claims this
-   * room": that is indistinguishable from "no artifact claims it YET", which
-   * is the pre-snapshot ordering this map was introduced to preserve.
+   * Availability per `artifactId` observed on `artifact.subscribe`, retained
+   * independently of whether the records plane's artifact row has arrived yet
+   * and cleared wholesale on reset or viewer downgrade.
    */
   const availabilityByRoom = new Map<string, EpicArtifactRoomAvailability>();
   /**
@@ -246,50 +188,36 @@ export function createEpicRoomsReplica(
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
-  /** Every artifact assigned to one of `rooms`. */
-  function trueByArtifactId(rooms: Iterable<string>): Record<string, true> {
+  function trueByArtifactId(
+    artifactIds: Iterable<string>,
+  ): Record<string, true> {
     const byArtifactId: Record<string, true> = {};
-    for (const artifactRoomId of rooms) {
-      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
-        byArtifactId[artifactId] = true;
-      }
+    for (const artifactId of artifactIds) {
+      byArtifactId[artifactId] = true;
     }
     return byArtifactId;
   }
 
-  /**
-   * Derive the artifact-keyed slice from the room-keyed truth and publish it.
-   *
-   * The fan-out is one-to-MANY: an artifact room hosts a body fragment per
-   * artifact assigned to it, so one room's availability is every one of those
-   * artifacts' availability. A room with no artifacts yet contributes nothing
-   * and costs nothing.
-   */
   /** One number of each served artifact's proof, while the proof is current. */
   function deriveFromProofs(
     field: "publishedSeq" | "servedMinor",
   ): Record<string, number> {
     const byArtifactId: Record<string, number> = {};
-    for (const artifactRoomId of availabilityByRoom.keys()) {
-      const value = currentProof(artifactRoomId)?.[field];
+    for (const artifactId of availabilityByRoom.keys()) {
+      const value = currentProof(artifactId)?.[field];
       if (value === undefined) continue;
-      for (const artifactId of artifactIdsForRoom(artifactRoomId))
-        byArtifactId[artifactId] = value;
+      byArtifactId[artifactId] = value;
     }
     return byArtifactId;
   }
 
-  /** The rooms slice with nothing served, keeping what is known of the chain. */
+  /** The bodies slice with nothing served, keeping what is known of the chain. */
   function emptyArtifactRooms(): ArtifactRoomsSlice {
     return { ...EMPTY_ARTIFACT_ROOMS_SLICE, ...deriveOnChain() };
   }
 
   function deriveOnChain(): Pick<ArtifactRoomsSlice, "onChainByArtifactId"> {
-    const onChainByArtifactId: Record<string, true> = {};
-    for (const artifactRoomId of roomsOnChain) {
-      for (const artifactId of artifactIdsForRoom(artifactRoomId))
-        onChainByArtifactId[artifactId] = true;
-    }
+    const onChainByArtifactId = trueByArtifactId(roomsOnChain);
     return Object.keys(onChainByArtifactId).length === 0
       ? {}
       : { onChainByArtifactId };
@@ -359,32 +287,24 @@ export function createEpicRoomsReplica(
     const bodyGenerationByArtifactId: Record<string, number> = {};
     const bodyPublishedSeqByArtifactId = deriveFromProofs("publishedSeq");
     const bodyServedMinorByArtifactId = deriveFromProofs("servedMinor");
-    for (const [artifactRoomId, availability] of availabilityByRoom) {
-      const docGuid = tier.statedDocGuid(artifactRoomId);
-      const attachment = tier.statedAttachment(artifactRoomId);
-      const generation = bodyGenerationByRoom.get(artifactRoomId);
-      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
-        stateByArtifactId[artifactId] = availability;
-        if (availability === "unavailable") {
-          // A terminal socket can still leave a named editor's resident in custody.
-          if (tier.holdsBodyWork(artifactRoomId))
-            reconnectingByArtifactId[artifactId] = true;
-          else delete reconnectingByArtifactId[artifactId];
-        }
-        if (docGuid !== null) docGuidByArtifactId[artifactId] = docGuid;
-        if (attachment !== null)
-          attachmentByArtifactId[artifactId] = attachment;
-        if (generation !== undefined)
-          bodyGenerationByArtifactId[artifactId] = generation;
+    for (const [artifactId, availability] of availabilityByRoom) {
+      const docGuid = tier.statedDocGuid(artifactId);
+      const attachment = tier.statedAttachment(artifactId);
+      const generation = bodyGenerationByRoom.get(artifactId);
+      stateByArtifactId[artifactId] = availability;
+      if (availability === "unavailable") {
+        // A terminal socket can still leave a named editor's resident in custody.
+        if (tier.holdsBodyWork(artifactId))
+          reconnectingByArtifactId[artifactId] = true;
+        else delete reconnectingByArtifactId[artifactId];
       }
+      if (docGuid !== null) docGuidByArtifactId[artifactId] = docGuid;
+      if (attachment !== null) attachmentByArtifactId[artifactId] = attachment;
+      if (generation !== undefined)
+        bodyGenerationByArtifactId[artifactId] = generation;
     }
     const readOnlyByArtifactId = trueByArtifactId(readOnlyByRoom);
-    const reconnectsByArtifactId: Record<string, number> = {};
-    for (const [artifactRoomId, reconnects] of reconnectsByRoom) {
-      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
-        reconnectsByArtifactId[artifactId] = reconnects;
-      }
-    }
+    const reconnectsByArtifactId = Object.fromEntries(reconnectsByRoom);
     return {
       stateByArtifactId,
       ...deriveTerminalRefusals(),
@@ -636,10 +556,7 @@ export function createEpicRoomsReplica(
     } else {
       readOnlyByRoom.delete(event.artifactRoomId);
     }
-    // Forwarded, not decided. Which arm delivered this body is not something
-    // this replica knows or should: the arm states what its wire states, and
-    // the tier applies the rule. That is what lets one rooms replica serve
-    // both heads.
+    // Forwarded directly from the body lane event to the tier.
     if (event.docGuid !== null) {
       // Even a same-GUID seed ends the old generation's coverage reads.
       // Its offered bytes stay in the tier for reconciliation.
@@ -647,7 +564,7 @@ export function createEpicRoomsReplica(
       bodyGenerationByRoom.set(event.artifactRoomId, nextBodyGeneration);
       nextBodyGeneration += 1;
     }
-    const outcome: RoomSnapshotOutcome = tier.applySnapshot({
+    const outcome: BodySnapshotOutcome = tier.applySnapshot({
       artifactRoomId: event.artifactRoomId,
       snapshotBytes: event.update,
       hostStateVectorBase64: event.hostStateVectorBase64,
@@ -871,8 +788,7 @@ export function createEpicRoomsReplica(
           break;
       }
       noteStatedPosition(event);
-      // Doc-class frames on the `@1` line carry no lane cursor - see
-      // `plane-freshness.ts` for why that is honest rather than missing.
+      // Body-lane frames carry no replica cursor - see `plane-freshness.ts`.
       return { kind: "applied", cursor: null };
     },
 
@@ -953,13 +869,8 @@ export function createEpicRoomsReplica(
         availabilityByRoom.size > 0 || bodySyncingByRoom.size > 0;
       tier.clearAllPending("permission-loss");
       tier.destroyAll(false);
-      // The ROOM-KEYED state, not just the published projection. Publishing an
-      // empty slice below says what the epic looks like NOW; it does not undo
-      // what this map remembers, and `republishAvailability` derives from the
-      // map rather than from the last publication. On the `@1` arm the very
-      // next ordinary root update calls it, so every destroyed room would come
-      // back `ready` - artifacts reading as mounted while lease acquisition has
-      // no body to hand them.
+      // Clear the retained maps as well as the published projection so a later
+      // `republishAvailability` cannot resurrect bodies that were just dropped.
       availabilityByRoom.clear();
       bodySyncingByRoom.clear();
       readOnlyByRoom.clear();
