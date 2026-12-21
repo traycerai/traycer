@@ -41,6 +41,7 @@ export interface LocalPickerRow {
   /** A host too old to show its settings here: greyed, not pickable. */
   readonly needsUpdate: boolean;
   readonly defaultsToLocal: boolean;
+  readonly statusUnavailable?: boolean;
 }
 
 export interface EnvironmentPickerHost {
@@ -236,6 +237,7 @@ export function environmentPickerModel(input: {
   readonly accountHosts: readonly HostScopeOption[];
   /** The selection authority's leases, which say a listed-offline host is not away. */
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly failedHostIds?: ReadonlySet<string>;
 }): EnvironmentPickerModel {
   const statusRows: LocalPickerRow[] = [];
   for (const host of input.hosts) {
@@ -255,6 +257,7 @@ export function environmentPickerModel(input: {
       statusRows,
       running: input.running,
       leases: input.leases,
+      failedHostIds: input.failedHostIds,
     }),
   ];
   if (input.windowHostId === null) {
@@ -316,6 +319,7 @@ function awayPickerRows(input: {
   readonly statusRows: readonly LocalPickerRow[];
   readonly running: PersonalRunning;
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly failedHostIds?: ReadonlySet<string>;
 }): readonly LocalPickerRow[] {
   if (input.running.state !== "ready") return [];
   const runningIds = new Set(input.running.hosts.map((host) => host.hostId));
@@ -325,6 +329,7 @@ function awayPickerRows(input: {
         isEnvironmentComputer(host) &&
         !teamOwnsHost(host) &&
         (!host.connectable ||
+          input.failedHostIds?.has(host.hostId) === true ||
           hostReadsAway(
             host,
             input.leases.find((lease) => lease.hostId === host.hostId) ?? null,
@@ -340,7 +345,9 @@ function awayPickerRows(input: {
       subtitle: unreachableNoticeTitle(host),
       verb: null,
       needsUpdate: false,
-      defaultsToLocal: true,
+      // A failed status read alone does not establish where settings live.
+      defaultsToLocal: !input.failedHostIds?.has(host.hostId),
+      statusUnavailable: input.failedHostIds?.has(host.hostId) === true,
     }));
 }
 

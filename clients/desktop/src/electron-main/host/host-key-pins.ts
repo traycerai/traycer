@@ -1,4 +1,5 @@
-import { app } from "electron";
+import { app, dialog } from "electron";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { join } from "node:path";
 import { z } from "zod";
 import { describeLogError, log } from "../app/logger";
@@ -6,6 +7,8 @@ import { createJsonFileStore } from "../app/json-file-store";
 import {
   installHostKeyPinStore,
   canonicalHostStaticKey,
+  heldHostPqKey,
+  hostVerificationCode,
   sameHostStaticKey,
   type HostKeyPinMismatchError,
   type HostKeyPinStore,
@@ -60,6 +63,21 @@ const FALLBACK: Payload = { pins: {}, pqPins: {} };
 
 function parsePayload(value: unknown): Payload {
   return payloadSchema.parse(value);
+}
+
+type Review = {
+  readonly hostId: string;
+  readonly code: string;
+  readonly isCurrent: () => boolean;
+  readonly readHost: () => Promise<HostListItem | null>;
+};
+
+let review: ((request: Review) => Promise<boolean>) | null = null;
+
+export async function verifyDesktopHostKey(request: Review): Promise<boolean> {
+  if (review === null || !/^[A-F0-9]{8}(-[A-F0-9]{8}){7}$/.test(request.code))
+    return false;
+  return review(request);
 }
 
 export function installDesktopHostKeyPins(): void {
@@ -216,6 +234,73 @@ export function installDesktopHostKeyPins(): void {
     },
   };
 
+  // The renderer cannot select a key to install. Require independent comparison
+  // in a native prompt, then re-check both the directory and the incumbent.
+  review = async ({ hostId, code, isCurrent, readHost }) => {
+    const current = await loaded();
+    const incumbent = current.pins[hostId];
+    if (typeof incumbent !== "string" || !isCurrent()) return false;
+    const matchingHost = async (): Promise<HostListItem | null> => {
+      const host = await readHost();
+      if (
+        !isCurrent() ||
+        host === null ||
+        host.hostId !== hostId ||
+        sameHostStaticKey(hostId, incumbent, host.publicKey) ||
+        hostVerificationCode(
+          hostId,
+          host.publicKey,
+          host.pqPublicKey ?? null,
+        ) !== code
+      )
+        return null;
+      return host;
+    };
+    if ((await matchingHost()) === null) return false;
+    const answer = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Cancel", "Trust verified key"],
+      defaultId: 0,
+      cancelId: 0,
+      message: "Trust this computer’s new key?",
+      detail: `Compare this code with the one shown by traycer host status on the other computer. Only continue if every group matches and you expected the key to change.\n\n${code}`,
+    });
+    if (answer.response !== 1 || !isCurrent()) return false;
+    const host = await matchingHost();
+    if (host === null) return false;
+    return serialize(async () => {
+      const disk = await file.loadStrict();
+      const oldPq = disk.pqPins?.[hostId];
+      if (
+        !isCurrent() ||
+        disk.pqPins === null ||
+        current.pins[hostId] !== incumbent ||
+        disk.pins[hostId] !== incumbent ||
+        (oldPq !== undefined &&
+          !sameHostStaticKey(hostId, oldPq.publicKey, incumbent)) ||
+        (host.pqPublicKey == null &&
+          (oldPq !== undefined || heldHostPqKey(hostId, incumbent) !== null))
+      )
+        return false;
+      const publicKey = canonicalHostStaticKey(host.publicKey);
+      const next: Payload = {
+        pins: { ...disk.pins, [hostId]: publicKey },
+        pqPins: {
+          ...disk.pqPins,
+          ...(host.pqPublicKey == null
+            ? {}
+            : {
+                [hostId]: { publicKey, pqPublicKey: host.pqPublicKey },
+              }),
+        },
+      };
+      await file.saveStrict(next);
+      current.pins[hostId] = publicKey;
+      current.pqPins = next.pqPins;
+      return true;
+    });
+  };
+
   installHostKeyPinStore({
     store,
     onPinWriteFailed: (hostId: string, cause: unknown) => {
@@ -225,9 +310,6 @@ export function installDesktopHostKeyPins(): void {
       });
     },
     onMismatch: (error: HostKeyPinMismatchError) => {
-      // The log is the record; the fan-out is the surfacing. There is no
-      // un-pin affordance to point at, so both carry the file path and the two
-      // keys - see `HostKeyPinMismatchError`.
       log.error("[host-key-pin] refusing a host whose key changed", {
         hostId: error.hostId,
         pinnedKey: error.pinnedKey,
