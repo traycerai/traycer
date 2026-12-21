@@ -516,13 +516,18 @@ export function useHistoryQuery(
     worktreesByEpicId,
   ]);
 
+  const refreshContexts = taskContexts.refetch;
   const refetch = useCallback(async () => {
     const [tasks] = await Promise.all([
       refetchCloudTasks(),
       organization?.refresh(),
+      localTaskIds.length &&
+      authorizesCloudCapability(useAuthStore.getState().status)
+        ? refreshContexts()
+        : undefined,
     ]);
     return tasks;
-  }, [refetchCloudTasks, organization]);
+  }, [refetchCloudTasks, organization, localTaskIds.length, refreshContexts]);
   const isHydratingSearchMatches =
     (isPullRequestNumberQuery && activityIndex.isFetching) ||
     taskContexts.isFetching;

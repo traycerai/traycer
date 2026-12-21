@@ -766,6 +766,10 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
 ): void {
+  void queryClient.invalidateQueries({
+    predicate: (query) =>
+      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
+  });
   const queries = queryClient.getQueryCache().findAll({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope),

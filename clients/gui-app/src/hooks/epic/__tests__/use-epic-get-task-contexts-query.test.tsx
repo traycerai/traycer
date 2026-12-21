@@ -1,3 +1,4 @@
+import { refreshCloudEpicTasksOnHistoryInvalidation } from "@/lib/cloud-epic-tasks-query/cache";
 import { createElement, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -627,10 +628,24 @@ describe("a host's answer about where its tasks are kept", () => {
   });
 
   it("keeps another host's context row free of this host's pending marker", async () => {
+    const sharedCache = newQueryClient();
+    request.mockImplementationOnce(() =>
+      Promise.resolve({
+        tasks: found([LOCAL]),
+        syncPendingTaskIds: [LOCAL],
+      }),
+    );
+    const first = renderHook(
+      () => useEpicGetTaskContexts([LOCAL], USER_ID, { enabled: true }),
+      { wrapper: makeWrapper(sharedCache) },
+    );
+    await waitFor(() =>
+      expect(first.result.current.tasksById.get(LOCAL)?.syncPending).toBe(true),
+    );
     requestA.mockImplementationOnce(() =>
       Promise.resolve({ tasks: found([LOCAL]), syncPendingTaskIds: [] }),
     );
-    const { result } = renderHostARead(newQueryClient(), [LOCAL], {
+    const { result } = renderHostARead(sharedCache, [LOCAL], {
       userId: USER_ID,
       enabled: true,
     });
@@ -640,6 +655,30 @@ describe("a host's answer about where its tasks are kept", () => {
     expect(result.current.tasksById.get(LOCAL)).not.toHaveProperty(
       "syncPending",
     );
+    expect(first.result.current.tasksById.get(LOCAL)?.syncPending).toBe(true);
+    request.mockImplementationOnce(() =>
+      Promise.resolve({
+        tasks: found([LOCAL]),
+        syncPendingTaskIds: [],
+      }),
+    );
+    act(() =>
+      refreshCloudEpicTasksOnHistoryInvalidation(sharedCache, {
+        hostId: HOST_ID,
+        userId: USER_ID,
+      }),
+    );
+    await waitFor(() =>
+      expect(first.result.current.tasksById.get(LOCAL)).toMatchObject({
+        listedByPeerId: HOST_ID,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        first.result.current.tasksById.get(LOCAL)?.syncPending,
+      ).toBeUndefined(),
+    );
+    expect(requestA).toHaveBeenCalledTimes(1);
   });
 
   it("takes no answer from an older host's batch, which carries no home marker", async () => {
