@@ -966,6 +966,44 @@ export function useEpicRequestFreshSnapshot(): () => void {
   return useEpicStore((s) => s.requestFreshSnapshot);
 }
 
+const WAITING_FOR_MIGRATION_CONNECTION: EpicMigrationSlice = {
+  status: "running",
+  phase: "prepare",
+  chunksDone: 0,
+  chunksTotal: 1,
+  waitingForConnection: true,
+};
+
+export type EpicMigrationSelectionState = Pick<
+  OpenEpicState,
+  | "migration"
+  | "controlTransportStatus"
+  | "cloudSyncStatus"
+  | "snapshotLoaded"
+  | "accessLost"
+  | "epicDeleted"
+  | "snapshotFetchError"
+>;
+
+export function selectEpicMigrationState(
+  s: EpicMigrationSelectionState,
+): EpicMigrationSlice {
+  const { migration, controlTransportStatus, cloudSyncStatus } = s;
+  if (
+    !s.snapshotLoaded &&
+    !s.accessLost &&
+    s.epicDeleted === null &&
+    s.snapshotFetchError === null &&
+    ((controlTransportStatus === "reconnecting" &&
+      (migration.status === "idle" || migration.status === "running")) ||
+      (migration.status === "running" &&
+        migration.phase === "prepare" &&
+        cloudSyncStatus === "reconnecting"))
+  )
+    return WAITING_FOR_MIGRATION_CONNECTION;
+  return migration;
+}
+
 /**
  * Reactive view of the per-epic major-migration slice. The modal subscribes
  * here to decide between idle (don't render), running (show step list), and
@@ -973,7 +1011,7 @@ export function useEpicRequestFreshSnapshot(): () => void {
  * leave the slice unchanged.
  */
 export function useEpicMigrationState(): EpicMigrationSlice {
-  return useEpicStore((s) => s.migration);
+  return useEpicStore(selectEpicMigrationState);
 }
 
 /**

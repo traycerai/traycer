@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import {
+  selectEpicMigrationState,
+  type EpicMigrationSelectionState,
+} from "@/lib/epic-selectors";
+import { IDLE_MIGRATION_SLICE } from "../epic-runtime-projection";
+
+function state(
+  overrides: Partial<EpicMigrationSelectionState>,
+): EpicMigrationSelectionState {
+  return {
+    migration: IDLE_MIGRATION_SLICE,
+    controlTransportStatus: "reconnecting",
+    cloudSyncStatus: "connected",
+    snapshotLoaded: false,
+    accessLost: false,
+    epicDeleted: null,
+    snapshotFetchError: null,
+    ...overrides,
+  };
+}
+
+describe("selectEpicMigrationState", () => {
+  it("shows Prepare locally while an unopened task has no connection", () => {
+    expect(selectEpicMigrationState(state({}))).toEqual({
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+      waitingForConnection: true,
+    });
+  });
+
+  it("shows offline Prepare when the host is open but cloud access is reconnecting", () => {
+    expect(
+      selectEpicMigrationState(
+        state({
+          controlTransportStatus: "open",
+          cloudSyncStatus: "reconnecting",
+          migration: {
+            status: "running",
+            phase: "prepare",
+            chunksDone: 0,
+            chunksTotal: 1,
+          },
+        }),
+      ),
+    ).toMatchObject({
+      status: "running",
+      phase: "prepare",
+      waitingForConnection: true,
+    });
+  });
+
+  it.each([
+    { phase: "prepare", chunksDone: 0, chunksTotal: 1 },
+    { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    { phase: "finalize", chunksDone: 0, chunksTotal: 1 },
+  ] as const)(
+    "preserves host-reported $phase while cloud remains disconnected",
+    (progress) => {
+      const migration = { status: "running" as const, ...progress };
+      expect(
+        selectEpicMigrationState(
+          state({
+            controlTransportStatus: "open",
+            cloudSyncStatus: "disconnected",
+            migration,
+          }),
+        ),
+      ).toBe(migration);
+    },
+  );
+
+  it("shows the wait only until the control connection returns during Upload", () => {
+    const migration = {
+      status: "running",
+      phase: "upload",
+      chunksDone: 2,
+      chunksTotal: 5,
+    } as const;
+    const disconnected = state({ cloudSyncStatus: "disconnected", migration });
+    expect(selectEpicMigrationState(disconnected).waitingForConnection).toBe(
+      true,
+    );
+    expect(
+      selectEpicMigrationState({
+        ...disconnected,
+        controlTransportStatus: "open",
+      }),
+    ).toBe(migration);
+  });
+
+  it("does not replace an access loss or terminal open error with a connection wait", () => {
+    expect(selectEpicMigrationState(state({ accessLost: true }))).toBe(
+      IDLE_MIGRATION_SLICE,
+    );
+    expect(selectEpicMigrationState(state({ snapshotLoaded: true }))).toBe(
+      IDLE_MIGRATION_SLICE,
+    );
+    const denied = {
+      status: "not-allowed" as const,
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+    };
+    expect(
+      selectEpicMigrationState(state({ accessLost: true, migration: denied })),
+    ).toBe(denied);
+
+    const failed = {
+      status: "error" as const,
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+    };
+    expect(
+      selectEpicMigrationState(
+        state({
+          migration: failed,
+          snapshotFetchError: {
+            code: "INCOMPATIBLE",
+            message: "Update required",
+            upgradeGuidance: null,
+          },
+        }),
+      ),
+    ).toBe(failed);
+  });
+});

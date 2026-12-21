@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { createReportIssueContext } from "@/lib/report-issue-context";
+import { WAITING_FOR_CONNECTION } from "@/lib/connection-copy";
+import { ownValue } from "@/lib/own-value";
 import { cn } from "@/lib/utils";
 import {
   useEpicMigrationState,
@@ -25,8 +27,14 @@ import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 const TITLE_RUNNING = "Migrating your task";
 const TITLE_ERROR = "Migration didn't finish";
 const TITLE_NOT_ALLOWED = "This task needs an update";
-const BODY_RUNNING =
-  "This usually takes under a minute. Please keep the app open.";
+const BODY_RUNNING = "This usually takes under a minute.";
+const FAILURE_MESSAGES = {
+  SOURCE: "This task couldn't be read. Try again.",
+  BINDING: "This task changed while it was being updated. Try again.",
+  OBJECT: "One of this task's files couldn't be loaded. Try again.",
+  CHAT: "One of this task's conversations couldn't be moved. Try again.",
+  PUBLISH: "The updated task couldn't be saved. Try again.",
+};
 const BODY_ERROR =
   "Something interrupted the migration. Your data is safe - you can retry now.";
 const BODY_NOT_ALLOWED =
@@ -113,7 +121,15 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
       if (sessionHostId !== null) redialHostForRetry(sessionHostId);
       retryMigration();
     };
-    body = <ErrorBody onRetry={handleRetry} onClose={handleClose} />;
+    body = (
+      <ErrorBody
+        message={
+          ownValue(FAILURE_MESSAGES, migration.failureCode ?? "") ?? BODY_ERROR
+        }
+        onRetry={handleRetry}
+        onClose={handleClose}
+      />
+    );
   }
 
   return (
@@ -211,7 +227,11 @@ function RunningBody(props: RunningBodyProps): ReactNode {
       >
         {TITLE_RUNNING}
       </DialogPrimitive.Title>
-      <p className="text-sm text-muted-foreground">{BODY_RUNNING}</p>
+      <p className="text-sm text-muted-foreground">
+        {props.migration.waitingForConnection
+          ? WAITING_FOR_CONNECTION
+          : BODY_RUNNING}
+      </p>
       <ol className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-3">
         {STEP_ORDER.map((step) => (
           <StepRow
@@ -244,6 +264,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
 }
 
 interface ErrorBodyProps {
+  readonly message: string;
   readonly onRetry: () => void;
   readonly onClose: () => void;
 }
@@ -257,7 +278,7 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
       >
         {TITLE_ERROR}
       </DialogPrimitive.Title>
-      <p className="text-sm text-muted-foreground">{BODY_ERROR}</p>
+      <p className="text-sm text-muted-foreground">{props.message}</p>
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="ghost" onClick={props.onClose}>
           Close
@@ -265,7 +286,7 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
         <ReportIssueAction
           context={createReportIssueContext({
             title: TITLE_ERROR,
-            message: BODY_ERROR,
+            message: props.message,
             code: null,
             source: "Task migration",
           })}
