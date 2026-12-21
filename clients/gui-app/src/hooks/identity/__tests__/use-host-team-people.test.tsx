@@ -1,3 +1,7 @@
+import {
+  ENVIRONMENT_CLOUD_QUERY_SCOPE,
+  invalidateEnvironmentReads,
+} from "@/hooks/environment/use-environment-cloud";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
@@ -131,7 +135,11 @@ function findEnvironmentListQuery() {
   const query = harness.queryClient
     .getQueryCache()
     .getAll()
-    .find((candidate) => candidate.queryKey.includes("environment.list"));
+    .find(
+      (candidate) =>
+        candidate.queryKey[1] === ENVIRONMENT_CLOUD_QUERY_SCOPE &&
+        candidate.queryKey.includes("environment.list"),
+    );
   if (query === undefined) {
     throw new Error("Expected the environment list query to exist");
   }
@@ -521,10 +529,9 @@ describe("team environment resolution", () => {
     const memberReadCount = harness.memberRequests.length;
     failList = true;
     await act(async () => {
-      await harness.queryClient.refetchQueries({
-        queryKey: listQuery.queryKey,
-        exact: true,
-      });
+      await invalidateEnvironmentReads(harness.queryClient, [
+        "environment.list",
+      ]);
     });
     await waitFor(() => {
       expect(listQuery.state.status).toBe("error");

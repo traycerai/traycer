@@ -120,9 +120,6 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
     data: { environments: reads.environments },
   }),
 }));
-vi.mock("@/hooks/environment/use-environment-status-lifecycle", () => ({
-  useEnvironmentStatusPlacementLists: () => undefined,
-}));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => null,

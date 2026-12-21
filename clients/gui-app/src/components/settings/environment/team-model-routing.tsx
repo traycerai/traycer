@@ -13,7 +13,7 @@ import {
 } from "react";
 import { useQueryClient, type QueryState } from "@tanstack/react-query";
 import { z } from "zod";
-import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import type {
   EnvironmentNotice,
   EnvironmentStatusResponseV13,
@@ -425,7 +425,7 @@ function routingBindingEvidence(input: {
   readonly requesterHostId: string | null;
   readonly canExecute: boolean;
   readonly statusSupported: boolean | null;
-  readonly listed: EnvironmentHostRecordV12 | undefined;
+  readonly listed: EnvironmentHostSummary | undefined;
   readonly placement: EnvironmentHostRead;
   readonly statusIdentity: string | null;
 }): string | null {

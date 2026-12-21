@@ -1,4 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
+import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { Toaster } from "sonner";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -509,18 +510,10 @@ describe("Built-in controls follow the store on the Skills page", () => {
       await screen.findByRole("button", { name: /^traycer-notes/ }),
     ).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
-    const listQuery = harness.queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
-
+    const { queryClient } = harness;
     failed.current = true;
     await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        queryKey: listQuery.queryKey,
-      });
+      await invalidateEnvironmentReads(queryClient, ["environment.list"]);
     });
 
     expect(

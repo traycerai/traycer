@@ -1,3 +1,4 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   useCallback,
   useEffect,
@@ -318,6 +319,7 @@ function useHostsPageInventory(
     enabled: resolvedEnvironmentId !== null,
     poll: true,
   });
+  const listedHosts = environmentReadData(hostListQuery);
   const overridesSummaryQuery = useHostOverridesSummaryQuery({
     environmentId: resolvedEnvironmentId,
     enabled: resolvedEnvironmentId !== null,
@@ -350,7 +352,7 @@ function useHostsPageInventory(
         ? { envHosts: [], stillLocalHosts: [], latestVersion: null }
         : buildHostsPageRows({
             isTeamEnvironment: isTeamPick,
-            envRecords: hostListQuery.data?.hosts ?? [],
+            envRecords: listedHosts?.hosts ?? [],
             fallbackMembers: isPersonalPick ? membership.hosts : [],
             stillLocalRows,
             scopeHosts: globalScope.hosts,
@@ -359,7 +361,7 @@ function useHostsPageInventory(
           }),
     [
       globalScope.hosts,
-      hostListQuery.data?.hosts,
+      listedHosts?.hosts,
       isLocalPick,
       isPersonalPick,
       isTeamPick,
@@ -388,8 +390,8 @@ function useHostsPageInventory(
     return byId;
   }, [globalScope.hosts, envHosts, stillLocalHosts, localHost]);
   const hostOsById = useMemo(
-    () => buildHostOsById(globalScope.hosts, hostListQuery.data?.hosts ?? []),
-    [globalScope.hosts, hostListQuery.data?.hosts],
+    () => buildHostOsById(globalScope.hosts, listedHosts?.hosts ?? []),
+    [globalScope.hosts, listedHosts?.hosts],
   );
 
   const personalEmptyAnswered = isPersonalEmptyAnswered({

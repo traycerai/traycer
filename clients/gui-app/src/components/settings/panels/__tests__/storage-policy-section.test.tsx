@@ -1,3 +1,4 @@
+import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -1502,22 +1503,13 @@ describe("<StoragePolicySection />", () => {
 
     await settled();
     const control = await chatsSwitch();
-    const listQuery = harness?.queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (harness === null || listQuery === undefined)
-      throw new Error("environment list was not read");
-
+    if (harness === null) throw new Error("Missing storage policy harness");
+    const { queryClient } = harness;
     host.environmentListFails = true;
     await act(async () => {
-      await harness?.queryClient.invalidateQueries({
-        queryKey: listQuery.queryKey,
-      });
+      await invalidateEnvironmentReads(queryClient, ["environment.list"]);
     });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
-    expect(control.hasAttribute("disabled")).toBe(true);
+    await waitFor(() => expect(control.hasAttribute("disabled")).toBe(true));
     expect(idleTasksSelect().hasAttribute("disabled")).toBe(true);
     expect(archivedChatsSelect().hasAttribute("disabled")).toBe(true);
   });

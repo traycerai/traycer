@@ -1,4 +1,4 @@
-import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostNameFromLabel,
   resolvedHostLabel,
@@ -19,7 +19,7 @@ import {
 function environmentHostLabel(
   hostsByEnvironmentId: ReadonlyMap<
     string,
-    ReadonlyArray<EnvironmentHostRecordV11>
+    ReadonlyArray<EnvironmentHostSummary>
   >,
   hostId: string,
 ): string | null {
