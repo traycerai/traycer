@@ -1,5 +1,5 @@
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { Bot, CornerDownRight } from "lucide-react";
+import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
 import { ThreadPlacementDialog } from "./thread-placement-dialog";
 import { useState, use, useCallback, useRef, type ReactNode } from "react";
 import {
@@ -237,10 +237,7 @@ function ThreadRowMenuContent(props: {
   readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
-  const version = useHostMethodSchemaVersion(
-    manage.ownerHostId,
-    "epic.reparentChat",
-  );
+  const supported = useThreadPlacementSupported(manage.ownerHostId);
   const movable = useEpicStore((state) => {
     const chat = state.chats.byId[chatId];
     return (
@@ -289,7 +286,7 @@ function ThreadRowMenuContent(props: {
       {
         first: [],
         beforeDelete:
-          movable && version?.major === 1 && version.minor >= 1
+          movable && supported
             ? (["move", "promote"] as const).map(
                 (action): SidebarRowMenuEntry => ({
                   kind: "item",

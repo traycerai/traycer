@@ -534,6 +534,21 @@ it("keeps thread moves off hosts that only accept generic parent changes", async
   ]);
 });
 
+it("hides promotion if the host reconnects without branch support", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  await screen.findByRole("dialog");
+  act(() => {
+    recordNegotiatedHostManifest(HOST, {
+      ...MANAGE_METHODS,
+      "epic.reparentChat": { major: 1, minor: 0 },
+    });
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
 it("excludes descendants and moves to a thread of another bot", async () => {
   warmTaskWith([
     thread("child", "Child", { originThreadId: LIVE }),
