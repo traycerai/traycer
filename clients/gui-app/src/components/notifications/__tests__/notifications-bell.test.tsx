@@ -10,10 +10,8 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -35,12 +33,7 @@ import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-} from "@/stores/notifications/notifications-store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   type ParamsOf,
@@ -51,15 +44,6 @@ import {
   hostStreamRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  createNotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import {
@@ -68,8 +52,6 @@ import {
   signInAsSkillBellUser,
   SKILL_BELL_USER_ID,
 } from "./skill-bell-fixtures";
-
-const reconnectEngine = createHostReconnectEngine();
 
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
@@ -108,81 +90,6 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
     },
   };
 });
-
-function buildSnapshot(entries: ReadonlyArray<NotificationEntry>): Uint8Array {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  return Y.encodeStateAsUpdate(donor);
-}
-
-function invitedEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-  epicId: string,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.INVITED,
-      epicId,
-      actorName: "Alice",
-    },
-  };
-}
-
-/** An informational collaboration row: unread activity, never attention. */
-function commentEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-  epicId: string,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-      epicId,
-      artifactType: "spec",
-      artifactId: "artifact-1",
-      threadId: "thread-1",
-      actorName: "Alice",
-    },
-  };
-}
-
-interface FakeHandle {
-  readonly callbacks: NotificationsStreamCallbacks;
-}
-
-function fakeFactory(): {
-  factory: Parameters<typeof openNotificationsStream>[1];
-  handle: () => FakeHandle;
-} {
-  let current: FakeHandle | null = null;
-  return {
-    factory: (callbacks) => {
-      current = { callbacks };
-      return {
-        applyUpdate: () => {},
-        close: () => {},
-      };
-    },
-    handle: () => {
-      if (current === null) throw new Error("factory not invoked");
-      return current;
-    },
-  };
-}
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -334,7 +241,6 @@ function expectNoBellIndicators(): void {
 
 describe("NotificationsBell", () => {
   beforeEach(() => {
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     window.localStorage.clear();
@@ -457,15 +363,9 @@ describe("NotificationsBell", () => {
 
   it("does not focus the first header action on pointer open", async () => {
     const runnerHost = createRunnerHost();
-    const { factory, handle } = fakeFactory();
-    openNotificationsStream(reconnectEngine, factory, null);
     mountBell(runnerHost, undefined);
 
     act(() => {
-      handle().callbacks.onSnapshot(
-        { schemaVersion: "2" },
-        buildSnapshot([invitedEntry("focus-seed", 1, null, "e1")]),
-      );
       useHostNotificationsStore.getState().applySnapshot({
         attention: { entries: [], nextCursor: null },
         recent: { entries: [], nextCursor: null },
@@ -731,8 +631,6 @@ describe("NotificationsBell", () => {
 
   it("renders unknown DISTINGUISHABLY from clear, and the quiet-dot for quietDot", () => {
     const runnerHost = createRunnerHost();
-    const { factory, handle } = fakeFactory();
-    openNotificationsStream(reconnectEngine, factory, null);
     mountBell(runnerHost, undefined);
 
     // `s5-parity-gaps` gap 3. This block used to assert the OPPOSITE - the
@@ -740,12 +638,6 @@ describe("NotificationsBell", () => {
     // assertion was `expectNoBellIndicators()`. That encoded a false "nothing
     // waiting" as the expected behaviour, so the suite being green was not
     // evidence about this surface at all. Flipping it is part of the fix.
-    act(() => {
-      handle().callbacks.onSnapshot(
-        { schemaVersion: "2" },
-        buildSnapshot([commentEntry("quiet-seed", 1, null, "e1")]),
-      );
-    });
 
     expect(
       screen.getByTestId("notifications-unknown-indicator"),
@@ -773,7 +665,6 @@ describe("NotificationsBell", () => {
     ).toBe("Notifications, unread activity");
 
     act(() => {
-      __resetNotificationsStoreForTests();
       useHostNotificationsStore.getState().applySnapshot({
         attention: { entries: [], nextCursor: null },
         recent: { entries: [], nextCursor: null },

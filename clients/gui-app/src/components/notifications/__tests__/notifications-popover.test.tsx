@@ -1,3 +1,5 @@
+import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
+import { addFeedEntries, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -10,7 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -27,7 +28,6 @@ import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -39,26 +39,11 @@ import {
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  type NotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  createNotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
@@ -73,8 +58,6 @@ import {
   cloudNotificationFeedId,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
-
-const reconnectEngine = createHostReconnectEngine();
 
 const hostRequestMock = vi.hoisted(() =>
   vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
@@ -263,20 +246,6 @@ vi.mock("sonner", () => ({
 
 const TASK_TITLE = "Checkout notification title and hover behavior";
 const DAY_MS = 86_400_000;
-
-function seedEntries(
-  callbacks: NotificationsStreamCallbacks,
-  entries: ReadonlyArray<NotificationEntry>,
-): void {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  callbacks.onSnapshot({ schemaVersion: "2" }, Y.encodeStateAsUpdate(donor));
-}
 
 interface TargetCapture {
   epicId: string | null;
@@ -724,47 +693,6 @@ function bindOriginDirectory(origin: RemoteHostDirectoryEntry): void {
   };
 }
 
-function threadEntry(
-  id: string,
-  epicId: string,
-  artifactId: string,
-  threadId: string,
-): NotificationEntry {
-  return threadEntryWithState({
-    id,
-    epicId,
-    artifactId,
-    threadId,
-    createdAt: 1,
-    readAt: null,
-  });
-}
-
-interface ThreadEntryState {
-  readonly id: string;
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly threadId: string;
-  readonly createdAt: number;
-  readonly readAt: number | null;
-}
-
-function threadEntryWithState(state: ThreadEntryState): NotificationEntry {
-  return {
-    id: state.id,
-    createdAt: state.createdAt,
-    readAt: state.readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-      epicId: state.epicId,
-      artifactId: state.artifactId,
-      artifactType: "ticket",
-      threadId: state.threadId,
-      actorName: "Alice",
-    },
-  };
-}
-
 function applyHostSnapshot(
   entries: ReadonlyArray<HostNotificationEntryV23>,
   summary: { readonly unreadCount: number; readonly attentionCount: number },
@@ -981,7 +909,6 @@ describe("NotificationsPopover", () => {
     hostBindingState.current = null;
     vi.mocked(toastFromHostError).mockClear();
     vi.mocked(toast.error).mockClear();
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
@@ -2072,27 +1999,17 @@ describe("NotificationsPopover", () => {
     };
     const { router } = buildRouterWithCapture(captured, () => undefined);
 
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            {
-              id: "ts-row",
-              createdAt: twoMinutesAgo,
-              readAt: null,
-              event: {
-                kind: NOTIFICATION_EVENT_TYPES.INVITED,
-                epicId: "epic-alpha",
-                actorName: "Alice",
-              },
-            },
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
+    bindHostClient();
+    addFeedEntries([
+      {
+        ...collabInviteRow({
+          entryId: "ts-row",
+          epicId: "epic-alpha",
+          readAt: null,
+        }).entry,
+        updatedAt: twoMinutesAgo,
       },
-      null,
-    );
+    ]);
 
     renderRouter(router);
 
@@ -2328,18 +2245,16 @@ describe("NotificationsPopover", () => {
   });
 
   it("renders navigable unread rows with one primary button and sibling mark-read, never nested buttons", async () => {
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            threadEntry("route-1", "epic-xyz", "art-7", "thread-9"),
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
-      },
-      null,
-    );
+    bindHostClient();
+    addFeedEntries([
+      commentEntry({
+        id: "route-1",
+        updatedAt: 1,
+        epicId: "epic-xyz",
+        artifactId: "art-7",
+        threadId: "thread-9",
+      }),
+    ]);
 
     const captured: TargetCapture = {
       epicId: null,
@@ -2361,9 +2276,7 @@ describe("NotificationsPopover", () => {
     fireEvent.click(within(row).getByTestId("notification-mark-read"));
     await waitFor(() => {
       expect(
-        useNotificationsStore
-          .getState()
-          .entries.find((entry) => entry.id === "route-1")?.readAt,
+        useHostNotificationsStore.getState().byId["route-1"]?.readAt,
       ).toBeTypeOf("number");
     });
     expect(within(row).queryByTestId("notification-mark-read")).toBeNull();
@@ -2379,25 +2292,16 @@ describe("NotificationsPopover", () => {
       ],
       { unreadCount: 2, attentionCount: 1 },
     );
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            threadEntryWithState({
-              id: "collab",
-              epicId: "epic-1",
-              artifactId: "art-1",
-              threadId: "thread-1",
-              createdAt: 60,
-              readAt: null,
-            }),
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
-      },
-      null,
-    );
+    bindHostClient();
+    addFeedEntries([
+      commentEntry({
+        id: "collab",
+        updatedAt: 60,
+        epicId: "epic-1",
+        artifactId: "art-1",
+        threadId: "thread-1",
+      }),
+    ]);
 
     const captured: TargetCapture = {
       epicId: null,
@@ -2422,7 +2326,7 @@ describe("NotificationsPopover", () => {
 
     await waitFor(() => {
       const ids = notificationIds(screen.getAllByTestId("notification-entry"));
-      expect(ids).toEqual(["host:prompt", "host:done-unread", "global:collab"]);
+      expect(ids).toEqual(["host:prompt", "host:done-unread", "host:collab"]);
     });
 
     fireEvent.click(
@@ -2431,7 +2335,7 @@ describe("NotificationsPopover", () => {
 
     await waitFor(() => {
       const ids = notificationIds(screen.getAllByTestId("notification-entry"));
-      expect(ids).toEqual(["host:prompt", "global:collab"]);
+      expect(ids).toEqual(["host:prompt", "host:collab"]);
     });
     expect(screen.getByText("Needs attention")).not.toBeNull();
   });
@@ -2634,18 +2538,16 @@ describe("NotificationsPopover", () => {
     const onNavigate = vi.fn();
     const { router } = buildRouterWithCapture(captured, onNavigate);
 
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            threadEntry("route-1", "epic-xyz", "art-7", "thread-9"),
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
-      },
-      null,
-    );
+    bindHostClient();
+    addFeedEntries([
+      commentEntry({
+        id: "route-1",
+        updatedAt: 1,
+        epicId: "epic-xyz",
+        artifactId: "art-7",
+        threadId: "thread-9",
+      }),
+    ]);
 
     renderRouter(router);
 
@@ -2665,9 +2567,7 @@ describe("NotificationsPopover", () => {
     expect(captured.focusThreadId).toBe("thread-9");
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(
-      useNotificationsStore
-        .getState()
-        .entries.find((item) => item.id === "route-1")?.readAt,
+      useHostNotificationsStore.getState().byId["route-1"]?.readAt,
     ).toBeTypeOf("number");
   });
 
@@ -2681,18 +2581,16 @@ describe("NotificationsPopover", () => {
     const onNavigate = vi.fn();
     const { router } = buildRouterWithCapture(captured, onNavigate);
 
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            threadEntry("route-key", "epic-key", "art-8", "thread-3"),
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
-      },
-      null,
-    );
+    bindHostClient();
+    addFeedEntries([
+      commentEntry({
+        id: "route-key",
+        updatedAt: 1,
+        epicId: "epic-key",
+        artifactId: "art-8",
+        threadId: "thread-3",
+      }),
+    ]);
 
     renderRouter(router);
 
@@ -2813,29 +2711,33 @@ describe("NotificationsPopover", () => {
     };
     const { router } = buildRouterWithCapture(captured, () => undefined);
 
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            threadEntry("all-1", "epic-1", "art-1", "thread-1"),
-            threadEntry("all-2", "epic-2", "art-2", "thread-2"),
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
-      },
-      null,
-    );
+    bindHostClient();
+    addFeedEntries([
+      commentEntry({
+        id: "all-1",
+        updatedAt: 1,
+        epicId: "epic-1",
+        artifactId: "art-1",
+        threadId: "thread-1",
+      }),
+      commentEntry({
+        id: "all-2",
+        updatedAt: 1,
+        epicId: "epic-2",
+        artifactId: "art-2",
+        threadId: "thread-2",
+      }),
+    ]);
 
     renderRouter(router);
 
     fireEvent.click(await screen.findByTestId("notifications-mark-all-read"));
 
-    expect(
-      useNotificationsStore
-        .getState()
-        .entries.every((entry) => entry.readAt !== null),
-    ).toBe(true);
+    await waitFor(() => {
+      const rows = Object.values(useHostNotificationsStore.getState().byId);
+      expect(rows).toHaveLength(2);
+      expect(rows.every((entry) => entry.readAt !== null)).toBe(true);
+    });
   });
 
   it("opens Notification settings from the header gear without an overflow menu", async () => {
@@ -2928,18 +2830,16 @@ describe("NotificationsPopover", () => {
 
   it("on activation success closes the center, marks read, and analytics stay category-only", async () => {
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
-    openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        act(() => {
-          seedEntries(callbacks, [
-            threadEntry("route-success", "epic-xyz", "art-7", "thread-9"),
-          ]);
-        });
-        return { applyUpdate: () => {}, close: () => {} };
-      },
-      null,
-    );
+    bindHostClient();
+    addFeedEntries([
+      commentEntry({
+        id: "route-success",
+        updatedAt: 1,
+        epicId: "epic-xyz",
+        artifactId: "art-7",
+        threadId: "thread-9",
+      }),
+    ]);
 
     const onNavigate = vi.fn();
     const captured: TargetCapture = {
@@ -2960,9 +2860,7 @@ describe("NotificationsPopover", () => {
 
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(
-      useNotificationsStore
-        .getState()
-        .entries.find((item) => item.id === "route-success")?.readAt,
+      useHostNotificationsStore.getState().byId["route-success"]?.readAt,
     ).toBeTypeOf("number");
 
     const activatedCalls = trackSpy.mock.calls.filter(
@@ -3744,28 +3642,6 @@ describe("NotificationsPopover", () => {
 });
 
 describe("listed unread Mark all read gates", () => {
-  function openInvitation(id: string): () => void {
-    return openNotificationsStream(
-      reconnectEngine,
-      (callbacks) => {
-        seedEntries(callbacks, [
-          {
-            id,
-            createdAt: 10,
-            readAt: null,
-            event: {
-              kind: NOTIFICATION_EVENT_TYPES.INVITED,
-              epicId: "epic-invited",
-              actorName: "Alice",
-            },
-          },
-        ]);
-        return { applyUpdate: () => undefined, close: () => undefined };
-      },
-      null,
-    );
-  }
-
   function renderPopover(): void {
     const captured: TargetCapture = {
       epicId: null,
@@ -3777,27 +3653,28 @@ describe("listed unread Mark all read gates", () => {
     renderRouter(router);
   }
 
-  it.each(["local", "cloud"] as const)(
-    "enables Mark all read for only an unread invitation in %s mode",
-    async (mode) => {
-      notificationFeedMode.value = mode;
-      if (mode === "cloud") {
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows: [],
-          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-          version: 1,
-        });
-      }
-      const close = openInvitation(`invite-${mode}`);
-      renderPopover();
-
-      const buttons = await screen.findAllByTestId<HTMLButtonElement>(
-        "notifications-mark-all-read",
-      );
-      expect(buttons.every((button) => !button.disabled)).toBe(true);
-      close();
-    },
-  );
+  it("enables Mark all read for an unread invitation in the cloud feed", async () => {
+    notificationFeedMode.value = "cloud";
+    const store = useCloudNotificationsStore.getState();
+    store.reset();
+    store.applySnapshot({
+      rows: [
+        collabInviteRow({
+          entryId: "invite-cloud",
+          epicId: "epic-invited",
+          readAt: null,
+        }),
+      ],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      version: 1,
+    });
+    store.setConnectionState("connected");
+    renderPopover();
+    const buttons = await screen.findAllByTestId<HTMLButtonElement>(
+      "notifications-mark-all-read",
+    );
+    expect(buttons.every((button) => !button.disabled)).toBe(true);
+  });
 
   it.each(["local", "cloud"] as const)(
     "enables Mark all read for only an unread app-local row in %s mode",

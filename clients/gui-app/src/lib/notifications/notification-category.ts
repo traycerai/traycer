@@ -12,7 +12,6 @@ const CATEGORY_BY_SOURCE: Readonly<
   host: "task",
   cloud: "task",
   "app-local": "system",
-  global: "collaboration",
 };
 
 /** Maps the internal source seam to the product vocabulary at the
@@ -25,14 +24,7 @@ export function categoryForNotificationSource(
   return CATEGORY_BY_SOURCE[source];
 }
 
-/**
- * The kinds whose subject answers for them instead of their lane. A host or
- * cloud row is one host's agent state, which is why its source answers; a
- * member's role change is membership news told to the person it happened to,
- * the twin of the task-sharing role change that reaches them as a `global`
- * row. It is filed where that twin is filed, so narrowing the center to
- * Collaboration keeps it and Task activity does not claim it.
- */
+/** Membership changes share the Collaboration filter with task sharing. */
 const CATEGORY_BY_HOST_KIND: Readonly<
   Partial<Record<HostNotificationKind, NotificationCategory>>
 > = {

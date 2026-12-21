@@ -27,9 +27,8 @@ export type NotificationLifecycleClassification =
  * The single lifecycle classifier: every feed row belongs to Attention or
  * Recent, never both. Attention membership is unread host prompts,
  * unread host failures, unread app-local failures and unread bot answers, as
- * the hosts' summaries count them, and unread invitations to a task (whether
- * from the legacy room or the cloud feed's `collab.invited`); every other
- * collaboration row is informational and stays in Recent.
+ * the hosts’ summaries count them, and unread invitations to a task.
+ * Other collaboration rows stay in Recent.
  */
 export function classifyNotificationLifecycle(
   row: NotificationLifecycleInput,
@@ -38,10 +37,7 @@ export function classifyNotificationLifecycle(
     if (row.readAt !== null) return { section: "recent" };
     return {
       section: "attention",
-      tier:
-        row.source === "global" || row.hostKind === "collab.invited"
-          ? "invitation"
-          : "blocking",
+      tier: row.hostKind === "collab.invited" ? "invitation" : "blocking",
     };
   }
   if (row.severity === "failure") {

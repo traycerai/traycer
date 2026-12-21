@@ -13,6 +13,7 @@ import {
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  HostMethodVersionUnsatisfiedError,
   HostRpcError,
   type RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -40,7 +41,6 @@ import {
 import { notificationsMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
-  buildPayloadFromEvent,
   notificationEntityFromHostEntry,
   type NotificationPayload,
 } from "@/lib/notifications";
@@ -107,8 +107,6 @@ import {
   type NotificationFeedMode,
 } from "@/lib/notifications/notification-feed-mode";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
-import { useNotificationsStore } from "@/stores/notifications/notifications-store";
-import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
 import {
   EVERY_SEVERITY_COUNTED,
   type CountedNotificationSeverities,
@@ -134,19 +132,13 @@ import {
   HOST_NOTIFICATIONS_HOME_ORDER,
 } from "@traycer/protocol/host/notifications/contracts";
 import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
-import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
-import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
   isBotNotification,
   isDroppedNotification,
 } from "@/lib/notifications/dropped-notification-kinds";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
-export type MergedNotificationSource =
-  | "host"
-  | "app-local"
-  | "global"
-  | "cloud";
+export type MergedNotificationSource = "host" | "app-local" | "cloud";
 
 export interface MergedNotificationRow {
   readonly feedId: string;
@@ -182,7 +174,6 @@ export interface MergedNotificationRow {
   readonly filedChatTitle?: string | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
-  readonly globalEntry: NotificationEntry | null;
   readonly severity: HostNotificationSeverity;
   readonly outcome: HostNotificationOutcome | null;
   /** Resolution of a prompt or actionable notice, independent of reading it. */
@@ -313,13 +304,22 @@ interface CloudFeedClearAllVariables extends CloudFeedBulkVariables {
 interface HostFeedBulkVariables {
   readonly beforeUpdatedAt: number;
   readonly feed: NotificationFeedDispatchContext;
-  /**
-   * This client's last report to the host made it a delta reader
-   * (`HostCopyReport.deltaReader`): the host's per-user lane answer no longer
-   * follows this client's lane, so the request names the whole origin, as
-   * the shipped lane-down answer did, rather than `home: "local"`.
-   */
-  readonly wholeOrigin: boolean;
+}
+
+// An older transport strips home before sending. The handshake on the actual
+// connection must admit the selector even if this render saw a newer host.
+function markAllReadFloor(): RequiredHostMethodVersion {
+  return {
+    method: "host.notifications.markAllRead",
+    version: { major: 1, minor: NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR },
+  };
+}
+
+function clearAllFloor(): RequiredHostMethodVersion {
+  return {
+    method: "host.notifications.clearAll",
+    version: { major: 1, minor: NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR },
+  };
 }
 
 /** A write to another origin's host, against its slice's rows. */
@@ -455,10 +455,6 @@ export function otherOriginFeedId(hostId: string, id: string): string {
   return `host:@${encodeURIComponent(hostId)}/${id}`;
 }
 
-export function globalFeedId(id: string): string {
-  return `global:${id}`;
-}
-
 export function appLocalFeedId(id: string): string {
   return `app-local:${id}`;
 }
@@ -491,15 +487,13 @@ function compareMergedRows(
 function subscribeNotifications(notify: () => void): () => void {
   const planes = subscribeNotificationPlanes(notify);
   const local = useAppLocalNotificationsStore.subscribe(notify);
-  const room = useNotificationsStore.subscribe(notify);
   return () => {
     planes();
     local();
-    room();
   };
 }
 
-// Read all four stores synchronously. subscribe + getSnapshot lets React
+// Read the stores synchronously. subscribe + getSnapshot lets React
 // check for changes during render without publishing a second, lagging feed.
 function useNotificationSnapshot<T>(read: () => T): T {
   const select = useShallow(read);
@@ -515,26 +509,14 @@ export function sameOrderedItems<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
-const roomEntriesById = weakMapMemoize(
-  (entries: readonly NotificationEntry[]) =>
-    new Map(entries.map((entry) => [entry.id, entry])),
-);
-
 const clientRows = weakMapMemoize(
   (
     appLocalById: Readonly<Record<string, AppLocalNotificationEntry>>,
     appLocalIds: readonly string[],
-    globalEntries: readonly NotificationEntry[],
-    globalIds: readonly string[],
   ) => {
     const rows: MergedNotificationRow[] = [];
     for (const id of appLocalIds)
       rows.push(rowFromAppLocalEntry(appLocalById[id]));
-    const globalById = roomEntriesById(globalEntries);
-    for (const id of globalIds) {
-      const entry = globalById.get(id);
-      if (entry !== undefined) rows.push(rowFromGlobalEntry(entry));
-    }
     return rows;
   },
 );
@@ -592,11 +574,10 @@ export function useMergedNotificationSelector<T>(
   const read = () => {
     if (mode === "upgrade-required") return select(EMPTY_ROWS);
     const app = useAppLocalNotificationsStore.getState();
-    const room = useNotificationsStore.getState();
     return select(
       mergedRows(
         useHostNotificationsStore.getState().byId,
-        clientRows(app.byId, app.orderedIds, room.entries, room.entryIds),
+        clientRows(app.byId, app.orderedIds),
         mode === "cloud" ? getNotificationHostPlane() : null,
         hostId,
       ),
@@ -776,14 +757,8 @@ function rowFromLocalFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
   readonly hostEntry: HostNotificationFeedEntry | null;
   readonly appLocalEntry: AppLocalNotificationEntry | null;
-  readonly globalEntry: NotificationEntry | null;
   readonly hostOriginId: string | null;
 }): MergedNotificationRow | null {
-  // Mode gates ONCE, at the top: every local-plane source renders in both
-  // real modes now - host rows as the host plane beside the cloud copy in
-  // cloud mode, app-local and global rows because no host or cloud feed can
-  // reproduce them - so the only mode with nothing to say is
-  // upgrade-required.
   if (input.feedMode === "upgrade-required") return null;
   switch (input.parsed.source) {
     case "host":
@@ -803,10 +778,6 @@ function rowFromLocalFeedId(input: {
       return input.appLocalEntry === null
         ? null
         : rowFromAppLocalEntry(input.appLocalEntry);
-    case "global":
-      return input.globalEntry === null
-        ? null
-        : rowFromGlobalEntry(input.globalEntry);
     case "cloud":
       return null;
   }
@@ -1004,7 +975,6 @@ export interface ListedNotificationUnreadCounts {
   readonly cloud: number;
   readonly host: number;
   readonly appLocal: number;
-  readonly global: number;
 }
 
 /**
@@ -1016,7 +986,7 @@ export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCou
 
 const listedCounts = weakMapMemoize(
   (rows: readonly MergedNotificationRow[]) => {
-    const counts = { cloud: 0, host: 0, appLocal: 0, global: 0 };
+    const counts = { cloud: 0, host: 0, appLocal: 0 };
     for (const row of rows) {
       if (row.readAt !== null) continue;
       switch (row.source) {
@@ -1028,9 +998,6 @@ const listedCounts = weakMapMemoize(
           break;
         case "app-local":
           counts.appLocal += 1;
-          break;
-        case "global":
-          counts.global += 1;
           break;
       }
     }
@@ -1066,24 +1033,6 @@ const HOST_NOTIFICATION_SEVERITIES: ReadonlyArray<HostNotificationSeverity> = [
 function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
   return HOST_NOTIFICATION_SEVERITIES.some((severity) => !counted[severity]);
 }
-
-const roomContribution = weakMapMemoize(
-  (
-    entries: readonly NotificationEntry[],
-    counted: CountedNotificationSeverities,
-  ): NotificationContribution => {
-    let unread = 0;
-    let attention = 0;
-    for (const entry of entries) {
-      if (entry.readAt !== null) continue;
-      const severity = severityForGlobalEvent(entry.event);
-      if (!counted[severity]) continue;
-      unread += 1;
-      if (severity === "needs_action") attention += 1;
-    }
-    return { unread, attention };
-  },
-);
 
 /** A successful non-human turn advances terminal glyph chronology but is not
  * itself notification history. The durable row must reach cloud indicator
@@ -1151,12 +1100,6 @@ export function useMergedNotificationRow(
       appLocalEntry:
         parsed.source === "app-local"
           ? (useAppLocalNotificationsStore.getState().byId[id] ?? null)
-          : null,
-      globalEntry:
-        parsed.source === "global"
-          ? (roomEntriesById(useNotificationsStore.getState().entries).get(
-              id,
-            ) ?? null)
           : null,
       hostOriginId: origin ?? notificationHostId,
     });
@@ -1231,17 +1174,13 @@ export function useMergedNotificationUnreadCount(): number {
   const feedMode = useNotificationFeedMode();
   return useNotificationSnapshot(() => {
     if (feedMode === "upgrade-required") return 0;
-    const globalUnread = useNotificationsStore.getState().unreadCount;
     if (feedMode === "cloud")
-      return (
-        getCloudModeContribution(EVERY_SEVERITY_COUNTED).unread + globalUnread
-      );
+      return getCloudModeContribution(EVERY_SEVERITY_COUNTED).unread;
     // A disconnect nulls the summary but leaves the host entries listed.
     const hostSummary = getHostSummary(EVERY_SEVERITY_COUNTED);
     return (
-      (hostSummary?.unread ??
-        listedHostUnread(useHostNotificationsStore.getState().byId)) +
-      globalUnread
+      hostSummary?.unread ??
+      listedHostUnread(useHostNotificationsStore.getState().byId)
     );
   });
 }
@@ -1264,9 +1203,7 @@ export type NotificationBellState =
 /**
  * The bell's exact/quiet-dot/clear/unknown state. `unknown` wins outright
  * whenever the serving feed's summary is null - the cloud's in cloud mode,
- * the host's otherwise - so a partial-but-exact collaboration/system
- * contribution never gets promoted into a composite number, per the "never
- * present a stale/understated count as exact" invariant.
+ * the host's otherwise. A partial count could understate the total.
  *
  * Unread invitations add to the serving feed's attention count. Other
  * collaboration rows contribute only to the quiet dot. App-local rows
@@ -1308,15 +1245,9 @@ export function useNotificationBellState(): NotificationBellState {
         ? getCloudModeContribution(counted)
         : getHostSummary(counted);
     if (summary === null) return { kind: "unknown" };
-    const room = roomContribution(
-      useNotificationsStore.getState().entries,
-      counted,
-    );
-    const attention = summary.attention + room.attention;
-    if (attention > 0) return { kind: "attention", count: attention };
-    return summary.unread + room.unread > 0
-      ? { kind: "quietDot" }
-      : { kind: "clear" };
+    if (summary.attention > 0)
+      return { kind: "attention", count: summary.attention };
+    return summary.unread > 0 ? { kind: "quietDot" } : { kind: "clear" };
   });
 }
 
@@ -1402,24 +1333,7 @@ function cloudFeedAuthorizedNow(originatingAccountId: string | null): boolean {
   );
 }
 
-/**
- * Whether a host-plane write may go out now.
- *
- * Every host write that takes this gate is WHOLE-ORIGIN: it reaches the
- * cloud-home replicas the host's origin store holds beside its local rows.
- * That is `markRead` (its request is `{ kind: "ids" | "entity" }` with no
- * `home` selector at any negotiated version, in every mode), `clearAll@1.0`
- * (no selector either), and `markAllRead` in `local` mode, where the host is
- * below the partition floors. A session whose verdict was withdrawn
- * (`unverified`) is still admitted to the host lane, so without this gate a
- * marker it set there became a cloud write deferred past the authorization
- * that withheld it, once the origin replicated. Same rule as the
- * Notifications-room lanes, same dispatch-time read.
- *
- * Exactly ONE host write is exempt and does not call this: `markAllRead` in
- * `cloud` mode, whose request carries `home: "local"` (`@1.1`) and touches
- * local-home rows only - rows that need no cloud verdict.
- */
+/** A host write can replicate a marker into the account's cloud feed. */
 function hostOriginWriteAuthorized(): boolean {
   return cloudAuthorizedNow();
 }
@@ -1485,7 +1399,6 @@ function useNotificationReadDispatch() {
     return resolvePoolTierHostClient(hostBinding.hostClient);
   }, [client, cloudFeedPeerHostId, hostBinding]);
   const queryClient = useQueryClient();
-  const globalMarkAsRead = useNotificationsStore((state) => state.markAsRead);
   const appLocalMarkAsRead = useAppLocalNotificationsStore(
     (state) => state.markAsRead,
   );
@@ -1829,23 +1742,7 @@ function useNotificationReadDispatch() {
           });
           return;
         }
-        if (parsed.source === "host") {
-          markHostRowRead(feedId, parsed);
-          return;
-        }
-        // Only `global` remains once the three cases above return.
-        if (
-          !useNotificationsStore.getState().entryIds.includes(parsed.sourceId)
-        )
-          return;
-        // The Notifications room is account-backed Yjs state. Its stream is
-        // closed on verdict loss but the replica stays rendered, so a local
-        // transaction made now is an offline delta the reopen reconciles
-        // upstream - a cloud write deferred past the authorization that
-        // withheld it. Same rule as the cloud-feed leg above, and the same
-        // dispatch-time read.
-        if (!cloudAuthorizedNow()) return;
-        globalMarkAsRead(parsed.sourceId);
+        markHostRowRead(feedId, parsed);
       },
       markCloudEntryRead: async (entryId, clickAccountId) => {
         if (
@@ -1936,7 +1833,6 @@ function useNotificationReadDispatch() {
       },
     }),
     [
-      globalMarkAsRead,
       appLocalMarkAsRead,
       markHostRowRead,
       captureCurrentFeed,
@@ -1991,25 +1887,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     cloudMarkRead,
     invalidateOriginIndicators,
   } = useNotificationReadDispatch();
-  /**
-   * ONE reading of "does this call name the local partition?", spent by every
-   * request below that attaches `home` AND by the dispatch floors that some of
-   * them claim for it.
-   *
-   * Hoisted here rather than repeated per call because a floor derived from a
-   * second copy of this condition is a floor that can disagree with the frame
-   * it is supposed to be about - which is the whole defect the floors exist to
-   * close, reintroduced one layer up.
-   */
   const sendsHomeSelector = feedMode === "cloud";
-  /**
-   * The same reading for a bulk write, which also leaves `home` out to a host
-   * this client is a delta reader of (`HostFeedBulkVariables.wholeOrigin`).
-   * `mapVariables` and the dispatch floor both read it, so a frame never
-   * carries a selector no floor was claimed for.
-   */
-  const bulkSendsHome = (variables: HostFeedBulkVariables): boolean =>
-    sendsHomeSelector && !variables.wholeOrigin;
   /**
    * The `list` floor, written ONCE for the three pagination mutations below.
    *
@@ -2032,13 +1910,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           },
         }
       : null;
-  const globalMarkAllAsRead = useNotificationsStore(
-    (state) => state.markAllAsRead,
-  );
   const appLocalMarkAllAsRead = useAppLocalNotificationsStore(
     (state) => state.markAllAsRead,
   );
-  const globalClearAll = useNotificationsStore((state) => state.clearAll);
   const appLocalClearAll = useAppLocalNotificationsStore(
     (state) => state.clearAll,
   );
@@ -2240,40 +2114,18 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     method: "host.notifications.markAllRead",
     mapVariables: (variables) => {
       requireCurrentFeed(variables.feed, "host.notifications.markAllRead");
-      const home = bulkSendsHome(variables);
-      if (!home && !hostOriginWriteAuthorized()) {
+      if (
+        (liveFeedMode.current !== "cloud" ||
+          useHostNotificationsStore.getState().deltaReader) &&
+        !hostOriginWriteAuthorized()
+      ) {
         throw new NotificationFeedChangedError(
           "host.notifications.markAllRead",
         );
       }
-      return {
-        beforeUpdatedAt: variables.beforeUpdatedAt,
-        ...(home ? { home: "local" as const } : {}),
-      };
+      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
     },
-    // Same class as `clearHostAll` below, and for the same structural reason:
-    // `markAllRead` has an EMPTY `downgradePathsFromLatest`, so a peer that
-    // came back below `@1.1` parses this against its frozen `@1.0` schema and
-    // STRIPS `home` rather than refusing it - marking cloud-home rows read
-    // that this session was never shown. The settling hold closes the window
-    // the renderer can observe; only a dispatch-bound floor closes the one
-    // between a settled render and the frame being written.
-    //
-    // Its sibling `list` carries the same floor, three pagers down. It was
-    // briefly excluded here on the grounds that `@2.2` REFUSES a downgrade
-    // carrying `home`, which is true and irrelevant: a downgrade path bridges
-    // MAJORS, and a rollback to `@2.1` never reaches one. Left as written,
-    // that sentence would have contradicted the floors two functions away.
-    requiredHostMethodVersion: (variables) =>
-      bulkSendsHome(variables)
-        ? {
-            method: "host.notifications.markAllRead",
-            version: {
-              major: 1,
-              minor: NOTIFICATIONS_PARTITIONED_MARK_ALL_READ_MINOR,
-            },
-          }
-        : null,
+    requiredHostMethodVersion: markAllReadFloor,
     options: {
       mutationKey: notificationsMutationKeys.markAllRead(),
       onMutate: () => captureHostNotificationMutationContext(client),
@@ -2293,7 +2145,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
       },
       onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
+        if (
+          error instanceof NotificationFeedChangedError ||
+          error instanceof HostMethodVersionUnsatisfiedError
+        )
+          return;
         if (!isCurrentHostNotificationMutation(client, context)) return;
         toastFromHostError(error, "Couldn't mark notifications as read.");
       },
@@ -2308,44 +2164,14 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   >({
     client,
     method: "host.notifications.clearAll",
-    // The same partition selector its three siblings already send, on the
-    // same condition. `clearAll@1.1` closes the gap documented at the call
-    // site below: in mixed mode this clear now names the local partition
-    // instead of silently taking the whole origin.
     mapVariables: (variables) => {
       requireCurrentFeed(variables.feed, "host.notifications.clearAll");
       if (!hostOriginWriteAuthorized()) {
         throw new NotificationFeedChangedError("host.notifications.clearAll");
       }
-      return {
-        beforeUpdatedAt: variables.beforeUpdatedAt,
-        ...(bulkSendsHome(variables) ? { home: "local" as const } : {}),
-      };
+      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
     },
-    // The floor is owed exactly when the frame CARRIES the selector, so it
-    // reads the same predicate `mapVariables` does rather than re-deriving
-    // the condition - two copies of "are we sending `home`?" is how a frame
-    // ends up carrying a selector no floor was claimed for.
-    //
-    // Why a dispatch floor when the action already holds through settling:
-    // the render guard closes the interval the renderer can OBSERVE. A host
-    // process can still be replaced between a settled render and the frame
-    // being written, which is the gap `use-host-query.ts` documents for
-    // `epic.create`. On an `@1.0` peer `home` is an OPTIONAL field, so the
-    // replacement STRIPS it and answers 200 - a whole-origin delete wearing
-    // the shape of a partitioned one, and the least recoverable of the four
-    // selectors to get wrong. Refusing before send is the only place that
-    // answer can still be prevented.
-    requiredHostMethodVersion: (variables) =>
-      bulkSendsHome(variables)
-        ? {
-            method: "host.notifications.clearAll",
-            version: {
-              major: 1,
-              minor: NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR,
-            },
-          }
-        : null,
+    requiredHostMethodVersion: clearAllFloor,
     options: {
       mutationKey: notificationsMutationKeys.clearAll(),
       onMutate: () => captureHostNotificationMutationContext(client),
@@ -2359,7 +2185,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
       },
       onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
+        if (
+          error instanceof NotificationFeedChangedError ||
+          error instanceof HostMethodVersionUnsatisfiedError
+        )
+          return;
         if (!isCurrentHostNotificationMutation(client, context)) return;
         toastFromHostError(error, "Couldn't clear notifications.");
       },
@@ -2382,8 +2212,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           "host.notifications.markAllRead",
         );
       }
-      return { beforeUpdatedAt: variables.beforeUpdatedAt };
+      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
     },
+    requiredHostMethodVersion: markAllReadFloor,
     options: {
       mutationKey: notificationsMutationKeys.markAllRead(),
       onMutate: (variables) => captureOtherOriginContext(variables.hostId),
@@ -2399,7 +2230,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         invalidateOriginIndicators(context.hostId);
       },
       onError: (error) => {
-        if (error instanceof NotificationFeedChangedError) return;
+        if (
+          error instanceof NotificationFeedChangedError ||
+          error instanceof HostMethodVersionUnsatisfiedError
+        )
+          return;
         toastFromHostError(error, "Couldn't mark notifications as read.");
       },
     },
@@ -2418,8 +2253,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       if (liveFeedMode.current !== "cloud" || !hostOriginWriteAuthorized()) {
         throw new NotificationFeedChangedError("host.notifications.clearAll");
       }
-      return { beforeUpdatedAt: variables.beforeUpdatedAt };
+      return { beforeUpdatedAt: variables.beforeUpdatedAt, home: "local" };
     },
+    requiredHostMethodVersion: clearAllFloor,
     options: {
       mutationKey: notificationsMutationKeys.clearAll(),
       onMutate: (variables) => captureOtherOriginContext(variables.hostId),
@@ -2427,15 +2263,18 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         invalidateOriginIndicators(context.hostId);
       },
       onError: (error) => {
-        if (error instanceof NotificationFeedChangedError) return;
+        if (
+          error instanceof NotificationFeedChangedError ||
+          error instanceof HostMethodVersionUnsatisfiedError
+        )
+          return;
         toastFromHostError(error, "Couldn't clear notifications.");
       },
     },
   });
 
   // Every other origin whose delta the list shows, through its own host: its
-  // rows count, so a bulk gesture must reach them too. Whole origin, as a
-  // delta reader's own calls are.
+  // local partition receives the same scoped action as the serving host.
   const otherOriginMarkAllReadMutate = otherOriginMarkAllRead.mutate;
   const markOtherOriginsAllRead = useCallback(
     (beforeUpdatedAt: number, feed: NotificationFeedDispatchContext): void => {
@@ -2650,14 +2489,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // gesture waits rather than half of it landing.
         if (liveFeedModeSettling.current) return;
         if (feedMode === "cloud") {
-          // Renderer-local failures never replicate into the cloud feed, so
-          // they (and the collaboration entries in the Notifications room)
-          // must be acknowledged alongside it rather than hidden behind the
-          // cloud-only early return below.
+          // Renderer-local failures remain actionable while the relay is offline.
           appLocalMarkAllAsRead(Date.now());
-          // The Notifications-room leg is a cloud write in waiting (see
-          // `markAsRead`'s `global` arm), so it takes the verdict gate too.
-          if (cloudAuthorizedNow()) globalMarkAllAsRead();
           // The HOST leg runs before that early return too, and for the same
           // independence reason: the host plane is a separate origin store
           // whose liveness is the notification host's, not the relay's. A
@@ -2670,7 +2503,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             markHostAllRead.mutate({
               beforeUpdatedAt,
               feed: renderedFeed,
-              wholeOrigin: useHostNotificationsStore.getState().deltaReader,
             });
           }
           markOtherOriginsAllRead(beforeUpdatedAt, renderedFeed);
@@ -2760,7 +2592,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           return;
         }
         if (feedMode !== "local") return;
-        if (cloudAuthorizedNow()) globalMarkAllAsRead();
         appLocalMarkAllAsRead(Date.now());
         // The host mutation applies only against a LIVE notification host. A
         // disconnect keeps the runtime binding (`client !== null`) and the
@@ -2769,12 +2600,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // then only yields an unbound-rejection error toast while the
         // rendered rows cannot change. Gate BOTH on that same liveness signal
         // - the one that also picked the client these rows came from - NOT on
-        // `client !== null`. The local global/app-local mark-all above always
-        // run. Marking read never resolves the underlying question or
-        // permission request.
+        // `client !== null`. App-local rows are independent of that connection.
         //
-        // Whole-origin (no `home` selector reaches a host below the floors),
-        // so it takes the verdict gate too - see `hostOriginWriteAuthorized`.
         if (
           client !== null &&
           notificationHostId !== null &&
@@ -2783,7 +2610,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           markHostAllRead.mutate({
             beforeUpdatedAt: Date.now(),
             feed: renderedFeed,
-            wholeOrigin: false,
           });
         }
       },
@@ -2816,46 +2642,13 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // this one DELETES them. The whole gesture waits rather than half of it
         // landing.
         if (liveFeedModeSettling.current) return;
-        // The confirmation this sits behind promises "every notification
-        // currently visible in this feed", and in mixed mode the feed renders
-        // four lanes, not one. So the fan-out is the same shape mark-all
-        // already has: every CLOUD-INDEPENDENT lane runs unconditionally, and
-        // the cloud call is the one leg gated on the relay.
-        //
-        // The renderer-local lanes are pure client state, so they clear
-        // whatever the relay and the host are doing.
+        // App-local rows can be cleared even if the relay or host is offline.
         appLocalClearAll();
-        // Verdict-gated like every other Notifications-room write: a clear
-        // made without one is a deferred cloud delete, not a local act.
-        if (cloudAuthorizedNow()) globalClearAll();
         // The host plane is a separate origin store whose liveness is the
         // NOTIFICATION host's, not the relay's - the same gate mark-all uses,
         // and deliberately not `client !== null`, which survives a disconnect
         // that has already taken the rows' host away.
         //
-        // The gap this comment used to describe is CLOSED. It read: clear-all
-        // is still `@1.0`, whose request is `{ beforeUpdatedAt }` and nothing
-        // else, so in mixed mode it clears the host's WHOLE origin rather than
-        // its `home: "local"` partition - every sibling in the class
-        // (`list@2.2`, `markAllRead@1.1`, `indicatorState@1.1`) was
-        // partitioned and clear-all was missed. The consequence was that a
-        // cloud-home occurrence absent from the observed relay snapshot (one
-        // arriving while the relay lags) was cleared here even though the
-        // version-bounded `cloudClearAll` below deliberately excludes it.
-        //
-        // `clearAll@1.1` adds the selector, `mapVariables` above sends it on
-        // the same `feedMode === "cloud"` condition as its siblings, and
-        // `useNotificationFeedModeFor` will not choose mixed mode against a
-        // host below `@1.1` - which is the half that matters, because the
-        // selector is an OPTIONAL field and an `@1.0` peer STRIPS it and
-        // clears everything while looking like it complied.
-        //
-        // What IS gated is the verdict: a whole-origin clear from a session
-        // that no longer holds one would delete cloud-home replicas the
-        // cloud leg below deliberately refuses to touch
-        // (`hostOriginWriteAuthorized`). The renderer-local lanes above have
-        // already cleared, so the button's promise is kept for what this
-        // session may speak for.
         const beforeUpdatedAt = Date.now();
         if (
           client !== null &&
@@ -2865,9 +2658,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           clearHostAll.mutate({
             beforeUpdatedAt,
             feed: renderedFeed,
-            wholeOrigin:
-              feedMode === "cloud" &&
-              useHostNotificationsStore.getState().deltaReader,
           });
         }
         if (feedMode === "cloud") {
@@ -2948,9 +2738,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     [
       readActions,
       liveFeedModeSettling,
-      globalMarkAllAsRead,
       appLocalMarkAllAsRead,
-      globalClearAll,
       appLocalClearAll,
       markHostAllRead,
       clearHostAll,
@@ -3121,7 +2909,6 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
       filedChatTitle: promptChatTitleOfKnown(known),
       hostKind: entry.kind,
       appLocalKind: null,
-      globalEntry: null,
       severity: entry.severity,
       outcome: entry.outcome,
       resolvedAt: "resolvedAt" in entry ? (entry.resolvedAt ?? null) : null,
@@ -3155,7 +2942,6 @@ export const rowFromAppLocalEntry = weakMapMemoize(
       payload: entry.payload,
       hostKind: null,
       appLocalKind: entry.kind,
-      globalEntry: null,
       severity: APP_LOCAL_NOTIFICATION_SEVERITY,
       outcome: null,
       resolvedAt: null,
@@ -3165,30 +2951,6 @@ export const rowFromAppLocalEntry = weakMapMemoize(
     };
   },
 );
-
-export const rowFromGlobalEntry = weakMapMemoize(function rowFromGlobalEntry(
-  entry: NotificationEntry,
-): MergedNotificationRow {
-  return {
-    feedId: globalFeedId(entry.id),
-    source: "global",
-    sourceId: entry.id,
-    createdAt: entry.createdAt,
-    readAt: entry.readAt,
-    title: formatNotification(entry.event, undefined),
-    body: "Collaboration",
-    payload: buildPayloadFromEvent(entry.event),
-    hostKind: null,
-    appLocalKind: null,
-    globalEntry: entry,
-    severity: severityForGlobalEvent(entry.event),
-    outcome: null,
-    resolvedAt: null,
-    sourceRef: null,
-    originHostId: null,
-    category: categoryForNotificationSource("global"),
-  };
-});
 
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
   row: HostNotificationsCloudFeedRowV112,
@@ -3226,7 +2988,6 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
       promptChatTitleOfKnown(known),
     hostKind: row.entry.kind,
     appLocalKind: null,
-    globalEntry: null,
     severity: row.entry.severity,
     outcome: row.entry.outcome,
     resolvedAt:
@@ -3250,12 +3011,7 @@ function parseFeedId(feedId: string): ParsedFeedId | null {
   if (source === "host" && sourceId.startsWith("@")) {
     return parseOtherOriginSourceId(sourceId);
   }
-  if (
-    source === "host" ||
-    source === "app-local" ||
-    source === "global" ||
-    source === "cloud"
-  ) {
+  if (source === "host" || source === "app-local" || source === "cloud") {
     return { source, sourceId, originHostId: null };
   }
   return null;
