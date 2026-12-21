@@ -68,6 +68,7 @@ import {
   returnView,
   settingsCancellations,
   subscribeReturns,
+  withdrawGithubRelink,
 } from "./connector-return-broker";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -129,6 +130,7 @@ import {
   useCanEditConfigurationNow,
   useConfigurationIsPersonal,
   useConfigurationSource,
+  type ConfigurationSource,
 } from "./configuration-source";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -1011,6 +1013,21 @@ function matchesGithub(
   );
 }
 
+/**
+ * The team whose seat read answered viewer, else null. A row whose seat read
+ * failed also lists as viewer, but with no provider handle, and a failed
+ * re-read has no role, so neither counts. It only ends an offer and grants
+ * nothing.
+ */
+function confirmedTeamViewerOf(source: ConfigurationSource): string | null {
+  return source.kind === "pool" &&
+    source.configuration === "team" &&
+    source.effectiveRole === "viewer" &&
+    source.providerHandle !== null
+    ? source.environmentId
+    : null;
+}
+
 function EnvironmentMcpServers({
   services,
   visit,
@@ -1069,6 +1086,17 @@ function EnvironmentMcpServers({
   );
   const mutateDirect = direct.mutate;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const confirmedViewerOf = confirmedTeamViewerOf(source);
+  // On a confirmed viewer's page, a GitHub install's relink offer ends for
+  // good, including on an attempt restored or answered meanwhile and before
+  // the connector rows load, so regaining the role later shows none. Any
+  // other seat that can't edit, Personal included, only hides it.
+  useEffect(() => {
+    if (confirmedViewerOf === null) return;
+    const withdraw = () => withdrawGithubRelink(confirmedViewerOf);
+    withdraw();
+    return subscribeReturns(withdraw);
+  }, [confirmedViewerOf]);
   const latestPress = useRef(0);
   const [gateFailure, setGateFailure] = useState<GateFailure | null>(null);
   const gateTarget = gateFailure ?? NO_GATE_TARGET;
