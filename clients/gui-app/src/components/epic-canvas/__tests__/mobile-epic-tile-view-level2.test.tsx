@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import { MobileEmptyPaneLevel2 } from "@/components/epic-canvas/mobile/mobile-empty-pane-level2";
+import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
@@ -378,6 +379,15 @@ function renderView() {
   return render(<MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />);
 }
 
+function presentEpicTab(): void {
+  const ref = { kind: "epic" as const, id: TAB_ID };
+  useTabsStore.setState({
+    items: [{ kind: "tab" as const, id: `tab:epic:${TAB_ID}`, ref }],
+    activeItemId: `tab:epic:${TAB_ID}`,
+    stripOrder: [ref],
+  });
+}
+
 function sheetOpen(): boolean {
   return useMobileSwitcherStore.getState().openTabId === TAB_ID;
 }
@@ -436,10 +446,12 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       renderView();
       const header = screen.getByTestId("mobile-tile-pane-header");
       expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
       await user.click(
         within(header).getByRole("button", { name: "Switch tab" }),
       );
       const sheet = await screen.findByTestId("mobile-tab-switcher-sheet");
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
       expect(categoryTabs(sheet)).toEqual(CATEGORY_TABS);
 
       await user.click(
@@ -531,6 +543,36 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
       expect(screen.queryByTestId("mobile-epic-second-tile")).toBeNull();
       expect(screen.getByTestId("mobile-tile-split")).not.toBeNull();
+    });
+  });
+
+  describe("the pane form's task drawer", () => {
+    it("opens from the task panel action", () => {
+      presentEpicTab();
+      renderView();
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+
+      act(() => showTaskPanel(EPIC_ID, "bots", null));
+
+      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
+    });
+
+    it("mounts one drawer when both tile slots are showing", async () => {
+      const user = userEvent.setup();
+      presentEpicTab();
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      renderView();
+      await user.click(screen.getByTestId("mobile-tile-split"));
+      await user.click(
+        within(screen.getByTestId("mobile-tile-chooser")).getByRole("button", {
+          name: "Open Spec 2",
+        }),
+      );
+      expect(screen.getByTestId("mobile-epic-second-tile")).not.toBeNull();
+
+      act(() => showTaskPanel(EPIC_ID, "bots", null));
+
+      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
     });
   });
 
@@ -635,6 +677,11 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
         false,
       );
       expect(screen.queryByTestId("mobile-front-tab")).toBeNull();
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+
+      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
+
+      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
     });
   });
 
