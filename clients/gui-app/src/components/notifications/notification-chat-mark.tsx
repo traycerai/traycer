@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
   useOpenTaskSessionHandle,
@@ -21,26 +22,38 @@ const EMPTY_CHAT_IDENTITY = {
   hostId: null,
 } as const;
 
+/** What a notification's dot says: it waits on the person, or it failed. */
+export type NotificationMarkDotTone = "needs-you" | "failed";
+
+/** The sidebar's amber needs-you dot and red failed pip, at the same 6px. */
+const MARK_DOT_TONE_CLASS: Readonly<Record<NotificationMarkDotTone, string>> = {
+  "needs-you": "bg-warning",
+  failed: "bg-destructive",
+};
+
 /**
- * The disc a notification's own glyph sits on at a chat mark's lower right,
- * filled with the list's surface so the glyph reads over the mark.
+ * A notification's dot at a chat mark's lower right, on a disc filled with
+ * the list's surface so it reads over the mark.
  */
-export function NotificationMarkBadge(props: {
-  readonly children: ReactNode;
+export function NotificationMarkDot(props: {
+  readonly tone: NotificationMarkDotTone;
 }): ReactNode {
   return (
     <span
-      data-testid="notification-mark-badge"
+      data-testid="notification-mark-dot"
+      data-tone={props.tone}
       className="absolute -right-2 -bottom-2 flex size-3 items-center justify-center rounded-full bg-popover"
     >
-      {props.children}
+      <span
+        className={cn("size-1.5 rounded-full", MARK_DOT_TONE_CLASS[props.tone])}
+      />
     </span>
   );
 }
 
 /**
  * A notification's leading mark: its chat's bot mascot, thread mark or
- * worker mark, with `badge` (the notification's own glyph, small) on its
+ * worker mark, with `badge` (the notification's dot, or nothing) on its
  * corner, so what happened stays beside who it happened to. The chat's live
  * record decides where this window holds it, else the row's sender.
  * `fallback`, the notification's own glyph at full size, for a notification
