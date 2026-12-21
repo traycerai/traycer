@@ -12,7 +12,7 @@ const platformMock = vi.hoisted(() => ({ mac: false }));
 
 vi.mock("@/lib/keybindings/platform", () => createPlatformMock(platformMock));
 
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { createAppRouter, type AppRouter } from "@/router";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
@@ -125,24 +125,13 @@ function renderProbeWithExtra(
 function buildMutableRouterSource(
   initialPathname: string,
 ): MutableRouterSource {
-  // A real (unbranded) memory history so the source satisfies the widened
-  // `KeybindingRouterSource.history: RouterHistory`. Carrying no controller
-  // brand keeps in-app history nav inert here, which these leader-hint tests
-  // do not exercise.
-  const history = createMemoryHistory({
-    initialEntries: [normalizeProbeRoute(initialPathname)],
-  });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
+  const router = buildProviderRouterSource(
+    normalizeProbeRoute(initialPathname),
+  );
   return {
-    router: {
-      get state() {
-        return { location: { pathname: history.location.pathname } };
-      },
-      history,
-      navigate,
-    },
+    router,
     setPathname: (next) => {
-      history.push(next);
+      router.history.push(next);
     },
   };
 }
