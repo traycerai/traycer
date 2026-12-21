@@ -9,7 +9,10 @@ import {
 } from "vitest";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
-import { routeNotificationForHost } from "@/lib/notifications/payload";
+import {
+  parseNotificationPayload,
+  routeNotificationForHost,
+} from "@/lib/notifications/payload";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
 import type {
   NotificationPayload,
@@ -127,6 +130,66 @@ afterEach(() => {
 });
 
 describe("open-chat notification routing, same-id tile in the same canvas", () => {
+  it.each([
+    [
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+      "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+    ],
+    [
+      "4b3d6e4a-3cc1-4f32-8ef3-8ed5b1666fc7",
+      "4b3d6e4a-3cc1-4f32-8ef3-8ed5b1666fc7",
+    ],
+  ] as const)(
+    "routes parsed chat id %s to its current tile %s",
+    (sourceChatId, tileId) => {
+      const payload = parseNotificationPayload({
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: sourceChatId,
+      });
+      if (payload === null || payload.kind !== "chat") {
+        throw new Error("expected a chat notification payload");
+      }
+      const tile = makeOpenableNodeRef({
+        id: tileId,
+        instanceId: "inst-canonical-chat",
+        type: "chat",
+        name: "Canonical chat",
+        hostId: "host-a",
+      });
+      seedCanvasWithTiles([tile]);
+      const navigate = vi.fn();
+
+      const routed = routeNotificationForHost(navigate, payload, 1_000, {
+        originHostId: "host-a",
+        effectiveHostId: "host-a",
+      });
+
+      expect(routed).toBe(true);
+      const intent: unknown = navigate.mock.calls[0]?.[0];
+      expect(intent).toMatchObject({
+        search: {
+          focusArtifactId: tileId,
+          focusTileInstanceId: tile.instanceId,
+        },
+      });
+    },
+  );
+
+  it("keeps a terminal-surface chat id unchanged while parsing the payload", () => {
+    const terminalId =
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+
+    expect(
+      parseNotificationPayload({
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: terminalId,
+        surface: "terminal",
+      }),
+    ).toMatchObject({ kind: "chat", epicId: "epic-1", chatId: terminalId });
+  });
+
   it("finds the SECOND same-id tile bound to the target host, when a wrong-host tile with the same id is discovered first", () => {
     // The wrong-host tile sits FIRST in the pane's tab order, so an id-only
     // lookup returns it before ever reaching the correctly-hosted one.

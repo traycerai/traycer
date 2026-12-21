@@ -5,6 +5,7 @@
 // produce `null` instead of throwing, so a bad payload cannot break the
 // mounted runtime.
 
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import {
@@ -263,6 +264,11 @@ function parseEpicPayload(
   return { kind: "epic", epicId };
 }
 
+function readChatId(value: unknown): string | null {
+  const id = readString(value);
+  return id === null ? null : cloudChatIdOf(id);
+}
+
 function parseChatPayload(
   value: Record<string, unknown>,
 ): ChatNotificationPayload | null {
@@ -270,7 +276,10 @@ function parseChatPayload(
   if (epicId === null) {
     return null;
   }
-  const chatId = readString(value.chatId);
+  const chatId =
+    value.surface === "terminal"
+      ? readString(value.chatId)
+      : readChatId(value.chatId);
   const hostId = readString(value.hostId);
   return {
     kind: "chat",
@@ -372,7 +381,7 @@ function parseBrowserSessionPayload(
     epicId: parsed.epicId,
     sessionId: parsed.sessionId,
     tabId: parsed.tabId,
-    requestingChatId: parsed.chatId,
+    requestingChatId: readChatId(parsed.chatId) ?? undefined,
   };
 }
 
@@ -396,7 +405,7 @@ function parseNormalizedBrowserSessionPayload(
     epicId,
     sessionId,
     tabId,
-    requestingChatId: readString(value.requestingChatId) ?? undefined,
+    requestingChatId: readChatId(value.requestingChatId) ?? undefined,
   };
 }
 
@@ -404,7 +413,7 @@ function parseApprovalPayload(
   value: Record<string, unknown>,
 ): ApprovalNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   const sessionId = readString(value.sessionId);
   if (epicId === null && sessionId === null) {
     return null;
@@ -425,7 +434,7 @@ function parseInterviewPayload(
   value: Record<string, unknown>,
 ): InterviewNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   if (epicId === null || chatId === null) {
     return null;
   }
@@ -442,7 +451,7 @@ function parseFeedbackDraftPayload(
   value: Record<string, unknown>,
 ): FeedbackDraftNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   const blockId = readString(value.blockId);
   if (epicId === null || chatId === null || blockId === null) {
     return null;

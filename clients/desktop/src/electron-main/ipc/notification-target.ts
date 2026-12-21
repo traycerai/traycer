@@ -16,6 +16,7 @@
  * so a malformed or future-shaped payload can never mis-route a click - it
  * just falls through to the existing owned-or-MRU behavior.
  */
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   JsonValue,
   PerWindowSnapshot,
@@ -155,9 +156,13 @@ function readRouteFields(route: unknown): {
   if (!CHAT_TARGET_ROUTE_KINDS.has(route.kind)) {
     return { epicId, ...allNullFields };
   }
+  const chatId = readString(route.chatId);
   return {
     epicId,
-    chatId: readString(route.chatId),
+    chatId:
+      chatId === null || route.surface === "terminal"
+        ? chatId
+        : cloudChatIdOf(chatId),
     tabId: null,
     artifactId: null,
   };

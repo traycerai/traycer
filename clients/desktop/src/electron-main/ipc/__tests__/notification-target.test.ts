@@ -465,6 +465,85 @@ describe("parseNotificationClickTarget", () => {
 });
 
 describe("findWindowIdForOpenChat", () => {
+  it.each([
+    [
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+      "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+    ],
+    [
+      "4b3d6e4a-3cc1-4f32-8ef3-8ed5b1666fc7",
+      "4b3d6e4a-3cc1-4f32-8ef3-8ed5b1666fc7",
+    ],
+  ] as const)(
+    "resolves notification chat id %s to the open chat tile %s",
+    (sourceChatId, tileId) => {
+      const target = parseNotificationClickTarget({
+        kind: "notificationActivation",
+        version: 1,
+        route: { kind: "chat", epicId: "epic-1", chatId: sourceChatId },
+        feed: VALID_FEED,
+        originHostId: null,
+      });
+      const registry = new FakeRegistry(["window-1"]);
+      const state = new FakePerWindowState([
+        [
+          "window-1",
+          snapshotWithTile({
+            tabId: "tab-1",
+            epicId: "epic-1",
+            tileId,
+            tileType: "chat",
+            hostId: null,
+          }),
+        ],
+      ]);
+
+      expect(target.chatId).toBe(tileId);
+      expect(
+        findWindowIdForOpenChat(
+          registry,
+          state,
+          "epic-1",
+          target.chatId ?? "",
+          target.originHostId,
+        ),
+      ).toBe("window-1");
+    },
+  );
+
+  it("leaves terminal-surface ids unchanged when matching their open tile", () => {
+    const terminalId =
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const target = parseNotificationClickTarget({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: terminalId,
+      surface: "terminal",
+    });
+
+    expect(target.chatId).toBe(terminalId);
+    expect(
+      findWindowIdForOpenChat(
+        new FakeRegistry(["window-1"]),
+        new FakePerWindowState([
+          [
+            "window-1",
+            snapshotWithTile({
+              tabId: "tab-1",
+              epicId: "epic-1",
+              tileId: terminalId,
+              tileType: "terminal",
+              hostId: null,
+            }),
+          ],
+        ]),
+        "epic-1",
+        target.chatId ?? "",
+        target.originHostId,
+      ),
+    ).toBe("window-1");
+  });
+
   it("returns the non-MRU window that already has the chat open", () => {
     const registry = new FakeRegistry(["window-mru", "window-open"]);
     const state = new FakePerWindowState([
