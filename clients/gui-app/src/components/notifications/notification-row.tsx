@@ -27,7 +27,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  APPROVAL_TONE,
   FAILURE_TONE,
+  INTERVIEW_TONE,
+  type IndicatorTone,
   NOTIFICATION_STATUS_TONES,
   notificationFeedTone,
   TERMINAL_FAILURE_TONE,
@@ -37,7 +40,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
 import {
   NotificationChatMark,
-  NotificationMarkBadge,
+  NotificationMarkDot,
+  type NotificationMarkDotTone,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
@@ -333,6 +337,7 @@ export const NotificationRow = memo(function NotificationRow(
   const originUnavailable = originUnavailability !== null;
   const glyph = notificationRowGlyph(row);
   const Icon = glyph.icon;
+  const markDot = notificationMarkDotTone(row, glyph);
   const motionProps = rowMotionProps({
     feedId: row.feedId,
     shouldReduceMotion,
@@ -399,9 +404,7 @@ export const NotificationRow = memo(function NotificationRow(
           chat={notificationChatOf(row.payload, row.chatSender ?? null)}
           className="size-4"
           badge={
-            <NotificationMarkBadge>
-              <Icon className={cn("size-2.5", glyph.colorClassName)} />
-            </NotificationMarkBadge>
+            markDot === null ? null : <NotificationMarkDot tone={markDot} />
           }
           fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
         />
@@ -780,6 +783,28 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
     return { icon: semanticIcon, colorClassName: NEUTRAL_COLOR };
   }
   return hostKindGlyph(row.hostKind);
+}
+
+/** The prompts that wait on the person while they are open. */
+const NEEDS_YOU_TONES: ReadonlySet<IndicatorTone> = new Set([
+  INTERVIEW_TONE,
+  APPROVAL_TONE,
+  NOTIFICATION_STATUS_TONES.browser,
+]);
+
+/**
+ * The dot a notification's chat mark wears, as the sidebar marks a task:
+ * red for a failure, amber for a prompt still waiting on the person, and
+ * none for anything else, a finished turn or an answered prompt included.
+ */
+function notificationMarkDotTone(
+  row: MergedNotificationRow,
+  glyph: RowGlyph,
+): NotificationMarkDotTone | null {
+  if (glyph.colorClassName === FAILURE_COLOR) return "failed";
+  if (row.resolvedAt !== null) return null;
+  const tone = notificationFeedTone(row);
+  return tone !== null && NEEDS_YOU_TONES.has(tone) ? "needs-you" : null;
 }
 
 const NEUTRAL_BELL: RowGlyph = { icon: Bell, colorClassName: NEUTRAL_COLOR };

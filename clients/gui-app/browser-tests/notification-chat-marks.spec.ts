@@ -4,7 +4,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A notification about a chat leads with that chat's mark: a bot's mascot, the
 // worker mark or the thread mark, 16px in the row's 24px slot, with the
-// notification's own glyph small on its corner. `?open=0` leaves the task
+// notification's status dot on its corner. `?open=0` leaves the task
 // unopened, which draws what the app drew before the mark; the rows must keep
 // every other box where that puts it.
 //
@@ -24,7 +24,7 @@ interface RowReading {
   readonly entry: Box;
   readonly slot: Box;
   readonly mark: Box | null;
-  readonly badge: Box | null;
+  readonly dot: Box | null;
   readonly title: Box;
   readonly timestamp: Box;
   readonly rail: Box | null;
@@ -88,9 +88,7 @@ async function readRow(page: Page, id: string): Promise<RowReading> {
         entry: need(entry),
         slot: need(slot),
         mark: box(markElement),
-        badge: box(
-          entry.querySelector('[data-testid="notification-mark-badge"]'),
-        ),
+        dot: box(entry.querySelector('[data-testid="notification-mark-dot"]')),
         title: need(entry.querySelector('[data-testid="notification-title"]')),
         timestamp: need(
           entry.querySelector('[data-testid="notification-timestamp"]'),
@@ -166,28 +164,36 @@ test.describe("notification chat marks", () => {
         await shoot(page, testInfo, "marks-list", `after-list-${width}.png`);
       });
 
-      test("each mark is 16px in the 24px slot and its badge stays inside the row, clear of the title", async ({
+      test("each mark is 16px in the 24px slot and its dot stays inside the row, clear of the title", async ({
         page,
       }) => {
         await load(page, true);
-        for (const id of ["n-bot", "n-worker", "n-thread"]) {
+        for (const id of ["n-bot", "n-worker"]) {
           const reading = await readRow(page, id);
           expect(reading.slot.width, id).toBe(24);
           expect(reading.slot.height, id).toBe(24);
           expect(reading.mark?.width, id).toBe(16);
           expect(reading.mark?.height, id).toBe(16);
-          if (reading.mark === null || reading.badge === null) {
-            throw new Error(`${id} has no mark or badge`);
+          if (reading.mark === null || reading.dot === null) {
+            throw new Error(`${id} has no mark or dot`);
           }
           expect(inside(reading.mark, reading.slot), id).toBe(true);
-          expect(inside(reading.badge, reading.entry), id).toBe(true);
-          expect(overlaps(reading.badge, reading.title), id).toBe(false);
+          expect(reading.dot.width, id).toBe(12);
+          expect(reading.dot.height, id).toBe(12);
+          expect(inside(reading.dot, reading.entry), id).toBe(true);
+          expect(overlaps(reading.dot, reading.title), id).toBe(false);
         }
+        const thread = await readRow(page, "n-thread");
+        if (thread.mark === null) throw new Error("n-thread has no mark");
+        expect(thread.mark.width).toBe(16);
+        expect(thread.mark.height).toBe(16);
+        expect(inside(thread.mark, thread.slot)).toBe(true);
+        expect(thread.dot).toBeNull();
         const unknown = await readRow(page, "n-unknown");
-        expect(unknown.badge).toBeNull();
+        expect(unknown.dot).toBeNull();
       });
 
-      test("the Needs you item wears the bot's mascot with the reason on its corner", async ({
+      test("the Needs you item wears the bot's mascot with a needs-you dot", async ({
         page,
       }, testInfo) => {
         await load(page, false);
@@ -202,7 +208,10 @@ test.describe("notification chat marks", () => {
         await load(page, true);
         const item = page.getByTestId("marks-needs-you");
         await expect(item.getByTestId("bot-mascot-bot")).toBeVisible();
-        await expect(item.getByTestId("notification-mark-badge")).toBeVisible();
+        await expect(item.getByTestId("notification-mark-dot")).toHaveAttribute(
+          "data-tone",
+          "needs-you",
+        );
         await shoot(
           page,
           testInfo,

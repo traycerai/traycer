@@ -11,7 +11,6 @@ import {
   replaceMountedEpicSession,
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
 import {
   rowFromHostEntry,
   type MergedNotificationRow,
@@ -109,32 +108,72 @@ afterEach(() => {
 });
 
 describe("<NotificationRow /> chat mark", () => {
-  it("leads a bot's row with its mascot and the row's glyph colour on the badge", () => {
+  it("leads an open approval row with its mascot and a needs-you dot", () => {
     warmEpic(EPIC_ID, CHATS);
     const entry = renderRow(buildRow({}));
 
     const mark = within(entry).getByTestId("notification-chat-mark");
     expect(mark.getAttribute("data-chat-mark")).toBe("bot");
     expect(within(mark).queryByTestId("bot-mascot-bot")).not.toBeNull();
-    const badge = within(mark).getByTestId("notification-mark-badge");
-    const glyph = badge.querySelector("svg");
-    expect(glyph).not.toBeNull();
-    expect(glyph?.getAttribute("class")).toContain(
-      NOTIFICATION_STATUS_TONES.approval.className,
-    );
-    expect(glyph?.getAttribute("class")).toContain("size-2.5");
+    expect(
+      within(mark)
+        .getByTestId("notification-mark-dot")
+        .getAttribute("data-tone"),
+    ).toBe("needs-you");
   });
 
-  it("keeps a failure row's destructive colour on the badge", () => {
+  it("gives a failure row a failed dot", () => {
     warmEpic(EPIC_ID, CHATS);
     const entry = renderRow(
       buildRow({ hostKind: "agent.stalled", severity: "failure" }),
     );
 
-    const badge = within(entry).getByTestId("notification-mark-badge");
-    expect(badge.querySelector("svg")?.getAttribute("class")).toContain(
-      "text-destructive",
+    expect(
+      within(entry)
+        .getByTestId("notification-mark-dot")
+        .getAttribute("data-tone"),
+    ).toBe("failed");
+  });
+
+  it("omits the dot when an approval has been resolved", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(buildRow({ resolvedAt: 2_000 }));
+
+    expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
+  });
+
+  it("omits the dot for a resolved browser request about a chat", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({
+        hostKind: "browser.human.needed",
+        payload: {
+          kind: "browserSession",
+          epicId: EPIC_ID,
+          sessionId: "session-1",
+          tabId: "tab-1",
+          requestingChatId: "bot",
+        },
+        chatSender: {
+          chatKind: "bot",
+          hostId: "host-a",
+          bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+        },
+        resolvedAt: 2_000,
+      }),
     );
+
+    expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+    expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
+  });
+
+  it("omits the dot for a done row", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({ severity: "done", outcome: "completed" }),
+    );
+
+    expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
   });
 
   it("leads an agent's row with the worker mark", () => {
@@ -217,7 +256,7 @@ describe("<NotificationRow /> chat mark", () => {
     );
 
     expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
-    expect(within(entry).queryByTestId("notification-mark-badge")).toBeNull();
+    expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
   });
 
   it("does not read the row's origin host as the chat's host", () => {
@@ -243,7 +282,7 @@ describe("<NotificationRow /> chat mark", () => {
     const entry = renderRow(buildRow({}));
 
     expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
-    expect(within(entry).queryByTestId("notification-mark-badge")).toBeNull();
+    expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
     expect(entry.querySelector("svg")?.getAttribute("class")).toContain(
       "size-4",
     );
@@ -256,7 +295,7 @@ describe("<NotificationRow /> chat mark", () => {
     );
 
     expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
-    expect(within(entry).queryByTestId("notification-mark-badge")).toBeNull();
+    expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
   });
 
   it("leaves a terminal row and a task row unmarked in an open task", () => {
@@ -298,7 +337,7 @@ describe("<NotificationRow /> chat mark", () => {
     const markOf = (entry: HTMLElement) =>
       within(entry).getByTestId("notification-chat-mark");
 
-    it("leads a bot's row with the sender's mascot and the badge", () => {
+    it("leads a bot's row with the sender's mascot and a needs-you dot", () => {
       const entry = renderRow(buildRow({ chatSender: botSender }));
 
       expect(markOf(entry).getAttribute("data-chat-mark")).toBe("bot");
@@ -306,8 +345,10 @@ describe("<NotificationRow /> chat mark", () => {
         within(markOf(entry)).queryByTestId("bot-mascot-docs-bot"),
       ).not.toBeNull();
       expect(
-        within(markOf(entry)).queryByTestId("notification-mark-badge"),
-      ).not.toBeNull();
+        within(markOf(entry))
+          .getByTestId("notification-mark-dot")
+          .getAttribute("data-tone"),
+      ).toBe("needs-you");
     });
 
     it("leads a thread's row with the thread mark", () => {
