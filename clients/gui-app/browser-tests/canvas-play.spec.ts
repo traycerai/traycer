@@ -17,6 +17,7 @@ interface PlayProbe {
   readonly addPointThread: () => void;
   readonly addSecondThreadOnBoardA: () => void;
   readonly makeBoardBThreadOlder: () => void;
+  readonly seedSidebarPinLayout: () => void;
   readonly rewriteBoardA: () => void;
   readonly holdBoardReloadRead: () => void;
   readonly isBoardReloadReadHeld: () => boolean;
@@ -1958,6 +1959,168 @@ test.describe("comment pin numbers", () => {
     await expect(commentPin(page, 3)).toBeVisible();
     expect(await boardNearestPin(page, 1)).toBe("B");
     expect(await boardNearestPin(page, 2)).toBe("A");
+  });
+
+  test("sidebar cards match the canvas pin numbers, stay circular for multi-digit pins, keep resolved pin opacity, and fit a narrow sidebar", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.seedSidebarPinLayout(),
+    );
+
+    // Canvas pins: B = 1, whole-canvas = slot 2 (no pin), A = 3, 8 resolved = 4..11, point = 12.
+    const pinB = page.locator('[data-comment-pin="thread-b"]');
+    const pinA = page.locator('[data-comment-pin="thread-a"]');
+    const pinPoint = page.locator('[data-comment-pin="thread-point"]');
+    await expect(pinB).toHaveText("1");
+    await expect(pinA).toHaveText("3");
+    await expect(pinPoint).toHaveText("12");
+
+    await pinB.click();
+    const sidebar = commentsSidebar(page);
+    await expect(sidebar).toBeVisible();
+
+    const cards = sidebar.locator('[data-slot="comment-thread-card"]');
+    await expect(cards).toHaveCount(4);
+
+    // Each anchored sidebar card carries the exact same numeral as its canvas pin;
+    // the whole-canvas card carries none.
+    const cardA = sidebar
+      .getByRole("button", { name: /^Pin 3,/ })
+      .locator("..");
+    const cardB = sidebar
+      .getByRole("button", { name: /^Pin 1,\s+Board B headline/ })
+      .locator("..");
+    const cardPoint = sidebar
+      .getByRole("button", { name: /^Pin 12,\s+Canvas spacing/ })
+      .locator("..");
+    const cardWhole = sidebar
+      .getByRole("button", { name: /^Whole canvas\b/ })
+      .locator("..");
+
+    await expect(cardA.locator('[data-slot="comment-thread-pin"]')).toHaveText(
+      "3",
+    );
+    await expect(cardB.locator('[data-slot="comment-thread-pin"]')).toHaveText(
+      "1",
+    );
+    await expect(
+      cardPoint.locator('[data-slot="comment-thread-pin"]'),
+    ).toHaveText("12");
+    await expect(
+      cardWhole.locator('[data-slot="comment-thread-pin"]'),
+    ).toHaveCount(0);
+
+    // Single-digit and double-digit badges both measure as circles, aligned
+    // cleanly beside bare (centered) and quoted (top-aligned) headers.
+    const geometry = await sidebar.evaluate((root) => {
+      const measurePin = (selectorText: string) => {
+        const pin = Array.from(
+          root.querySelectorAll<HTMLElement>(
+            '[data-slot="comment-thread-pin"]',
+          ),
+        ).find((node) => node.textContent === selectorText);
+        if (pin === undefined) return null;
+        const toggle = pin.closest<HTMLElement>(
+          '[data-slot="comment-thread-toggle"]',
+        );
+        const textCol = pin.nextElementSibling;
+        if (toggle === null || !(textCol instanceof HTMLElement)) return null;
+        const pinRect = pin.getBoundingClientRect();
+        const colRect = textCol.getBoundingClientRect();
+        return {
+          width: pinRect.width,
+          height: pinRect.height,
+          pinRight: pinRect.right,
+          colLeft: colRect.left,
+          pinTop: pinRect.top,
+          colTop: colRect.top,
+          pinCenterY: pinRect.top + pinRect.height / 2,
+          colCenterY: colRect.top + colRect.height / 2,
+        };
+      };
+      return {
+        quoted: measurePin("1"),
+        bare: measurePin("3"),
+        doubleDigit: measurePin("12"),
+      };
+    });
+    if (
+      geometry.quoted === null ||
+      geometry.bare === null ||
+      geometry.doubleDigit === null
+    )
+      throw new Error("expected pin badges were not laid out");
+    for (const badge of [
+      geometry.quoted,
+      geometry.bare,
+      geometry.doubleDigit,
+    ]) {
+      expect(badge.width).toBeGreaterThanOrEqual(19);
+      expect(Math.abs(badge.width - badge.height)).toBeLessThanOrEqual(1);
+      expect(badge.pinRight).toBeLessThanOrEqual(badge.colLeft + 0.5);
+    }
+    expect(
+      Math.abs(geometry.quoted.pinTop - geometry.quoted.colTop),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(geometry.bare.pinCenterY - geometry.bare.colCenterY),
+    ).toBeLessThanOrEqual(2);
+
+    // Narrow sidebar width: zero horizontal overflow and multi-digit badge stays circular.
+    await sidebar.evaluate((el) => {
+      el.style.width = "200px";
+    });
+    await nextFrames(page, 2);
+    const narrowCheck = await sidebar.evaluate((root) => {
+      const overflowing = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-slot="comment-thread-card"]'),
+      ).filter((card) => card.scrollWidth > card.clientWidth + 1).length;
+      const pin12 = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-slot="comment-thread-pin"]'),
+      ).find((node) => node.textContent === "12");
+      const rect = pin12?.getBoundingClientRect() ?? null;
+      return {
+        overflowing,
+        width: rect?.width ?? 0,
+        height: rect?.height ?? 0,
+      };
+    });
+    expect(narrowCheck.overflowing).toBe(0);
+    expect(narrowCheck.width).toBeGreaterThanOrEqual(19);
+    expect(
+      Math.abs(narrowCheck.width - narrowCheck.height),
+    ).toBeLessThanOrEqual(1);
+
+    // Resolved tab keeps original numbers (4..11) and keeps the pin badge opaque
+    // (full contrast) while dimming the card's text column.
+    await sidebar.getByRole("tab", { name: "Resolved" }).click();
+    const resolvedPin = sidebar
+      .locator('[data-slot="comment-thread-card"][data-resolved="true"]')
+      .first()
+      .locator('[data-slot="comment-thread-pin"]');
+    await expect(resolvedPin).toHaveText("4");
+    const opacities = await resolvedPin.evaluate((pin) => {
+      let effectivePinOpacity = 1;
+      for (
+        let node: Element | null = pin;
+        node !== null;
+        node = node.parentElement
+      ) {
+        effectivePinOpacity *= Number.parseFloat(
+          window.getComputedStyle(node).opacity,
+        );
+      }
+      const textCol = pin.nextElementSibling;
+      const textColOpacity =
+        textCol instanceof HTMLElement
+          ? Number.parseFloat(window.getComputedStyle(textCol).opacity)
+          : 1;
+      return { effectivePinOpacity, textColOpacity };
+    });
+    expect(opacities.effectivePinOpacity).toBeCloseTo(1, 2);
+    expect(opacities.textColOpacity).toBeCloseTo(0.7, 2);
   });
 });
 
