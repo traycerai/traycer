@@ -382,18 +382,13 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     );
 
     // Neither the notice NOR the transcript yet - a stale "not published"
-    // flash is exactly the bug this branch exists to prevent. The bounded
-    // load state (not a bare spinner testid) is what covers the window now -
-    // see `published-chat-tile.tsx`'s `boundedLoad` arm. This suite never
-    // seeds `useSelectionAuthorityStore`, so the lease read is null and the
-    // load answers "connecting" (pending, host itself not yet up) rather than
-    // "loading" (host up, content still pending) - either is a non-ready,
-    // non-terminal pending arm, which is all this test asserts.
-    const loadState = screen.queryByTestId(
-      `published-chat-tile-load-${NODE.id}`,
-    );
-    expect(loadState).not.toBeNull();
-    expect(loadState?.getAttribute("data-load-kind")).toBe("connecting");
+    // flash is exactly the bug this branch exists to prevent. With no host
+    // lease, the pending read takes the connecting path.
+    const loadState = screen.getByTestId(`published-chat-tile-load-${NODE.id}`);
+    expect(loadState.getAttribute("data-load-kind")).toBe("connecting");
+    expect(
+      within(loadState).getByText("Loading a copy of this chat…"),
+    ).toBeDefined();
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
   });
