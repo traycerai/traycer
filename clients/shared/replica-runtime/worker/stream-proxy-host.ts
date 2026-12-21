@@ -18,8 +18,18 @@
  *   3. `dispose()` closes every real session it opened, so a worker that goes
  *      away cannot leave a live subscription behind it.
  */
-import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type {
+  IStreamClient,
+  StreamParamsProvider,
+} from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  parseEpicStatusFrame,
+  type EpicStatusServerFrame,
+  type EpicStatusSnapshotFrame,
+} from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
+import { EPIC_STATUS_ARTIFACT_PAIR_MINOR } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   timeOpenStream,
   type OpenStreamMark,
@@ -29,6 +39,7 @@ import {
   ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type {
   MainToWorkerEvent,
   StreamProxyWorkerEvent,
@@ -113,18 +124,43 @@ function subscribeProxied(
   guarded: boolean,
   params: unknown,
   paramsProvider: (() => unknown) | null,
+  requiredStateVersion: SchemaVersion | undefined,
+  allowsStateDeclaration: () => boolean,
   onStateDeclaration: () => void,
 ): IStreamSession | null {
   if (method === "epic.state.subscribe") {
-    return streams.subscribeWithParamsProvider(method, (version) => {
+    const read: StreamParamsProvider<HostStreamRpcRegistry, typeof method> = (
+      version,
+    ) => {
+      if (
+        requiredStateVersion !== undefined &&
+        version?.major !== requiredStateVersion.major
+      )
+        throw new Error("The transport changed the task's selected state line");
       const answer = parseStateOpenParams(
         paramsProvider === null ? params : paramsProvider(),
         version,
-        paramsProvider !== null,
+        paramsProvider !== null && requiredStateVersion === undefined,
       );
       onStateDeclaration();
       return answer;
-    });
+    };
+    if (requiredStateVersion === undefined)
+      return streams.subscribeWithParamsProvider(method, read);
+    if (streams.subscribeWithParamsProviderAtVersion === undefined) return null;
+    let claimed = false;
+    return streams.subscribeWithParamsProviderAtVersion(
+      method,
+      requiredStateVersion,
+      Object.assign(read, {
+        claimDeclaration: () => {
+          if (claimed || !allowsStateDeclaration()) return false;
+          claimed = true;
+          return true;
+        },
+        declarationStillAuthorized: allowsStateDeclaration,
+      }),
+    );
   }
   if (!guarded) {
     return paramsProvider === null
@@ -149,6 +185,70 @@ function subscribeProxied(
   );
 }
 
+interface StatusSelectionProof {
+  readonly streamId: number;
+  readonly cycle: number;
+  readonly stateMajor: number;
+}
+
+interface StatusSelectionEvidence {
+  readonly authorityEpoch: string;
+  readonly securityEpoch: number;
+  readonly permissionRole: EpicStatusSnapshotFrame["permissionRole"];
+  readonly pair: EpicArtifactPair | "none" | null;
+}
+
+function selectionEvidenceAfter(
+  frame: EpicStatusServerFrame | null,
+  previous: StatusSelectionEvidence | null,
+): StatusSelectionEvidence | null {
+  if (frame === null || frame.kind === "pong") return previous;
+  if (frame.kind === "snapshot") {
+    return {
+      authorityEpoch: frame.authorityEpoch,
+      securityEpoch: frame.securityEpoch,
+      permissionRole: frame.permissionRole,
+      pair:
+        frame.deletion.state === "deleted"
+          ? "none"
+          : "artifactPair" in frame
+            ? frame.artifactPair
+            : "state1",
+    };
+  }
+  if (frame.kind === "artifactPairSelected") {
+    return previous?.authorityEpoch === frame.authorityEpoch &&
+      previous.pair === null
+      ? { ...previous, pair: frame.artifactPair }
+      : previous;
+  }
+  if (previous?.authorityEpoch !== frame.authorityEpoch) return null;
+  switch (frame.kind) {
+    case "permissionChanged":
+      return {
+        ...previous,
+        permissionRole: frame.permissionRole,
+        securityEpoch: frame.securityEpoch,
+      };
+    case "epicDeleted":
+      return { ...previous, pair: "none" };
+    default:
+      return previous;
+  }
+}
+
+function selectionEvidenceChanged(
+  before: StatusSelectionEvidence | null,
+  after: StatusSelectionEvidence | null,
+): boolean {
+  return (
+    before?.authorityEpoch !== after?.authorityEpoch ||
+    before?.securityEpoch !== after?.securityEpoch ||
+    before?.permissionRole !== after?.permissionRole ||
+    before?.pair !== after?.pair
+  );
+}
+
 export function createStreamProxyHost(
   streams: IStreamClient<HostStreamRpcRegistry>,
   push: StreamProxyPush,
@@ -168,6 +268,8 @@ export function createStreamProxyHost(
    */
   const openedGuards = new Map<number, unknown>();
   let disposed = false;
+  let nextStatusCycle = 0;
+  let currentStatus: StatusSelectionProof | null = null;
 
   function wire(
     streamId: number,
@@ -175,7 +277,40 @@ export function createStreamProxyHost(
     method: EpicWorkerStreamMethod,
     mark: OpenStreamMark | undefined,
   ): void {
+    let statusEvidence: StatusSelectionEvidence | null = null;
+    let statusProof: StatusSelectionProof | null = null;
+    let statusOpen = false;
     session.onServerFrame((envelope, binaryPayload) => {
+      if (method === "epic.status.subscribe" && binaryPayload === null) {
+        const version = session.getNegotiatedSchemaVersion();
+        const frame =
+          version?.major === 1
+            ? parseEpicStatusFrame(
+                envelope,
+                version.minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR,
+              )
+            : null;
+        const next = selectionEvidenceAfter(frame, statusEvidence);
+        if (selectionEvidenceChanged(statusEvidence, next)) {
+          statusEvidence = next;
+          if (
+            next !== null &&
+            next.permissionRole !== null &&
+            (next.pair === "state1" || next.pair === "state2Index1")
+          ) {
+            nextStatusCycle += 1;
+            statusProof = {
+              streamId,
+              cycle: nextStatusCycle,
+              stateMajor: next.pair === "state1" ? 1 : 2,
+            };
+          } else {
+            statusProof = null;
+          }
+          if (currentStatus?.streamId === streamId) currentStatus = null;
+          if (statusOpen) currentStatus = statusProof;
+        }
+      }
       if (
         mark &&
         (envelope.kind === "snapshot" || envelope.kind === "resumed")
@@ -192,12 +327,29 @@ export function createStreamProxyHost(
             streamId,
             envelope,
             binaryPayload: prepared === null ? null : prepared.bytes,
+            ...(method === "epic.status.subscribe"
+              ? {
+                  selectionCycle:
+                    currentStatus?.streamId === streamId
+                      ? currentStatus.cycle
+                      : null,
+                }
+              : {}),
           },
         },
         prepared === null ? NO_TRANSFER : prepared.transfer,
       );
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (method === "epic.status.subscribe") {
+        if (currentStatus?.streamId === streamId) currentStatus = null;
+        statusOpen = status === "open" && sessions.get(streamId) === session;
+        if (continuity === null) {
+          statusEvidence = null;
+          statusProof = null;
+        }
+        if (statusOpen) currentStatus = statusProof;
+      }
       if (
         status === "closed" &&
         reason?.kind === "fatalError" &&
@@ -228,6 +380,9 @@ export function createStreamProxyHost(
             retryCause,
             continuity,
             openRequestSent: session.hasSentOpenRequest(),
+            ...(currentStatus?.streamId === streamId
+              ? { selectionCycle: currentStatus.cycle }
+              : {}),
           },
         },
         NO_TRANSFER,
@@ -271,7 +426,14 @@ export function createStreamProxyHost(
       if (disposed) return;
       switch (event.kind) {
         case "stream/open": {
-          const { streamId, method, params, withParamsProvider } = event.open;
+          const {
+            streamId,
+            method,
+            params,
+            withParamsProvider,
+            requiredStateVersion,
+            stateSelectionCycle,
+          } = event.open;
           if (!isCarriedMethod(method)) {
             refuseOpen(
               streamId,
@@ -321,6 +483,13 @@ export function createStreamProxyHost(
                   // invokes it synchronously and a bridge round trip is not.
                   () => heldParams.get(streamId) ?? params
                 : null,
+              requiredStateVersion,
+              // Main can re-link before the worker processes the status loss.
+              // Check its actual status subscription at the physical send.
+              () =>
+                stateSelectionCycle !== undefined &&
+                currentStatus?.cycle === stateSelectionCycle &&
+                currentStatus.stateMajor === requiredStateVersion?.major,
               () =>
                 push(
                   { kind: "stream/state-declaration", streamId },
@@ -337,7 +506,9 @@ export function createStreamProxyHost(
             refuseOpen(
               streamId,
               STREAM_PROXY_CANNOT_PIN_CODE,
-              "This stream transport cannot pin the schema version a guarded open needs",
+              requiredStateVersion === undefined
+                ? "This stream transport cannot pin the schema version a guarded open needs"
+                : "This stream transport cannot pin the task's selected state line",
             );
             return;
           }
@@ -398,6 +569,8 @@ export function createStreamProxyHost(
           const session = sessions.get(event.stream.streamId);
           if (session === undefined) return;
           sessions.delete(event.stream.streamId);
+          if (currentStatus?.streamId === event.stream.streamId)
+            currentStatus = null;
           heldParams.delete(event.stream.streamId);
           openedGuards.delete(event.stream.streamId);
           session.close();
@@ -410,6 +583,7 @@ export function createStreamProxyHost(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      currentStatus = null;
       const open = [...sessions.entries()];
       sessions.clear();
       heldParams.clear();

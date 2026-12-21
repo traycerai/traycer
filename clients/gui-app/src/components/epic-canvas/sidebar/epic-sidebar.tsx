@@ -179,6 +179,7 @@ import {
 } from "@/lib/epic-tree-cascade";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
@@ -1205,6 +1206,10 @@ function LeftPanelSection(props: {
   readonly collapsed: boolean;
 }) {
   const index = useArtifactIndexSession();
+  const projected = useMaybeEpicStore(
+    projectionHasArtifactRecords,
+    projectionHasArtifactRecords(null),
+  );
   if (index !== null && props.panel.Actions === ArtifactsPanelActions) {
     return (
       <ArtifactIndexSelectionProvider
@@ -1219,6 +1224,7 @@ function LeftPanelSection(props: {
     );
   }
   if (
+    projected &&
     isSidebarBulkSelectionPanelId(props.panel.id) &&
     props.panel.Actions === ArtifactsPanelActions
   ) {
@@ -1375,6 +1381,11 @@ function SidebarReparentPanelDropZone(props: {
 function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   const handoff = useNewTaskHandoff(props.epicId);
   const index = useSidebarArtifactIndexTree();
+  const projected = useMaybeEpicStore(
+    projectionHasArtifactRecords,
+    projectionHasArtifactRecords(null),
+  );
+  if (index === null && !projected) return ARTIFACTS_PANEL_SKELETON;
   const tree = (
     <SidebarReparentPanelDropZone
       epicId={props.epicId}
@@ -1757,6 +1768,11 @@ function SidebarBulkDeleteController(props: {
   );
   const handleConfirmDelete = useCallback(() => {
     if (pendingDeleteIds === null || deletePending) return;
+    const now = epicHandle.store.getState();
+    if (!projectionHasArtifactRecords(now)) {
+      closeDeleteDialog();
+      return;
+    }
     // The dialog's confirm is already disabled while this is non-null; the
     // check is here too because a keyboard submit is not the button.
     if (blockedDeleteReason !== null || readUnavailable()) return;
@@ -1765,7 +1781,6 @@ function SidebarBulkDeleteController(props: {
       tree,
       isAgentId: (id) => isAgentRecord(recordById.get(id)),
     });
-    const now = epicHandle.store.getState();
     // The bots this deletes are leaving from here on, so no other delete or
     // archive of one of them starts meanwhile.
     const leavingBots = beginBotsDelete(props.epicId, now, deleteIds);
@@ -2502,8 +2517,16 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
 
 function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const index = useSidebarArtifactIndexTree();
+  const projected = useMaybeEpicStore(
+    projectionHasArtifactRecords,
+    projectionHasArtifactRecords(null),
+  );
   if (index !== null) return <IndexedArtifactsPanelActions {...props} />;
-  return <LegacyArtifactsPanelActions {...props} />;
+  return projected ? (
+    <LegacyArtifactsPanelActions {...props} />
+  ) : (
+    <OpeningArtifactActions {...props} />
+  );
 }
 
 function LegacyArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {

@@ -137,6 +137,7 @@ import type {
   OpenEpicStoreHandle,
   PendingChatCreationsRead,
 } from "@/stores/epics/open-epic/store";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -628,9 +629,9 @@ interface ControllerEntry {
 
 interface AttachedArtifactIndex {
   readonly handle: OpenEpicStoreHandle;
-  /** Open once the lane is decided served; `null` before, and for good if not. */
+  /** An index session with standing under the held handle's current selection. */
   session: ArtifactIndexSession | null;
-  /** Stops waiting for the decision; a no-op once it is made. */
+  /** Releases the handle and connection subscriptions and any index lane. */
   stopDeciding: () => void;
 }
 
@@ -848,7 +849,6 @@ function createEpicSessionController(): EpicSessionController {
     if (attached === null) return;
     entry.artifactIndex = null;
     attached.stopDeciding();
-    attached.session?.dispose();
   }
 
   /**
@@ -857,11 +857,8 @@ function createEpicSessionController(): EpicSessionController {
    * replaces the handle closes the lane, and a re-point opens the
    * replacement's own.
    *
-   * It starts only once that handle is published: a handle no consumer ever
-   * saw opens no lane. Whether
-   * the session uses the lane is decided once, as soon as its transport can
-   * say, and the decision and the lane are held for the handle's life, a gap
-   * in the environment included.
+   * It starts only once that handle is published. Replacing the worker's
+   * selection retires the old lane before the new source is published.
    */
   function syncArtifactIndex(entry: ControllerEntry): void {
     const held = writeThroughHandleFor(entry);
@@ -881,28 +878,81 @@ function createEpicSessionController(): EpicSessionController {
       stopDeciding: () => undefined,
     };
     entry.artifactIndex = next;
-    const decided = (): boolean => {
-      const served = source.serves(client);
-      if (served === null) return false;
-      if (served) {
-        next.session = openArtifactIndexSession(
+    let lane: ArtifactIndexSession | null = null;
+    let mode: OpenEpicState["artifactRecordMode"] = null;
+    let stopStanding: (() => void) | null = null;
+    const releaseLane = (): void => {
+      stopStanding?.();
+      stopStanding = null;
+      lane?.dispose();
+      lane = null;
+    };
+    const syncStanding = (): boolean => {
+      const standing = lane?.store.getState();
+      const session =
+        mode === null ||
+        (standing?.authorityEpoch === mode.authorityEpoch &&
+          standing.indexConfirmed)
+          ? lane
+          : null;
+      if (session === next.session) return false;
+      next.session = session;
+      return true;
+    };
+    const notify = (): void => {
+      entry.tabSnapshots = new Map();
+      emit();
+    };
+    const decide = (): boolean | null => {
+      const state = held.store.getState();
+      const served = source.serves(client, state);
+      const current = state.artifactRecordMode;
+      if (lane !== null && (!served || mode !== current)) releaseLane();
+      mode = current;
+      if (served && lane === null) {
+        lane = openArtifactIndexSession(
           entry.epicId,
           source.streamClientFor(client),
           handleArtifactIndexAccounts.get(held) ?? null,
         );
+        stopStanding = lane.store.subscribe(() => {
+          if (entry.artifactIndex === next && syncStanding()) notify();
+        });
       }
-      return true;
+      return served;
     };
-    if (decided()) return;
-    const stop = client.subscribeMethodSupport(() => {
-      if (entry.artifactIndex !== next || !decided()) return;
-      stop();
-      next.stopDeciding = () => undefined;
-      if (next.session === null) return;
-      entry.tabSnapshots = new Map();
-      emit();
-    });
-    next.stopDeciding = stop;
+    const initial = decide();
+    let decision = initial;
+    syncStanding();
+    const refresh = (): boolean | null => {
+      if (entry.artifactIndex !== next) return null;
+      const served = decide();
+      const decisionChanged = decision !== served;
+      decision = served;
+      if (syncStanding() || decisionChanged) notify();
+      return served;
+    };
+    const stopMode = TASK_STATE_SELECTION_SUPPORTED
+      ? held.store.subscribe((state, previous) => {
+          if (
+            state.artifactRecordMode !== previous.artifactRecordMode ||
+            state.installedArm !== previous.installedArm
+          )
+            refresh();
+        })
+      : null;
+    const stopSupport: (() => void) | null =
+      TASK_STATE_SELECTION_SUPPORTED || initial === null
+        ? client.subscribeMethodSupport(() => {
+            if (refresh() !== null && !TASK_STATE_SELECTION_SUPPORTED)
+              stopSupport?.();
+          })
+        : null;
+    next.stopDeciding = () => {
+      stopMode?.();
+      stopSupport?.();
+      releaseLane();
+    };
   }
 
   /**
@@ -912,16 +962,19 @@ function createEpicSessionController(): EpicSessionController {
    */
   function readsThroughLane(handle: OpenEpicStoreHandle): boolean | null {
     const client = handleStreamClients.get(handle);
-    return client === undefined ? false : clientReadsThroughLane(client);
+    return client === undefined
+      ? false
+      : clientReadsThroughLane(client, handle.store.getState());
   }
 
   /** The same decision for the session on `client`. */
   function clientReadsThroughLane(
     client: IHostStreamClient<HostStreamRpcRegistry>,
+    state: OpenEpicState | null,
   ): boolean | null {
     if (environment === null) return null;
     const source = environment.artifactIndexLane;
-    return source === null ? false : source.serves(client);
+    return source === null ? false : source.serves(client, state);
   }
 
   /**
@@ -951,6 +1004,15 @@ function createEpicSessionController(): EpicSessionController {
           entry.epicId,
           indexLaneOn(source.streamClientFor(client)),
           onChange,
+          TASK_STATE_SELECTION_SUPPORTED
+            ? () => {
+                const mode = handle.store.getState().artifactRecordMode;
+                return mode?.pair === "state2Index1" &&
+                  readsThroughLane(handle) === true
+                  ? mode.authorityEpoch
+                  : null;
+              }
+            : undefined,
         );
       }
       return attached.session === null
@@ -959,8 +1021,33 @@ function createEpicSessionController(): EpicSessionController {
     };
     return decidedPresence(
       decide,
-      (listener) => client.subscribeMethodSupport(listener),
+      (listener) => {
+        const stop = client.subscribeMethodSupport(listener);
+        if (!TASK_STATE_SELECTION_SUPPORTED) return stop;
+        const stopMode = handle.store.subscribe((state, previous) => {
+          if (
+            state.artifactRecordMode !== previous.artifactRecordMode ||
+            state.installedArm !== previous.installedArm
+          )
+            listener();
+        });
+        listeners.add(listener);
+        return () => {
+          stop();
+          stopMode();
+          listeners.delete(listener);
+        };
+      },
       onChange,
+      TASK_STATE_SELECTION_SUPPORTED
+        ? () => {
+            const attached = entry.artifactIndex;
+            if (attached?.handle === handle && attached.session !== null)
+              return attached.session;
+            const state = handle.store.getState();
+            return state.artifactRecordMode ?? state.installedArm;
+          }
+        : undefined,
     );
   }
 
@@ -2407,7 +2494,8 @@ function createEpicSessionController(): EpicSessionController {
             : [],
         artifactRecordsFor: (client) =>
           createArtifactRecordPort({
-            readsThroughLane: () => clientReadsThroughLane(client),
+            readsThroughLane: () =>
+              clientReadsThroughLane(client, built?.store.getState() ?? null),
             session: () =>
               built !== null && entry.artifactIndex?.handle === built
                 ? entry.artifactIndex.session

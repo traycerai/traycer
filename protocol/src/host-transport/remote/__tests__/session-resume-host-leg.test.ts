@@ -30,7 +30,10 @@ import type {
   ConnectionManifest,
   ManifestMethodEntry,
 } from "../../../framework/ws-protocol";
-import { STATE_STREAM_VERSION_UNAVAILABLE } from "../stream-codec";
+import {
+  STATE_STREAM_VERSION_UNAVAILABLE,
+  STREAM_DECLARATION_REQUIRES_SELECTION,
+} from "../stream-codec";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
@@ -3320,6 +3323,40 @@ describe("RemoteSession host-leg resume", () => {
     };
   }
 
+  /** Holds the seal of each frame of `type` from `arm` until `release`; `held` counts the seals waiting. */
+  function holdSealsOf(type: number): {
+    readonly arm: () => void;
+    readonly held: () => number;
+    readonly release: () => void;
+  } {
+    const original = NoiseChannel.prototype.encrypt;
+    let gate: Promise<void> | null = null;
+    let open: () => void = () => undefined;
+    let held = 0;
+    vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+      async function (this: NoiseChannel, muxFrame: Uint8Array) {
+        const waiting = gate;
+        if (waiting !== null && muxFrame[1] === type) {
+          held += 1;
+          await waiting;
+        }
+        return original.call(this, muxFrame);
+      },
+    );
+    return {
+      arm: () => {
+        gate = new Promise<void>((resolve) => {
+          open = resolve;
+        });
+      },
+      held: () => held,
+      release: () => {
+        gate = null;
+        open();
+      },
+    };
+  }
+
   describe("the pacer is charged the bytes a credential update is actually written with", () => {
     const SHORT = "short-bearer";
     const LARGE = "g".repeat(60_000);
@@ -3960,6 +3997,185 @@ describe("RemoteSession host-leg resume", () => {
       expect(stateSubscribes(fixture)).toHaveLength(1);
       expect(open.provided).toEqual([version]);
       expect(fixture.host.handshakes).toBe(1);
+    });
+
+    /** A task-state open whose authorization the test can revoke after it is queued. */
+    function openGuarded(fixture: Fixture, epicId: string) {
+      const authorized = { value: true };
+      const fatal: { code: string | null } = { code: null };
+      const stream = fixture.session.subscribeWithParamsProviderAtVersion(
+        STATE_METHOD,
+        { major: 1, minor: 0 },
+        Object.assign(() => ({ epicId, resume: null }), {
+          claimDeclaration: () => true,
+          declarationStillAuthorized: () => authorized.value,
+        }),
+      );
+      stream.onStatusChange((status, reason) => {
+        if (status === "closed" && reason?.kind === "fatalError") {
+          fatal.code = reason.details.code;
+        }
+      });
+      return { stream, authorized, fatal };
+    }
+
+    it("ends a queued state open with the selection refusal when its authorization is revoked before an unrelated held write drains, on the same ready carrier, and the live sibling's SUBSCRIBE is the first state frame the host reads", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      const { host, session } = fixture;
+      const carrier = host.live();
+      const seals = holdSealsOf(MuxFrameType.REQUEST);
+      seals.arm();
+      void callStatus(session).catch(() => undefined);
+      await until(() => seals.held() === 1);
+
+      const queued = openGuarded(fixture, "task-a");
+      queued.authorized.value = false;
+      // The sibling queues behind the revoked open on the same writer.
+      const sibling = openState(fixture, "task-b", { major: 2, minor: 0 });
+      seals.release();
+      await until(() => stateSubscribes(fixture).length >= 1);
+
+      // The sibling's wire event is the boundary: the revoked open was queued
+      // first, so had it been sent it would have been read before this.
+      expect(stateSubscribes(fixture)).toHaveLength(1);
+      expect(stateSubscribes(fixture)[0]?.params).toEqual({
+        epicId: "task-b",
+        resume: null,
+      });
+      expect(queued.fatal.code).toBe(STREAM_DECLARATION_REQUIRES_SELECTION);
+      expect(sibling.fatalCode()).toBeNull();
+      expect(host.handshakes).toBe(1);
+      expect(host.opens).toBe(1);
+      expect(host.connections).toHaveLength(1);
+      expect(host.live()).toBe(carrier);
+      expect(carrier.socket.closed).toBe(false);
+      expect(session.isReady()).toBe(true);
+    });
+
+    it("never delivers a state SUBSCRIBE whose authorization is revoked while its own frame waits in seal, and rebuilds the carrier without resuming its ledger", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      const { host, session } = fixture;
+      const seals = holdSealsOf(MuxFrameType.SUBSCRIBE);
+      seals.arm();
+      const guarded = openGuarded(fixture, "task-a");
+      await until(() => seals.held() === 1);
+
+      guarded.authorized.value = false;
+      seals.release();
+      await advanceUntil(
+        () => host.handshakes === 2 && host.opens === 2 && session.isReady(),
+        30_000,
+      );
+
+      expect(guarded.fatal.code).toBe(STREAM_DECLARATION_REQUIRES_SELECTION);
+      expect(stateSubscribes(fixture)).toEqual([]);
+      expect(
+        host.clientFrames.filter(
+          (frame) =>
+            frame.type === MuxFrameType.SUBSCRIBE &&
+            frame.method === STATE_METHOD,
+        ),
+      ).toEqual([]);
+      expect(host.resumes).toEqual([]);
+    });
+
+    it("never replays a state SUBSCRIBE that was lost in a gap when its authorization is revoked after the resume attempt has started", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      const { host, session } = fixture;
+      // The starter stream is subscribed and open before the gap, so the write
+      // measured below is the guarded SUBSCRIBE and HELD is observable on it.
+      await host.waitForSubscription(1);
+      await host.tick(0);
+      await until(() => fixture.ticks.length === 1);
+      const socket = host.live().socket;
+      const before = socket.binarySends;
+      host.loseLeg();
+      const guarded = openGuarded(fixture, "task-a");
+      // The SUBSCRIBE is written into the gap and the host never reads it.
+      await advanceUntil(() => socket.binarySends > before, 20_000);
+      expect(stateSubscribes(fixture)).toEqual([]);
+
+      const seals = holdSealsOf(MuxFrameType.SUBSCRIBE);
+      seals.arm();
+      host.attach();
+      await until(() => host.resumes.length === 1 && seals.held() === 1);
+
+      guarded.authorized.value = false;
+      seals.release();
+      await advanceUntil(
+        () => host.opens === 2 && host.handshakes === 2 && session.isReady(),
+        30_000,
+      );
+
+      expect(host.resumes).toHaveLength(1);
+      expect(guarded.fatal.code).toBe(STREAM_DECLARATION_REQUIRES_SELECTION);
+      expect(stateSubscribes(fixture)).toEqual([]);
+      expect(
+        host.clientFrames.filter(
+          (frame) =>
+            frame.type === MuxFrameType.SUBSCRIBE &&
+            frame.method === STATE_METHOD,
+        ),
+      ).toEqual([]);
+    });
+
+    it("ends a still-owned declaration lost in a gap when its proof stays unavailable through HELD and the resume, sending no state SUBSCRIBE, and lets a freshly authorized stream declare on the fresh connection", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      const { host, session } = fixture;
+      // The starter stream is subscribed and open before the gap, so the write
+      // measured below is the guarded SUBSCRIBE and HELD is observable on it.
+      await host.waitForSubscription(1);
+      await host.tick(0);
+      await until(() => fixture.ticks.length === 1);
+      const socket = host.live().socket;
+      const before = socket.binarySends;
+      host.loseLeg();
+      const old = openGuarded(fixture, "task-a");
+      await advanceUntil(() => socket.binarySends > before, 20_000);
+      expect(stateSubscribes(fixture)).toEqual([]);
+
+      // The proof is unavailable while the connection goes HELD, which the
+      // fixture's already-open starter stream reports, and stays so through
+      // the resume attempt: it cannot return before a continuation.
+      old.authorized.value = false;
+      host.control("host_detached");
+      await step(RESUME_MASK_MS);
+      expect(fixture.statuses).toContainEqual(HELD);
+
+      host.attach();
+      await advanceUntil(
+        () => host.opens === 2 && host.handshakes === 2 && session.isReady(),
+        30_000,
+      );
+
+      expect(host.resumes).toHaveLength(1);
+      expect(old.fatal.code).toBe(STREAM_DECLARATION_REQUIRES_SELECTION);
+      expect(stateSubscribes(fixture)).toEqual([]);
+      expect(
+        host.clientFrames.filter(
+          (frame) =>
+            frame.type === MuxFrameType.SUBSCRIBE &&
+            frame.method === STATE_METHOD,
+        ),
+      ).toEqual([]);
+
+      // Fresh authorization is a new logical stream on the fresh connection.
+      const fresh = openGuarded(fixture, "task-a");
+      await until(() => stateSubscribes(fixture).length === 1);
+      expect(fresh.fatal.code).toBeNull();
+      expect(stateSubscribes(fixture)[0]).toMatchObject({
+        schemaVersion: { major: 1, minor: STATE_LATEST_V1 },
+        params: { epicId: "task-a", resume: null },
+      });
+      expect(
+        host.clientFrames
+          .filter(
+            (frame) =>
+              frame.type === MuxFrameType.SUBSCRIBE &&
+              frame.method === STATE_METHOD,
+          )
+          .map((frame) => frame.connection),
+      ).toEqual([1]);
     });
 
     const refusals: readonly {

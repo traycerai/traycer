@@ -108,6 +108,7 @@ import {
   selectStateSubscribeLine,
   selectStreamSubscribeVersion,
   STATE_STREAM_VERSION_UNAVAILABLE,
+  stateStreamNeedsSelection,
   type ParamsOf,
   type StreamParamsProvider,
 } from "./stream-codec";
@@ -1233,6 +1234,11 @@ interface ImmediateRedial {
   spent: boolean;
 }
 
+interface GuardedStateDeclaration {
+  readonly streamId: number;
+  readonly stream: LogicalStream;
+}
+
 interface ActiveConnection {
   readonly generation: number;
   /** The grant this relay attach presented; `null` on a direct pool leg. */
@@ -1301,6 +1307,8 @@ interface ActiveConnection {
    * negotiated.
    */
   readonly ledger: ResumeLedger;
+  /** Per-frame authorization guards for retained state SUBSCRIBE writes. */
+  readonly stateDeclarationWrites: Map<number, GuardedStateDeclaration>;
   /** Both peers advertised `SESSION_CAPABILITY_RESUME`; set at `openAck`. */
   resumeNegotiated: boolean;
   /**
@@ -2941,6 +2949,8 @@ export class RemoteSession<
       streamId,
       method,
       paramsProvider,
+      claimDeclaration: paramsProvider.claimDeclaration,
+      declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       // Recomputed against the host manifest at (re)subscribe; a provisional
       // client-canonical version is fine until then.
       schemaVersion: this.clientStreamCanonical(method),
@@ -4089,6 +4099,7 @@ export class RemoteSession<
       credentialUpdateSupported: false,
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
+      stateDeclarationWrites: new Map(),
       cloudVerdictUpdateSupported: false,
       idempotencyKeySupported: false,
       bodyCompressionSupported: false,
@@ -5951,6 +5962,14 @@ export class RemoteSession<
       this.stallReopenedStreamIds.delete(stream.streamId);
       return;
     }
+    if (!stream.mayDeclare()) {
+      stream.goFatal(stateStreamNeedsSelection());
+      this.traffic?.end(stream.streamId, true);
+      this.subscriptions.delete(stream.streamId);
+      this.clearStreamReopen(stream.streamId);
+      this.stallReopenedStreamIds.delete(stream.streamId);
+      return;
+    }
     // No tombstone to lift here - deliberately. A tombstoned id is dead on
     // BOTH peers: the host's R-2 ingest drop covers a SUBSCRIBE too, so
     // re-subscribing one could never be answered, and an earlier draft that
@@ -6708,6 +6727,7 @@ export class RemoteSession<
       return;
     }
     connection.ledger.trimReceived(received);
+    this.pruneStateDeclarationWrites(connection);
     this.clearResumeAckTimer();
     exchange.answered = true;
     connection.admittedExchanges = exchange.id;
@@ -8586,6 +8606,25 @@ export class RemoteSession<
     if (connection === null) {
       return;
     }
+    const stream =
+      frame.type === MuxFrameType.SUBSCRIBE
+        ? this.subscriptions.get(frame.streamId)
+        : undefined;
+    const declaration =
+      stream?.declarationStillAuthorized === undefined
+        ? null
+        : { streamId: frame.streamId, stream };
+    if (
+      declaration !== null &&
+      !this.stateDeclarationIsAuthorized(declaration)
+    ) {
+      this.refuseUnwritableStateDeclaration(
+        generation,
+        declaration,
+        frame.seq !== 0,
+      );
+      return;
+    }
     // Taken here: once written, a frame is resent only from the ledger, whose
     // bytes carry the bearer themselves.
     const carried = this.takeUnsentBearer(connection, frame);
@@ -8630,7 +8669,11 @@ export class RemoteSession<
     // The bytes about to be sealed are appended before the seal, in pull order:
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
-    connection.ledger.append(plaintext);
+    const index = connection.ledger.append(plaintext);
+    if (index !== null && declaration !== null)
+      connection.stateDeclarationWrites.set(index, declaration);
+    if (connection.stateDeclarationWrites.size > 0)
+      this.pruneStateDeclarationWrites(connection);
     if (pending !== undefined && !pending.sealed) {
       pending.detachAbort();
       pending.sealed = true;
@@ -8645,6 +8688,7 @@ export class RemoteSession<
         ? this.outboundSeq.get(frame.streamId)
         : undefined,
       null,
+      declaration,
     );
   }
 
@@ -8676,6 +8720,7 @@ export class RemoteSession<
         reportSent,
         undefined,
         { exchange, replacesIndex: null },
+        connection.stateDeclarationWrites.get(index) ?? null,
       );
       return;
     }
@@ -8700,6 +8745,7 @@ export class RemoteSession<
       reportSent,
       undefined,
       { exchange, replacesIndex: rewritten ? index : null },
+      null,
     );
   }
 
@@ -8771,6 +8817,49 @@ export class RemoteSession<
       "the session's credential can no longer be written",
       "not-host-evidence",
     );
+  }
+
+  private pruneStateDeclarationWrites(connection: ActiveConnection): void {
+    for (const index of connection.stateDeclarationWrites.keys()) {
+      if (connection.ledger.retains(index)) break;
+      connection.stateDeclarationWrites.delete(index);
+    }
+  }
+
+  private stateDeclarationIsAuthorized(
+    declaration: GuardedStateDeclaration,
+  ): boolean {
+    return (
+      this.subscriptions.get(declaration.streamId) === declaration.stream &&
+      declaration.stream.declarationStillAuthorized?.() === true
+    );
+  }
+
+  private refuseUnwritableStateDeclaration(
+    generation: number,
+    declaration: GuardedStateDeclaration,
+    retireCarrier: boolean,
+  ): void {
+    const current =
+      this.subscriptions.get(declaration.streamId) === declaration.stream;
+    if (current) this.detachStream(declaration.streamId);
+    // An unconfirmed declaration in the resume gap needs a fresh status
+    // proof. The gap must drain before status can continue, so abandon the
+    // carrier rather than replay the declaration using a held proof.
+    if (retireCarrier) {
+      this.handleConnectionLost(
+        generation,
+        "state selection changed before its subscription was written",
+        "not-host-evidence",
+      );
+    }
+    if (current) {
+      try {
+        declaration.stream.goFatal(stateStreamNeedsSelection());
+      } catch (error) {
+        console.error("[remote-session] stream close listener threw", error);
+      }
+    }
   }
 
   private discardLocalControl(
@@ -8863,6 +8952,7 @@ export class RemoteSession<
     reportSent: (bytes: number) => void,
     localSequence: { next: number } | undefined,
     resume: { exchange: ResumeExchange; replacesIndex: number | null } | null,
+    declaration: GuardedStateDeclaration | null,
   ): Promise<void> {
     const exchange = resume?.exchange ?? null;
     const replacesIndex = resume?.replacesIndex ?? null;
@@ -8948,6 +9038,13 @@ export class RemoteSession<
       return;
     }
     if (!current()) return;
+    if (
+      declaration !== null &&
+      !this.stateDeclarationIsAuthorized(declaration)
+    ) {
+      this.refuseUnwritableStateDeclaration(generation, declaration, true);
+      return;
+    }
     // A rewrite reaches the ledger only as it is sent; one that would evict a
     // retained frame to fit is not sent, and its entry stands.
     if (

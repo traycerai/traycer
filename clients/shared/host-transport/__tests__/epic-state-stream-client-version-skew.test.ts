@@ -378,4 +378,49 @@ describe("the epic state stream client across host minors", () => {
       { artifactUpserts: cancelled, artifactTombstones: cancelled },
     ]);
   });
+
+  it("refuses a later-only frame on a task-bound @1.3 stream until it declares at a minor that supports it", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: () => {},
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+    const cancelledTicket = {
+      kind: "ticket",
+      id: "ticket-1",
+      folderName: "ticket-1",
+      title: "A ticket",
+      createdAt: 1,
+      updatedAt: 1,
+      createdManually: false,
+      parentId: null,
+      assignee: "",
+      status: 3,
+      revision: 1,
+    };
+    const cancelled = { ...SNAPSHOT_V11, artifactRecords: [cancelledTicket] };
+
+    session.negotiatedSchemaVersion = { major: 1, minor: 3 };
+    session.emit(cancelled, null);
+    expect(snapshots).toEqual([]);
+    session.emit(SNAPSHOT_V11, null);
+    expect(snapshots).toHaveLength(1);
+
+    session.negotiatedSchemaVersion = { major: 1, minor: 7 };
+    session.emit(cancelled, null);
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]).toMatchObject({ artifactRecords: [{ status: 3 }] });
+  });
 });

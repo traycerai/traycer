@@ -1,6 +1,7 @@
 import {
   boundSidebarRow,
   readDraggedSidebarArtifact,
+  sidebarProjectionBindingHolds,
   withBoundSourcePin,
   type SidebarDragBinding,
 } from "./sidebar-index-drag";
@@ -749,6 +750,14 @@ function sidebarReparentDropHolds(
       nextParent: input.newParentId,
     }).valid;
   }
+  if (
+    !sidebarProjectionBindingHolds(binding, {
+      epicId: input.epicId,
+      viewTabId: input.viewTabId,
+      nodeId: input.sourceNodeId,
+    })
+  )
+    return false;
   const evaluation = canReparentProjected(
     handle.store.getState().tree,
     input.sourceNodeId,

@@ -261,10 +261,10 @@ export function setTestArtifactIndexLane(
  * is decided, or no lane for any session when the suite set none.
  */
 export const TEST_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
-  serves: (client) =>
+  serves: (client, state) =>
     artifactIndexLaneOverride === null
       ? false
-      : artifactIndexLaneOverride.serves(client),
+      : artifactIndexLaneOverride.serves(client, state),
   streamClientFor: (client) => {
     if (artifactIndexLaneOverride === null) {
       throw new Error("No artifact index lane is set for this test.");

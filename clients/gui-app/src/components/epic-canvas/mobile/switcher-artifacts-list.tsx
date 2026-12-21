@@ -48,6 +48,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { displayTitle } from "@/lib/display-title";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -115,6 +116,8 @@ interface SwitcherListProps {
 export function SwitcherArtifactsList(props: SwitcherListProps) {
   const { epicId, tabId, onClose } = props;
   const session = useArtifactIndexSession();
+  const projected = useEpicStore(projectionHasArtifactRecords);
+  const hasSource = session !== null || projected;
   const canMutate = isEditableRole(useEpicPermissionRole());
   // Query state is the sheet's, not the store's - see the Agents list for why a
   // query must not outlive a sheet that closes on the first tap.
@@ -124,14 +127,33 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   // end - and the category's own "No artifacts yet." already says so.
   const searchAvailable = useArtifactSearchAvailable();
   const debouncedQuery = useDebouncedValue(searchQuery, SEARCH_DEBOUNCE_MS);
-  const search = useArtifactSearchResults({ epicId, debouncedQuery });
+  const search = useArtifactSearchResults({
+    epicId,
+    debouncedQuery: hasSource ? debouncedQuery : "",
+  });
+  let list: ReactNode;
+  if (!hasSource) {
+    list = <SwitcherArtifactsLoading />;
+  } else if (session === null) {
+    list = <ProjectedSwitcherArtifacts {...props} search={search} />;
+  } else {
+    list = (
+      <IndexedSwitcherArtifacts
+        {...props}
+        session={session}
+        search={search}
+        searchQuery={searchQuery}
+        debouncedQuery={debouncedQuery}
+      />
+    );
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SwitcherListHeader
         // Gated exactly as the sidebar's affordance is: withheld only on an epic
         // with nothing to match, never rendered as a dead control.
         search={
-          searchAvailable ? (
+          hasSource && searchAvailable ? (
             <SwitcherSearchField
               value={searchQuery}
               onValueChange={setSearchQuery}
@@ -143,7 +165,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
           ) : null
         }
         action={
-          canMutate ? (
+          hasSource && canMutate ? (
             <SwitcherNewArtifactMenu
               epicId={epicId}
               tabId={tabId}
@@ -153,17 +175,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
         }
         viewMenu={<SwitcherArtifactsViewMenu epicId={epicId} />}
       />
-      {session === null ? (
-        <ProjectedSwitcherArtifacts {...props} search={search} />
-      ) : (
-        <IndexedSwitcherArtifacts
-          {...props}
-          session={session}
-          search={search}
-          searchQuery={searchQuery}
-          debouncedQuery={debouncedQuery}
-        />
-      )}
+      {list}
     </div>
   );
 }
@@ -342,21 +354,27 @@ function IndexedSwitcherBrowse(
     return confirmed && tree.rootTotal === 0 ? (
       <SwitcherArtifactsEmpty />
     ) : (
-      <div
-        className="flex min-h-24 flex-1 items-center justify-center"
-        role="status"
-      >
-        <span className="sr-only">Loading artifacts…</span>
-        <AgentSpinningDots
-          className="size-4"
-          testId="switcher-artifact-index-loading"
-          variant="dots2"
-          tone="muted"
-        />
-      </div>
+      <SwitcherArtifactsLoading />
     );
   }
   return <IndexedSwitcherWindow {...props} tree={tree} />;
+}
+
+function SwitcherArtifactsLoading() {
+  return (
+    <div
+      className="flex min-h-24 flex-1 items-center justify-center"
+      role="status"
+    >
+      <span className="sr-only">Loading artifacts…</span>
+      <AgentSpinningDots
+        className="size-4"
+        testId="switcher-artifact-index-loading"
+        variant="dots2"
+        tone="muted"
+      />
+    </div>
+  );
 }
 
 interface SwitcherIndexViewport extends IndexLevelWindow {

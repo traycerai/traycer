@@ -6,13 +6,18 @@ import {
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
 import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import {
   readSidebarIndexRow,
   subscribeSidebarIndexSources,
@@ -35,7 +40,13 @@ type SidebarNodeDrag = Pick<
  * - `refused`: the tab drew neither, so no drop takes the drag.
  */
 export type SidebarDragBinding =
-  | { readonly kind: "projection" }
+  | {
+      readonly kind: "projection";
+      readonly task?: {
+        readonly handle: OpenEpicStoreHandle;
+        readonly mode: OpenEpicState["artifactRecordMode"];
+      };
+    }
   | {
       readonly kind: "index";
       readonly handle: OpenEpicStoreHandle;
@@ -76,7 +87,19 @@ function tabIndexNow(drag: SidebarNodeDrag):
 
 function bindingNow(drag: SidebarNodeDrag): SidebarDragBinding {
   const tab = tabIndexNow(drag);
-  if (tab === "projection") return PROJECTION;
+  if (tab === "projection") {
+    if (!TASK_STATE_SELECTION_SUPPORTED) return PROJECTION;
+    const handle = getEpicSessionController().readTabSnapshot(
+      drag.epicId,
+      drag.viewTabId,
+    ).handle;
+    if (handle === null || getOpenEpicRegistry().peek(drag.epicId) !== handle)
+      return REFUSED;
+    const state = handle.store.getState();
+    return projectionHasArtifactRecords(state)
+      ? { kind: "projection", task: { handle, mode: state.artifactRecordMode } }
+      : REFUSED;
+  }
   if (tab === null) return REFUSED;
   const row = readSidebarIndexRow({
     session: tab.session,
@@ -176,7 +199,34 @@ export function boundSidebarRow(
 export function sidebarDragHolds(drag: SidebarNodeDrag): boolean {
   const binding = sidebarDragBinding(drag);
   if (binding.kind === "index") return boundSidebarRow(binding, drag) !== null;
-  return binding.kind === "projection";
+  return (
+    binding.kind === "projection" &&
+    sidebarProjectionBindingHolds(binding, drag)
+  );
+}
+
+export function sidebarProjectionBindingHolds(
+  binding: Extract<SidebarDragBinding, { readonly kind: "projection" }>,
+  drag: SidebarNodeDrag,
+): boolean {
+  if (!TASK_STATE_SELECTION_SUPPORTED) return true;
+  const task = binding.task;
+  if (
+    task === undefined ||
+    getOpenEpicRegistry().peek(drag.epicId) !== task.handle
+  )
+    return false;
+  const tab = getEpicSessionController().readTabSnapshot(
+    drag.epicId,
+    drag.viewTabId,
+  );
+  const state = task.handle.store.getState();
+  return (
+    tab.handle === task.handle &&
+    tab.artifactIndexSession === null &&
+    state.artifactRecordMode === task.mode &&
+    projectionHasArtifactRecords(state)
+  );
 }
 
 /**
@@ -191,16 +241,23 @@ export function watchSidebarDrag(
   onChange: (holds: boolean) => void,
 ): () => void {
   const binding = sidebarDragBinding(drag);
-  if (binding.kind !== "index") return () => undefined;
-  let holds = boundSidebarRow(binding, drag) !== null;
+  let store:
+    | ArtifactIndexSession["store"]
+    | OpenEpicStoreHandle["store"]
+    | undefined;
+  if (binding.kind === "index") store = binding.session.store;
+  else if (binding.kind === "projection") store = binding.task?.handle.store;
+  if (store === undefined) return () => undefined;
+  let holds = sidebarDragHolds(drag);
   const check = (): void => {
-    const next = boundSidebarRow(binding, drag) !== null;
+    const next = sidebarDragHolds(drag);
     if (next === holds) return;
+    if (!next && binding.kind === "projection") bindings.set(drag, REFUSED);
     holds = next;
     onChange(next);
   };
   const stops = [
-    binding.session.store.subscribe(check),
+    store.subscribe(check),
     getEpicSessionController().subscribe(check),
     getOpenEpicRegistry().subscribe(check),
     subscribeSidebarIndexSources(check),

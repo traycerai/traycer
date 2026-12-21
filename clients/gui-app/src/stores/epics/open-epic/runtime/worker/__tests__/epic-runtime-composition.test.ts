@@ -40,14 +40,7 @@ function proxied() {
           worker.deliverFrame(event.frame);
           return;
         case "stream/status":
-          worker.deliverStatus(
-            event.status.streamId,
-            event.status.status,
-            event.status.reason,
-            event.status.retryCause,
-            event.status.continuity,
-            event.status.openRequestSent,
-          );
+          worker.deliverStatus(event.status);
           return;
         default:
           return;
@@ -90,7 +83,12 @@ describe("buildProxiedStreamFactories", () => {
     expect(lanes).not.toBeNull();
     if (lanes === null) return;
 
-    lanes.stateStreamClientFactory("epic-1", INERT_STATE_CALLBACKS, () => null);
+    lanes.stateStreamClientFactory(
+      "epic-1",
+      INERT_STATE_CALLBACKS,
+      () => null,
+      undefined,
+    );
     lanes.statusStreamClientFactory("epic-1", INERT_STATUS_CALLBACKS);
     lanes.artifactStreamClientFactory({
       epicId: "epic-1",

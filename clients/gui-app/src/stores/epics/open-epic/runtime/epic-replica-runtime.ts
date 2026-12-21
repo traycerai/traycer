@@ -1,4 +1,5 @@
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
   ArtifactBodyCarryManifest,
   ArtifactPublishedSeqDemand,
@@ -242,6 +243,7 @@ export interface EpicLaneSelectionSources {
   readonly support: EpicMethodSupportReader;
   /** Notified whenever any method's support changes. Returns an unsubscribe. */
   readonly subscribeSupport: (listener: () => void) => () => void;
+  readonly taskSelectedState?: (() => boolean) | undefined;
   readonly stateStreamClientFactory: EpicStateStreamClientFactory;
   readonly statusStreamClientFactory: EpicStatusStreamClientFactory;
   /**
@@ -1852,7 +1854,14 @@ export function createEpicReplicaRuntime(
     if (next?.cycle === currentArtifactRecordMode?.cycle) return;
     currentArtifactRecordMode = next;
     laneOutcomes.followRecordMode();
-    delivery.publish({ artifactRecordMode: next });
+    const recoveredVersion =
+      next !== null &&
+      controlState.snapshotFetchError?.code ===
+        STATE_STREAM_VERSION_UNAVAILABLE;
+    delivery.publish({
+      artifactRecordMode: next,
+      ...(recoveredVersion ? { snapshotFetchError: null } : {}),
+    });
     if (next === null) return;
     if (next.pair === "state2Index1") hasUsedState2Records = true;
     noteTaskReady();
@@ -1881,7 +1890,7 @@ export function createEpicReplicaRuntime(
           },
           epicId,
           environment,
-          stateStreamClientFactory: (id, callbacks, resume) =>
+          stateStreamClientFactory: (id, callbacks, resume, taskSelection) =>
             laneSelection.stateStreamClientFactory(
               id,
               {
@@ -1903,6 +1912,7 @@ export function createEpicReplicaRuntime(
               onPool
                 ? () => (hasCarriedWritesToSend() ? null : resume())
                 : resume,
+              taskSelection,
             ),
           statusStreamClientFactory: (id, callbacks) =>
             laneSelection.statusStreamClientFactory(id, {
@@ -1949,6 +1959,18 @@ export function createEpicReplicaRuntime(
           onArtifactRecordMode: publishArtifactRecordMode,
           hasFreshStatusSnapshot: () =>
             control.facts.hasFreshRootSnapshotForOpenCycle(),
+          taskSelectedState:
+            laneSelection.taskSelectedState !== undefined
+              ? {
+                  hasReadGrant: () =>
+                    control.facts.hasFreshRootSnapshotForOpenCycle() &&
+                    control.facts.permissionRole() !== null,
+                  servesIndex: () =>
+                    laneSelection.support("epic.index.subscribe") ===
+                    "supported",
+                  hasDeclarationProof: laneSelection.taskSelectedState,
+                }
+              : undefined,
           needsLegacyRecordsProof: () => hasUsedState2Records,
           onLegacyRecordsResumed: (authorityEpoch) => {
             legacyRecordsAuthority = authorityEpoch;
@@ -1995,15 +2017,21 @@ export function createEpicReplicaRuntime(
               )
                 invalidateRecordsAndStatusProof(event);
               applyControlEvent(event);
-              if (event.kind !== "transport-status") return;
-              if (onPool) applyPoolLaneStatus(event);
+              if (
+                event.kind !== "transport-status" ||
+                event.status !== "closed"
+              )
+                return;
+              const reason = event.reason;
+              const fatal =
+                reason?.kind === "fatalError" &&
+                reason.details.retryable !== true
+                  ? reason.details.code
+                  : null;
+              if (onPool) applyPoolLaneClose(event, fatal);
               else if (
-                event.status === "closed" &&
                 (event.ownsControlCycle || event.carriesRecords) &&
-                event.reason?.kind === "fatalError" &&
-                event.reason.details.retryable !== true &&
-                (event.reason.details.code === "FORBIDDEN" ||
-                  event.reason.details.code === "NOT_FOUND")
+                (fatal === "FORBIDDEN" || fatal === "NOT_FOUND")
               )
                 applyControlEvent({ kind: "permission-changed", role: null });
             });
@@ -2142,15 +2170,18 @@ export function createEpicReplicaRuntime(
       poolStatusAuthority = null;
   }
 
-  function applyPoolLaneStatus(
+  function applyPoolLaneClose(
     event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+    fatal: string | null,
   ): void {
-    if (event.status !== "closed") return;
-    const fatal =
-      event.reason?.kind === "fatalError" &&
-      event.reason.details.retryable !== true
-        ? event.reason.details.code
-        : null;
+    if (
+      laneSelection?.taskSelectedState !== undefined &&
+      fatal === STATE_STREAM_VERSION_UNAVAILABLE
+    ) {
+      // The status subscription still owns the task. A later offer can
+      // carry its selected records line without replacing the replica.
+      return;
+    }
     if (fatal === "EPIC_ACCESS_DENIED") {
       if (event.ownsControlCycle || event.carriesRecords)
         applyPoolAccessDenied(event.ownsControlCycle);
@@ -2587,10 +2618,19 @@ export function createEpicReplicaRuntime(
    */
   function applySelection(): void {
     if (disposed || taskFenced || (onPool && transportDetached)) return;
-    const verdict =
-      laneSelection === null
-        ? "legacy"
-        : readEpicAdapterVerdict(laneSelection.support);
+    const verdict = (() => {
+      if (laneSelection === null) return "legacy";
+      if (laneSelection.taskSelectedState === undefined)
+        return readEpicAdapterVerdict(laneSelection.support);
+      switch (laneSelection.support("epic.status.subscribe")) {
+        case "supported":
+          return "lanes";
+        case "unsupported":
+          return "legacy";
+        case "unknown":
+          return "undecided";
+      }
+    })();
     if (onPool) {
       if (verdict === "legacy") {
         unservedCause = "lanes";
@@ -2642,6 +2682,8 @@ export function createEpicReplicaRuntime(
       }
       return;
     }
+    if (laneSelection?.taskSelectedState !== undefined && lane === "other")
+      return;
     executeTransition("legacy");
   }
 
@@ -2819,6 +2861,7 @@ export function createEpicReplicaRuntime(
       unsubscribeLaneSupport =
         laneSelection?.subscribeSupport(() => {
           applySelection();
+          laneArm?.syncTaskStateSelection();
         }) ?? null;
     },
 
