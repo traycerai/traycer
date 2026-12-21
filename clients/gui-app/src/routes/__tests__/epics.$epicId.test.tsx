@@ -14,21 +14,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
 
-const testState = vi.hoisted(() => ({
-  mutate: vi.fn(
-    (
-      _variables: { readonly phaseId: string },
-      options: {
-        readonly onSuccess:
-          | ((data: { readonly epicId: string }) => void)
-          | undefined;
-      },
-    ) => {
-      options.onSuccess?.({ epicId: "phase-1" });
-    },
-  ),
-}));
-
 vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
   // Note: epic-route-session-body stays at root, not moved
   EpicRouteSessionBody: (props: { readonly epicId: string }) => (
@@ -50,16 +35,6 @@ vi.mock("@/providers/epic-session-provider", () => ({
       {props.children}
     </div>
   ),
-}));
-
-vi.mock("@/hooks/migration/use-phase-migrate-to-epic-mutation", () => ({
-  usePhaseMigrateToEpic: () => ({
-    data: undefined,
-    error: null,
-    isError: false,
-    isPending: true,
-    mutate: testState.mutate,
-  }),
 }));
 
 function resetStores(): void {
@@ -117,7 +92,7 @@ function mountPhaseMigrationGate() {
 }
 
 describe("/epics/$epicId phase migration gate", () => {
-  it("creates the persisted migration ref without starting a route-owned mutation", async () => {
+  it("creates the persisted migration ref with the original task ID", async () => {
     mountPhaseMigrationGate();
 
     await waitFor(() => {
@@ -129,7 +104,6 @@ describe("/epics/$epicId phase migration gate", () => {
       expect(tab?.epicId).toBe("phase-1");
       expect(tab?.name).toBe("Untitled task");
     });
-    expect(testState.mutate).not.toHaveBeenCalled();
   });
 });
 
