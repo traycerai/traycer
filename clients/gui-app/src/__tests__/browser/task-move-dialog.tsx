@@ -565,6 +565,7 @@ function webFolder(state: TaskMove["folders"][number]["state"]) {
     workspacePath: "/Users/anurag/code/web",
     repo: { owner: "acme", repo: "web" },
     branch: "main",
+    bring: false,
     state,
   };
 }
@@ -576,6 +577,7 @@ const FOLDERS_READY: TaskMove["folders"] = [
     workspacePath: "/Users/anurag/code/checkout-api",
     repo: { owner: "acme", repo: "checkout-api" },
     branch: "fix/p99-latency",
+    bring: true,
     state: "ready",
   },
   webFolder("ready"),
@@ -593,7 +595,6 @@ const SURROUNDINGS: TaskMoveSurroundings = {
   ]),
   names: new Map(),
   viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
-  bringUnpushedWork: true,
 };
 
 const WEB_PACKED: TaskMove["folders"] = [FOLDERS_READY[0], webFolder("packed")];

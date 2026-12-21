@@ -208,6 +208,7 @@ describe("two agents in separate copies of one repository", () => {
       workspacePath: "/code/web",
       repo: { owner: "acme", repo: "web" },
       branch,
+      bring: false,
       state,
     };
   }
@@ -286,6 +287,7 @@ describe("a folder the move does not bring", () => {
         workspacePath: "/code/web",
         repo: null,
         branch: null,
+        bring: false,
         state: "ready",
       },
       {
@@ -294,6 +296,7 @@ describe("a folder the move does not bring", () => {
         workspacePath: "/code/notes",
         repo: null,
         branch: null,
+        bring: false,
         state: "skipped",
       },
     ];
@@ -309,6 +312,44 @@ describe("a folder the move does not bring", () => {
         SURROUNDINGS,
       ).prep,
     ).toBeNull();
+  });
+});
+
+describe("the line about unpushed work", () => {
+  const folder = (
+    path: string,
+    bring: boolean,
+    state: TaskMove["folders"][number]["state"],
+  ): TaskMove["folders"][number] => ({
+    sourceHostId: "host-a",
+    folderPath: path,
+    workspacePath: path,
+    repo: { owner: "acme", repo: "web" },
+    branch: null,
+    bring,
+    state,
+  });
+  const sub = (folders: TaskMove["folders"]) =>
+    buildTaskMoveMovingModel(baseMove({ folders }), SURROUNDINGS).prep?.sub;
+
+  it("is absent when no folder brings work, even if its code comes", () => {
+    expect(sub([folder("/code/web", false, "pending")])).toBe("Setting up web");
+  });
+
+  it("shows once a folder that is not skipped or failed brings work", () => {
+    expect(
+      sub([
+        folder("/code/web", false, "pending"),
+        folder("/code/api", true, "packed"),
+      ]),
+    ).toBe("Setting up web and api and bringing your unpushed work");
+    expect(
+      sub([
+        folder("/code/web", true, "skipped"),
+        folder("/code/api", false, "pending"),
+      ]),
+    ).toBe("Setting up api");
+    expect(sub([folder("/code/web", true, "failed")])).toBe("Setting up web");
   });
 });
 

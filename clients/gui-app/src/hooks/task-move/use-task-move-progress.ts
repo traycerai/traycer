@@ -92,7 +92,6 @@ export function useTaskMoveSurroundings(
   move: TaskMove | null,
   started: StartedTaskMove | null,
 ): TaskMoveSurroundings {
-  const own = started !== null && started.moveId === move?.moveId;
   const viewerId = useCloudChatViewerId();
   const records = useEpicArtifactRecords();
   const tiers = useEpicAgentActivityTiers();
@@ -128,7 +127,6 @@ export function useTaskMoveSurroundings(
         directory.map((entry) => [entry.hostId, entry.label]),
       ),
       names,
-      bringUnpushedWork: own ? started.bringUnpushedWork : null,
       viewer: {
         userId: viewerId,
         adminOfEnvironmentIds: new Set(
@@ -144,7 +142,6 @@ export function useTaskMoveSurroundings(
     environments,
     move,
     records,
-    own,
     started,
     tiers,
     viewerId,

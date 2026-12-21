@@ -410,6 +410,8 @@ export const taskMoveSchema = lazySchema(() =>
           workspacePath: pathSchema,
           repo: taskRepoIdentifierSchema.nullable(),
           branch: z.string().min(1).max(255).nullable(),
+          // Whether its unpushed work travels in a package.
+          bring: z.boolean(),
           state: lenient(TASK_MOVE_FOLDER_STATES, "unknown"),
         }),
       )

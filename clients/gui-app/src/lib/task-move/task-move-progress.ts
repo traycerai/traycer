@@ -97,11 +97,6 @@ export interface TaskMoveSurroundings {
   /** Person and team names, by user id or environment id. */
   readonly names: ReadonlyMap<string, string>;
   readonly viewer: TaskMoveViewer;
-  /**
-   * Whether the move this window started brings unpushed work, `null` for a
-   * move started elsewhere.
-   */
-  readonly bringUnpushedWork: boolean | null;
 }
 
 interface TaskMoveAgentRow {
@@ -180,12 +175,12 @@ function saved(chat: TaskMove["chats"][number]): boolean {
 }
 
 /** "Setting up web and bringing your unpushed work". */
-function prepSub(
-  folders: TaskMove["folders"],
-  bringUnpushedWork: boolean | null,
-): string {
+function prepSub(folders: TaskMove["folders"]): string {
   const names = listWords(folders.map(moveFolderName));
-  return bringUnpushedWork === true
+  const bringsWork = folders.some(
+    (folder) => folder.bring && folder.state !== "failed",
+  );
+  return bringsWork
     ? `Setting up ${names} and bringing your unpushed work`
     : `Setting up ${names}`;
 }
@@ -271,7 +266,7 @@ export function buildTaskMoveMovingModel(
         ? null
         : {
             title: `Getting ${targetName} ready`,
-            sub: prepSub(brought, surroundings.bringUnpushedWork),
+            sub: prepSub(brought),
             working: prepWorking,
             status: !undoing && ready.length === brought.length ? "Ready" : "",
           },

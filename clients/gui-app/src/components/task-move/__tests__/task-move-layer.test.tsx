@@ -100,7 +100,6 @@ function startedHere(): void {
     taskId: "task-1",
     moveId: MOVE_ID,
     teamName: "Acme",
-    bringUnpushedWork: null,
   });
 }
 
@@ -329,6 +328,7 @@ describe("TaskMoveLayer", () => {
             workspacePath: "/code/checkout-api",
             repo: null,
             branch: null,
+            bring: false,
             state: "failed",
           },
         ],
@@ -421,6 +421,7 @@ describe("a move step that is taking long", () => {
       workspacePath: "/code/checkout-api",
       repo: null,
       branch: null,
+      bring: false,
     };
     harness.move = moveIn("preparing", {
       chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],

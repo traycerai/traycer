@@ -33,7 +33,6 @@ export function surroundingsOf(
     hostLabels: new Map([["host-box", "build-box-01"]]),
     names: new Map(),
     viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
-    bringUnpushedWork: null,
     ...overrides,
   };
 }

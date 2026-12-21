@@ -150,6 +150,7 @@ describe("task move cloud routes", () => {
       workspacePath: "/code/web",
       repo: { owner: "acme", repo: "web" },
       branch: null,
+      bring: false,
       state: "pending",
     };
     expect(

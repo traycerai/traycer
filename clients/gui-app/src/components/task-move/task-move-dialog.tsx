@@ -149,7 +149,6 @@ function TaskMoveAcceptDialog(props: {
       taskId: target.taskId,
       moveId: target.moveId,
       teamName: "Personal",
-      bringUnpushedWork: null,
     });
   }, [startedByViewer, starting, showStarted, target.taskId, target.moveId]);
   const endIfRequestRefused = (code: TaskMoveRefusalCode): boolean => {
@@ -334,7 +333,6 @@ function TaskMoveOverviewDialog(props: {
 
   const send = useStartedMoveHandOff(target, current, {
     moveId,
-    bringUnpushedWork: shownOverview.plan?.bringUnpushedWork ?? null,
     onRequestRefused: props.onRequestRefused,
   });
   const start = () => {
@@ -463,12 +461,11 @@ function useStartedMoveHandOff(
   current: TaskMoveRead | undefined,
   start: {
     readonly moveId: string;
-    readonly bringUnpushedWork: boolean | null;
     /** See `TaskMoveOverviewDialog`'s `onRequestRefused`. */
     readonly onRequestRefused: ((code: TaskMoveRefusalCode) => boolean) | null;
   },
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
-  const { moveId, bringUnpushedWork, onRequestRefused } = start;
+  const { moveId, onRequestRefused } = start;
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
   const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
   const queryClient = useQueryClient();
@@ -497,12 +494,7 @@ function useStartedMoveHandOff(
       toast("The move didn't start. Check it, then press Move again.");
       return;
     }
-    showStarted({
-      taskId,
-      moveId,
-      teamName,
-      bringUnpushedWork: call.body.plan.bringUnpushedWork,
-    });
+    showStarted({ taskId, moveId, teamName });
     openTask();
   });
   // A request's move is this move's id before it starts: only a start counts.
@@ -513,8 +505,8 @@ function useStartedMoveHandOff(
   // Showing it closes this dialog, so this runs once.
   useEffect(() => {
     if (!ownMoveSeen) return;
-    showStarted({ taskId, moveId, teamName, bringUnpushedWork });
-  }, [ownMoveSeen, showStarted, taskId, moveId, teamName, bringUnpushedWork]);
+    showStarted({ taskId, moveId, teamName });
+  }, [ownMoveSeen, showStarted, taskId, moveId, teamName]);
   return send;
 }
 

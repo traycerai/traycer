@@ -44,11 +44,6 @@ export interface StartedTaskMove {
   readonly taskId: string;
   readonly moveId: string;
   readonly teamName: string;
-  /**
-   * Whether the plan it started with brings unpushed work, `null` when only
-   * the polled move showed the start.
-   */
-  readonly bringUnpushedWork: boolean | null;
 }
 
 /**
