@@ -9,8 +9,13 @@ import type { HostKind } from "@traycer-clients/shared/host-client/host-director
 
 const USER_ID = "user-1";
 
-const EMPTY_CLOUD_LIST = { chats: [] as readonly CloudChatSummary[] };
-const cloudList = { current: EMPTY_CLOUD_LIST };
+interface MockCloudList {
+  readonly chats: readonly CloudChatSummary[];
+  readonly sharingDefault?: "task" | "private";
+}
+
+const EMPTY_CLOUD_LIST: MockCloudList = { chats: [] };
+const cloudList: { current: MockCloudList } = { current: EMPTY_CLOUD_LIST };
 const ownerReachability: {
   status: HostReachabilityStatus;
   hostLabel: string;
@@ -33,6 +38,14 @@ export function setOwnerReachability(
  */
 export function setCloudChats(chats: readonly CloudChatSummary[]): void {
   cloudList.current = { chats };
+}
+
+/**
+ * The task's sharing default on that answer, which a list states only for a
+ * supported personal task. Call after `setCloudChats`, which clears it.
+ */
+export function setCloudSharingDefault(value: "task" | "private"): void {
+  cloudList.current = { ...cloudList.current, sharingDefault: value };
 }
 
 /** `vi.mock` factories for the host hooks the tree reads. */

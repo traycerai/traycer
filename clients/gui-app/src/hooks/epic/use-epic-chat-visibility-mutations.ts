@@ -4,9 +4,11 @@ import type {
   SetChatSharingDefaultRequest,
   SetChatSharingDefaultResponse,
   SetCloudChatVisibilityRequest,
-  SetCloudChatVisibilityResponse,
 } from "@traycer/protocol/host/epic/cloud-chat";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  HostRpcError,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -16,11 +18,13 @@ import {
   CHAT_SHARING_IN_FLIGHT_MESSAGE,
   endChatSharingInFlight,
 } from "@/lib/chats/chat-sharing-inflight";
+import { invalidateCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
 import {
-  applyOwnCloudChatVisibility,
+  applyCloudChatSharingDefault,
   invalidateCloudChatViewerScope,
   reconcileCloudChatSummary,
 } from "@/lib/chats/cloud-chat-visibility-cache";
+import { PARENT_BOT_PRIVATE_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   authorizesCloudCapability,
@@ -41,6 +45,9 @@ export const CHAT_SHARING_UNAUTHORIZED_MESSAGE =
 
 const UNVERIFIED_SHARING_TOAST =
   "Your sign-in couldn't be confirmed, so sharing changes are paused.";
+
+/** The server refuses to share a thread while its bot is private. */
+const PARENT_CHAT_PRIVATE_CODE = "CHAT_PARENT_PRIVATE";
 
 function assertCloudAuthorizedForSharing(): void {
   if (!authorizesCloudCapability(useAuthStore.getState().status)) {
@@ -67,12 +74,13 @@ interface CloudChatVisibilityMutationContext {
  * owning host: the sidebar is outside every tile-level `TabHostProvider`, so
  * the write must follow the Epic stream that projected these rows.
  *
- * On success the returned row is folded into the viewer's list cache and every
- * cloud-chat read keyed for that viewer is invalidated. `{ chat }` is the
- * authority — there is no second list hop.
+ * On success every row the flip moved (`changedChats`: a bot's threads and
+ * workers move with it) and the chat itself are folded into the viewer's list
+ * cache, and every cloud-chat read keyed for that viewer is invalidated. The
+ * answer is the authority — there is no second list hop.
  */
 export function useEpicSetCloudChatVisibility(): UseMutationResult<
-  SetCloudChatVisibilityResponse,
+  ResponseOfMethod<HostRpcRegistry, "epic.setCloudChatVisibility">,
   HostRpcError,
   SetCloudChatVisibilityRequest,
   CloudChatVisibilityMutationContext
@@ -103,11 +111,12 @@ export function useEpicSetCloudChatVisibility(): UseMutationResult<
           viewerUserId,
         };
       },
-      onSuccess: (data, _variables, ctx) => {
+      onSuccess: (data, variables, ctx) => {
         reconcileCloudChatSummary(queryClient, {
           hostId: ctx.hostId,
           viewerUserId: ctx.viewerUserId,
-          chat: data.chat,
+          taskId: variables.taskId,
+          chats: [...(data.changedChats ?? []), data.chat],
         });
         invalidateCloudChatViewerScope(
           queryClient,
@@ -115,10 +124,23 @@ export function useEpicSetCloudChatVisibility(): UseMutationResult<
           ctx.viewerUserId,
         );
       },
-      onError: (error) => {
+      onError: (error, variables, ctx) => {
         if (error.message === CHAT_SHARING_IN_FLIGHT_MESSAGE) return;
         if (error.message === CHAT_SHARING_UNAUTHORIZED_MESSAGE) {
           toast.error(UNVERIFIED_SHARING_TOAST);
+          return;
+        }
+        if (error.code === PARENT_CHAT_PRIVATE_CODE) {
+          toast.error(PARENT_BOT_PRIVATE_TOOLTIP);
+          // The list said the bot was shared; read it again, so the thread's
+          // entry says why it cannot be shared.
+          if (ctx !== undefined) {
+            invalidateCloudChatList(queryClient, {
+              hostId: ctx.hostId,
+              viewerUserId: ctx.viewerUserId,
+              taskId: variables.taskId,
+            });
+          }
           return;
         }
         toastFromHostError(error, "Couldn't update sharing.");
@@ -140,9 +162,11 @@ export function useEpicSetCloudChatVisibility(): UseMutationResult<
  * `applyToExisting` is true, bulk-updates every chat they already own on the
  * task. Same Epic-session host scope as the per-chat flip.
  *
- * The response is a count, not the rows, so the list cache is patched by
- * applying the written visibility to every own row and the viewer's
- * cloud-chat reads are invalidated.
+ * The response is a count, not the rows, so the list cache is patched with
+ * the written default (and, applied to existing, the written visibility on
+ * every own row), then the list is read again: which rows keep a choice of
+ * their own after a bulk write (a bot's threads, a chat under no bot) is the
+ * server's to say. The viewer's cloud-chat reads are invalidated too.
  */
 export function useEpicSetChatSharingDefault(): UseMutationResult<
   SetChatSharingDefaultResponse,
@@ -177,14 +201,17 @@ export function useEpicSetChatSharingDefault(): UseMutationResult<
         };
       },
       onSuccess: (_data, variables, ctx) => {
-        if (variables.applyToExisting) {
-          applyOwnCloudChatVisibility(queryClient, {
-            hostId: ctx.hostId,
-            viewerUserId: ctx.viewerUserId,
-            taskId: variables.taskId,
-            visibility: variables.defaultVisibility,
-          });
-        }
+        const list = {
+          hostId: ctx.hostId,
+          viewerUserId: ctx.viewerUserId,
+          taskId: variables.taskId,
+        };
+        applyCloudChatSharingDefault(queryClient, {
+          ...list,
+          visibility: variables.defaultVisibility,
+          applyToExisting: variables.applyToExisting,
+        });
+        invalidateCloudChatList(queryClient, list);
         invalidateCloudChatViewerScope(
           queryClient,
           ctx.hostId,

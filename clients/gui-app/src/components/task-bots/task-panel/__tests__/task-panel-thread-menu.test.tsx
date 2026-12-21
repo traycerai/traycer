@@ -32,9 +32,11 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { PARENT_BOT_PRIVATE_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
 import {
   setCloudChats,
+  setCloudSharingDefault,
   setRunningChats,
 } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
@@ -133,6 +135,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     onChange: () => () => undefined,
   }),
 }));
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => {
+  const client = {
+    getActiveHostId: () => "host-a",
+    onChange: () => () => undefined,
+  };
+  return { useEpicSessionHostClient: () => client };
+});
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
@@ -242,7 +251,7 @@ function bot(
 function published(
   chatId: string,
   visibility: "task" | "private",
-): CloudChatSummary {
+): CloudChatSummaryV16 {
   return {
     identity: { taskId: EPIC_ID, chatId, ownerUserId: ME },
     ownerHostId: "host-b",
@@ -704,6 +713,119 @@ describe.each<MenuKind>(["more", "context"])(
     });
   },
 );
+
+describe("a thread's Share with task under a private bot", () => {
+  function privateBotCloudRows(
+    thread: Partial<CloudChatSummaryV16>,
+    botRow: Partial<CloudChatSummaryV16>,
+    stateDefault: boolean,
+  ): void {
+    setCloudChats([
+      {
+        ...published(BOT, "private"),
+        chatKind: "bot",
+        ownVisibility: "private",
+        ...botRow,
+      },
+      {
+        ...published(LIVE, "private"),
+        chatKind: "thread",
+        threadOf: BOT,
+        ownVisibility: "task",
+        ...thread,
+      },
+    ]);
+    if (stateDefault) setCloudSharingDefault("task");
+  }
+
+  function recordHierarchyManifest(): void {
+    resetNegotiatedManifests();
+    recordNegotiatedHostManifest(HOST, {
+      ...MANAGE_METHODS,
+      "epic.listCloudChats": { major: 1, minor: 6 },
+      [SET_CLOUD_CHAT_VISIBILITY_METHOD]: { major: 1, minor: 2 },
+    });
+  }
+
+  it.each<MenuKind>(["more", "context"])(
+    "is disabled with the bot-private tooltip, and sends nothing, from its %s menu",
+    async (kind) => {
+      recordHierarchyManifest();
+      privateBotCloudRows({}, {}, true);
+      renderTab("bots", false);
+      await OPENERS[kind](LIVE);
+
+      const share = await screen.findByTestId(
+        entryId(kind, "share-item", LIVE).replace(
+          "context-share-item",
+          "context-share",
+        ),
+      );
+      expect(share.textContent).toContain("Share with task");
+      expect(isDisabled(share)).toBe(true);
+      expect(share.textContent).toContain(PARENT_BOT_PRIVATE_TOOLTIP);
+      await userEvent.setup().click(share);
+      expect(sends.visibility).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps today's behaviour on a list that states no sharing default", async () => {
+    recordHierarchyManifest();
+    privateBotCloudRows({}, {}, false);
+    renderTab("bots", false);
+    await OPENERS.more(LIVE);
+
+    const share = await screen.findByTestId(
+      entryId("more", "share-item", LIVE),
+    );
+    expect(isDisabled(share)).toBe(false);
+  });
+
+  it("stays enabled when the bot is shared", async () => {
+    recordHierarchyManifest();
+    privateBotCloudRows(
+      {},
+      { visibility: "task", ownVisibility: "task" },
+      true,
+    );
+    renderTab("bots", false);
+    await OPENERS.more(LIVE);
+
+    const share = await screen.findByTestId(
+      entryId("more", "share-item", LIVE),
+    );
+    expect(isDisabled(share)).toBe(false);
+  });
+
+  it.each([
+    {
+      why: "the bot row states no ownVisibility",
+      record: true,
+      botRow: { ownVisibility: undefined },
+    },
+    {
+      why: "the host is below the hierarchy versions",
+      record: false,
+      botRow: {},
+    },
+  ])("keeps today's behaviour when $why", async ({ record, botRow }) => {
+    if (record) recordHierarchyManifest();
+    privateBotCloudRows({}, botRow, true);
+    renderTab("bots", false);
+    await OPENERS.more(LIVE);
+
+    const share = await screen.findByTestId(
+      entryId("more", "share-item", LIVE),
+    );
+    expect(isDisabled(share)).toBe(false);
+    await userEvent.setup().click(share);
+    expect(sends.visibility).toHaveBeenCalledWith({
+      taskId: EPIC_ID,
+      chatId: LIVE,
+      visibility: "task",
+    });
+  });
+});
 
 describe("the thread's menu on a phone", () => {
   it("shows the more button without hover", () => {
