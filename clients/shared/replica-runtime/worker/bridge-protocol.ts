@@ -207,8 +207,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 31 adds `proven` to the `command/adopt-replacement` activation: the
  * carried lane writes main's pins proved as its wait ended. An older worker
  * would send the rest.
+ *
+ * Version 32 binds a task-authorized state line to the status subscription
+ * cycle that selected it.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 31;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 32;
 
 /**
  * The runtime facts main's books read between settlements.

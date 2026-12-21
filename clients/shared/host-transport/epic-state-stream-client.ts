@@ -38,14 +38,21 @@
  * consumer that ignores the marker.
  */
 import {
+  epicStateSubscribeServerFrameSchemaV10,
   epicStateSubscribeServerFrameSchemaV11,
+  epicStateSubscribeServerFrameSchemaV12,
+  epicStateSubscribeServerFrameSchemaV13,
+  epicStateSubscribeServerFrameSchemaV14,
+  epicStateSubscribeServerFrameSchemaV15,
+  epicStateSubscribeServerFrameSchemaV16,
   epicStateSubscribeServerFrameSchemaV17,
   epicStateSubscribeServerFrameSchemaV20,
+  epicStateSubscribeV10,
+  epicStateSubscribeV20,
   type EpicStateLaneCursorV20,
-  type EpicStateSubscribeServerFrameV11,
-  type EpicStateSubscribeServerFrameV17,
   type EpicStateSubscribeServerFrameV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import type { EpicLaneCursor } from "@traycer/protocol/host/epic/lane-cursor";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -53,18 +60,31 @@ import type {
   StatusChangeHandler,
   StreamFrameEnvelope,
 } from "./i-stream-session";
-import type { IStreamClient } from "./i-stream-client";
+import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
+import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
+import type { z } from "zod";
 
 export const EPIC_STATE_SUBSCRIBE_METHOD = "epic.state.subscribe";
 export type EpicStateResume = EpicLaneCursor | EpicStateLaneCursorV20;
+export interface EpicStateTaskSelection {
+  readonly pair: EpicArtifactPair;
+  readonly authorityEpoch: string;
+}
 
-/**
- * Decode `@1.7` cancelled statuses and older records frames. Optional
- * fields remain absent on frames from older hosts.
- */
-export type EpicStateServerFrame =
-  | EpicStateSubscribeServerFrameV17
-  | EpicStateSubscribeServerFrameV11;
+const STATE_V1_FRAMES_BY_MINOR = [
+  epicStateSubscribeServerFrameSchemaV10,
+  epicStateSubscribeServerFrameSchemaV11,
+  epicStateSubscribeServerFrameSchemaV12,
+  epicStateSubscribeServerFrameSchemaV13,
+  epicStateSubscribeServerFrameSchemaV14,
+  epicStateSubscribeServerFrameSchemaV15,
+  epicStateSubscribeServerFrameSchemaV16,
+  epicStateSubscribeServerFrameSchemaV17,
+] as const;
+
+export type EpicStateServerFrame = z.infer<
+  (typeof STATE_V1_FRAMES_BY_MINOR)[number]
+>;
 
 type StateServerFrame<Kind extends EpicStateServerFrame["kind"]> = Extract<
   EpicStateServerFrame,
@@ -111,6 +131,7 @@ export interface EpicStateStreamClientOptions {
    * for a cold open. Re-read immediately before every wire subscribe.
    */
   readonly resumeProvider: () => EpicStateResume | null;
+  readonly taskSelection?: EpicStateTaskSelection | undefined;
   readonly callbacks: EpicStateStreamCallbacks;
 }
 
@@ -129,35 +150,82 @@ function reportsStateRedeclaration(
 }
 
 export class EpicStateStreamClient {
-  private readonly session: IStreamSession;
+  private readonly session: IStreamSession | undefined;
   private readonly callbacks: EpicStateStreamCallbacks;
+  private readonly requiredMajor: number | undefined;
   private closed = false;
 
   constructor(options: EpicStateStreamClientOptions) {
     this.callbacks = options.callbacks;
-    const { epicId } = options;
-    this.session = options.wsStreamClient.subscribeWithParamsProvider(
-      EPIC_STATE_SUBSCRIBE_METHOD,
-      (version) => {
-        const resume = options.resumeProvider();
-        if (resume !== null && "major" in resume) {
-          return { epicId, resume: version?.major === 2 ? resume : null };
-        }
-        return { epicId, resume: version?.major === 1 ? resume : null };
-      },
-    );
-    if (reportsStateRedeclaration(this.session)) {
-      this.session.onStateRedeclare(() => {
+    const { epicId, taskSelection, wsStreamClient } = options;
+    const required =
+      taskSelection === undefined
+        ? undefined
+        : taskSelection.pair === "state1"
+          ? epicStateSubscribeV10.schemaVersion
+          : epicStateSubscribeV20.schemaVersion;
+    this.requiredMajor = required?.major;
+    const readParams: StreamParamsProvider<
+      HostStreamRpcRegistry,
+      typeof EPIC_STATE_SUBSCRIBE_METHOD
+    > = (version) => {
+      const resume = options.resumeProvider();
+      if (
+        taskSelection !== undefined &&
+        resume?.authorityEpoch !== taskSelection.authorityEpoch
+      )
+        return { epicId, resume: null };
+      if (resume !== null && "major" in resume) {
+        return { epicId, resume: version?.major === 2 ? resume : null };
+      }
+      return { epicId, resume: version?.major === 1 ? resume : null };
+    };
+    const session =
+      required === undefined
+        ? wsStreamClient.subscribeWithParamsProvider(
+            EPIC_STATE_SUBSCRIBE_METHOD,
+            readParams,
+          )
+        : wsStreamClient.subscribeWithParamsProviderAtVersion?.(
+            EPIC_STATE_SUBSCRIBE_METHOD,
+            required,
+            readParams,
+          );
+    this.session = session;
+    if (session === undefined) {
+      queueMicrotask(() => {
+        if (this.closed) return;
+        this.callbacks.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            details: {
+              code: STATE_STREAM_VERSION_UNAVAILABLE,
+              reason:
+                "The stream transport cannot declare the task's selected state line",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+            signInVerdict: null,
+          },
+          null,
+          null,
+        );
+      });
+      return;
+    }
+    if (reportsStateRedeclaration(session)) {
+      session.onStateRedeclare(() => {
         if (!this.closed) this.callbacks.onRedeclare?.();
       });
     }
-    this.session.onServerFrame((envelope, binaryPayload) => {
+    session.onServerFrame((envelope, binaryPayload) => {
       this.handleServerFrame(envelope, binaryPayload);
     });
-    this.session.onStatusChange((status, reason, retryCause, continuity) => {
+    session.onStatusChange((status, reason, retryCause, continuity) => {
       if (status === "open") {
         this.callbacks.onNegotiatedMajor?.(
-          this.session.getNegotiatedSchemaVersion()?.major ?? null,
+          session.getNegotiatedSchemaVersion()?.major ?? null,
         );
       }
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
@@ -168,7 +236,7 @@ export class EpicStateStreamClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.session.close();
+    this.session?.close();
   }
 
   private handleServerFrame(
@@ -178,8 +246,14 @@ export class EpicStateStreamClient {
     if (this.closed) return;
     // Text-only by contract; see the module doc.
     if (binaryPayload !== null) return;
-    const version = this.session.getNegotiatedSchemaVersion();
+    const version = this.session?.getNegotiatedSchemaVersion();
+    if (
+      this.requiredMajor !== undefined &&
+      version?.major !== this.requiredMajor
+    )
+      return;
     if (version?.major === 2) {
+      if (version.minor !== epicStateSubscribeV20.schemaVersion.minor) return;
       const parsed = epicStateSubscribeServerFrameSchemaV20.safeParse(envelope);
       if (parsed.success) this.callbacks.onV2Frame?.(parsed.data);
       return;
@@ -188,15 +262,15 @@ export class EpicStateStreamClient {
     // `@1.7` first: it accepts a cancelled status and preserves markdown body
     // metadata and comment anchors. Trying an older schema first can reject
     // new values or silently strip metadata.
-    const latest = epicStateSubscribeServerFrameSchemaV17.safeParse(envelope);
-    const parsed = latest.success
-      ? latest
-      : epicStateSubscribeServerFrameSchemaV11.safeParse(envelope);
+    const parsed =
+      this.requiredMajor === undefined
+        ? parseLegacyStateFrame(envelope)
+        : STATE_V1_FRAMES_BY_MINOR[version.minor]?.safeParse(envelope);
     // A frame this build cannot parse is dropped rather than guessed at. The
     // snapshot `basis` enum is CLOSED for the same reason, so a widened basis
     // from a newer host arrives as an unparseable frame instead of as a
     // silently mis-handled cold open.
-    if (!parsed.success) return;
+    if (!parsed?.success) return;
     const frame: EpicStateServerFrame = parsed.data;
     switch (frame.kind) {
       case "snapshot":
@@ -218,4 +292,11 @@ export class EpicStateStreamClient {
         return;
     }
   }
+}
+
+function parseLegacyStateFrame(envelope: StreamFrameEnvelope) {
+  const latest = epicStateSubscribeServerFrameSchemaV17.safeParse(envelope);
+  return latest.success
+    ? latest
+    : epicStateSubscribeServerFrameSchemaV11.safeParse(envelope);
 }

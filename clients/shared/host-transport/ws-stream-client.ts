@@ -783,6 +783,8 @@ export class WsStreamClient<
     const session = new StreamSession<Registry>({
       method,
       paramsProvider,
+      claimDeclaration: paramsProvider.claimDeclaration,
+      declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       requiredSchemaVersion,
       discoveryObserver,
       registry: this.options.registry,
@@ -1900,6 +1902,8 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
    * `IStreamClient` seam this is invoked from.
    */
   readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly claimDeclaration: (() => boolean) | undefined;
+  readonly declarationStillAuthorized: (() => boolean) | undefined;
   /** Exact client version to declare; rejects older peers before subscribe. */
   readonly requiredSchemaVersion: SchemaVersion | null;
   readonly registry: Registry;
@@ -3411,6 +3415,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
 
+    if (this.config.claimDeclaration?.() === false) {
+      this.goTerminal(stateStreamNeedsSelection(), null);
+      return;
+    }
     // The version is decided BEFORE the params are read, so a method served on
     // more than one major can shape its open request for the one that was
     // negotiated. `prepareStreamSubscribeRequest` re-derives the same answer
@@ -3462,6 +3470,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         }
         this.openFrameCloudAuthorized = current;
       }
+    }
+    if (this.config.declarationStillAuthorized?.() === false) {
+      this.goTerminal(stateStreamNeedsSelection(), null);
+      return;
     }
     if (!this.sendControlText(socket, subscribeFrame)) {
       this.onSendFailure(socket);
@@ -5188,6 +5200,7 @@ import {
   selectStateSubscribeLine,
   selectStreamSubscribeVersion,
   STATE_STREAM_VERSION_UNAVAILABLE,
+  stateStreamNeedsSelection,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
 export { selectStreamSubscribeVersion };
 

@@ -37,6 +37,22 @@ export interface RecordsWorker {
   readonly postRawCall: (kind: string, request: unknown) => Promise<unknown>;
 }
 
+/** A worker whose lane selection is task-selected; see its entry's header. */
+export function taskStateWorker(): Worker {
+  return new Worker(
+    new URL("../test-support/task-state-worker-entry.ts", import.meta.url),
+    { type: "module" },
+  );
+}
+
+/** Main's answers to the worker about which methods the computer serves. */
+export interface MethodSupportControl {
+  readonly set: (
+    method: string,
+    support: "unknown" | "supported" | "unsupported",
+  ) => void;
+}
+
 export function bootProbeWorker(): Worker {
   return new Worker(
     new URL("../test-support/boot-probe-worker-entry.ts", import.meta.url),
@@ -194,13 +210,29 @@ export async function openRecordsWorkerWith(
     readonly major: 1 | 2;
     readonly statusMinor: 3 | 4;
     readonly waitForRecordsLead: boolean;
+    /** Boots the task-selected entry instead of the pin-off boot probe. */
+    readonly taskState?: boolean;
+    /** Receives the control for main's method support; every method is supported until set. */
+    readonly onSupportControl?: (control: MethodSupportControl) => void;
   },
   main: RecordsWorkerMain,
 ): Promise<RecordsWorker> {
   const { major, statusMinor } = options;
   const hostId = main.hostId ?? "worker-records-host";
   const recording = createRecordingStreamClient();
-  const worker = bootProbeWorker();
+  const worker =
+    options.taskState === true ? taskStateWorker() : bootProbeWorker();
+  const supportOverrides = new Map<
+    string,
+    "unknown" | "supported" | "unsupported"
+  >();
+  const supportListeners = new Set<() => void>();
+  options.onSupportControl?.({
+    set: (method, support) => {
+      supportOverrides.set(method, support);
+      for (const listener of supportListeners) listener();
+    },
+  });
   const applied: Partial<EpicRuntimeProjection>[] = [];
   const writes: unknown[] = [];
   const faults: string[] = [];
@@ -230,8 +262,13 @@ export async function openRecordsWorkerWith(
       fatal: (message) => faults.push(message),
     },
     methodSupport: {
-      getMethodSupport: () => "supported",
-      subscribeMethodSupport: () => () => {},
+      getMethodSupport: (method) => supportOverrides.get(method) ?? "supported",
+      subscribeMethodSupport: (listener) => {
+        supportListeners.add(listener);
+        return () => {
+          supportListeners.delete(listener);
+        };
+      },
     },
     streams: recording.client,
     accounting: createRecordingAccountingPort().port,

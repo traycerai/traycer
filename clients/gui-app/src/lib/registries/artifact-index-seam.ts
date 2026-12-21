@@ -7,17 +7,8 @@
  * providers hand it to the components under the task
  * (`ArtifactIndexSessionContext`).
  *
- * A session uses the lane only once it has negotiated
- * `epic.state.subscribe@2` with a computer that serves the lane: `@2` carries
- * no artifact rows, so the two arrive together or not at all. The app offers
- * `epic.state.subscribe@1` only (`CLIENT_SERVED_STREAM_MAJORS`), so today no
- * session uses the lane and every reader keeps the whole index; lifting that
- * pin is what turns it on. A test turns it on with a source of its own.
- *
- * Decided once per session, as soon as its transport knows what the computer
- * serves, and held for the session's life: nothing moves between the whole
- * index and the lane while a session lasts. A session that loses the lane
- * shows the lane's own stale and unavailable states.
+ * The worker's authorized task mode decides the source. State@2 carries
+ * no artifact rows, so awaiting that mode or its index cannot prove absence.
  */
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -32,6 +23,23 @@ import { indexHeldRowCount } from "@/stores/epics/artifact-index/artifact-index-
 import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
+
+type TaskArtifactMode = Pick<
+  OpenEpicState,
+  "artifactRecordMode" | "installedArm"
+>;
+
+export function projectionHasArtifactRecords(
+  state: TaskArtifactMode | null,
+): boolean {
+  return (
+    !TASK_STATE_SELECTION_SUPPORTED ||
+    state?.installedArm === "legacy" ||
+    state?.artifactRecordMode?.pair === "state1"
+  );
+}
 
 /** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
@@ -41,6 +49,7 @@ export interface ArtifactIndexLaneSource {
    */
   readonly serves: (
     client: IHostStreamClient<HostStreamRpcRegistry>,
+    state: TaskArtifactMode | null,
   ) => boolean | null;
   /** The stream client the session's index lane subscribes on. */
   readonly streamClientFor: (
@@ -49,23 +58,18 @@ export interface ArtifactIndexLaneSource {
 }
 
 /**
- * Whether `client` negotiated the index lane's state major with a computer
- * that serves the lane; `null` until its handshake says.
+ * Index support is useful only for the worker's current indexed task selection.
+ * A missing or unanswered lane is a waiting source for that selection.
  */
 export function artifactIndexLaneServed(
   client: IHostStreamClient<HostStreamRpcRegistry>,
+  state: TaskArtifactMode | null,
 ): boolean | null {
-  const state = client.getMethodSchemaVersion("epic.state.subscribe");
-  if (state === null) {
-    // A computer that refuses the state lane serves no index lane beside it.
-    return client.getMethodSupport("epic.state.subscribe") === "unsupported"
-      ? false
-      : null;
-  }
-  if (state.major !== 2) return false;
-  const lane = client.getMethodSupport("epic.index.subscribe");
-  if (lane === "unknown") return null;
-  return lane === "supported";
+  if (projectionHasArtifactRecords(state)) return false;
+  return state?.artifactRecordMode?.pair === "state2Index1" &&
+    client.getMethodSupport("epic.index.subscribe") === "supported"
+    ? true
+    : null;
 }
 
 /** The app's source: the lane rides the task session's own transport. */

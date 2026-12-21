@@ -200,6 +200,10 @@ export interface StreamProxyOpen {
    * but not nothing, and it must not be described as nothing.
    */
   readonly withParamsProvider: boolean;
+  /** A task-selected state open asks main for this line and one declaration. */
+  readonly requiredStateVersion?: SchemaVersion;
+  /** The main-side status cycle the task used to select this state line. */
+  readonly stateSelectionCycle?: number;
 }
 
 /** A fresh reading of a worker-side params provider. */
@@ -229,6 +233,8 @@ export interface StreamProxyFrame {
   readonly streamId: number;
   readonly envelope: StreamFrameEnvelope;
   readonly binaryPayload: Uint8Array | null;
+  /** Main's current authorization proof for a status frame, or null if retired. */
+  readonly selectionCycle?: number | null;
 }
 
 /**
@@ -250,6 +256,8 @@ export interface StreamProxyStatus {
   readonly continuity: StreamContinuity;
   /** The main-thread session's `hasSentOpenRequest()` at this transition. */
   readonly openRequestSent: boolean;
+  /** Preserves an attested proof when a held status subscription continues. */
+  readonly selectionCycle?: number;
 }
 
 /** The per-SESSION negotiated version, replicated for a synchronous read. */

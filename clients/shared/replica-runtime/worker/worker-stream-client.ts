@@ -36,6 +36,7 @@ import {
   parseStreamProxyFrame,
   type StreamProxyFrame,
   type StreamProxyManifest,
+  type StreamProxyStatus,
 } from "./stream-proxy-protocol";
 import { takeBytesForTransfer, NO_TRANSFER } from "./transferable-bytes";
 
@@ -55,20 +56,14 @@ export type StreamProxyEmit = (
 
 export interface WorkerStreamClientHandle {
   readonly client: IStreamClient<HostStreamRpcRegistry>;
+  hasStatusSelectionProof(): boolean;
   /**
    * A frame from main, for one session. Validated before delivery and dropped
    * (with its reason) if the payload is not bytes or the session is gone.
    */
   deliverFrame(frame: StreamProxyFrame): void;
   /** A status transition from main. Dropped if that session is gone. */
-  deliverStatus(
-    streamId: number,
-    status: StreamConnectionStatus,
-    reason: StreamCloseReason | null,
-    retryCause: FatalErrorDetails | null,
-    continuity: StreamContinuity,
-    openRequestSent: boolean,
-  ): void;
+  deliverStatus(status: StreamProxyStatus): void;
   /** The per-session negotiated version, pushed before its status. */
   deliverSessionVersion(streamId: number, version: SchemaVersion | null): void;
   deliverStateDeclaration(streamId: number): void;
@@ -113,11 +108,13 @@ export function createWorkerStreamClient(
   const manifestListeners = new Set<() => void>();
   let lastManifest: StreamProxyManifest | null = null;
   let nextStreamId = 1;
+  let currentStatus: { streamId: number; cycle: number } | null = null;
 
   function open<Method extends keyof HostStreamRpcRegistry & string>(
     method: Method,
     readParams: () => unknown,
     withParamsProvider: boolean,
+    requiredStateVersion: SchemaVersion | undefined,
   ): IStreamSession {
     const streamId = nextStreamId;
     nextStreamId += 1;
@@ -176,6 +173,7 @@ export function createWorkerStreamClient(
         if (closed) return;
         closed = true;
         sessions.delete(streamId);
+        if (currentStatus?.streamId === streamId) currentStatus = null;
         emit({ kind: "stream/close", stream: { streamId } }, NO_TRANSFER);
       },
     };
@@ -209,7 +207,16 @@ export function createWorkerStreamClient(
     emit(
       {
         kind: "stream/open",
-        open: { streamId, method, params: readParams(), withParamsProvider },
+        open: {
+          streamId,
+          method,
+          params: readParams(),
+          withParamsProvider,
+          requiredStateVersion,
+          ...(requiredStateVersion !== undefined && currentStatus !== null
+            ? { stateSelectionCycle: currentStatus.cycle }
+            : {}),
+        },
       },
       NO_TRANSFER,
     );
@@ -221,7 +228,7 @@ export function createWorkerStreamClient(
       method: Method,
       params: ParamsOf<HostStreamRpcRegistry, Method>,
     ): IStreamSession {
-      return open(method, () => params, false);
+      return open(method, () => params, false, undefined);
     },
     subscribeWithParamsProvider<
       Method extends keyof HostStreamRpcRegistry & string,
@@ -239,10 +246,27 @@ export function createWorkerStreamClient(
             state2: paramsProvider({ major: 2, minor: 0 }),
           }),
           true,
+          undefined,
         );
       }
       // Other proxied methods have a single supported major.
-      return open(method, () => paramsProvider(null), true);
+      return open(method, () => paramsProvider(null), true, undefined);
+    },
+    subscribeWithParamsProviderAtVersion<
+      Method extends keyof HostStreamRpcRegistry & string,
+    >(
+      method: Method,
+      schemaVersion: SchemaVersion,
+      paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+    ): IStreamSession {
+      if (method !== "epic.state.subscribe")
+        throw new Error(`The worker cannot pin stream method '${method}'`);
+      return open(
+        method,
+        () => paramsProvider(schemaVersion),
+        true,
+        schemaVersion,
+      );
     },
     getMethodSchemaVersion<Method extends keyof HostStreamRpcRegistry & string>(
       method: Method,
@@ -256,26 +280,37 @@ export function createWorkerStreamClient(
 
   return {
     client,
+    hasStatusSelectionProof: () => currentStatus !== null,
     deliverFrame(frame): void {
       const parsed = parseStreamProxyFrame(frame);
       if (!parsed.ok) {
         onReject(`stream/frame rejected: ${parsed.reason}`);
         return;
       }
-      sessions
-        .get(parsed.frame.streamId)
-        ?.deliverFrame(parsed.frame.envelope, parsed.frame.binaryPayload);
+      const { streamId, envelope, binaryPayload } = parsed.frame;
+      const entry = sessions.get(streamId);
+      if (entry === undefined) return;
+      if (frame.selectionCycle !== undefined) {
+        if (currentStatus?.streamId === streamId) currentStatus = null;
+        if (frame.selectionCycle !== null)
+          currentStatus = { streamId, cycle: frame.selectionCycle };
+      }
+      entry.deliverFrame(envelope, binaryPayload);
     },
-    deliverStatus(
+    deliverStatus({
       streamId,
       status,
       reason,
       retryCause,
       continuity,
       openRequestSent,
-    ): void {
+      selectionCycle,
+    }): void {
       const entry = sessions.get(streamId);
       if (entry === undefined) return;
+      if (currentStatus?.streamId === streamId) currentStatus = null;
+      if (selectionCycle !== undefined)
+        currentStatus = { streamId, cycle: selectionCycle };
       entry.deliverStatus(
         status,
         reason,
@@ -312,6 +347,7 @@ export function createWorkerStreamClient(
       };
     },
     disposeAll(): void {
+      currentStatus = null;
       const outstanding = [...sessions.entries()];
       sessions.clear();
       for (const [streamId, entry] of outstanding) {

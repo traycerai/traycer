@@ -4,7 +4,10 @@ import type {
   VersionedStreamRpcRegistry,
 } from "../../framework/versioned-stream-rpc";
 import { offeredStreamVersion } from "../../framework/capability-manifest";
-import type { ManifestMethodEntry } from "../../framework/ws-protocol";
+import type {
+  FatalErrorDetails,
+  ManifestMethodEntry,
+} from "../../framework/ws-protocol";
 
 const EPIC_STATE_STREAM = "epic.state.subscribe";
 export const STATE_STREAM_VERSION_UNAVAILABLE =
@@ -80,7 +83,29 @@ type ExtractOpenRequest<MethodRegistry> =
 export type StreamParamsProvider<
   Registry extends VersionedStreamRpcRegistry,
   Method extends keyof Registry & string,
-> = (onWireVersion: SchemaVersion | null) => ParamsOf<Registry, Method>;
+> = {
+  (onWireVersion: SchemaVersion | null): ParamsOf<Registry, Method>;
+  /**
+   * A task authorization can license one SUBSCRIBE. The transport claims
+   * it immediately before a declaration, across every retry or delegate
+   * that uses this provider. Continuing a held subscription needs no claim.
+   */
+  readonly claimDeclaration?: () => boolean;
+  /** Rechecks an admitted declaration at the socket write without spending a claim. */
+  readonly declarationStillAuthorized?: () => boolean;
+};
+
+export const STREAM_DECLARATION_REQUIRES_SELECTION =
+  "STREAM_DECLARATION_REQUIRES_SELECTION";
+
+export function stateStreamNeedsSelection(): FatalErrorDetails {
+  return {
+    code: STREAM_DECLARATION_REQUIRES_SELECTION,
+    reason: "A fresh state subscription requires a current task selection",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+}
 
 /**
  * Which version {@link prepareStreamSubscribeRequest} will declare, decided

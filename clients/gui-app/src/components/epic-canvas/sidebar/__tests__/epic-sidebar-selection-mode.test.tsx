@@ -31,6 +31,7 @@ import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-supp
 import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import type { HoverCardProps } from "@/components/ui/hover-card";
 import { type ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
@@ -135,6 +136,9 @@ interface TestState {
   readonly pruneRecoveryTiles: Mock;
   sessionReady: boolean;
   snapshotLoaded: boolean;
+  /** The worker-published arm and selected mode the artifact panel reads. */
+  installedArm: "legacy" | "lanes" | null;
+  artifactRecordMode: ArtifactRecordMode | null;
   /**
    * Whether `epic.listChatRecords` has answered. While false a persisted
    * nested row can still be absent from the tree, so the delete disclosure
@@ -220,6 +224,8 @@ const testState = vi.hoisted<TestState>(() => ({
   pruneRecoveryTiles: vi.fn(),
   sessionReady: true,
   snapshotLoaded: true,
+  installedArm: "legacy",
+  artifactRecordMode: null,
   chatRecordListAuthoritative: true,
   survivingBot: true,
   chatRecordListFailed: false,
@@ -1097,6 +1103,8 @@ function fakeEpicStoreState() {
   );
   return {
     snapshotLoaded: testState.snapshotLoaded,
+    installedArm: testState.installedArm,
+    artifactRecordMode: testState.artifactRecordMode,
     // Whether the chat record list has answered. True in every fixture that
     // predates the delete disclosure's readiness read, which is the settled
     // state every count assertion here is about.
@@ -1189,6 +1197,19 @@ function fakeEpicStoreState() {
     deletedArtifacts: { allIds: [], byId: {} },
   };
 }
+
+const taskStateSelection = vi.hoisted(() => ({ supported: false }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED(): boolean {
+      return taskStateSelection.supported;
+    },
+  }),
+);
 
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
@@ -1293,6 +1314,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  taskStateSelection.supported = false;
   testState.disposeRealHostBinding?.();
   testState.disposeRealHostBinding = null;
   testState.realHostBinding = null;
@@ -1323,6 +1345,8 @@ describe("epic sidebar selection mode", () => {
     vi.clearAllMocks();
     testState.sessionReady = true;
     testState.snapshotLoaded = true;
+    testState.installedArm = "legacy";
+    testState.artifactRecordMode = null;
     testState.chatRecordListAuthoritative = true;
     testState.chatRecordListFailed = false;
     testState.chatPublicationRedirectRevision = null;
@@ -1745,6 +1769,56 @@ describe("epic sidebar selection mode", () => {
       },
     });
   });
+
+  it.each([
+    { name: "on the next render", rerender: true },
+    { name: "when confirm is clicked without a render", rerender: false },
+  ])(
+    "withdraws an open bulk delete confirmation, deleting nothing, when the task's selected mode is cleared $name",
+    async ({ rerender }) => {
+      taskStateSelection.supported = true;
+      seedArtifactTree();
+      testState.installedArm = "lanes";
+      testState.artifactRecordMode = {
+        pair: "state1",
+        authorityEpoch: "epoch-1",
+        replicaGeneration: 1,
+        cycle: 1,
+      };
+      const submittedDeletes: TestDeleteArtifactVariables[] = [];
+      testState.deleteArtifactMutation = {
+        mutateAsync: (variables) => {
+          submittedDeletes.push(variables);
+          return Promise.resolve({ deleted: true });
+        },
+      };
+
+      const view = render(
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
+      );
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Select artifacts" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+      fireEvent.click(
+        screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
+      );
+      expect(screen.getByTestId("confirm-action")).toBeTruthy();
+
+      testState.artifactRecordMode = null;
+      if (rerender) {
+        view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      } else {
+        fireEvent.click(screen.getByTestId("confirm-action"));
+      }
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-action")).toBeNull(),
+      );
+      expect(submittedDeletes).toEqual([]);
+      expect(testState.deleteArtifactMutateAsync).not.toHaveBeenCalled();
+    },
+  );
 
   it("submits the bulk delete witness for a pool parent with an optimistically moved child", async () => {
     const parentId = "spec-root";

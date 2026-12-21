@@ -32,6 +32,7 @@ import {
 } from "./epic-runtime-core-ports";
 import type { EpicRuntimeWorkerHost } from "./epic-runtime-worker-host";
 import type { EpicReplicaRuntime } from "../epic-replica-runtime";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 
 /**
  * The doc arm to use before the first manifest push.
@@ -56,6 +57,9 @@ export function buildProxiedRuntimeFactories(
 ): EpicRuntimeStreamFactories {
   return buildProxiedStreamFactories({
     streams: host.streams.client,
+    taskSelectedState: TASK_STATE_SELECTION_SUPPORTED
+      ? () => host.streams.hasStatusSelectionProof()
+      : undefined,
     support: (method) => {
       const manifest = host.streams.manifest();
       if (manifest === null) return "unknown";

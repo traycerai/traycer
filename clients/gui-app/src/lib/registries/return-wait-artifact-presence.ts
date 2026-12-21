@@ -118,26 +118,41 @@ export function lanePresence(
   epicId: string,
   lane: EpicIndexStreamClientFactory,
   onChange: () => void,
+  readExpectedEpoch: (() => string | null) | undefined,
 ): ReturnArtifactPresence {
   const answers = new Map<string, ArtifactPresence>();
   let adapter: EpicIndexLaneAdapter | null = null;
   let authorityEpoch: string | null = null;
+  let confirmed = false;
   let closed = false;
+
+  function hasStanding(): boolean {
+    if (readExpectedEpoch === undefined) return true;
+    const expected = readExpectedEpoch();
+    return expected !== null && authorityEpoch === expected && confirmed;
+  }
 
   function onEvent(event: EpicIndexLaneEvent): void {
     switch (event.kind) {
       case "pin-answer":
+        if (!hasStanding()) return;
         answers.set(event.artifactId, presenceOf(event.answer));
         break;
       case "pin-uncovered":
         answers.delete(event.artifactId);
         break;
       case "standing":
-        if (event.authorityEpoch === authorityEpoch) return;
+        if (
+          event.authorityEpoch === authorityEpoch &&
+          event.indexConfirmed === confirmed
+        )
+          return;
         authorityEpoch = event.authorityEpoch;
+        confirmed = event.indexConfirmed;
         answers.clear();
         break;
       case "subscription-ended":
+        confirmed = false;
         answers.clear();
         break;
       default:
@@ -159,7 +174,7 @@ export function lanePresence(
   }
 
   const peek = (artifactId: string): ArtifactPresence =>
-    answers.get(artifactId) ?? "pending";
+    hasStanding() ? (answers.get(artifactId) ?? "pending") : "pending";
   return {
     peek,
     ask: (artifactId) => {
@@ -194,16 +209,28 @@ export function decidedPresence(
   decide: () => ReturnArtifactPresence | null,
   watchDecision: (listener: () => void) => () => void,
   onChange: () => void,
+  readSourceIdentity: (() => unknown) | undefined,
 ): ReturnArtifactPresence {
   let decided: ReturnArtifactPresence | null = null;
   let unwatch: (() => void) | null = null;
   let closed = false;
+  let identity: unknown;
 
   function current(): ReturnArtifactPresence | null {
+    if (readSourceIdentity !== undefined && !closed) {
+      const next = readSourceIdentity();
+      if (next !== identity) {
+        identity = next;
+        const previous = decided;
+        decided = null;
+        previous?.close();
+      }
+      unwatch ??= watchDecision(onChange);
+    }
     if (decided !== null || closed) return decided;
     decided = decide();
     if (decided === null) unwatch ??= watchDecision(onChange);
-    else {
+    else if (readSourceIdentity === undefined) {
       unwatch?.();
       unwatch = null;
     }

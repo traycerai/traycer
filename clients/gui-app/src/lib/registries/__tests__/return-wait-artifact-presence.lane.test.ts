@@ -13,7 +13,12 @@ const EPIC_ID = "epic-lane-presence";
 
 function presenceOn(lane: FakeEpicIndexLane) {
   const onChange = vi.fn<() => void>();
-  const presence = lanePresence(EPIC_ID, indexLaneOn(lane), onChange);
+  const presence = lanePresence(
+    EPIC_ID,
+    indexLaneOn(lane),
+    onChange,
+    undefined,
+  );
   return { presence, onChange };
 }
 

@@ -110,12 +110,9 @@ export interface RuntimeWorkerLike extends BridgeMessageTargetLike {
 /**
  * The CLOSED method set a replicated manifest names.
  *
- * The four stream methods an epic runtime can open, and nothing else. The
- * manifest is a replica of main's negotiation, not a copy of it: the worker's
- * lookup answers `"unknown"` / `null` for anything absent, which is the same
- * answer a relay connection gives forever and which selection already treats as
- * "not a selection". So a method the worker never opens costs a wire entry and
- * buys nothing.
+ * The worker reads support for the streams it can open and for the index
+ * that must be available before it opens rowless records. The renderer owns
+ * the index subscription itself.
  *
  * `epic.subscribe` is in the set even though it is the arm being retired -
  * the legacy arm is still selectable, and a manifest that named only the lanes
@@ -126,7 +123,7 @@ export interface RuntimeWorkerLike extends BridgeMessageTargetLike {
  * fourth lane added there arrives here without a second list to remember.
  */
 const EPIC_MANIFEST_METHODS: readonly (keyof HostStreamRpcRegistry & string)[] =
-  ["epic.subscribe", ...EPIC_LANE_METHODS];
+  ["epic.subscribe", ...EPIC_LANE_METHODS, "epic.index.subscribe"];
 
 /**
  * Where a worker's log lines and its fatal go.

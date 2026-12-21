@@ -122,6 +122,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   collectPanes,
   seededOpenerPaneId,
@@ -446,6 +447,10 @@ export function useEpicRouteSynchronization(
   );
   const canvas = useEpicCanvas(tabId);
   const indexSession = useArtifactIndexSession();
+  const projectionHasArtifacts = useStore(
+    handle.store,
+    projectionHasArtifactRecords,
+  );
   const artifactTabPins = useOpenArtifactTabPins(indexSession, canvas);
   const hasRestoredCanvas = canvas.root !== null;
   // Whether the canvas shows anything. A canvas whose only pane is the empty
@@ -1305,17 +1310,22 @@ export function useEpicRouteSynchronization(
     const keepsArtifactTab = (tile: EpicCanvasTileRef) =>
       pendingCreateArtifactIds.has(tile.id) ||
       artifactTabPins.get(tile.id)?.state !== "deleted";
-    const keepsTile = (tile: EpicCanvasTileRef) =>
-      indexSession !== null && isEpicArtifactKind(tile.type)
-        ? keepsArtifactTab(tile)
-        : !projectionDecides ||
-          (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
-          isTileRefRecordLive(
-            tile,
-            pendingCreateArtifactIds,
-            recordContext,
-            activeHostId,
-          );
+    const keepsTile = (tile: EpicCanvasTileRef) => {
+      if (isEpicArtifactKind(tile.type)) {
+        if (indexSession !== null) return keepsArtifactTab(tile);
+        if (!projectionHasArtifacts) return true;
+      }
+      return (
+        !projectionDecides ||
+        (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
+        isTileRefRecordLive(
+          tile,
+          pendingCreateArtifactIds,
+          recordContext,
+          activeHostId,
+        )
+      );
+    };
     const pendingClosedInstances = new Set(
       Object.values(useEpicCanvasStore.getState().closedTilePayloadsByTabId)
         .flatMap((payloads) => Object.entries(payloads ?? {}))
@@ -1354,6 +1364,7 @@ export function useEpicRouteSynchronization(
     tabId,
     closeCanvasTab,
     indexSession,
+    projectionHasArtifacts,
     artifactTabPins,
   ]);
 }

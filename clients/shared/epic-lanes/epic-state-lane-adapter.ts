@@ -65,6 +65,7 @@ import type {
   EpicStateResume,
   EpicStateSnapshotFrame,
   EpicStateStreamCallbacks,
+  EpicStateTaskSelection,
   EpicStateTrustChangedFrame,
 } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import {
@@ -125,6 +126,7 @@ export type EpicStateStreamClientFactory = (
    * stay a live read, never a captured value.
    */
   resumeProvider: () => EpicStateResume | null,
+  taskSelection: EpicStateTaskSelection | undefined,
 ) => EpicStateLaneStreamClient;
 
 const EPIC_STATE_DESCRIPTOR: AdapterDescriptor = {
@@ -143,6 +145,10 @@ export interface EpicStateLaneAdapterSources {
    * application state as a side effect.
    */
   readonly readAppliedCursor: () => LaneCursor | null;
+  /** Present for task-selected streams. A null selection leaves the transport closed. */
+  readonly readTaskSelection?:
+    | (() => EpicStateTaskSelection | null)
+    | undefined;
   readonly acceptsFrame?: (cursor: LaneCursor, kind: StateFrameKind) => boolean;
   readonly onResumeApplied?: (cursor: LaneCursor) => void;
   readonly onNegotiatedMajor?: (major: number | null) => void;
@@ -486,11 +492,14 @@ export function createEpicStateLaneAdapter(
   }
 
   function openStreamClient(): void {
+    const selection = sources.readTaskSelection?.();
+    if (selection === null) return;
     const generation = guard.next();
     client = streamClientFactory(
       epicId,
       buildCallbacks(generation),
       wireResume,
+      selection,
     );
   }
 
