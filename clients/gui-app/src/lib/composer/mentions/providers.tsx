@@ -948,7 +948,7 @@ class TeamMemberMentionProvider extends ComposerMentionProvider {
 
 /**
  * The **Bots** category: the open Task's bots, named and ordered as its Bots
- * tab lists them, the composer's own bot left out; the page with nothing
+ * tab lists them, the composer's own chat left out; the page with nothing
  * typed in it follows the person's Bots order. A bot is a chat of the Task,
  * so a row inserts the same chat mention a Workers row does. No category
  * while there is no bot to offer.

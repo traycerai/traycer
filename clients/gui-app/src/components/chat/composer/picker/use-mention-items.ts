@@ -119,8 +119,7 @@ export interface UseMentionItemsParams {
   readonly currentEpicId: string | null;
   /**
    * The chat this composer writes to, or `null` where there is none yet (a
-   * new task or conversation). Its own bot, and the chat itself, are not
-   * offered under Bots or Threads.
+   * new task or conversation). The chat itself is not offered.
    */
   readonly currentChatId: string | null;
 }
