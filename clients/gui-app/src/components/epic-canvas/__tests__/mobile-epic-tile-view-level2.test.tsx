@@ -443,6 +443,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
   describe("the pane header", () => {
     it("opens the sheet from Switch tab with the categories, and a row changes the tile and closes it", async () => {
       const user = userEvent.setup();
+      presentEpicTab();
       renderView();
       const header = screen.getByTestId("mobile-tile-pane-header");
       expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
