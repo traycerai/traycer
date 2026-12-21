@@ -1674,6 +1674,7 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
+  "epic.previewArchivedBots": { ...LATEST_SCHEDULING, poll: null },
   "epic.previewArchivedThreads": { ...LATEST_SCHEDULING, poll: null },
   // The publisher's own convergence sweep is 30s, so a 45s local read is
   // responsive without asking faster than the underlying state can change.

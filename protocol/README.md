@@ -80,6 +80,61 @@ See [`src/persistence/COMPATIBILITY.md`](src/persistence/COMPATIBILITY.md) for
 the same-major rules, breaking-change policy, and frozen epic-schema review
 workflow.
 
+## Optional archived-bot previews
+
+`epic.previewArchivedBots@1.0` is an unpolled read for an addressed peer
+that advertises it. A first request names the canonical task, replica mode
+and previous view, or `null` for bootstrap. A continuation carries the same
+scope, the current view, and its opaque cursor.
+
+The serving peer resolves visibility, ownership, winning rows and settled
+roles before selecting the archived bots. A bot must have a title or at least
+one eligible archived thread. A pending move cannot qualify. The exact parent's
+archived thread count uses the same settled, visible thread membership as
+`epic.previewArchivedThreads`, including untitled threads and excluding
+workers. Zero is a certified count. Each row carries the chat, owner and origin
+IDs, title, archive and update times, appearance when available, and count.
+Opening, restoring and routing use their existing reads.
+
+A page returns up to three roots in descending order by
+`archivedAt ?? updatedAt`, breaking ties by ascending JavaScript string chat
+ID. Every page, including empty and terminal first pages, carries a view
+receipt. A next cursor indicates a further root on that cut and binds the exact
+view and exclusive last rank. The producer authenticates both tokens for this method and
+binds them to the admitted viewer, serving authority, canonical task, replica
+mode and source lifetime. Recheck access and the cut at delivery. A stable
+continuation preserves the view and starts strictly after the accepted boundary.
+A stable view certifies the entire ordered result, including retained suffixes
+and EOF. A stable first read returns the same first page and next cursor. The
+caller compares them to the accepted first page. Bootstrap with a null view
+once that evidence is retired. A distinct token alone cannot prove rank
+progress.
+
+A reset carries a new first page and view. An expired continuation carries
+only the scope and request echoes. Clear any retained root prefix and dependent
+thread prefixes before publishing either outcome. Unavailable answers provide
+only their reason and echoes, with no new view or EOF evidence. The root view
+loses continuity on a root addition, removal, rank move, display change or
+winner replacement anywhere in the ordered result, including replacement at
+the same owner and origin. It also loses continuity when eligible child
+membership or preview metadata changes even at the same count. Reset the
+first read or expire the continuation, even when the first page remains
+identical. Use the same transition if the serving peer loses the old scope or
+cannot account for its changes. Preserve genuine access refusals.
+
+Call `previewArchivedBotsAnswerForRequest` at publication with the accepted
+first page, current cursor and held rows, current task and replica mode, and
+capture a local generation at dispatch. Invalidation, resume and authority changes retire old roots and
+dependent threads and fence in-flight replies. A thread reset or invalidation
+of a retained archived parent also retires that root view. The two methods
+have independent tokens. A root count and a later thread page can describe
+different cuts if a change intervenes.
+
+IDs and titles are bounded by UTF-8 bytes, tokens use the base64url alphabet,
+and the strict response schema caps the encoded body at 128 KiB. The serving
+adapter checks the full response envelope. An incomplete or oversized page
+fails without advancing its cursor.
+
 ## Optional archived-thread previews
 
 `epic.previewArchivedThreads@1.0` stays off the released floor. A caller uses it
