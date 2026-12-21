@@ -27,6 +27,19 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   }),
 }));
 
+vi.mock(
+  "@/hooks/notifications/use-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-notification-indicators-query")
+    >()),
+    useNotificationIndicators: () => ({
+      epics: testState.notificationIndicatorsByEpicId,
+      chats: {},
+    }),
+  }),
+);
+
 const tabNavigationMocks = vi.hoisted(() => ({
   activateTabIntent: vi.fn(),
 }));
@@ -73,8 +86,11 @@ import type {
   ListTasksCompleteness,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
@@ -160,9 +176,9 @@ const testState = vi.hoisted(() => ({
   fetchNextPage: vi.fn<() => void>(),
   /** Epics an agent is working on right now, per the agent-activity store. */
   workingEpicIds: new Set<string>() as ReadonlySet<string>,
-  /** Live agent activity status per epic id for leading-icon tests. */
-  /** Notification indicator state per epic id for leading-icon tests. */
+  /** Notification indicator state per epic id for history-row marks. */
   notificationIndicatorsByEpicId: {} as SurfaceNotificationIndicators["epics"],
+  notificationFeedMode: null as "local" | "cloud" | null,
   /** Rows `epic.getTaskContexts` can answer, keyed by epic id. */
   backfillTasks: new Map<string, ListTaskLight>(),
   /** The id lists the in-progress lift asked that batch about. */
@@ -472,12 +488,21 @@ function renderPanelWithOpenItem(
 }
 
 function RootOutlet(): ReactNode {
-  return (
+  const content = (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <Outlet />
       </TooltipProvider>
     </QueryClientProvider>
+  );
+  return testState.notificationFeedMode === null ? (
+    content
+  ) : (
+    <NotificationFeedModeContext.Provider
+      value={testState.notificationFeedMode}
+    >
+      {content}
+    </NotificationFeedModeContext.Provider>
   );
 }
 
@@ -595,6 +620,8 @@ function fireTouchCancel(target: Element): void {
 describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", () => {
   beforeEach(() => {
     __resetAgentActivityStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    testState.notificationFeedMode = null;
     setViewportWidth(MOBILE_VIEWPORT_WIDTH);
     window.localStorage.clear();
     testState.items = [historyItem({})];
@@ -625,6 +652,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
   afterEach(() => {
     cleanup();
+    useCloudNotificationsStore.getState().reset();
     if (testState.titleClient !== null) resetTitleRequesterFixture();
     // Module-scope store: a staged status outlives this file in the worker.
     useAuthStore.setState({ status: "signed-out" });
@@ -2212,7 +2240,128 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       const title = await screen.findByText("Open from landing");
       expect(title.className).toContain("font-bold");
       expect(
-        within(rowForTitle("Open from landing")).getByText(", unread"),
+        within(rowForTitle("Open from landing")).queryByText(", unread"),
+      ).toBeNull();
+    });
+
+    it("describes unread state and both counts on the link, selection overlay and checkbox", async () => {
+      testState.notificationFeedMode = "cloud";
+      testState.notificationIndicatorsByEpicId = {
+        "epic-from-history": {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: true,
+          unreadCount: 1,
+        },
+      };
+      const prompts = [
+        cloudRow({
+          entryId: "approval-one",
+          at: 1_700_000_000_000,
+          epicId: "epic-from-history",
+          entry: { kind: "approval.requested", agentTitle: "First asks" },
+        }),
+        cloudRow({
+          entryId: "approval-two",
+          at: 1_700_000_000_001,
+          epicId: "epic-from-history",
+          entry: { kind: "approval.requested", agentTitle: "Second asks" },
+        }),
+      ];
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: prompts,
+        summary: {
+          totalCount: prompts.length,
+          unreadCount: prompts.length,
+          attentionCount: prompts.length,
+        },
+        version: 1,
+      });
+      act(() => {
+        useCloudNotificationsStore.setState({ connectionState: "connected" });
+      });
+      renderPanel("page", "/");
+
+      const link = await screen.findByRole("link", {
+        name: "Open task Open from landing",
+      });
+      const descriptionOf = (target: HTMLElement): string =>
+        (target.getAttribute("aria-describedby")?.split(" ") ?? [])
+          .map((id) => {
+            const described = document.getElementById(id);
+            if (described === null) return "";
+            if (described.hidden) return described.textContent;
+            return [...described.querySelectorAll(".sr-only, [role='img']")]
+              .filter((part) => {
+                let ancestor: Element | null = part;
+                while (ancestor !== null && ancestor !== described) {
+                  if (ancestor.getAttribute("aria-hidden") === "true") {
+                    return false;
+                  }
+                  ancestor = ancestor.parentElement;
+                }
+                return ancestor === described;
+              })
+              .map((part) =>
+                part.matches("[role='img']")
+                  ? part.getAttribute("aria-label")
+                  : part.textContent,
+              )
+              .filter((text): text is string => text !== null && text !== "")
+              .join(" ");
+          })
+          .join(" ");
+      const linkDescription = descriptionOf(link);
+      const expectedDescription = "Unread 2 need you Failed";
+      expect(linkDescription).toBe(expectedDescription);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Select history items" }),
+      );
+      const selectionOverlay = screen.getByRole("button", {
+        name: "Toggle selection for Open from landing",
+      });
+      const checkbox = screen.getByRole("checkbox", {
+        name: "Select Open from landing",
+      });
+      expect(descriptionOf(selectionOverlay)).toBe(expectedDescription);
+      expect(descriptionOf(checkbox)).toBe(expectedDescription);
+    });
+
+    it("keeps the pending approval flag for an open task on the phone", async () => {
+      useEpicCanvasStore
+        .getState()
+        .openEpicTab("epic-from-history", "Open from landing");
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .openTabOrder.some(
+            (tabId) =>
+              useEpicCanvasStore.getState().tabsById[tabId]?.epicId ===
+              "epic-from-history",
+          ),
+      ).toBe(true);
+      testState.notificationIndicatorsByEpicId = {
+        "epic-from-history": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: true,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      renderPanel("page", "/");
+
+      const title = await screen.findByText("Open from landing");
+      const row = title.closest<HTMLElement>('[data-testid="epics-list-row"]');
+      if (row === null) throw new Error("expected the task row");
+      const ping = within(row).getByTestId("epics-list-row-needs-you-ping");
+      expect(ping.getAttribute("data-ping-count")).toBe("1");
+      expect(
+        within(ping).getByText("Needs you", { selector: ".sr-only" }),
       ).not.toBeNull();
     });
   });

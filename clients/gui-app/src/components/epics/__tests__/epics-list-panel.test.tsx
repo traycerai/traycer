@@ -42,6 +42,44 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   }),
 }));
 
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: (input: {
+    readonly scopes: ReadonlyArray<{
+      readonly hostId: string;
+      readonly chatIds: ReadonlyArray<string>;
+    }>;
+    readonly unaskedHostIds: ReadonlySet<string>;
+  }) =>
+    input.scopes.map((scope) => ({
+      hostId: scope.hostId,
+      chatIds: scope.chatIds,
+      dead: false,
+      reachable: true,
+      asked: !input.unaskedHostIds.has(scope.hostId),
+      data: {
+        epics: {},
+        chats: Object.fromEntries(
+          scope.chatIds
+            .filter((chatId) =>
+              testState.failedChatIdsByHost[scope.hostId]?.includes(chatId),
+            )
+            .map((chatId) => [
+              chatId,
+              {
+                unreadFailure: true,
+                pendingApproval: false,
+                pendingInterview: false,
+                unreadDone: false,
+              },
+            ]),
+        ),
+      },
+      hasAnswer: true,
+      isPending: false,
+      error: null,
+    })),
+}));
+
 // Organization context is only present in tests that exercise its dialog.
 const organizationState = vi.hoisted(() => ({
   value: null as {
@@ -145,6 +183,8 @@ import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
@@ -198,6 +238,8 @@ import {
 import { useTabsStore } from "@/stores/tabs/store";
 import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
@@ -355,6 +397,8 @@ const testState = vi.hoisted(() => ({
   availableRepos: [] as string[],
   availableWorkspaces: [] as HistoryItem["linkedWorkspaces"],
   notificationIndicatorsByEpicId: {} as SurfaceNotificationIndicators["epics"],
+  failedChatIdsByHost: {} as Record<string, ReadonlyArray<string>>,
+  notificationFeedMode: null as "local" | "cloud" | null,
   facets: {
     repos: [] as HistoryFacets["repos"],
     workspaces: [] as HistoryFacets["workspaces"],
@@ -933,7 +977,15 @@ function RootOutlet(): ReactNode {
         {testState.mountEpicAccessCoordinator ? (
           <EpicAccessCoordinator />
         ) : null}
-        <Outlet />
+        {testState.notificationFeedMode === null ? (
+          <Outlet />
+        ) : (
+          <NotificationFeedModeContext.Provider
+            value={testState.notificationFeedMode}
+          >
+            <Outlet />
+          </NotificationFeedModeContext.Provider>
+        )}
         {testState.rootContent}
         <Toaster />
       </TooltipProvider>
@@ -952,6 +1004,9 @@ function RootOutlet(): ReactNode {
 describe("<EpicsListPanel />", () => {
   beforeEach(() => {
     __resetAgentActivityStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    testState.failedChatIdsByHost = {};
+    testState.notificationFeedMode = null;
     window.localStorage.clear();
     testState.items = [historyItem({})];
     testState.rootContent = null;
@@ -1474,6 +1529,7 @@ describe("<EpicsListPanel />", () => {
 
   afterEach(() => {
     cleanup();
+    useCloudNotificationsStore.getState().reset();
     __getOpenEpicRegistryForTests().disposeAll();
     testState.rootContent = null;
     testState.mountEpicAccessCoordinator = false;
@@ -6055,14 +6111,10 @@ describe("<EpicsListPanel />", () => {
 
         expect(badge.fill).toBe("#3fa66a");
         expect(row.querySelector("svg.lucide-layers")).toBeNull();
-        if (
-          markTestId === "epics-list-row-provenance-local-only-factory-active"
-        ) {
-          expect(within(row).getByTestId(markTestId)).not.toBeNull();
-        } else if (markTestId !== "epics-list-row-marks") {
-          expect(within(row).getByTestId(markTestId)).not.toBeNull();
-        } else {
+        if (markTestId === "epics-list-row-marks") {
           expect(titleEl.className).toContain("font-bold");
+        } else {
+          expect(within(row).getByTestId(markTestId)).not.toBeNull();
         }
         if (markTestId === "epics-list-row-needs-you-ping") {
           expect(
@@ -6186,7 +6238,85 @@ describe("<EpicsListPanel />", () => {
     expect(describedText(readTitle)).not.toContain("Unread");
   });
 
-  it("shows the pending approval as an amber Needs you ping with count one", async () => {
+  it("does not flag an open task when pending approval has no filed prompt", async () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-from-history", "Open from landing");
+    testState.notificationIndicatorsByEpicId = {
+      "epic-from-history": {
+        unreadFailure: false,
+        pendingFork: false,
+        pendingApproval: true,
+        pendingInterview: false,
+        unreadDone: false,
+        unreadCount: 1,
+      },
+    };
+    renderPanel("page", "/");
+
+    const row = (await screen.findByText("Open from landing")).closest("li");
+    if (row === null) throw new Error("expected the task row");
+    expect(
+      within(row).getByTestId("task-history-open-epic-from-history")
+        .textContent,
+    ).toBe("Open");
+    expect(
+      within(row).queryByTestId("epics-list-row-needs-you-ping"),
+    ).toBeNull();
+  });
+
+  it("shows an open task's filed approval prompt as a counted Needs you ping", async () => {
+    testState.notificationFeedMode = "cloud";
+    useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-from-history", "Open from landing");
+    const session = openAccessSession("epic-from-history");
+    const chat = chatProjection("chat-prompt-one", {
+      chatKind: "bot",
+      hostId: "host-a",
+    });
+    act(() => {
+      session.store.setState({
+        chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
+        chatRecordListAuthoritative: true,
+      });
+    });
+    const prompt = cloudRow({
+      entryId: "prompt-one",
+      at: 1_700_000_000_000,
+      epicId: "epic-from-history",
+      entry: { kind: "approval.requested", agentTitle: "Asks" },
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [prompt],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      version: 1,
+    });
+    act(() => {
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+    });
+    testState.notificationIndicatorsByEpicId = {
+      "epic-from-history": {
+        unreadFailure: false,
+        pendingFork: false,
+        pendingApproval: true,
+        pendingInterview: false,
+        unreadDone: false,
+        unreadCount: 1,
+      },
+    };
+    renderPanel("page", "/");
+
+    const row = (await screen.findByText("Open from landing")).closest("li");
+    if (row === null) throw new Error("expected the task row");
+    const ping = within(row).getByTestId("epics-list-row-needs-you-ping");
+    expect(ping.getAttribute("data-ping-count")).toBe("1");
+    expect(
+      within(ping).getByText("1 needs you", { selector: ".sr-only" }),
+    ).not.toBeNull();
+  });
+
+  it("keeps the pending approval flag for a task not open in this window", async () => {
     testState.notificationIndicatorsByEpicId = {
       "epic-from-history": {
         unreadFailure: false,
@@ -6206,9 +6336,6 @@ describe("<EpicsListPanel />", () => {
     expect(
       within(ping).getByText("Needs you", { selector: ".sr-only" }),
     ).not.toBeNull();
-    expect(within(row).getByTestId("epics-list-row-marks").contains(ping)).toBe(
-      true,
-    );
   });
 
   it("shows an unread non-terminal failure as a red Failed ping without a leading failure glyph", async () => {
@@ -6233,6 +6360,50 @@ describe("<EpicsListPanel />", () => {
       within(row).getByText("Failed", { selector: ".sr-only" }),
     ).not.toBeNull();
     expect(within(row).queryByTestId(/epics-list-row-failure-/)).toBeNull();
+  });
+
+  it("counts a failed worker reported only by its second host in the open task scope", async () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-from-history", "Open from landing");
+    const session = openAccessSession("epic-from-history");
+    const chats = [
+      chatProjection("bot-a", { chatKind: "bot", hostId: "host-a" }),
+      chatProjection("worker-b", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        hostId: "host-b",
+      }),
+    ];
+    act(() => {
+      session.store.setState({
+        chats: {
+          allIds: chats.map((chat) => chat.id),
+          byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+        },
+        chatRecordListAuthoritative: true,
+      });
+    });
+    testState.failedChatIdsByHost = { "host-b": ["worker-b"] };
+    testState.notificationIndicatorsByEpicId = {
+      "epic-from-history": {
+        unreadFailure: false,
+        pendingFork: false,
+        pendingApproval: false,
+        pendingInterview: false,
+        unreadDone: false,
+        unreadCount: 0,
+      },
+    };
+    renderPanel("page", "/");
+
+    const row = (await screen.findByText("Open from landing")).closest("li");
+    if (row === null) throw new Error("expected the task row");
+    const ping = within(row).getByTestId("epics-list-row-failed-ping");
+    expect(ping.getAttribute("data-ping-count")).toBe("1");
+    expect(
+      within(ping).getByText("1 failed", { selector: ".sr-only" }),
+    ).not.toBeNull();
   });
 
   it("does not render task marks on legacy phase rows", async () => {

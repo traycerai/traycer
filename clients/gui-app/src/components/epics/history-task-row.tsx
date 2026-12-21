@@ -15,11 +15,12 @@ import { Pin } from "lucide-react";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
+  HistoryRowLeadingBadges,
   HistoryRowLeadingIcon,
   HistoryRowMarks,
 } from "@/components/epics/epics-list-shared";
 import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
-import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import { historyRowDeletingAttributes } from "@/components/epics/history-row-deleting-attributes";
 import {
@@ -69,8 +70,17 @@ const ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE = "data-history-row-target-own-tooltip";
 // task younger than two years, measured in the UI font.
 const WIDEST_ACTIVITY_LABEL = "activity about 23 hours ago";
 
+/**
+ * How a task row shows the task's state. `status-glyph` puts one status glyph
+ * before a medium-weight title (Home's Current Tasks). `attention-marks` draws
+ * the sidebar task row's marks: a bold title while a reply is unread, then the
+ * agent meter and the needs-you and failed counts (History).
+ */
+export type HistoryRowPresentation = "status-glyph" | "attention-marks";
+
 export interface HistoryTaskRowProps {
   readonly item: HistoryItem;
+  readonly presentation: HistoryRowPresentation;
   readonly timeLabel: string;
   readonly organization: { readonly canEdit: boolean } | null;
   readonly selectionMode: boolean;
@@ -149,10 +159,6 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
   }, []);
   const isDeleting = props.isDeleting;
   const displayTitle = historyItemDisplayTitle(props.item);
-  const unread = useSurfaceNotificationIndicatorState(
-    { epicId: props.item.epicId },
-    null,
-  ).unreadDone;
   const rowCard = (
     <div
       data-testid="epics-list-row-card"
@@ -174,31 +180,29 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
             id={statusDescriptionId}
             rowFocusSession={rowFocusSession}
           >
-            <HistoryRowLeadingIcon item={props.item} />
+            {props.presentation === "attention-marks" ? (
+              <HistoryRowLeadingBadges item={props.item} />
+            ) : (
+              <HistoryRowLeadingIcon item={props.item} />
+            )}
           </HistoryRowStatusSlot>
           {props.renameEditor ?? (
             <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <span
-                className={cn(
-                  "truncate text-foreground",
-                  unread && UNREAD_NAME_CLASS,
-                )}
-              >
-                {displayTitle}
-              </span>
-              {unread ? (
-                <span id={unreadDescriptionId} hidden>
-                  Unread
+              {props.presentation === "attention-marks" ? (
+                <HistoryRowAttentionTitle
+                  item={props.item}
+                  displayTitle={displayTitle}
+                  unreadDescriptionId={unreadDescriptionId}
+                  marksDescriptionId={marksDescriptionId}
+                  // An open task is the sidebar's row too, which draws only a
+                  // counted number; a row only History lists keeps the flag.
+                  needsYouFlag={!props.isOpen}
+                />
+              ) : (
+                <span className="truncate font-medium text-foreground">
+                  {displayTitle}
                 </span>
-              ) : null}
-              <HistoryRowStatusSlot
-                id={marksDescriptionId}
-                rowFocusSession={null}
-              >
-                {props.item.taskType === "epic" ? (
-                  <HistoryRowMarks epicId={props.item.epicId} />
-                ) : null}
-              </HistoryRowStatusSlot>
+              )}
               <HistoryRowStatusSlot
                 id={importedDescriptionId}
                 rowFocusSession={null}
@@ -540,6 +544,47 @@ function historyRowCardClassName(args: {
     args.selectionDisabled && "opacity-50",
     args.selectedForDelete && "bg-accent/40 ring-1 ring-inset ring-primary/40",
     args.isDeleting && "opacity-60 hover:bg-transparent",
+  );
+}
+
+/**
+ * The title as the sidebar's task row draws it, bold while a bot's reply is
+ * unread, then the task's marks. "Unread" and the marks' words describe the
+ * row's target, which is an overlay apart from this text.
+ */
+function HistoryRowAttentionTitle(props: {
+  readonly item: HistoryItem;
+  readonly displayTitle: string;
+  readonly unreadDescriptionId: string;
+  readonly marksDescriptionId: string;
+  readonly needsYouFlag: boolean;
+}): ReactNode {
+  const isTask = props.item.taskType === "epic";
+  const unread = useUnreadReply({ epicId: props.item.epicId }, null) && isTask;
+  return (
+    <>
+      <span
+        className={cn("truncate text-foreground", unread && UNREAD_NAME_CLASS)}
+      >
+        {props.displayTitle}
+      </span>
+      {unread ? (
+        <span id={props.unreadDescriptionId} hidden>
+          Unread
+        </span>
+      ) : null}
+      <HistoryRowStatusSlot
+        id={props.marksDescriptionId}
+        rowFocusSession={null}
+      >
+        {isTask ? (
+          <HistoryRowMarks
+            epicId={props.item.epicId}
+            needsYouFlag={props.needsYouFlag}
+          />
+        ) : null}
+      </HistoryRowStatusSlot>
+    </>
   );
 }
 

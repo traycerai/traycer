@@ -261,7 +261,6 @@ interface EpicsListPanelBodyProps {
   readonly autoFocusSearch: boolean;
 }
 
-/** History and destination-picker task list. */
 /**
  * What the rows' state marks read, as the sidebar's task list provides them:
  * the listed tasks' indicators, their open chats' indicators for the failed
@@ -283,6 +282,7 @@ function HistoryIndicatorScopes(props: {
   );
 }
 
+/** History and destination-picker task list. */
 export function EpicsListPanel(props: EpicsListPanelProps): ReactNode {
   if (props.routeSearch === null) {
     return (
@@ -2255,6 +2255,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
   return (
     <HistoryTaskRow
       item={item}
+      presentation="attention-marks"
       timeLabel={historyRowTimeLabel(item, sort)}
       selectionMode={selectionMode}
       selectionDisabled={selectionDisabled}

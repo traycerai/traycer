@@ -13,6 +13,7 @@
  * target a row) must not drift between them.
  */
 import { useState, type ReactNode } from "react";
+import { Layers } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -55,9 +56,9 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 /**
  * A task row's status: the epic's notification indicator when it has one, its
  * running state when an agent is working, its provenance when that has a
- * consequence, and `defaultIcon` otherwise: the leading icon of the phone
- * nav drawer's task rows. Phases have no live agent activity and are never
- * looked up for it.
+ * consequence, and `defaultIcon` otherwise: the leading icon of Home's
+ * Current Tasks rows and the phone nav drawer's task rows. Phases have no
+ * live agent activity and are never looked up for it.
  *
  * Provenance takes the `defaultIcon` slot, below every notification tone and
  * the running state, on purpose: those are things happening NOW that the
@@ -185,13 +186,52 @@ function HistoryRowProvenanceGlyph(props: {
 }
 
 /**
+ * A task row's leading glyph where the row shows its state there (Home's
+ * Current Tasks): an ordinary task or phase shows its status, or a plain
+ * layers icon when idle; a factory always shows its coloured badge, with any
+ * active status indicator beside it before the title.
+ */
+export function HistoryRowLeadingIcon(props: {
+  readonly item: HistoryItem;
+}): ReactNode {
+  if (props.item.taskType === "epic" && props.item.kind === "factory") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5">
+        <HistoryRowStatusIcon
+          item={props.item}
+          testIdPrefix="epics-list-row"
+          className="text-muted-foreground group-hover/list-row:text-foreground"
+          defaultIcon={null}
+          withPills={false}
+        />
+        <FactoryBadge
+          color={props.item.badgeColor ?? null}
+          className={undefined}
+        />
+      </span>
+    );
+  }
+  return (
+    <HistoryRowStatusIcon
+      item={props.item}
+      testIdPrefix="epics-list-row"
+      className="text-muted-foreground group-hover/list-row:text-foreground"
+      defaultIcon={
+        <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
+      }
+      withPills={false}
+    />
+  );
+}
+
+/**
  * What a History row draws before its title, as the sidebar's task row does:
  * no state glyph, only standing facts. A task's provenance dot when it has one,
  * then a factory's coloured badge. An ordinary task with neither draws
  * nothing, so its title starts at the row's edge. Its state is the title's
  * weight and {@link HistoryRowMarks}.
  */
-export function HistoryRowLeadingIcon(props: {
+export function HistoryRowLeadingBadges(props: {
   readonly item: HistoryItem;
 }): ReactNode {
   const provenance = historyRowProvenance(props.item);
@@ -225,13 +265,25 @@ export function HistoryRowLeadingIcon(props: {
  * failures; any other row's pill is the indicator's flag. Nothing while the
  * task is idle and has nothing waiting.
  */
-export function HistoryRowMarks(props: { readonly epicId: string }): ReactNode {
+export function HistoryRowMarks(props: {
+  readonly epicId: string;
+  /**
+   * Whether a waiting indicator with no countable prompt draws the amber pill
+   * as a flag of one. Off where the row must match the desktop sidebar's row
+   * for the same task, which draws only a counted number.
+   */
+  readonly needsYouFlag: boolean;
+}): ReactNode {
   const agents = useSideTabLiveAgents(props.epicId);
   const indicator = useSurfaceNotificationIndicatorState(
     { epicId: props.epicId },
     null,
   );
-  const needsYou = useTaskNeedsYouReading(props.epicId, indicator);
+  const reading = useTaskNeedsYouReading(props.epicId, indicator);
+  const needsYou =
+    reading !== null && (reading.counted || props.needsYouFlag)
+      ? reading
+      : null;
   return (
     <TaskFailedRead
       taskId={props.epicId}

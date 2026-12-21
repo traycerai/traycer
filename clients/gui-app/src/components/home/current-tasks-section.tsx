@@ -378,6 +378,7 @@ function CurrentTaskRow(props: {
     <HistoryTaskRow
       organization={{ canEdit }}
       item={item}
+      presentation="status-glyph"
       timeLabel={historyRowTimeLabel(item, "recent")}
       selectionMode={false}
       selectionDisabled={false}
