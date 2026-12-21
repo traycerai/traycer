@@ -402,8 +402,8 @@ describe("SideTabRow collapsed", () => {
   it("keeps the collapsed monogram chip neutral, the tab colour on the accent ring", () => {
     const row = renderRow({ variant: "collapsed", colors: ["#22aa66"] });
     expect(row.dataset.tileKind).toBe("monogram");
-    expect(row.textContent).toBe("FL");
     const chip = byTestId(row, "side-tab-monogram-chip");
+    expect(chip.textContent).toBe("FL");
     expect(hasClasses(chip, SIDE_TAB_MONOGRAM_CHIP_CLASS)).toBe(true);
     expect(hasClasses(chip, SIDE_TAB_TINT_FILL_CLASS)).toBe(false);
     expect(hasClasses(chip, SIDE_TAB_COLORLESS_TILE_CLASS)).toBe(true);
