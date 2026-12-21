@@ -21,6 +21,7 @@ import { notificationSummaryContribution } from "@/lib/notifications/dropped-not
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
+import { collabInviteRow } from "./collab-invite-row-fixture";
 
 function hostEntry(
   id: string,
@@ -1238,29 +1239,12 @@ describe("merged notifications feed", () => {
   });
 
   describe("collaboration cloud rows", () => {
-    it("projects collab.invited as a collaboration invitation excluded from unread and attention counts", () => {
-      const feedRow: HostNotificationsCloudFeedRowV111 = {
+    it("projects collab.invited as a collaboration invitation counted as unread and attention", () => {
+      const feedRow = collabInviteRow({
         entryId: "collab-invite-1",
-        originHostId: "00000000-0000-0000-0000-000000000000",
-        coalesceKey: "collab:access:epic-1",
-        entry: {
-          id: "collab-invite-1",
-          updatedAt: 100,
-          readAt: null,
-          kind: "collab.invited",
-          sourceRef: null,
-          severity: "needs_action",
-          outcome: "completed",
-          epicId: "epic-1",
-          chatId: null,
-          payload: {
-            kind: "collab_invited",
-            epicId: "epic-1",
-            actorName: "Alice",
-          },
-        },
-        presentation: { epicTitle: "Roadmap", chatTitle: null },
-      };
+        epicId: "epic-1",
+        readAt: null,
+      });
 
       const row = rowFromCloudFeedRow(feedRow);
       expect(row.category).toBe("collaboration");
@@ -1271,7 +1255,7 @@ describe("merged notifications feed", () => {
       });
       expect(
         notificationSummaryContribution(feedRow.entry, EVERY_SEVERITY_COUNTED),
-      ).toEqual({ unread: 0, attention: 0 });
+      ).toEqual({ unread: 1, attention: 1 });
     });
 
     it("projects collab.thread.created as a recent artifact collaboration row counted toward unread", () => {

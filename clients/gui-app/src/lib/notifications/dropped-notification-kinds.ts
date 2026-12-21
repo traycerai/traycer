@@ -10,10 +10,7 @@ import {
   HOST_OPERATION_BOT_REPLY,
   HOST_OPERATION_BOT_THREAD_VERDICT,
 } from "@traycer/protocol/host/notifications/payloads";
-import {
-  notificationCountsTowardUnread,
-  type CountedNotificationSeverities,
-} from "@/lib/notifications/notification-count-gate";
+import type { CountedNotificationSeverities } from "@/lib/notifications/notification-count-gate";
 
 /**
  * The read policy (a row no surface shows or counts) is the protocol's,
@@ -69,9 +66,6 @@ export function isLiveAnnouncedNotification(
   );
 }
 
-/** What a held row adds to a feed summary: the summaries' own predicates,
- * behind the one count gate (`notificationCountsTowardUnread`), among the
- * kinds `counted` admits. */
 export function notificationSummaryContribution(
   entry: {
     readonly kind: HostNotificationKind;
@@ -81,13 +75,7 @@ export function notificationSummaryContribution(
   },
   counted: CountedNotificationSeverities,
 ): { readonly unread: number; readonly attention: number } {
-  if (entry.readAt !== null) return { unread: 0, attention: 0 };
-  if (
-    !notificationCountsTowardUnread(
-      { plane: "feed", kind: entry.kind, severity: entry.severity },
-      counted,
-    )
-  ) {
+  if (entry.readAt !== null || !counted[entry.severity]) {
     return { unread: 0, attention: 0 };
   }
   const attention =

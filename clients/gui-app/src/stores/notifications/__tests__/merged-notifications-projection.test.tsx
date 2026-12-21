@@ -63,6 +63,7 @@ import {
   openNotificationsStream,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
+import { collabInviteRow } from "./collab-invite-row-fixture";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -854,6 +855,73 @@ describe("cloud feed projection authority", () => {
       hostState: useNotificationCenterHostState(),
     }));
   }
+
+  it("counts invitations on two tasks until read and keeps the read rows in Recent", () => {
+    resetPopoverFilters();
+    const store = useCloudNotificationsStore.getState();
+    const carried = { entryId: "carried", epicId: "epic-1" };
+    const live = { entryId: "live", epicId: "epic-2" };
+    store.applySnapshot({
+      rows: [
+        collabInviteRow({ ...carried, readAt: null }),
+        collabInviteRow({ ...live, readAt: null }),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+      version: 1,
+    });
+    const { result } = renderHook(() => ({
+      bell: useNotificationBellState(),
+      unread: useMergedNotificationUnreadCount(),
+      attention: useAttentionNotificationIds(),
+      recent: useRecentNotificationIds(),
+    }));
+    expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
+    expect(result.current.unread).toBe(2);
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: {
+          ...DEFAULT_NOTIFICATION_NOTIFY,
+          needs_action: false,
+        },
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    expect(result.current.unread).toBe(2);
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+      store.markReadLocally(carried.entryId, 30);
+    });
+    expect(result.current).toEqual({
+      bell: { kind: "attention", count: 1 },
+      unread: 1,
+      attention: [cloudNotificationFeedId(live.entryId)],
+      recent: [cloudNotificationFeedId(carried.entryId)],
+    });
+    act(() => store.markAllReadLocally(40));
+    expect(result.current.unread).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    const read = result.current;
+    expect(new Set(read.recent)).toEqual(
+      new Set([
+        cloudNotificationFeedId(carried.entryId),
+        cloudNotificationFeedId(live.entryId),
+      ]),
+    );
+    act(() => {
+      store.applySnapshot({
+        rows: [
+          collabInviteRow({ ...carried, readAt: 30 }),
+          collabInviteRow({ ...live, readAt: 40 }),
+        ],
+        summary: { totalCount: 2, unreadCount: 0, attentionCount: 0 },
+        version: 2,
+      });
+    });
+    expect(result.current).toEqual(read);
+  });
 
   it("lists an older host's rows as released beside the cloud, app-local and collaboration rows, newest first", () => {
     deliverCloud([fromServingHost(cloudDone("entry-cloud", 95, null))], {
@@ -1956,7 +2024,7 @@ describe("useNotificationBellState", () => {
     expect(result.current.bell).toEqual({ kind: "quietDot" });
   });
 
-  it("lists an unread task invitation without counting it on the bell", () => {
+  it("counts an unread room invitation and respects the bell setting", () => {
     applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
     seedGlobal([invitedEntry("invite", 20, null)]);
 
@@ -1966,8 +2034,8 @@ describe("useNotificationBellState", () => {
       attention: useAttentionNotificationIds(),
     }));
     expect(result.current.attention).toEqual([globalFeedId("invite")]);
-    expect(result.current.bell).toEqual({ kind: "clear" });
-    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+    expect(result.current.unreadCount).toBe(1);
 
     act(() => {
       useSettingsStore.setState({
@@ -1978,23 +2046,24 @@ describe("useNotificationBellState", () => {
       });
     });
     expect(result.current.bell).toEqual({ kind: "clear" });
-    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.attention).toEqual([globalFeedId("invite")]);
 
     act(() => {
-      seedGlobal([
-        invitedEntry("invite", 20, null),
-        globalEntry("comment", 10, null),
-      ]);
+      seedGlobal([globalEntry("comment", 10, null)]);
       useSettingsStore.setState({
-        notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+        notificationNotify: {
+          ...DEFAULT_NOTIFICATION_NOTIFY,
+          needs_action: false,
+          info: true,
+        },
       });
     });
-    // The comment is counted: activity, not attention.
     expect(result.current.bell).toEqual({ kind: "quietDot" });
-    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.unreadCount).toBe(2);
   });
 
-  it("leaves an unread task invitation out of the cloud's attention in cloud mode", () => {
+  it("counts room invitations alongside the cloud feed unless muted on the bell", () => {
     notificationFeedModeRef.value = "cloud";
     try {
       useCloudNotificationsStore.getState().applySnapshot({
@@ -2004,8 +2073,13 @@ describe("useNotificationBellState", () => {
       });
       seedGlobal([invitedEntry("invite", 20, null)]);
 
-      const { result } = renderHook(() => useNotificationBellState());
-      expect(result.current).toEqual({ kind: "clear" });
+      const { result } = renderHook(() => ({
+        bell: useNotificationBellState(),
+        unreadCount: useMergedNotificationUnreadCount(),
+      }));
+      expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+      expect(result.current.unreadCount).toBe(1);
+
       act(() => {
         useSettingsStore.setState({
           notificationNotify: {
@@ -2014,7 +2088,8 @@ describe("useNotificationBellState", () => {
           },
         });
       });
-      expect(result.current).toEqual({ kind: "clear" });
+      expect(result.current.bell).toEqual({ kind: "clear" });
+      expect(result.current.unreadCount).toBe(1);
     } finally {
       notificationFeedModeRef.value = "local";
       useCloudNotificationsStore.getState().reset();

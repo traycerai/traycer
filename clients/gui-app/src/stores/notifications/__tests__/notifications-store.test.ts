@@ -20,6 +20,7 @@ import {
 import {
   globalFeedId,
   useMergedNotificationRow,
+  useMergedNotificationUnreadCount,
 } from "@/stores/notifications/merged-notifications";
 
 const reconnectEngine = createHostReconnectEngine();
@@ -116,7 +117,7 @@ describe("notifications store", () => {
     expect(state.entries[1].event.kind).toBe(NOTIFICATION_EVENT_TYPES.INVITED);
   });
 
-  it("derives unread count from entries whose readAt is null", () => {
+  it("updates the unread total when one of two room invitations is read", () => {
     const { factory, handle } = fakeFactory();
     openNotificationsStream(reconnectEngine, factory, null);
     handle().callbacks.onSnapshot(
@@ -127,10 +128,13 @@ describe("notifications store", () => {
         invitedEntry("un-c", 3, 999, "epic-c"),
       ]),
     );
-    const entries = useNotificationsStore.getState().entries;
-    expect(entries.length).toBe(3);
-    const unread = entries.filter((e) => e.readAt === null).length;
-    expect(unread).toBe(2);
+
+    const { result } = renderHook(() => useMergedNotificationUnreadCount());
+    expect(result.current).toBe(2);
+    act(() => {
+      useNotificationsStore.getState().markAsRead("un-a");
+    });
+    expect(result.current).toBe(1);
   });
 
   it("keeps the projected entry id array stable across read-state-only changes", () => {

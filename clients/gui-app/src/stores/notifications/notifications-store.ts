@@ -27,10 +27,6 @@ import {
   bodyBatchContainsProof,
   readBodyBatchProof,
 } from "@/stores/epics/open-epic/runtime/body-update-coverage";
-import {
-  EVERY_SEVERITY_COUNTED,
-  notificationCountsTowardUnread,
-} from "@/lib/notifications/notification-count-gate";
 
 /** The surface `openNotificationsStream` needs from a stream client; the
  * only two members production and test doubles both provide. */
@@ -52,8 +48,6 @@ interface NotificationsState {
   readonly connectionStatus: StreamConnectionStatus;
   readonly entries: ReadonlyArray<NotificationEntry>;
   readonly entryIds: ReadonlyArray<string>;
-  /** Unread entries the counts take (`notificationCountsTowardUnread`): an
-   * invitation is listed, and unread, but not counted. */
   readonly unreadCount: number;
   readonly revision: number;
   markAsRead: (notificationId: string) => void;
@@ -137,14 +131,6 @@ function createNotificationsReplica(): NotificationsReplica {
       const parsed = parseNotificationRoomEntry(arr.get(i));
       if (parsed !== undefined) {
         out.push(parsed);
-        if (
-          !notificationCountsTowardUnread(
-            { plane: "room", event: parsed.event },
-            EVERY_SEVERITY_COUNTED,
-          )
-        ) {
-          continue;
-        }
         if (parsed.readAt === null) unread++;
       }
     }
