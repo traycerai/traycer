@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { inflateSync } from "node:zlib";
 import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
@@ -27,8 +28,17 @@ function tab(strip: Locator, title: string): Locator {
   return strip.getByRole("tab", { name: title });
 }
 
-async function visit(page: Page, theme: "light" | "dark"): Promise<Locator> {
-  await page.goto(`${fixture("bot-tab-state-marks")}?theme=${theme}`);
+async function visit(
+  page: Page,
+  theme: "light" | "dark",
+  options:
+    | { readonly taskPane?: boolean; readonly rename?: boolean }
+    | undefined,
+): Promise<Locator> {
+  const query = new URLSearchParams({ theme });
+  if (options?.taskPane) query.set("taskPane", "1");
+  if (options?.rename) query.set("rename", "1");
+  await page.goto(`${fixture("bot-tab-state-marks")}?${query}`);
   const strip = page.getByTestId("tab-strip");
   await expect(strip).toBeVisible();
   await expect
@@ -37,6 +47,70 @@ async function visit(page: Page, theme: "light" | "dark"): Promise<Locator> {
     )
     .toBe(theme === "dark");
   return strip;
+}
+
+function pngParts(data: Buffer): {
+  readonly width: number;
+  readonly height: number;
+  readonly colorType: number;
+  readonly bitDepth: number;
+  readonly compressed: ReadonlyArray<Buffer>;
+} {
+  let offset = 8;
+  const compressed: Array<Buffer> = [];
+  let width = 0;
+  let height = 0;
+  let colorType = 0;
+  let bitDepth = 0;
+  while (offset < data.length) {
+    const length = data.readUInt32BE(offset);
+    const type = data.toString("ascii", offset + 4, offset + 8);
+    const body = data.subarray(offset + 8, offset + 8 + length);
+    if (type === "IHDR") {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      bitDepth = body[8];
+      colorType = body[9];
+    } else if (type === "IDAT") {
+      compressed.push(body);
+    } else if (type === "IEND") {
+      break;
+    }
+    offset += length + 12;
+  }
+  return { width, height, colorType, bitDepth, compressed };
+}
+
+function pngPixel(data: Buffer): readonly [number, number, number, number] {
+  const parts = pngParts(data);
+  if (
+    parts.width !== 1 ||
+    parts.height !== 1 ||
+    parts.bitDepth !== 8 ||
+    (parts.colorType !== 2 && parts.colorType !== 6)
+  ) {
+    throw new Error(
+      `expected a one-pixel RGB or RGBA screenshot, got ${parts.width}×${parts.height}, ` +
+        `depth ${parts.bitDepth}, colour type ${parts.colorType}`,
+    );
+  }
+  const raw = inflateSync(Buffer.concat(parts.compressed));
+  const filter = raw[0];
+  if (filter > 4) throw new Error(`unsupported PNG filter ${String(filter)}`);
+  return [raw[1], raw[2], raw[3], parts.colorType === 6 ? raw[4] : 255];
+}
+
+async function pixelAt(
+  page: Page,
+  x: number,
+  y: number,
+): Promise<readonly [number, number, number, number]> {
+  return pngPixel(
+    await page.screenshot({
+      clip: { x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 },
+      scale: "css",
+    }),
+  );
 }
 
 async function settleAnimations(page: Page): Promise<void> {
@@ -90,6 +164,8 @@ async function assertDotPaint(
       height: bounds.height,
       backgroundColor: style.backgroundColor,
       boxShadow: style.boxShadow,
+      x: bounds.x,
+      y: bounds.y,
     };
   });
   expect(paint.width).toBe(8);
@@ -98,10 +174,42 @@ async function assertDotPaint(
     expect(paint.boxShadow).toBe(
       await tokenValue(page, tokenClass, "boxShadow"),
     );
+    const swatch = await page.evaluate(() => {
+      const element = document.createElement("span");
+      element.className =
+        "fixed left-1 top-1 size-2 bg-canvas ring-1 ring-inset ring-muted-foreground";
+      element.dataset.paintSwatch = "background";
+      document.body.append(element);
+      const bounds = element.getBoundingClientRect();
+      return { x: bounds.x, y: bounds.y };
+    });
+    const ring = await pixelAt(page, paint.x + 0.5, paint.y + 4);
+    const clearCentre = await pixelAt(page, paint.x + 4, paint.y + 4);
+    expect(ring).not.toEqual(clearCentre);
+    expect(clearCentre).toEqual(
+      await pixelAt(page, swatch.x + 4, swatch.y + 4),
+    );
+    await page
+      .locator("[data-paint-swatch=background]")
+      .evaluate((node) => node.remove());
   } else {
     expect(paint.backgroundColor).toBe(
       await tokenValue(page, tokenClass, "backgroundColor"),
     );
+    const swatch = await page.evaluate((className) => {
+      const element = document.createElement("span");
+      element.className = `fixed left-1 top-1 size-2 ${className}`;
+      element.dataset.paintSwatch = "solid";
+      document.body.append(element);
+      const bounds = element.getBoundingClientRect();
+      return { x: bounds.x, y: bounds.y };
+    }, tokenClass);
+    expect(await pixelAt(page, paint.x + 4, paint.y + 4)).toEqual(
+      await pixelAt(page, swatch.x + 4, swatch.y + 4),
+    );
+    await page
+      .locator("[data-paint-swatch=solid]")
+      .evaluate((node) => node.remove());
   }
 }
 
@@ -122,6 +230,10 @@ async function assertDotPlacement(
   }
   expect(dotBounds.x).toBeGreaterThanOrEqual(titleBounds.x + titleBounds.width);
   expect(dotBounds.x).toBeGreaterThanOrEqual(iconBounds.x + iconBounds.width);
+  expect(dotBounds.y).toBeLessThan(titleBounds.y + titleBounds.height);
+  expect(dotBounds.y + dotBounds.height).toBeGreaterThan(titleBounds.y);
+  expect(dotBounds.y).toBeLessThan(iconBounds.y + iconBounds.height);
+  expect(dotBounds.y + dotBounds.height).toBeGreaterThan(iconBounds.y);
   if (active) {
     const close = tabLocator.locator("button[data-testid^='tab-close-']");
     await expect(close).toBeVisible();
@@ -129,13 +241,21 @@ async function assertDotPlacement(
     if (closeBounds === null)
       throw new Error("active tab close did not lay out");
     expect(dotBounds.x + dotBounds.width).toBeLessThanOrEqual(closeBounds.x);
+    expect(closeBounds.x).toBeGreaterThanOrEqual(
+      titleBounds.x + titleBounds.width,
+    );
+    expect(closeBounds.x).toBeGreaterThanOrEqual(
+      iconBounds.x + iconBounds.width,
+    );
+    expect(closeBounds.y).toBeLessThan(titleBounds.y + titleBounds.height);
+    expect(closeBounds.y + closeBounds.height).toBeGreaterThan(titleBounds.y);
   }
 }
 
 test("bot, thread and worker tabs keep their marks and show painted status dots", async ({
   page,
 }) => {
-  const strip = await visit(page, "light");
+  const strip = await visit(page, "light", undefined);
   for (const [title, chatId, status, label, tokenClass] of [
     ["Working bot", "bot-working", "running", "Running", "bg-muted-foreground"],
     ["Reply bot", "bot-reply", "interview", "Needs you", "bg-warning"],
@@ -144,6 +264,7 @@ test("bot, thread and worker tabs keep their marks and show painted status dots"
     ["Unread bot", "bot-unread", "done", "Unread", "bg-primary"],
   ] as const) {
     const botTab = tab(strip, title);
+    await botTab.scrollIntoViewIfNeeded();
     await expect(botTab.getByTestId(`bot-mascot-${chatId}`)).toBeVisible();
     await expect(botTab.getByRole("status", { name: label })).toBeVisible();
     await assertDotPaint(page, botTab, status, tokenClass);
@@ -156,6 +277,7 @@ test("bot, thread and worker tabs keep their marks and show painted status dots"
     tab(strip, "Idle bot").getByTestId("bot-tab-state-dot"),
   ).toHaveCount(0);
   const threadTab = tab(strip, "Thread tab");
+  await threadTab.scrollIntoViewIfNeeded();
   await expect(threadTab.getByTestId("thread-mark")).toBeVisible();
   await expect(
     threadTab.getByRole("status", { name: "Background activity — agent idle" }),
@@ -168,6 +290,7 @@ test("bot, thread and worker tabs keep their marks and show painted status dots"
   );
   await assertDotPlacement(threadTab, "Thread tab", "thread-mark", false);
   const workerTab = tab(strip, "Worker tab");
+  await workerTab.scrollIntoViewIfNeeded();
   await expect(workerTab.getByTestId("worker-mark")).toBeVisible();
   await expect(
     workerTab.getByRole("status", { name: "Needs you" }),
@@ -176,10 +299,10 @@ test("bot, thread and worker tabs keep their marks and show painted status dots"
   await assertDotPlacement(workerTab, "Worker tab", "worker-mark", false);
 });
 
-test("the state dot follows the title while the mascot stays in the icon slot", async ({
+test("the bot state dot follows the title while the mascot stays in the icon slot", async ({
   page,
 }) => {
-  const strip = await visit(page, "light");
+  const strip = await visit(page, "light", undefined);
   const marked = tab(strip, "Reply bot");
   await expect(marked.getByTestId("bot-tab-state-dot")).toHaveAttribute(
     "data-status-dot",
@@ -197,6 +320,87 @@ test("the state dot follows the title while the mascot stays in the icon slot", 
   await expect(marked.getByTestId("bot-mascot-bot-reply")).toBeVisible();
 });
 
+test("a long task pane title editor leaves room for the bot state dot", async ({
+  page,
+}) => {
+  const titleText = "Failed bot title long enough to test editor spacing";
+  const strip = await visit(page, "light", { taskPane: true, rename: true });
+  const failedTab = tab(strip, titleText);
+  await failedTab.scrollIntoViewIfNeeded();
+  await failedTab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit Title" }).click();
+  const input = page.locator('input[data-testid^="tab-title-input-"]');
+  await expect(input).toBeVisible();
+  const dot = failedTab.locator("[data-status-dot]");
+  await expect(dot).toBeVisible();
+  const inputBounds = await input.boundingBox();
+  const dotBounds = await dot.boundingBox();
+  if (inputBounds === null || dotBounds === null)
+    throw new Error("title editor or state dot did not lay out");
+  expect(dotBounds.x).toBeGreaterThanOrEqual(inputBounds.x + inputBounds.width);
+});
+
+test("the painted-dot assertion rejects a hidden dot", async ({ page }) => {
+  const strip = await visit(page, "light", undefined);
+  const failedTab = tab(strip, "Failed bot");
+  await page.addStyleTag({
+    content: "[data-status-dot]{opacity:0 !important}",
+  });
+  await expect(
+    assertDotPaint(page, failedTab, "failure", "bg-destructive"),
+  ).rejects.toThrow();
+});
+
+for (const taskPane of [false, true] as const) {
+  test(`an idle tab keeps its width and controls through state changes (task pane: ${String(taskPane)})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 120 });
+    const strip = await visit(page, "light", { taskPane });
+    const idle = tab(strip, "Idle bot");
+    await idle.click();
+    await page.evaluate(() => window.__activateBotTab("bot-idle-tile"));
+    await idle.scrollIntoViewIfNeeded();
+    const scroller = page.getByTestId("tab-strip-end");
+    const insideScroller = async (target: Locator) => {
+      const [viewport, bounds] = await Promise.all([
+        scroller.boundingBox(),
+        target.boundingBox(),
+      ]);
+      if (viewport === null || bounds === null)
+        throw new Error("tab control or strip viewport did not lay out");
+      expect(bounds.x).toBeGreaterThanOrEqual(viewport.x);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(
+        viewport.x + viewport.width,
+      );
+    };
+    const close = idle.locator("button[data-testid^='tab-close-']");
+    const slot = idle.getByTestId("tab-state-slot-bot-idle-tile");
+    await expect(close).toBeVisible();
+    const width = await idle.evaluate(
+      (element) => element.getBoundingClientRect().width,
+    );
+    await insideScroller(slot);
+    await insideScroller(close);
+
+    await page.evaluate(() => window.__setBotTabMark("bot-idle", "failed"));
+    await expect(idle.locator("[data-status-dot]")).toBeVisible();
+    expect(
+      await idle.evaluate((element) => element.getBoundingClientRect().width),
+    ).toBe(width);
+    await insideScroller(idle.locator("[data-status-dot]"));
+    await insideScroller(close);
+
+    await page.evaluate(() => window.__setBotTabMark("bot-idle", null));
+    await expect(idle.locator("[data-status-dot]")).toHaveCount(0);
+    expect(
+      await idle.evaluate((element) => element.getBoundingClientRect().width),
+    ).toBe(width);
+    await insideScroller(slot);
+    await insideScroller(close);
+  });
+}
+
 for (const theme of ["light", "dark"] as const) {
   test.describe(`${theme} theme`, () => {
     test.use({ colorScheme: theme });
@@ -204,7 +408,7 @@ for (const theme of ["light", "dark"] as const) {
     test("the status dot stays 8px and keeps its tone at rest, hover, and active", async ({
       page,
     }) => {
-      const strip = await visit(page, theme);
+      const strip = await visit(page, theme, undefined);
       const replyTab = tab(strip, "Reply bot");
       const failedTab = tab(strip, "Failed bot");
 
@@ -262,7 +466,7 @@ for (const theme of ["light", "dark"] as const) {
         SHOTS_DIR === undefined,
         "set BOT_TAB_STATE_MARKS_SHOTS_DIR to write screenshots",
       );
-      const strip = await visit(page, theme);
+      const strip = await visit(page, theme, undefined);
       await moveOutsideStrip(page);
       await saveStrip(page, `${theme}-resting.png`);
       await tab(strip, "Reply bot").hover();
@@ -294,7 +498,7 @@ for (const theme of ["light", "dark"] as const) {
           SHOTS_DIR === undefined,
           "set BOT_TAB_STATE_MARKS_SHOTS_DIR to write screenshots",
         );
-        const strip = await visit(page, theme);
+        const strip = await visit(page, theme, undefined);
         await moveOutsideStrip(page);
         await saveStrip(page, `${theme}-resting-zoom-3x.png`);
         const failedTab = tab(strip, "Failed bot");

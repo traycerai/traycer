@@ -55,6 +55,7 @@ import {
 } from "@/components/chat/chat-progress-icon";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
+import type { TaskChatMarkKind } from "@/components/task-bots/task-chat-mark";
 import { useThreadTabStatus } from "@/components/task-bots/use-bot-tab-live-chat";
 import {
   TaskChatMark,
@@ -540,10 +541,13 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
 function shortenedTitleClass(
   pinClose: boolean,
   leaderBadge: CanvasLeaderBadge | null,
+  stateSlot: boolean,
 ): string {
-  if (pinClose) return "right-5 flex";
+  // A state slot keeps the close button's room after the title.
+  const closeRoom = stateSlot ? "right-0" : "right-5";
+  if (pinClose) return `${closeRoom} flex`;
   if (leaderBadge === null) {
-    return "right-5 hidden group-focus-within:flex group-hover:flex";
+    return `${closeRoom} hidden group-focus-within:flex group-hover:flex`;
   }
   return "right-0";
 }
@@ -1023,6 +1027,7 @@ function TabItemBody(
     groupId,
     tab.instanceId,
   );
+  const stateMark = useChatTabMarkKind(tab);
   const isActivePane = useIsActivePane(tabId, groupId);
   const leaderModifier = useCanvasTabLeaderModifierForIndex(
     index,
@@ -1248,17 +1253,18 @@ function TabItemBody(
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
+              stateSlot={stateMark !== null}
             />
-            {/* After the title, with the close button's room on its right,
-                so the close never covers it. */}
-            <span
-              className={cn(
-                "flex shrink-0 empty:hidden me-3",
-                taskPane && "-ms-4",
-              )}
-            >
-              <TabItemStateDot epicId={epicId} tab={tab} />
-            </span>
+            {stateMark === null || tab.type !== "chat" ? null : (
+              // Held at rest too, so a state coming or going never moves the
+              // strip; the close button's room is on its right.
+              <span
+                data-testid={`tab-state-slot-${tab.instanceId}`}
+                className="flex w-2 shrink-0 items-center me-3"
+              >
+                <TabItemStateDot epicId={epicId} tab={tab} kind={stateMark} />
+              </span>
+            )}
           </div>
         </ContextMenuTrigger>
       </TabItemMotionFrame>
@@ -1306,6 +1312,11 @@ interface TabItemLabelSlotProps {
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
+  /**
+   * The tab holds a state slot after its title, which keeps the close
+   * button's room, so the title keeps none of its own.
+   */
+  readonly stateSlot: boolean;
 }
 
 function TabItemLabelSlot(props: TabItemLabelSlotProps) {
@@ -1323,6 +1334,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     onClose,
     tabInstanceId,
     tabIndex,
+    stateSlot,
   } = props;
 
   if (isEditing) {
@@ -1343,7 +1355,8 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
       <span
         className={cn(
           "relative min-w-[7ch]",
-          taskPane ? "max-w-60 pr-5" : "max-w-40",
+          taskPane ? "max-w-60" : "max-w-40",
+          taskPane && !stateSlot && "pr-5",
         )}
       >
         <Tooltip>
@@ -1368,7 +1381,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
         <span
           className={cn(
             "pointer-events-none absolute inset-y-0 left-0 flex min-w-0 items-center gap-1 pr-1",
-            shortenedTitleClass(pinClose, leaderBadge),
+            shortenedTitleClass(pinClose, leaderBadge, stateSlot),
             isPreview && "italic",
             isActive ? "font-medium" : "font-normal",
           )}
@@ -1723,31 +1736,35 @@ function ChatTabRestingIcon(props: {
   );
 }
 
+const NO_CHAT_IDENTITY = { chatId: "", ownerUserId: null, hostId: null };
+
+/**
+ * The mark a chat tab wears, which decides whether it holds a state slot:
+ * a bot, a thread or an agent; `null` for any other tab.
+ */
+function useChatTabMarkKind(tab: EpicCanvasTileRef): TaskChatMarkKind | null {
+  const handle = useMaybeOpenEpicHandle();
+  const mark = useResolvedTaskChatMark(
+    handle,
+    tab.type === "chat"
+      ? { chatId: tab.id, ownerUserId: null, hostId: tab.hostId }
+      : NO_CHAT_IDENTITY,
+  );
+  return tab.type === "chat" ? (mark?.kind ?? null) : null;
+}
+
 /**
  * A chat tab's state as a dot after its title, as the sidebar marks a task:
  * a bot's from its row's marks and its unread reply ({@link BotTabStateDot});
  * a thread's and an agent's from the chat's live status, a thread's with its
- * workers rolled in. Nothing for a tab no mark decides, or at rest.
+ * workers rolled in. Nothing at rest.
  */
-export function TabItemStateDot(props: {
-  readonly epicId: string;
-  readonly tab: EpicCanvasTileRef;
-}): ReactNode {
-  if (props.tab.type !== "chat") return null;
-  return <ChatTabStateDot epicId={props.epicId} tab={props.tab} />;
-}
-
-function ChatTabStateDot(props: {
+function TabItemStateDot(props: {
   readonly epicId: string;
   readonly tab: EpicArtifactRef;
+  readonly kind: TaskChatMarkKind;
 }): ReactNode {
-  const handle = useMaybeOpenEpicHandle();
-  const mark = useResolvedTaskChatMark(handle, {
-    chatId: props.tab.id,
-    ownerUserId: null,
-    hostId: props.tab.hostId,
-  });
-  switch (mark?.kind) {
+  switch (props.kind) {
     case "bot":
       return <BotTabStateDot tile={props.tab} />;
     case "thread":
@@ -1761,8 +1778,6 @@ function ChatTabStateDot(props: {
           liveStatusAllowed
         />
       );
-    case undefined:
-      return null;
   }
 }
 

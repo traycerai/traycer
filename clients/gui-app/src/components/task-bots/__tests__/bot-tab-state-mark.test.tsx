@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
+import { DndContext } from "@dnd-kit/core";
 import type { StoreApi } from "zustand/vanilla";
 import {
   TabItemIcon,
-  TabItemStateDot,
+  TabStrip,
 } from "@/components/epic-canvas/canvas/tab-strip";
+import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 import {
@@ -96,6 +98,9 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
     }),
   };
 });
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: (input: {
@@ -258,7 +263,9 @@ function renderIcon(
         titleGenerationPending={false}
         browserPresentation={null}
       />
-      <TabItemStateDot epicId={EPIC} tab={tab} />
+      {kind === "bot" && !options.published ? (
+        <BotTabStateDot tile={liveTab} />
+      ) : null}
     </div>,
     { wrapper: Providers },
   );
@@ -322,7 +329,7 @@ function renderWithReader(
         titleGenerationPending={false}
         browserPresentation={null}
       />
-      <TabItemStateDot epicId={EPIC} tab={tab} />
+      {kind === "bot" ? <BotTabStateDot tile={tab} /> : null}
     </div>,
     { wrapper: Providers },
   );
@@ -340,10 +347,7 @@ describe("bot tab state marks", () => {
   });
 
   it("shows an unread reply as a named dot on a bot tab", () => {
-    renderIcon("bot", null, undefined, {
-      scope: true,
-      archived: false,
-      published: false,
+    renderWithReader("bot", {
       indicators: {
         epics: {},
         chats: { chat: { ...FAILED, unreadFailure: false, unreadDone: true } },
@@ -355,26 +359,6 @@ describe("bot tab state marks", () => {
     expect(screen.getByRole("status", { name: "Unread" })).not.toBeNull();
   });
 
-  it("shows a worker's running state after its resting mark", () => {
-    __setAgentActivityStateForTests(
-      { [EPIC]: { working: ["chat"], turn: ["chat"] } },
-      "local",
-      "connected",
-    );
-    renderIcon("agent", null, undefined, {
-      scope: true,
-      archived: false,
-      published: false,
-    });
-
-    expect(screen.getByTestId("worker-mark")).not.toBeNull();
-    expect(
-      screen
-        .getByTestId("chat-tab-state-activity-chat")
-        .getAttribute("data-status-dot"),
-    ).toBe("running");
-    expect(screen.getByRole("status", { name: "Running" })).not.toBeNull();
-  });
   it.each(["thread", "agent"] as const)(
     "does not subscribe for %s tabs",
     (kind) => {
@@ -920,7 +904,7 @@ describe("bot tab state marks", () => {
           titleGenerationPending={false}
           browserPresentation={null}
         />
-        <TabItemStateDot epicId={EPIC} tab={tab} />
+        <BotTabStateDot tile={tab} />
       </>
     );
     await act(() => unreachableHostIds.add("host-a"));
@@ -1007,24 +991,31 @@ describe("thread tab child worker rollup", () => {
         >
           <EpicSessionContext.Provider value={handle}>
             <BotTabStatesScope epicId={EPIC}>
-              <div data-testid="thread-slot">
-                <TabItemIcon
+              <DndContext>
+                <TabStrip
                   epicId={EPIC}
-                  tab={threadTab}
-                  titleGenerationPending={false}
-                  browserPresentation={null}
+                  tabId="bot-tab-state-test-view"
+                  groupId="bot-tab-state-test-group"
+                  tabs={[threadTab, botTab]}
+                  activeTabId={botTab.instanceId}
+                  onSelectTab={() => undefined}
+                  onCloseTab={() => undefined}
+                  onPromotePreview={() => undefined}
+                  onSplit={() => undefined}
+                  onCloseGroup={() => undefined}
+                  onOpenBlankTab={() => undefined}
+                  canRenameTabs={false}
+                  menuHandlers={{
+                    onClose: () => undefined,
+                    onCloseOthers: () => undefined,
+                    onCloseRight: () => undefined,
+                    onCloseAll: () => undefined,
+                    onSplit: () => undefined,
+                    onRevealInSidebar: () => undefined,
+                    onRename: () => undefined,
+                  }}
                 />
-                <TabItemStateDot epicId={EPIC} tab={threadTab} />
-              </div>
-              <div data-testid="bot-slot">
-                <TabItemIcon
-                  epicId={EPIC}
-                  tab={botTab}
-                  titleGenerationPending={false}
-                  browserPresentation={null}
-                />
-                <TabItemStateDot epicId={EPIC} tab={botTab} />
-              </div>
+              </DndContext>
             </BotTabStatesScope>
           </EpicSessionContext.Provider>
         </NotificationIndicatorsContext>
@@ -1032,14 +1023,20 @@ describe("thread tab child worker rollup", () => {
     );
   }
 
-  it("shows a running spinner on an idle thread tab when its child worker runs a turn, and clears when done", () => {
+  function stripTab(name: "Thread" | "Bot"): HTMLElement {
+    return screen.getByTestId(
+      `tab-item-${name === "Thread" ? "thread" : "bot"}-tab`,
+    );
+  }
+
+  it("shows a running dot on an idle thread tab when its child worker runs a turn, and clears when done", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["worker"], turn: ["worker"] } },
       "local",
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).getByTestId("chat-tab-state-activity-thread"),
     ).not.toBeNull();
@@ -1053,7 +1050,7 @@ describe("thread tab child worker rollup", () => {
     ).not.toBeNull();
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
     expect(
-      within(screen.getByTestId("bot-slot")).queryByTestId("bot-tab-state-dot"),
+      within(stripTab("Bot")).queryByTestId("bot-tab-state-dot"),
     ).toBeNull();
 
     act(() =>
@@ -1066,7 +1063,7 @@ describe("thread tab child worker rollup", () => {
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
   });
 
-  it("shows a background clock on an idle thread tab when its child worker only works in the background", () => {
+  it("shows a background ring on an idle thread tab when its child worker only works in the background", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["worker"], turn: [] } },
       "local",
@@ -1074,13 +1071,13 @@ describe("thread tab child worker rollup", () => {
     );
     renderThreadTabWithWorker({});
     expect(
-      within(screen.getByTestId("thread-slot")).getByTestId(
+      within(stripTab("Thread")).getByTestId(
         "chat-tab-state-background-activity-thread",
       ),
     ).not.toBeNull();
   });
 
-  it("shows an approval glyph on an idle thread tab when its child worker awaits approval", () => {
+  it("shows a needs-you dot on an idle thread tab when its child worker awaits approval", () => {
     holdChatSession({
       epicId: EPIC,
       chatId: "worker",
@@ -1089,28 +1086,26 @@ describe("thread tab child worker rollup", () => {
     });
     renderThreadTabWithWorker({});
     expect(
-      within(screen.getByTestId("thread-slot")).getByTestId(
-        "chat-tab-state-approval-thread",
-      ),
+      within(stripTab("Thread")).getByTestId("chat-tab-state-approval-thread"),
     ).not.toBeNull();
     expect(
-      within(screen.getByTestId("thread-slot")).getByRole("status", {
+      within(stripTab("Thread")).getByRole("status", {
         name: "Needs you",
       }),
     ).not.toBeNull();
     expect(
-      within(screen.getByTestId("bot-slot")).queryByTestId("bot-tab-state-dot"),
+      within(stripTab("Bot")).queryByTestId("bot-tab-state-dot"),
     ).toBeNull();
   });
 
-  it("shows a failure glyph on an idle or unread-done thread tab when its child worker fails, leaving the bot unmarked", () => {
+  it("shows a failed dot on an idle or unread-done thread tab when its child worker fails, leaving the bot unmarked", () => {
     failureAnswers.byHost.set("host-a", {
       epics: {},
       chats: { worker: FAILED },
       complete: true,
     });
     renderThreadTabWithWorker({ threadIndicator: DONE });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).getByTestId("chat-tab-state-failure-thread"),
     ).not.toBeNull();
@@ -1126,7 +1121,7 @@ describe("thread tab child worker rollup", () => {
       within(threadSlot).queryByTestId("chat-tab-state-done-thread"),
     ).toBeNull();
     expect(
-      within(screen.getByTestId("bot-slot")).queryByTestId("bot-tab-state-dot"),
+      within(stripTab("Bot")).queryByTestId("bot-tab-state-dot"),
     ).toBeNull();
   });
 
@@ -1141,7 +1136,7 @@ describe("thread tab child worker rollup", () => {
       tileOwner: "owner-b",
       threadIndicator: FAILED,
     });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
     expect(
       within(threadSlot).queryByTestId("chat-tab-state-activity-thread"),
@@ -1151,7 +1146,7 @@ describe("thread tab child worker rollup", () => {
     ).toBeNull();
   });
 
-  it("withholds a running thread's own spinner and notifications when its session is read-only", () => {
+  it("withholds a running thread's own dot and notifications when its session is read-only", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["thread"], turn: ["thread"] } },
       "local",
@@ -1174,7 +1169,7 @@ describe("thread tab child worker rollup", () => {
       access: { role: "viewer", ownerUserId: "viewer-a", canAct: false },
     });
     renderThreadTabWithWorker({ threadIndicator: DONE });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).queryByTestId("chat-tab-state-activity-thread"),
     ).toBeNull();
@@ -1184,14 +1179,14 @@ describe("thread tab child worker rollup", () => {
     expect(within(threadSlot).getByRole("status")).not.toBeNull();
   });
 
-  it("withholds a running thread's live spinner when the tab took a remote deletion inline", () => {
+  it("withholds a running thread's live dot when the tab took a remote deletion inline", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["thread"], turn: ["thread"] } },
       "local",
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).getByTestId("chat-tab-state-activity-thread"),
     ).not.toBeNull();
@@ -1228,7 +1223,7 @@ describe("thread tab child worker rollup", () => {
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).getByTestId(
         "chat-tab-state-background-activity-thread",
@@ -1282,7 +1277,7 @@ describe("thread tab child worker rollup", () => {
       complete: true,
     });
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).getByTestId("chat-tab-state-failure-thread"),
     ).not.toBeNull();
@@ -1313,7 +1308,7 @@ describe("thread tab child worker rollup", () => {
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).getByTestId("chat-tab-state-activity-thread"),
     ).not.toBeNull();
@@ -1329,7 +1324,7 @@ describe("thread tab child worker rollup", () => {
       complete: true,
     });
     renderThreadTabWithWorker({ workerHostId: "host-b" });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
     expect(
       within(threadSlot).queryByTestId("chat-tab-state-failure-thread"),

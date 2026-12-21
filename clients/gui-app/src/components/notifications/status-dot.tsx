@@ -47,7 +47,7 @@ export function LabelledStatusDot(props: {
       <span
         role="status"
         aria-label={props.label}
-        className="inline-flex size-3.5 shrink-0 items-center justify-center"
+        className="inline-flex size-2 shrink-0 items-center justify-center"
       >
         <StatusDot status={props.status} testId={props.testId} />
       </span>

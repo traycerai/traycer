@@ -53,6 +53,10 @@ const FIXTURE_HOST_ID = "fixture-host";
 const FIXTURE_OWNER_ID = "fixture-owner";
 const NOW = Date.now();
 const THEME = new URLSearchParams(window.location.search).get("theme");
+const TASK_PANE =
+  new URLSearchParams(window.location.search).get("taskPane") === "1";
+const RENAME_FIXTURE =
+  new URLSearchParams(window.location.search).get("rename") === "1";
 if (THEME === "dark" || THEME === "light") {
   useSettingsStore.getState().setTheme(THEME);
 }
@@ -101,7 +105,13 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot-working", "Working bot", { chatKind: "bot" }),
   chat("bot-reply", "Reply bot", { chatKind: "bot" }),
   chat("bot-approval", "Approval bot", { chatKind: "bot" }),
-  chat("bot-failed", "Failed bot", { chatKind: "bot" }),
+  chat(
+    "bot-failed",
+    RENAME_FIXTURE
+      ? "Failed bot title long enough to test editor spacing"
+      : "Failed bot",
+    { chatKind: "bot" },
+  ),
   chat("bot-idle", "Idle bot", { chatKind: "bot" }),
   chat("bot-unread", "Unread bot", { chatKind: "bot" }),
   chat("thread-tab", "Thread tab", {
@@ -299,7 +309,8 @@ export function FixtureTabStrip(): ReactNode {
       onSplit={() => undefined}
       onCloseGroup={() => undefined}
       onOpenBlankTab={() => undefined}
-      canRenameTabs={false}
+      taskPane={TASK_PANE}
+      canRenameTabs={RENAME_FIXTURE}
       menuHandlers={{
         onClose: () => undefined,
         onCloseOthers: () => undefined,

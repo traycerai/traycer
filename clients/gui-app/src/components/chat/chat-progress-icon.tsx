@@ -296,8 +296,9 @@ function ChatProgressPresentation(props: {
       activityCoverage={props.activityCoverage}
       subjectId={props.subjectId}
       testIdPrefix={props.testId}
-      className={icon.className}
-      style={icon.style}
+      // A dot keeps to its 8px slot and takes no chat tint.
+      className={props.presentation === "dot" ? "size-2" : icon.className}
+      style={props.presentation === "dot" ? undefined : icon.style}
       runningTitle={runningTitleOf(props.retirementHeld, props.presentation)}
       defaultIcon={idleIcon}
       agentSurface="gui"

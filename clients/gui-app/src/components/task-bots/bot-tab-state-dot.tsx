@@ -19,7 +19,10 @@ import {
   type BotTabState,
   type BotTabStates,
 } from "./bot-tab-state";
-import { useTabShowsOwnLiveChat } from "./use-bot-tab-live-chat";
+import {
+  useTabLiveChatTarget,
+  useTabShowsOwnLiveChat,
+} from "./use-bot-tab-live-chat";
 
 const MARK_LABEL: Readonly<Record<BotTabMark, string>> = {
   failed: "Failed",
@@ -36,9 +39,10 @@ const MARK_STATUS: Readonly<Record<BotTabMark, StatusGlyphStatus>> = {
 };
 
 /**
- * A bot's state as a dot after its desktop canvas tab's title: its mark
- * where the tab draws the bot's own live chat, else "Unread" for a reply the
- * person has not read. Outside a desktop canvas the tab draws none.
+ * A bot's state as a dot after its desktop canvas tab's title, only where
+ * the tab draws the viewer's own live chat of the bot: its mark, else
+ * "Unread" for a reply the person has not read. Outside a desktop canvas the
+ * tab draws none.
  */
 export function BotTabStateDot(props: {
   /** The live chat tile the tab shows. */
@@ -60,9 +64,13 @@ function BotTabStateDotBody(props: {
     (states): BotTabState | null => states.get(tile.id) ?? null,
     sameBotTabState,
   );
-  const showsMark = useTabShowsOwnLiveChat(epicId, tile, state);
+  // An idle bot is absent from the sparse marks: its live row decides
+  // whether the tab draws the viewer's own live chat, as a thread's does.
+  const target = useTabLiveChatTarget(tile, state);
+  const ownLiveChat = useTabShowsOwnLiveChat(epicId, tile, target);
   const unread = useUnreadReply({ epicId, chatId: tile.id }, tile.hostId);
-  if (state !== null && showsMark) {
+  if (!ownLiveChat) return null;
+  if (state !== null) {
     return (
       <LabelledStatusDot
         status={MARK_STATUS[state.mark]}
