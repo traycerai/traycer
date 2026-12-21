@@ -846,7 +846,7 @@ function useMentionTeam(
       cloudAuthorized &&
       currentEpicId !== null &&
       (step.kind === "root" || step.providerId === "members"),
-    poll: false,
+    poll: true,
     staleTime: undefined,
   });
 }

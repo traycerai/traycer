@@ -7,7 +7,7 @@ import {
   mentionProviderRegistry,
   ROOT_MENTION_STEP,
 } from "@/lib/composer/mentions/providers";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 
 import type { FileMentionAttachment } from "@/lib/composer/types";
@@ -53,8 +53,13 @@ function makeFixture(): {
   return { editor, pickerStore, submitCalls };
 }
 
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
 afterEach(() => {
   editors.splice(0).forEach((editor) => editor.destroy());
+  vi.useRealTimers();
 });
 
 function fileMention(path: string): FileMentionAttachment {
@@ -72,8 +77,7 @@ function fileMention(path: string): FileMentionAttachment {
 }
 
 async function flush(): Promise<void> {
-  await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 function pressKey(editor: Editor, key: string): void {
