@@ -344,6 +344,17 @@ export function stagingContentsOfRecordState(state: unknown): StagingContents {
   const parsed = stagingRecordStateSchema.safeParse(state);
   if (!parsed.success) return EMPTY_STAGING_CONTENTS;
   const { intentByKey, consumeIdBySlot = {} } = parsed.data;
+  return { intentByKey, consumeIdBySlot };
+}
+
+// Run at import or the local storage boundary, before the store sees a key.
+export function movedStagingKeys(state: unknown): PreferenceFieldRecord | null {
+  if (!isFieldRecord(state) || !isFieldRecord(state.intentByKey)) return null;
+  const intentByKey = { ...state.intentByKey };
+  const consumeIdBySlot = isFieldRecord(state.consumeIdBySlot)
+    ? { ...state.consumeIdBySlot }
+    : {};
+  let changed = false;
   // The pick and its dispatch guard address the same chat on the same host.
   // A pick already staged under the new address wins as a unit.
   for (const key of new Set([
@@ -360,6 +371,7 @@ export function stagingContentsOfRecordState(state: unknown): StagingContents {
       continue;
     const target = `owner:${host}:${task}:chat:${cloudChatIdOf(id)}`;
     if (target === key) continue;
+    changed = true;
     if (
       !Object.hasOwn(intentByKey, target) &&
       !Object.hasOwn(consumeIdBySlot, target)
@@ -372,7 +384,13 @@ export function stagingContentsOfRecordState(state: unknown): StagingContents {
     delete intentByKey[key];
     delete consumeIdBySlot[key];
   }
-  return { intentByKey, consumeIdBySlot };
+  return changed
+    ? {
+        ...state,
+        intentByKey,
+        ...(Object.hasOwn(state, "consumeIdBySlot") && { consumeIdBySlot }),
+      }
+    : null;
 }
 
 function fieldValue(value: unknown): PreferenceFieldValue | undefined {

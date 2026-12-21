@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe("an interview draft saved by today's build, keyed by chat and block", () => {
   it.each(["released", "task", "stamped"])(
-    "keeps both answers across a second hydration from %s",
+    "keeps only the canonical answer across a second hydration from %s",
     async (origin) => {
       const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
       const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
@@ -96,12 +96,20 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
         });
         expect(
           readInterviewDraftSnapshot({ epicId: TASK_A, chatId: old }, BLOCK),
-        ).toMatchObject({ draftId: "old-answer", answers });
+        ).toBeNull();
+        expect(
+          window.localStorage.getItem(stampedInterviewKey(TASK_A, old, BLOCK)),
+        ).toBeNull();
+        expect(
+          window.localStorage.getItem(
+            stampedInterviewKey(TASK_A, chatId, BLOCK),
+          ),
+        ).toContain("current-answer");
       }
     },
   );
 
-  it("projects every answer on a refused copy and retries only the outstanding move", async () => {
+  it("only shows an answer at a stored address and retries a refused copy", async () => {
     const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
     const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
     const from = stampedInterviewKey(TASK_A, old, BLOCK);
@@ -123,9 +131,12 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     for (const attempt of [1, 2]) {
       rehydrateInterviewDraftsFromStorage();
       await withAccountStorageLock(() => undefined);
-      expect(
-        readInterviewDraftSnapshot({ epicId: TASK_A, chatId }, BLOCK)?.draftId,
-      ).toBe("first");
+      const visible = readInterviewDraftSnapshot(
+        { epicId: TASK_A, chatId },
+        BLOCK,
+      );
+      expect(visible?.draftId).toBe(attempt === 1 ? undefined : "first");
+      expect(visible !== null).toBe(storage.getItem(to) !== null);
       expect(
         readInterviewDraftSnapshot({ epicId: TASK_B, chatId: CHAT }, "other")
           ?.draftId,

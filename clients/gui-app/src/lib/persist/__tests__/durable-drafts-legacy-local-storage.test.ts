@@ -427,6 +427,47 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(draftKeysInLocalStorage()).toEqual([]);
   });
 
+  it("imports a released phase draft once at the address the desktop edits", async () => {
+    const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const current = {
+      ...ADDRESS,
+      chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+    };
+    window.localStorage.setItem(
+      "traycer-gui-app:composer-drafts",
+      JSON.stringify({
+        state: {
+          drafts: {
+            [old]: {
+              content: doc("before migration"),
+              selection: null,
+              draftId: "phase-draft",
+              targetEpicId: current.epicId,
+            },
+          },
+          pendingSubmittedDraftDeletes: {},
+        },
+        version: 1,
+      }),
+    );
+    const main = await launchMain();
+    const first = await openDraftWindow(main, "w1");
+    expect(composerText(first, current)).toEqual(doc("before migration"));
+    first.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(current, doc("after migration"), null);
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    expect(composerText(next.window, current)).toEqual(doc("after migration"));
+    await next.main.flush();
+    const saved = await readFile(
+      join(next.main.directory, "composer-drafts-by-task.json"),
+      "utf8",
+    );
+    expect(saved).toContain(current.chatId);
+    expect(saved).not.toContain(old);
+    expect(saved).not.toContain("before migration");
+  });
+
   it("takes in a draft from before drafts were kept by task when Local Storage has no room to move it", async () => {
     window.localStorage.setItem(
       "traycer-gui-app:composer-drafts",

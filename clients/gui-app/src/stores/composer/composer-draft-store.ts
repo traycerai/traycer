@@ -574,27 +574,6 @@ function maybeClaimDesktopComposerDrafts(
   }
 }
 
-// Resolve addresses only after owner scoping, draft identity derivation and
-// attachment hydration. A distinct edit already in the new slot wins that
-// slot, leaving both edits available by their original draft IDs.
-function restoreChatAddresses(drafts: Partial<Record<string, DraftState>>) {
-  const moves: { from: string; to: string }[] = [];
-  for (const [key, draft] of Object.entries(drafts)) {
-    const address = chatDraftAddressFromKey(key);
-    if (!address || !draft) continue;
-    const chatId = cloudChatIdOf(address.chatId);
-    if (chatId === address.chatId) continue;
-    const target = chatDraftKey({ epicId: address.epicId, chatId });
-    const existing = drafts[target];
-    if (existing && (!draft.draftId || existing.draftId !== draft.draftId))
-      continue;
-    drafts[target] = existing ?? draft;
-    delete drafts[key];
-    moves.push({ from: key, to: target });
-  }
-  return moves;
-}
-
 function scopePersistedComposerState(
   persistedState: unknown,
   owner: string,
@@ -1083,7 +1062,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           if (draft !== undefined) drafts[key] = draft;
         }
         mergeWindowAnnotationsIntoDrafts(drafts, windowAnnotations, held);
-        const movedChats = restoreChatAddresses(drafts);
         Object.assign(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
@@ -1104,7 +1082,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                 owner,
               ),
             },
-            { movedFences, detached, movedChats },
+            { movedFences, detached },
             new Set(
               Object.keys(drafts).filter((key) => {
                 const row = drafts[key];

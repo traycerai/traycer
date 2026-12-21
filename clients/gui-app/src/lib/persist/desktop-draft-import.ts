@@ -1,3 +1,5 @@
+import { movedDraftKey } from "./phase-draft-key";
+import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { z } from "zod";
 import {
   DRAFT_RECORD_KEYS,
@@ -231,6 +233,26 @@ function storageKeys(local: Storage): readonly string[] {
   return keys;
 }
 
+// The released desktop wrote Local Storage. Fold its keys in the import
+// batch itself. Main must commit that batch before the source is swept.
+function moveChatEntries(entries: Record<string, string>, interview: boolean) {
+  for (const [key, raw] of Object.entries(entries)) {
+    const move = movedDraftKey(key, interview);
+    if (!move) continue;
+    if (!Object.hasOwn(entries, move.target)) {
+      const draft = interview ? null : parsedRecord(raw);
+      entries[move.target] =
+        draft && !("draftId" in draft)
+          ? JSON.stringify({
+              ...draft,
+              draftId: persistedComposerDraftId(draft, move.original),
+            })
+          : raw;
+    }
+    delete entries[key];
+  }
+}
+
 function foldComposerDrafts(local: Storage): FoldedRecord {
   const prefix = composerCanvasAnnotationsKeyPrefix();
   const sources = keysStartingWith(local, prefix);
@@ -253,6 +275,7 @@ function foldComposerDrafts(local: Storage): FoldedRecord {
     };
   }
   const drafts = serializedEntries(state.drafts);
+  moveChatEntries(drafts, false);
   const fences = fenceEntries(state.pendingSubmittedDraftDeletes);
   return {
     key: draftRecordKey(COMPOSER_DRAFTS_ROUTE_KEY),
@@ -290,6 +313,7 @@ function foldInterviewDrafts(local: Storage): FoldedRecord {
   }
   const state = isRecord(record?.state) ? record.state : {};
   Object.assign(drafts, serializedEntries(state.drafts));
+  moveChatEntries(drafts, true);
   return {
     key: draftRecordKey(INTERVIEW_DRAFTS_ROUTE_KEY),
     record: jsonRecord({

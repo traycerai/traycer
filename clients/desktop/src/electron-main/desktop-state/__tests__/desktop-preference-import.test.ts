@@ -1133,6 +1133,8 @@ describe("desktop preference import", () => {
             state: {
               intentByKey: {
                 "owner:host:epic:chat:chat-1": intent,
+                "owner:host:0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90:chat:0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation":
+                  intent,
                 "owner:host:epic:terminal-agent:agent-1": intent,
               },
             },
@@ -1144,7 +1146,11 @@ describe("desktop preference import", () => {
       stillAdmitted: () => true,
     });
     expect(recordState(account?.records[STAGING_KEY]?.value)).toEqual({
-      intentByKey: { "owner:host:epic:chat:chat-1": intent },
+      intentByKey: {
+        "owner:host:epic:chat:chat-1": intent,
+        "owner:host:0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90:chat:c8f38387-e5f8-5019-8f4f-a609a3f4f27e":
+          intent,
+      },
     });
   });
 

@@ -55,7 +55,10 @@ import {
   type LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
 import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
-import { landingStagingSlot } from "@/stores/worktree/worktree-intent-staging-persisted";
+import {
+  landingStagingSlot,
+  movedStagingKeys,
+} from "@/stores/worktree/worktree-intent-staging-persisted";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
@@ -3330,7 +3333,7 @@ export class DesktopStateService {
       ) ?? 0,
     );
     if (generation < cutoff) return null;
-    return { ...value, state: kept };
+    return { ...value, state: movedStagingKeys(kept) ?? kept };
   }
 
   /**

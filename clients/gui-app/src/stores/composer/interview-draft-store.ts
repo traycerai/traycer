@@ -1,3 +1,4 @@
+import { movedDraftKey } from "@/lib/persist/phase-draft-key";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { create } from "zustand";
 import { retiredInterviewDraftKeyPrefix } from "@/lib/persist/keys";
@@ -371,46 +372,28 @@ function persistedBlockIdsForChat(
   }
 }
 
-// Resolve only the current owner's entries, after the old chat-only format
-// has supplied its task. Keep both addresses when two answers converge.
-function restoredInterviewAddress(
-  owner: string,
-  entries: ReadonlyMap<string, string>,
-  saved: {
-    key: string;
-    raw: string;
-    address: ChatDraftAddress;
-    blockId: string;
-  },
-): ChatDraftAddress {
-  const { key, raw, address, blockId } = saved;
-  const chatId = cloudChatIdOf(address.chatId);
-  if (chatId === address.chatId) return address;
-  const target = interviewDraftKey(address.epicId, chatId, blockId);
-  const held = entries.get(target);
-  if (held !== undefined && held !== raw) return address;
-  const from = stampDraftKey(owner, desktopEntryOf(key));
-  const to = stampDraftKey(owner, desktopEntryOf(target));
-  try {
-    if (draftsOnDesktop) {
-      sendDraftFieldEdits(INTERVIEW_DRAFTS_KEY, [
-        { kind: "set", path: ["drafts", to], value: raw },
-        { kind: "delete", path: ["drafts", from] },
-      ]);
-    } else if (mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)) {
-      const prefix = interviewDraftKeyPrefix();
+// Desktop imports its entries in one durable batch. On a phone the copy
+// and the removal must happen in the same owner grant, before projection.
+function movePhoneAnswers(owner: string, entries: Map<string, string>) {
+  const prefix = interviewDraftKeyPrefix();
+  for (const [key, raw] of entries) {
+    const move = movedDraftKey(desktopEntryOf(key), true);
+    if (!move) continue;
+    const target = prefix + move.target;
+    entries.delete(key);
+    if (!mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)) continue;
+    try {
       const storage = window.localStorage;
-      if (held === undefined) storage.setItem(prefix + to, raw);
-      storage.removeItem(prefix + from);
+      if (!entries.has(target))
+        storage.setItem(prefix + stampDraftKey(owner, move.target), raw);
+      storage.removeItem(prefix + stampDraftKey(owner, desktopEntryOf(key)));
+      if (!entries.has(target)) entries.set(target, raw);
+    } catch (error) {
+      appLogger.warn("[interview-draft] address move failed", {
+        error: describeLogError(error),
+      });
     }
-  } catch (error) {
-    // A full store leaves this source available for the next grant.
-    // The answer is already decoded and belongs in this projection.
-    appLogger.warn("[interview-draft] address move failed", {
-      error: describeLogError(error),
-    });
   }
-  return { epicId: address.epicId, chatId };
 }
 
 function readAllStoredDraftsUnguarded(
@@ -434,6 +417,7 @@ function readAllStoredDraftsUnguarded(
   // via Object.fromEntries so even a `"__proto__"` id lands as an OWN property.
   const byAddress = new Map<string, Map<string, StoredInterviewDraft>>();
   const entries = new Map(storedDraftEntries(owner));
+  if (!draftsOnDesktop) movePhoneAnswers(owner, entries);
   for (const [key, raw] of entries) {
     const segments = key.slice(prefix.length).split(":");
     if (segments.length !== 3) continue;
@@ -445,12 +429,7 @@ function readAllStoredDraftsUnguarded(
     if (epicId.length === 0 || chatId.length === 0) continue;
     const parsed = parseStoredDraftJson(raw);
     if (parsed === null) continue;
-    const address = restoredInterviewAddress(owner, entries, {
-      key,
-      raw,
-      address: { epicId, chatId },
-      blockId,
-    });
+    const address = { epicId, chatId };
     // Migrate a pre-id row in place. Keeping the minted id in memory only
     // let a second window mint a DIFFERENT id for the same row and publish
     // two host rows for one interview; the first window to read it fixes

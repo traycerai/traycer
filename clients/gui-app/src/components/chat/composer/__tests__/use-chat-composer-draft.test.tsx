@@ -326,6 +326,57 @@ describe("useChatComposerDraft bridge", () => {
     ).toBe("draft-phase-local");
   });
 
+  it("shows the phase composer only after a granted copy has reached phone storage", async () => {
+    const locks = installFakeWebLocks();
+    const release = locks.holdGrants();
+    const old = chatDraftKey(epic1Chat(PHASE_CHAT_ID));
+    const current = chatDraftKey(epic1Chat(CLOUD_PHASE_CHAT_ID));
+    const rowKey = (key: string) =>
+      phoneDraftRowKey(
+        DRAFT_STORAGE_KEY,
+        "user-1",
+        "drafts",
+        stampDraftKey("user-1", key),
+      );
+    const storage = window.localStorage;
+    const from = stampDraftKey("user-1", old);
+    const raw = JSON.stringify({
+      state: {
+        drafts: { [from]: savedDraft("still local", "draft-before", 1) },
+      },
+    });
+    storage.setItem(rowKey(old), raw);
+    const write = storage.setItem.bind(storage);
+    const refusal = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === rowKey(current)) throw new Error("quota");
+        write(key, value);
+      });
+    const stored = () => {
+      const row = useComposerDraftStore.getState().drafts[current];
+      expect(Boolean(row)).toBe(storage.getItem(rowKey(current)) !== null);
+      return row;
+    };
+    try {
+      await useComposerDraftStore.persist.rehydrate();
+      expect(stored()).toBeUndefined();
+      release();
+      await withAccountStorageLock(() => undefined);
+      expect(stored()).toBeUndefined();
+      expect(storage.getItem(rowKey(old))).toBe(raw);
+      refusal.mockRestore();
+      await useComposerDraftStore.persist.rehydrate();
+      await withAccountStorageLock(() => undefined);
+      expect(stored()?.content).toEqual(doc("still local"));
+      expect(storage.getItem(rowKey(old))).toBeNull();
+    } finally {
+      refusal.mockRestore();
+      release();
+      locks.restore();
+    }
+  });
+
   it("retires the old phone key and mirrors only the restored chat after a second edit", async () => {
     const locks = installFakeWebLocks();
     const old = epic1Chat(PHASE_CHAT_ID);
@@ -385,7 +436,7 @@ describe("useChatComposerDraft bridge", () => {
     }
   });
 
-  it("keeps both saved edits when the canonical phase-chat draft already exists", async () => {
+  it("retires the losing row when the canonical phase-chat draft already exists", async () => {
     await rehydrateSavedDrafts({
       [chatDraftKey(epic1Chat(PHASE_CHAT_ID))]: savedDraft(
         "older phase-key edit",
@@ -419,12 +470,21 @@ describe("useChatComposerDraft bridge", () => {
       revision: 6,
       syncedGeneration: 0,
     });
-    expect(readComposerDraftSnapshot(epic1Chat(PHASE_CHAT_ID))).toMatchObject({
-      content: doc("older phase-key edit"),
-      draftId: "draft-phase-old",
-      revision: 3,
-      syncedGeneration: 0,
-    });
+    expect(
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat(PHASE_CHAT_ID))
+      ],
+    ).toBeUndefined();
+    expect(
+      window.localStorage.getItem(
+        phoneDraftRowKey(
+          DRAFT_STORAGE_KEY,
+          "user-1",
+          "drafts",
+          stampDraftKey("user-1", chatDraftKey(epic1Chat(PHASE_CHAT_ID))),
+        ),
+      ),
+    ).toBe("null");
   });
 
   it("applies a resetEpoch bump immediately when the handle is already ready (normal epoch-change path)", () => {

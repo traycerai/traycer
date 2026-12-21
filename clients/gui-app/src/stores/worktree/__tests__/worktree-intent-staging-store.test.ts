@@ -582,6 +582,9 @@ describe("worktree-intent-staging-store", () => {
     expect(readStagedWorktreeIntent(current)?.entries[0]?.workspacePath).toBe(
       "/phase",
     );
+    const saved = window.localStorage.getItem(worktreeIntentStagingKey(null));
+    expect(saved).toContain(worktreeStagingKeyString(current));
+    expect(saved).not.toContain(worktreeStagingKeyString(from));
     expect(
       readStagedWorktreeIntent({ ...current, hostId: "other" }),
     ).toBeNull();

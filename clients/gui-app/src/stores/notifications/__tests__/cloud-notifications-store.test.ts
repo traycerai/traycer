@@ -394,14 +394,26 @@ describe("cloud notifications store", () => {
       };
     };
     const store = useCloudNotificationsStore.getState();
-    store.applySnapshot({
+    const feed = {
       rows: [
         phaseFailure("phase-failure-host-a", "host-a", 1),
         phaseFailure("phase-failure-host-b", "host-b", 2),
       ],
       summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
-      version: 1,
+    };
+    store.seedFromReplica({
+      ...feed,
+      accountId: "user-a",
+      sourceGeneration: 1,
     });
+    const seed = useCloudNotificationsStore.getState();
+    expect(seed.paintedFrom).toBe("replica");
+    expect(
+      selectCloudNotificationIndicators(seed.rows, [], [canonicalChatId]).chats[
+        canonicalChatId
+      ]?.unreadCount,
+    ).toBe(2);
+    store.applySnapshot({ ...feed, version: 2 });
     const current = useCloudNotificationsStore.getState();
     const indicator = selectCloudNotificationIndicators(
       current.rows,

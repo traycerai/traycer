@@ -1,3 +1,4 @@
+import { movedDraftKey } from "./phase-draft-key";
 import {
   PhoneDraftJournal,
   phoneDraftLifetimeKey,
@@ -494,7 +495,6 @@ export function restoringPhoneDrafts(): boolean {
 }
 
 interface ComposerRecovery {
-  readonly movedChats: readonly { from: string; to: string }[];
   readonly movedFences: readonly {
     readonly from: string;
     readonly to: string;
@@ -691,7 +691,7 @@ export function phoneDraftStorage(
         (queued && claimingPhoneDrafts)
       )
         rows = readRows(owner);
-      lastRead = rows;
+      let moved = false;
       const maps = new Map(
         fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
       );
@@ -701,11 +701,23 @@ export function phoneDraftStorage(
           for (const [key, value] of Object.entries(
             phoneEntries(row, field, owner),
           )) {
-            if (id === phoneDraftRowKey(recordKey, owner, field, key))
+            if (id !== phoneDraftRowKey(recordKey, owner, field, key)) continue;
+            const move = field === "drafts" ? movedDraftKey(key, false) : null;
+            if (!move) {
               map.set(key, value);
+              continue;
+            }
+            // Without the account grant the next locked read will retry.
+            if (!mayMigratePhoneDrafts(recordKey)) continue;
+            const saved = storage.moveChatDraft(key, move.target);
+            if (saved !== null) {
+              moved = true;
+              map.set(move.target, saved);
+            }
           }
         }
       }
+      lastRead = moved ? readRows(owner) : rows;
       const state = Object.fromEntries(
         [...maps].map(([field, rows]) => [field, Object.fromEntries(rows)]),
       );
@@ -718,17 +730,6 @@ export function phoneDraftStorage(
       bind(lifetime).projectionInstalled(pending);
       projectionCount++;
       observed = lastRead;
-      // Re-read both slots under the same owner grant used for recovery.
-      // A later edit must compare against the bytes at the new address.
-      if (
-        recovery?.movedChats.length &&
-        mayMigratePhoneDrafts(COMPOSER_DRAFTS_KEY)
-      ) {
-        const journal = bind(lifetime);
-        for (const move of recovery.movedChats)
-          journal.moveChatDraft(move.from, move.to);
-        observed = readRows(owner);
-      }
       projected = entries(owner, parsePhoneRecord(JSON.stringify({ state })));
       // Hash settlement edits the still-visible document, even when the
       // durable row advanced under it while the image was being prepared.

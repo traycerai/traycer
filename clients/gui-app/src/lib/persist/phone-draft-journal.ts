@@ -377,29 +377,36 @@ export class PhoneDraftJournal {
       local.setItem(id, "null");
     else local.removeItem(id);
   }
-  // Called under the account lock, after replay. Copy first. If the second
-  // write fails, a later grant sees the same draft ID and finishes the move.
-  moveChatDraft(from: string, to: string): void {
-    if (!this.current()) return;
-    const { owner, local } = this.options;
-    const source = stampDraftKey(owner, from);
-    const target = stampDraftKey(owner, to);
-    const raw = this.raw(DRAFTS, source);
-    const row = entry(raw, DRAFTS, source);
-    if (!row) return;
-    const draftId = checkedId(raw, source);
-    const existing = this.raw(DRAFTS, target);
-    if (
-      existing !== null &&
-      (!draftId || checkedId(existing, target) !== draftId)
-    )
-      return;
-    if (existing === null)
-      local.setItem(
-        this.key(DRAFTS, target),
-        encode(DRAFTS, target, { ...row, draftId }),
-      );
-    this.erase(DRAFTS, source);
+  // The caller has selected this owner's rows under the account lock,
+  // after replay. Never return a row until its destination holds it.
+  moveChatDraft(source: string, target: string): PreferenceFieldRecord | null {
+    if (!this.current()) return null;
+    const { local } = this.options;
+    const key = this.key(DRAFTS, target);
+    try {
+      const existing = this.raw(DRAFTS, target);
+      if (existing !== null || local.getItem(key) === "null") {
+        // A later clear at the destination also wins over a stale source.
+        this.erase(DRAFTS, source);
+        return entry(existing, DRAFTS, target);
+      }
+      const raw = this.raw(DRAFTS, source);
+      const row = entry(raw, DRAFTS, source);
+      if (!row) return null;
+      const next = { ...row, draftId: checkedId(raw, source) };
+      local.setItem(key, encode(DRAFTS, target, next));
+      try {
+        this.erase(DRAFTS, source);
+      } catch {
+        // The old row can need a tombstone when it came from a shared record.
+        local.removeItem(key);
+        return null;
+      }
+      return next;
+    } catch {
+      // Storage may be full. Keep the old bytes for another locked read.
+      return null;
+    }
   }
   private retired(id: string): boolean {
     const { owner, local } = this.options;
