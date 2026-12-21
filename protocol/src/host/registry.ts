@@ -15205,8 +15205,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           contract: hostStatusV111,
           upgradeFromPreviousVersion: hostStatusUpgradeV110ToV111,
         },
-        // @1.12 adds `recordsHub`: whether the app reads and writes this
-        // host's records.
+        // @1.12 carries the canvas capability for older apps.
         12: {
           contract: hostStatusV112,
           upgradeFromPreviousVersion: hostStatusUpgradeV111ToV112,

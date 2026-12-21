@@ -1,4 +1,7 @@
-import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type {
+  SchemaVersion,
+  VersionedStreamRpcRegistry,
+} from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   type ConnectionManifest,
   type IncompatibleMethodDetails,
@@ -71,6 +74,32 @@ export function checkStreamCompatibility(
   );
 }
 
+/**
+ * A missing room stream means the client needs the split task lanes or
+ * partitioned inbox. Updating the serving peer cannot restore that stream.
+ * Keep this per subscription so a mixed manifest can still use other methods.
+ */
+export function unavailableRoomStreamError(
+  method: string,
+  version: SchemaVersion,
+): FatalErrorDetails | null {
+  if (version.major !== 1) return null;
+  let reason: string;
+  if (method === "epic.subscribe" && version.minor <= 6) {
+    reason = "Update Traycer to open this task.";
+  } else if (method === "notifications.subscribe" && version.minor <= 2) {
+    reason = "Update Traycer to open your inbox.";
+  } else {
+    return null;
+  }
+  return {
+    code: "INCOMPATIBLE",
+    reason,
+    incompatibleMethods: null,
+    upgradeGuidance: { clientShouldUpgrade: true, hostShouldUpgrade: false },
+  };
+}
+
 export function checkStreamMethodCompatibility(
   registry: VersionedStreamRpcRegistry,
   myManifest: ConnectionManifest,
@@ -78,6 +107,15 @@ export function checkStreamMethodCompatibility(
   selfRole: CompatibilityRole,
   method: string,
 ): StreamCompatibilityResult {
+  const host = selfRole === "host" ? myManifest : theirManifest;
+  if (readManifestVersion(host, method) === null) {
+    const client = selfRole === "client" ? myManifest : theirManifest;
+    const version = readManifestVersion(client, method);
+    if (version !== null) {
+      const details = unavailableRoomStreamError(method, version);
+      if (details !== null) return { ok: false, details };
+    }
+  }
   return checkStreamCompatibilityForMethods(
     registry,
     myManifest,
