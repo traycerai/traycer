@@ -7,6 +7,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 
 export type HistoryListedTask = ListTaskLight & {
+  readonly syncPending?: true;
   readonly listedByPeerId: string;
 };
 
@@ -57,20 +58,37 @@ export function withHistoryRowPeer(
   return { ...row, listedByPeerId: peerId };
 }
 
+/** Pending work belongs to the serving host. A fresh empty answer clears
+ * the display fact even when the winning row came from a cached page. */
+export function withHistorySyncPending(
+  row: HistoryListedTask,
+  pending: ReadonlySet<string>,
+): HistoryListedTask {
+  const id = row.epic?.light?.id;
+  if (id && pending.has(id)) return { ...row, syncPending: true };
+  if (!row.syncPending) return row;
+  const { syncPending: _pending, ...clear } = row;
+  return clear;
+}
+
 /** Wire and cached pages are read under an address. A composed row may
  * already carry the different peer that contributed it. */
 export function historyPageFromAddress(
   page: ListTasksResponse,
   peerId: string,
 ): HistoryListedPage {
+  const pending = new Set(page.syncPendingTaskIds);
   return {
     ...page,
     tasks: page.tasks.map((row) =>
-      withHistoryRowPeer(
-        row,
-        "listedByPeerId" in row && typeof row.listedByPeerId === "string"
-          ? row.listedByPeerId
-          : peerId,
+      withHistorySyncPending(
+        withHistoryRowPeer(
+          row,
+          "listedByPeerId" in row && typeof row.listedByPeerId === "string"
+            ? row.listedByPeerId
+            : peerId,
+        ),
+        pending,
       ),
     ),
   };

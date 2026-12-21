@@ -290,6 +290,36 @@ describe("useEpicGetTaskContexts", () => {
     useAuthStore.getState().setSignedOut();
   });
 
+  it("marks a task in a context-only host answer as pending first sync", async () => {
+    request.mockImplementationOnce(() =>
+      Promise.resolve({
+        tasks: {
+          "epic-context-only": {
+            status: "found",
+            task: listTaskLight("epic-context-only", "Context only"),
+          },
+        },
+        syncPendingTaskIds: ["epic-context-only"],
+      }),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { result } = renderHook(
+      () =>
+        useEpicGetTaskContexts(["epic-context-only"], USER_ID, {
+          enabled: true,
+        }),
+      { wrapper: makeWrapper(queryClient) },
+    );
+
+    await waitFor(() => {
+      expect(
+        result.current.tasksById.get("epic-context-only")?.syncPending,
+      ).toBe(true);
+    });
+  });
+
   it("reuses a completed batch across a remount inside the stale window", async () => {
     // History remounts whenever the route is revisited. With the default zero
     // stale time each visit re-fanned the batch into one `POST /tasks/context`
@@ -594,6 +624,22 @@ describe("a host's answer about where its tasks are kept", () => {
       [ELSEWHERE, LOCAL].toSorted(),
     );
     expect([...result.current.localHomedTaskIds]).toEqual([LOCAL]);
+  });
+
+  it("keeps another host's context row free of this host's pending marker", async () => {
+    requestA.mockImplementationOnce(() =>
+      Promise.resolve({ tasks: found([LOCAL]), syncPendingTaskIds: [] }),
+    );
+    const { result } = renderHostARead(newQueryClient(), [LOCAL], {
+      userId: USER_ID,
+      enabled: true,
+    });
+    await waitFor(() => {
+      expect(result.current.tasksById.has(LOCAL)).toBe(true);
+    });
+    expect(result.current.tasksById.get(LOCAL)).not.toHaveProperty(
+      "syncPending",
+    );
   });
 
   it("takes no answer from an older host's batch, which carries no home marker", async () => {

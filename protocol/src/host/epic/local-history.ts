@@ -56,7 +56,7 @@ export type LocalHistoryReadRequest = z.infer<
   typeof localHistoryReadRequestSchema
 >;
 
-export const localHistoryReadResponseSchema = lazySchema(() =>
+export const localHistoryReadResponseSchemaPre11 = lazySchema(() =>
   z.object({
     complete: z.boolean(),
     willComplete: z.boolean(),
@@ -64,6 +64,11 @@ export const localHistoryReadResponseSchema = lazySchema(() =>
     preservedRows: z.array(listTaskLightSchemaPre18),
     tombstonedEpicIds: z.array(z.string()),
     localRows: listTasksCompletenessSchemaPre16.shape.localRows,
+  }),
+);
+export const localHistoryReadResponseSchema = lazySchema(() =>
+  localHistoryReadResponseSchemaPre11.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type LocalHistoryReadResponse = z.infer<

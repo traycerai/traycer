@@ -1454,9 +1454,14 @@ export type ListTasksResponsePre18 = z.infer<
 >;
 
 // The `epic.listTasks@1.11` response: the `@1.7` page with the live row.
-export const listTasksResponseSchema = lazySchema(() =>
+export const listTasksResponseSchemaPre112 = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({
     tasks: z.array(listTaskLightSchema),
+  }),
+);
+export const listTasksResponseSchema = lazySchema(() =>
+  listTasksResponseSchemaPre112.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type ListTasksResponse = z.infer<typeof listTasksResponseSchema>;
@@ -1643,7 +1648,7 @@ export function isConfirmedAbsentTaskContext(
   return result?.status === "confirmed-absent";
 }
 
-export const getTaskContextsResponseSchema = lazySchema(() =>
+export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
   z.object({
     tasks: z.record(z.string(), taskContextResolutionSchema),
     /**
@@ -1667,6 +1672,11 @@ export const getTaskContextsResponseSchema = lazySchema(() =>
      * them. No entry - a row that named no kind - leaves the kind unknown.
      */
     taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
+  }),
+);
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  getTaskContextsResponseSchemaPre16.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type GetTaskContextsResponse = z.infer<

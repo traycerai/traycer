@@ -19,6 +19,7 @@ import {
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   withHistoryRowPeer,
+  withHistorySyncPending,
   type HistoryListedTask,
 } from "@/lib/history-composition/history-row-peer";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -217,8 +218,12 @@ function combineTaskContextResults(
     // A row is attributed to the requester's own host, so only a known host
     // lists one.
     if (hostId !== null) {
+      const pending = new Set(result.data.syncPendingTaskIds);
       for (const [taskId, task] of foundTaskContextRows(result.data)) {
-        tasksById.set(taskId, withHistoryRowPeer(task, hostId));
+        tasksById.set(
+          taskId,
+          withHistorySyncPending(withHistoryRowPeer(task, hostId), pending),
+        );
       }
     }
     addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });
