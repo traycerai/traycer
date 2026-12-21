@@ -86,6 +86,54 @@ describe("<EpicMigrationModal />", () => {
     expect(tabButton.getAttribute("inert")).toBeNull();
   });
 
+  it("shows Prepare while waiting for a connection without showing the time estimate", () => {
+    epicSelectorsMockState.migration = {
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+      waitingForConnection: true,
+    };
+
+    render(
+      <div data-testid="epic-pane" className="relative">
+        <div data-testid="epic-shell" data-epic-shell-root="true" />
+        <EpicMigrationModal tabId="tab-a" />
+      </div>,
+    );
+
+    expect(screen.getByText("Waiting for a connection")).toBeTruthy();
+    expect(screen.getByText("Prepare")).toBeTruthy();
+    expect(screen.queryByText("This usually takes under a minute.")).toBeNull();
+    expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
+  });
+
+  it.each([
+    ["SOURCE", "This task couldn't be read. Try again."],
+    [
+      "provider detail containing private task data",
+      "Something interrupted the migration. Your data is safe - you can retry now.",
+    ],
+  ])("uses only app copy for failure %s", (failureCode, message) => {
+    epicSelectorsMockState.migration = {
+      status: "error",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+      failureCode,
+    };
+
+    render(
+      <div data-testid="epic-pane" className="relative">
+        <div data-testid="epic-shell" data-epic-shell-root="true" />
+        <EpicMigrationModal tabId="tab-a" />
+      </div>,
+    );
+
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText(failureCode)).toBeNull();
+  });
+
   it("renders the viewer 'not allowed' state with a Close-tab button and no Retry", () => {
     epicSelectorsMockState.migration = {
       status: "not-allowed",

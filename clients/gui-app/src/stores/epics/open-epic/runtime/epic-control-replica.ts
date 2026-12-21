@@ -1124,7 +1124,12 @@ export function createEpicControlReplica(
           "[epic-migration] host reported migrationFailed",
           { epicId, reason: migration.reason },
         );
-        publish({ migration: ERROR_MIGRATION_SLICE });
+        publish({
+          migration: {
+            ...ERROR_MIGRATION_SLICE,
+            failureCode: migration.reason,
+          },
+        });
         return;
       case "not-allowed":
         // The epic needs a major migration this caller may not perform (a

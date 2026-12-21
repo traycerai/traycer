@@ -95,6 +95,8 @@ export interface SnapshotFetchError {
 export type EpicMigrationStatus = "idle" | "running" | "error" | "not-allowed";
 export interface EpicMigrationSlice {
   readonly status: EpicMigrationStatus;
+  readonly failureCode?: string;
+  readonly waitingForConnection?: boolean;
   readonly phase: EpicMigrationPhase | null;
   readonly chunksDone: number;
   readonly chunksTotal: number;
