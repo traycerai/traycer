@@ -8,10 +8,6 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
-import {
-  NOTIFICATION_EVENT_TYPES,
-  type NotificationEvent,
-} from "@traycer/protocol/notifications/notification-entry";
 import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
 import { botIdSchema } from "@traycer/protocol/host/bot/schemas";
 import {
@@ -536,32 +532,6 @@ export function parseNotificationPayload(
       return parseA2aReviewQueuePayload(value);
     default:
       return null;
-  }
-}
-
-/**
- * Derives a typed `NotificationPayload` from a `NotificationEvent` stored in
- * the shared notification-room schema. Comment-thread events carry epic +
- * artifact + thread context; permission events carry only the epic.
- */
-export function buildPayloadFromEvent(
-  event: NotificationEvent,
-): NotificationPayload {
-  switch (event.kind) {
-    case NOTIFICATION_EVENT_TYPES.INVITED:
-    case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED:
-    case NOTIFICATION_EVENT_TYPES.REVOKED:
-      return { kind: "epic", epicId: event.epicId };
-    case NOTIFICATION_EVENT_TYPES.THREAD_CREATED:
-    case NOTIFICATION_EVENT_TYPES.COMMENT_ADDED:
-    case NOTIFICATION_EVENT_TYPES.THREAD_RESOLVED:
-    case NOTIFICATION_EVENT_TYPES.THREAD_DELETED:
-      return {
-        kind: "artifact",
-        epicId: event.epicId,
-        artifactId: event.artifactId,
-        threadId: event.threadId,
-      };
   }
 }
 
