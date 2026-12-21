@@ -296,14 +296,13 @@ function ScopedHostBody(props: {
   if (props.listState === "failed") {
     return (
       <p role="status" className="text-ui-sm text-muted-foreground">
-        Couldn’t load this environment’s hosts.
+        Couldn’t load the hosts.
       </p>
     );
   }
   return (
     <p role="status" className="text-ui-sm text-muted-foreground">
-      This host isn’t available in this environment. Choose another host or
-      select Environment.
+      This host isn’t available. Choose another host.
     </p>
   );
 }

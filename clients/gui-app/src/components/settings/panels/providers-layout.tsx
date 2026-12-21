@@ -174,16 +174,20 @@ export function ProvidersLayout({
     <SettingsMasterDetail
       railLabel="Providers"
       phoneDetailHidden={showList}
+      // Built only on a phone: a wide window would otherwise hold a second,
+      // hidden list of every provider beside the rail.
       mobileSelect={
-        <ProvidersPhoneNav
-          phone={phone}
-          showList={showList}
-          rows={rows}
-          providerId={providerId}
-          onSelect={onSelect}
-          onOpenDetail={() => setPhoneList(false)}
-          onBack={() => setPhoneList(true)}
-        />
+        mobile ? (
+          <ProvidersPhoneNav
+            phone={phone}
+            showList={showList}
+            rows={rows}
+            providerId={providerId}
+            onSelect={onSelect}
+            onOpenDetail={() => setPhoneList(false)}
+            onBack={() => setPhoneList(true)}
+          />
+        ) : null
       }
       rail={
         // The search row is a pinned SIBLING of the scroll box rather than the

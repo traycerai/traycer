@@ -151,6 +151,30 @@ const ALLOWED: readonly Allowed[] = [
     closedBy:
       "the owner ruled the task list's Group by names this choice Environment (Sidebar UX, 2026-12-16)",
   },
+  {
+    file: "gui-app/src/components/settings/environment/configuration-scope-panel.tsx",
+    text: "Environment",
+    closedBy:
+      "the owner approved the Environment / Choose host picker on Providers and Variables & shells from the Settings prototype (2026-12-20, PR #6931)",
+  },
+  {
+    file: "gui-app/src/components/settings/environment/environment-sidebar-switcher.tsx",
+    text: "Switch environment",
+    closedBy:
+      "the owner approved the sidebar environment dropdown from the Settings prototype (2026-12-20, PR #6931)",
+  },
+  {
+    file: "gui-app/src/components/settings/environment/environment-sidebar-switcher.tsx",
+    text: "Find an environment",
+    closedBy:
+      "the owner approved the sidebar environment dropdown's search from the Settings prototype (2026-12-20, PR #6931)",
+  },
+  {
+    file: "gui-app/src/components/settings/environment/environment-sidebar-switcher.tsx",
+    text: "No matching environments",
+    closedBy:
+      "the owner approved the sidebar environment dropdown's empty search from the Settings prototype (2026-12-20, PR #6931)",
+  },
 ];
 
 interface Hit {
