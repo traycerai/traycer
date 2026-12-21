@@ -191,4 +191,40 @@ describe("useTaskMoveSendMutation", () => {
     );
     expect(getCalls().length).toBeGreaterThan(readsBefore);
   });
+
+  it("keeps the start's answer as the move when the read after it fails", async () => {
+    harness.taskMove.mockImplementation((call) =>
+      Promise.resolve(
+        call.op === "start"
+          ? answered(moveIn("preparing"), false)
+          : { kind: "unavailable" },
+      ),
+    );
+    const read = renderHook(() => useTaskMoveQuery("task-1", "while-moving"), {
+      wrapper,
+    });
+    const send = renderHook(() => useTaskMoveSendMutation(null), { wrapper });
+    act(() => {
+      send.result.current.mutate({
+        op: "start",
+        body: {
+          taskId: "task-1",
+          moveId: MOVE_ID,
+          plan: {
+            to: { kind: "personal" },
+            targetHostId: "host-2",
+            privateChatIds: [],
+            leaveChatIds: [],
+            cloudCopyChatIds: [],
+            folders: [],
+            bringUnpushedWork: false,
+          },
+        },
+      });
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(read.result.current.data).toMatchObject({
+      move: { state: "preparing" },
+    });
+  });
 });

@@ -223,7 +223,17 @@ export function useTaskMoveSendMutation(
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
-    onSuccess: (answer, call) => onAnswer?.(answer, call),
+    onSuccess: (answer, call) => {
+      // The answer is the move as it stands: a read that fails after it
+      // leaves this, not nothing, for the moving view to show and poll from.
+      if (answer.kind === "move") {
+        queryClient.setQueryData(
+          taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
+          answer,
+        );
+      }
+      onAnswer?.(answer, call);
+    },
     onError: (_error, call) => {
       toast.error(WRITE_FAILURE_LINES[call.op]);
     },
