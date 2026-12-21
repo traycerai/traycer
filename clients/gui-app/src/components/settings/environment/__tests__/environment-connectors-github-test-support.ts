@@ -16,6 +16,10 @@ import type {
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
+import type { HostRpcRegistry } from "@/lib/host";
 import {
   mountSignedInTeamPage,
   poolSource,
@@ -235,8 +239,44 @@ export function mountGithub(
   declared: readonly EnvironmentMcpServerDeclaration[],
   hostServers: readonly ProviderMcpServer[],
 ): TeamPageHarness {
+  return mountGithubOver(world, {
+    source: poolSource(role),
+    declared,
+    hostServers,
+    extra: {},
+  });
+}
+
+/**
+ * The page over `world` with `list` as the environment list the real
+ * `ConfigurationSourceBoundary` reads: its seat reads (`.../members`) and its
+ * registry read stay the test's to answer, so a source is whatever they make it.
+ */
+export function mountGithubBoundary(
+  world: World,
+  list: () => EnvironmentListResponseV11,
+): TeamPageHarness {
+  return mountGithubOver(world, {
+    source: poolSource("editor"),
+    declared: [],
+    hostServers: [],
+    extra: { "environment.list": list },
+  });
+}
+
+function mountGithubOver(
+  world: World,
+  setup: {
+    readonly source: ConfigurationSource;
+    readonly declared: readonly EnvironmentMcpServerDeclaration[];
+    readonly hostServers: readonly ProviderMcpServer[];
+    /** Host handlers that replace the defaults. */
+    readonly extra: MockHandlerMap<HostRpcRegistry>;
+  },
+): TeamPageHarness {
+  const { source, declared, hostServers, extra } = setup;
   negotiateMethods(ALL_METHODS);
-  const harness = mountSignedInTeamPage(poolSource(role), {
+  const harness = mountSignedInTeamPage(source, {
     ...handlers({
       servers: () => [...declared],
       hostServers,
@@ -247,6 +287,7 @@ export function mountGithub(
       await world.holdPut;
       return { outcome: "saved" as const, revision: 5 };
     },
+    ...extra,
   });
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
     world.released
