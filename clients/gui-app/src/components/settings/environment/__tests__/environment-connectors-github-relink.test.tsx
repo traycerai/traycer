@@ -19,7 +19,6 @@ import {
   renderVisit,
   githubItem,
 } from "./environment-connectors-github-test-support";
-import { useEffect } from "react";
 import {
   act,
   fireEvent,
@@ -28,7 +27,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { GithubFeedback } from "@/components/settings/environment/github-connector-row";
@@ -37,9 +36,9 @@ import {
   deliverConnectorReturn,
   refreshConnectorReturns,
   returnView,
+  subscribeReturns,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
-import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import type { ConnectorAttemptRecord } from "@traycer-clients/shared/platform/connector-return";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
@@ -124,23 +123,36 @@ function pageAs(role: "editor" | "viewer") {
   );
 }
 
-/** Every `relink` the broker publishes for env-a's GitHub install, in order. */
-function RelinkHistory({ seen }: { readonly seen: boolean[] }) {
-  const view = useConnectorReturn("env-a", "github", null);
-  useEffect(() => {
-    if (view !== null) seen.push(view.relink);
-  });
-  return null;
+/** What the broker published for an install: its state, and whether it offered the relink. */
+interface InstallSnapshot {
+  readonly kind: string;
+  readonly relink: boolean;
 }
 
-/** The page for `role`, beside a probe that records every relink the broker publishes. */
-function pageWithHistory(role: "editor" | "viewer", seen: boolean[]) {
-  return (
-    <>
-      {pageAs(role)}
-      <RelinkHistory seen={seen} />
-    </>
-  );
+/**
+ * Records, synchronously inside each broker publish, the state and `relink` of
+ * env-a's GitHub install, so a `relink: true` that a nested publish clears
+ * before React commits is still seen. Call it before the page mounts, so it
+ * listens ahead of the page's own withdrawal.
+ */
+function watchInstall() {
+  const key = connectorKey("env-a", "github", null);
+  const snapshots: InstallSnapshot[] = [];
+  const failed = Promise.withResolvers<void>();
+  const stop = subscribeReturns(() => {
+    const view = returnView(key);
+    if (view === null) return;
+    snapshots.push({ kind: view.state.kind, relink: view.relink });
+    if (view.state.kind === "failed") failed.resolve();
+  });
+  onTestFinished(stop);
+  return { snapshots, failed: failed.promise };
+}
+
+/** That the install failed, and that no publish along the way offered the relink. */
+function expectNeverOffered(snapshots: readonly InstallSnapshot[]) {
+  expect(snapshots.map((snapshot) => snapshot.kind)).toContain("failed");
+  expect(snapshots.filter((snapshot) => snapshot.relink)).toEqual([]);
 }
 
 describe("the relink offer on the Connectors page", () => {
@@ -487,10 +499,8 @@ describe("the relink offer on the Connectors page", () => {
             : null,
       },
     );
-    const seen: boolean[] = [];
-    const view = render(pageWithHistory("editor", seen), {
-      wrapper: harness.Wrapper,
-    });
+    const watch = watchInstall();
+    const view = render(pageAs("editor"), { wrapper: harness.Wrapper });
     const github = await githubItem();
     await waitFor(() => expect(topConnect(github).textContent).toBe("Connect"));
     fireEvent.click(topConnect(github));
@@ -502,25 +512,23 @@ describe("the relink offer on the Connectors page", () => {
       ]),
     );
 
-    view.rerender(pageWithHistory("viewer", seen));
+    view.rerender(pageAs("viewer"));
     release.resolve(undefined);
 
     // The claim answers while the person is a viewer: the attempt failed, and
     // the offer it would have made was withdrawn before it existed.
-    await waitFor(() =>
-      expect(returnView(connectorKey("env-a", "github", null))).toMatchObject({
-        state: { kind: "failed" },
-        relink: false,
-      }),
+    await watch.failed;
+    expect(returnView(connectorKey("env-a", "github", null))?.relink).toBe(
+      false,
     );
     expect(linkButtons(document.body)).toEqual([]);
 
-    view.rerender(pageWithHistory("editor", seen));
+    view.rerender(pageAs("editor"));
 
     expect(await screen.findByText(FAILED_LINE)).toBeTruthy();
     expect(linkButtons(document.body)).toEqual([]);
-    // No published view ever carried the offer, not even for a moment.
-    expect(seen).not.toContain(true);
+    // No publish ever carried the offer, not even for a moment.
+    expectNeverOffered(watch.snapshots);
     expect(wire.prepares().map((call) => call.body.purpose)).toEqual([
       "install",
     ]);
@@ -540,10 +548,8 @@ describe("the relink offer on the Connectors page", () => {
             : null,
       },
     );
-    const seen: boolean[] = [];
-    const view = render(pageWithHistory("viewer", seen), {
-      wrapper: harness.Wrapper,
-    });
+    const watch = watchInstall();
+    const view = render(pageAs("viewer"), { wrapper: harness.Wrapper });
     await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(0));
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
     const key = connectorKey("env-a", "github", null);
@@ -568,18 +574,92 @@ describe("the relink offer on the Connectors page", () => {
       runtime.receive({ attemptId, receipt: RECEIPT });
     });
 
-    await waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await watch.failed;
     expect(returnView(key)?.relink).toBe(false);
     expect(linkButtons(document.body)).toEqual([]);
 
-    view.rerender(pageWithHistory("editor", seen));
+    view.rerender(pageAs("editor"));
 
     expect(await screen.findByText(FAILED_LINE)).toBeTruthy();
     expect(linkButtons(document.body)).toEqual([]);
-    expect(seen).not.toContain(true);
+    expectNeverOffered(watch.snapshots);
     expect(wire.prepares()).toEqual([]);
     expect(runtime.opened).toEqual([]);
   });
+
+  it.each([
+    { how: "the same page regains the editor role", fresh: false },
+    {
+      how: "a fresh page opens as an editor after the viewer's was left",
+      fresh: true,
+    },
+  ])(
+    "does not offer Link my account for a mismatch that settles while the first connector read is held, once $how and the read lands",
+    async ({ fresh }) => {
+      const attemptId = "66666666-6666-4666-8666-666666666666";
+      const world = newWorld([]);
+      const { harness, wire, runtime } = await mountGithubReturns(
+        world,
+        "editor",
+        {
+          attempt: (call, operation) =>
+            operation === "redeem"
+              ? wireEnvelope(call, MISMATCH, WIRE_PHASE_ID)
+              : null,
+        },
+      );
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      harness.cloudResponses.set(
+        `GET ${CONNECTOR_SERVICES_PATH}`,
+        () => held.promise,
+      );
+      const watch = watchInstall();
+      const view = render(pageAs("viewer"), { wrapper: harness.Wrapper });
+      await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(0));
+      const key = connectorKey("env-a", "github", null);
+      expect(returnView(key)).toBeNull();
+      wire.serve(attemptId, "github");
+      await runtime.persist({
+        environmentId: "env-a",
+        provider: "github",
+        attemptId,
+        verifier: "E".repeat(43),
+        selection: githubSelection(rowOf(world), "events"),
+        phaseId: WIRE_PHASE_ID,
+        expiresAtMs: Date.now() + 600_000,
+        copies: 0,
+      });
+
+      act(() => {
+        runtime.receive({ attemptId, receipt: RECEIPT });
+      });
+
+      // The install settles while no GitHub row has been read, so only the
+      // page itself can have withdrawn the offer.
+      await watch.failed;
+      expect(returnView(key)?.relink).toBe(false);
+      expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+
+      if (fresh) {
+        view.unmount();
+        render(pageAs("editor"), { wrapper: harness.Wrapper });
+      } else {
+        view.rerender(pageAs("editor"));
+      }
+      held.resolve(githubServicesAnswer(world.accounts, world));
+
+      expect(await screen.findByText(FAILED_LINE)).toBeTruthy();
+      const github = await githubItem();
+      await waitFor(() =>
+        expect(topConnect(github).textContent).toBe("Connect"),
+      );
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      expect(linkButtons(document.body)).toEqual([]);
+      expectNeverOffered(watch.snapshots);
+      expect(wire.prepares()).toEqual([]);
+      expect(runtime.opened).toEqual([]);
+    },
+  );
 
   it("offers no Link my account on a focused Connect visit after the same mismatch", async () => {
     const { harness, wire, runtime } = await mountAnswering({

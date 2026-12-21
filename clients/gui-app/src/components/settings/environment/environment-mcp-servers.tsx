@@ -68,6 +68,7 @@ import {
   returnView,
   settingsCancellations,
   subscribeReturns,
+  withdrawGithubRelink,
 } from "./connector-return-broker";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -1069,6 +1070,15 @@ function EnvironmentMcpServers({
   );
   const mutateDirect = direct.mutate;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  // While the person can't edit, a GitHub install's relink offer ends for
+  // good, including on an attempt restored or answered meanwhile and before
+  // the connector rows load, so regaining the right later shows none.
+  useEffect(() => {
+    if (canEdit || environmentId === null) return;
+    const withdraw = () => withdrawGithubRelink(environmentId);
+    withdraw();
+    return subscribeReturns(withdraw);
+  }, [canEdit, environmentId]);
   const latestPress = useRef(0);
   const [gateFailure, setGateFailure] = useState<GateFailure | null>(null);
   const gateTarget = gateFailure ?? NO_GATE_TARGET;
