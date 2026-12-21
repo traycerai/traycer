@@ -24,23 +24,22 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { NotificationWatchDialog } from "../notification-watch-dialog";
 
-it("saves a thread override on the conversation’s host and shows the saved setting", async () => {
+it("saves task and thread overrides on their respective hosts", async () => {
   const taskHost = mockLocalHostEntry;
   const threadHost = mockRemoteHostEntry;
   const method = "host.notifications.watch";
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  let threadMode: NotificationWatchMode = "automatic";
+  const modes = new Map<string | null, NotificationWatchMode>();
   let requestId = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => String(++requestId),
     handlers: {
       [method]: (request) => {
-        if (request.chatId !== "thread") return { mode: "automatic" };
-        if (request.mode !== undefined) threadMode = request.mode;
-        return { mode: threadMode };
+        if (request.mode !== undefined) modes.set(request.chatId, request.mode);
+        return { mode: modes.get(request.chatId) ?? "automatic" };
       },
     },
   });
@@ -90,6 +89,11 @@ it("saves a thread override on the conversation’s host and shows the saved set
   await user.click(
     screen.getByRole("button", { name: "Notification settings" }),
   );
+  await user.click(
+    await screen.findByRole("combobox", { name: "Notification level" }),
+  );
+  await user.click(screen.getByRole("option", { name: "Watch" }));
+  await screen.findByText("Watch", { selector: '[data-slot="select-value"]' });
   await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
   await user.click(screen.getByRole("option", { name: /Release/ }));
   await user.click(
@@ -104,9 +108,13 @@ it("saves a thread override on the conversation’s host and shows the saved set
         typeof call.params === "object" &&
         call.params !== null &&
         "mode" in call.params &&
-        call.params.mode === "mute",
+        call.params.mode !== undefined,
     ),
   ).toMatchObject([
+    {
+      authority: { endpoint: { hostId: taskHost.hostId } },
+      params: { epicId: "task-id", chatId: null, mode: "watch" },
+    },
     {
       authority: { endpoint: { hostId: threadHost.hostId } },
       params: { epicId: "task-id", chatId: "thread", mode: "mute" },
