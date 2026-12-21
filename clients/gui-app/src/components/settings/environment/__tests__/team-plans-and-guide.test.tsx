@@ -116,7 +116,7 @@ describe("TeamGuide", () => {
   // A build with no pool: the window's host serves the guide and advertises its writes.
   beforeEach(() => {
     negotiateMethods({
-      "environment.configuration.guide.get": { major: 1, minor: 0 },
+      "environment.configuration.guide.get": { major: 1, minor: 1 },
       "environment.configuration.guide.set": { major: 1, minor: 0 },
       "environment.configuration.guide.reset": { major: 1, minor: 0 },
     });

@@ -1,5 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  useCanEditConfigurationNow,
+  useLiveFlag,
+} from "@/components/settings/environment/configuration-source";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
@@ -35,18 +39,26 @@ export function useConfigurationGuideQuery(target: GuideTarget) {
 export function useConfigurationGuideMutations(target: GuideTarget) {
   const queries = useQueryClient();
   const mayEdit = useCanEditConfigurationNow();
-  const checkWrite = (
-    method:
-      | "environment.configuration.guide.set"
-      | "environment.configuration.guide.reset",
-  ): void => {
-    cloudVerdictPreflight(method)();
-    if (
-      !mayEdit() ||
-      readHostMethodSupport(target.client.getActiveHostId(), method) !== true
-    )
-      throw new Error("This guide can no longer be edited here.");
-  };
+  const mounted = useLiveFlag(true);
+  const admit =
+    (
+      method:
+        | "environment.configuration.guide.set"
+        | "environment.configuration.guide.reset",
+    ) =>
+    () =>
+      Promise.resolve({
+        // FIFO can hold a second write past a seat change or a new handshake.
+        signal: guardHostDispatch(
+          AbortSignal.any([]),
+          () =>
+            mayEdit() &&
+            authorizesCloudCapability(useAuthStore.getState().status) &&
+            readHostMethodSupport(target.client.getActiveHostId(), method) ===
+              true,
+        ),
+        release: () => {},
+      });
   const reread = (): void =>
     invalidateConfigurationReads(queries, target.environmentId, [
       "environment.configuration.guide.get",
@@ -54,23 +66,17 @@ export function useConfigurationGuideMutations(target: GuideTarget) {
   const set = useHostScopedMutationForClient(target.client, {
     method: "environment.configuration.guide.set",
     mutationKey: environmentMutationKeys.configurationGuideSet(),
-    errorMessage: "Couldn't save the guide.",
+    errorMessage: () => (mounted() ? "Couldn't save the guide." : null),
     invalidateMethods: [],
-    prepareRequest: (request) => {
-      checkWrite("environment.configuration.guide.set");
-      return Promise.resolve(request);
-    },
+    admitDispatch: admit("environment.configuration.guide.set"),
     onSettled: reread,
   });
   const reset = useHostScopedMutationForClient(target.client, {
     method: "environment.configuration.guide.reset",
     mutationKey: environmentMutationKeys.configurationGuideReset(),
-    errorMessage: "Couldn't reset the guide.",
+    errorMessage: () => (mounted() ? "Couldn't reset the guide." : null),
     invalidateMethods: [],
-    prepareRequest: (request) => {
-      checkWrite("environment.configuration.guide.reset");
-      return Promise.resolve(request);
-    },
+    admitDispatch: admit("environment.configuration.guide.reset"),
     onSettled: reread,
   });
   return { set, reset };

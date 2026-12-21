@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-guide-editor-surface";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
@@ -73,6 +74,66 @@ export function TeamGuide(): ReactNode {
   );
 }
 
+type GuideVersion = {
+  readonly text: string;
+  readonly revision: string;
+};
+
+type GuideDraft = {
+  readonly base: GuideVersion;
+  readonly value: string;
+  // Set confirms the text but only Get supplies its opaque revision.
+  readonly saved: string | null;
+};
+
+function guideVersion(
+  data: EnvironmentConfigurationGuideGetResponseV11 | undefined,
+): GuideVersion | null {
+  if (data?.outcome === "ok") return data;
+  if (data?.outcome === "unset") return { text: "", revision: data.revision };
+  return null;
+}
+
+function useGuideDraft(current: GuideVersion | null) {
+  const [draft, setDraft] = useState<GuideDraft | null>(null);
+  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const [resetCount, setResetCount] = useState(0);
+
+  // A poll leaves a dirty editor and its compare-and-set intact. After Save,
+  // advance new typing only onto the revision of the text we actually sent.
+  if (draft !== null && draft.saved !== null && current !== null) {
+    if (current.text === draft.saved) {
+      setDraft(
+        draft.value === draft.saved
+          ? null
+          : {
+              base: current,
+              value: draft.value,
+              saved: null,
+            },
+      );
+    } else if (current.revision !== draft.base.revision) {
+      // Another save won before our readback. Keep any newer typing recoverable.
+      if (draft.value === draft.saved) setDraft(null);
+      else {
+        setDraft({ ...draft, saved: null });
+        setIssue({ kind: "conflict", changedBy: null });
+      }
+    }
+  }
+  return {
+    draft,
+    setDraft,
+    issue,
+    setIssue,
+    resetCount,
+    reset: () => {
+      setDraft(null);
+      setResetCount((count) => count + 1);
+    },
+  };
+}
+
 function GuideOnHost({
   target,
   needsHost,
@@ -87,43 +148,55 @@ function GuideOnHost({
     target.client.getActiveHostId(),
     "environment.configuration.guide.set",
   );
-  const [writing, setWriting] = useState(false);
-  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const data = environmentReadData(query);
-  const editable = canEdit && writable;
-  let body: ReactNode = (
-    <SettingsPageLoading>Loading agents…</SettingsPageLoading>
-  );
-  if (data?.outcome === "not_served") body = needsHost;
-  else if (read.failed && data === undefined)
-    body = (
-      <ConfigurationReadFailed page="selection guide" onRetry={read.retry} />
+  const current = guideVersion(data);
+  const edit = useGuideDraft(current);
+  if (data?.outcome === "not_served") return needsHost;
+  const failure = read.failed ? (
+    <ConfigurationReadFailed page="selection guide" onRetry={read.retry} />
+  ) : null;
+  if (current === null)
+    return (
+      failure ?? <SettingsPageLoading>Loading agents…</SettingsPageLoading>
     );
-  else if (data?.outcome === "unset")
-    body =
-      writing && editable ? (
-        <TeamGuideEditor
-          key={`unset:${data.revision}`}
-          target={target}
-          text=""
-          revision={data.revision}
-          onIssue={setIssue}
-        />
-      ) : (
-        <TeamGuideUnset onWrite={editable ? () => setWriting(true) : null} />
-      );
-  else if (data?.outcome === "ok") {
-    body = editable ? (
-      <TeamGuideEditor
-        key={data.revision}
-        target={target}
-        text={data.text}
-        revision={data.revision}
-        onIssue={setIssue}
+  const editable = canEdit && writable;
+  let body: ReactNode;
+  if (data?.outcome === "unset" && (!editable || edit.draft === null)) {
+    body = (
+      <TeamGuideUnset
+        onWrite={
+          editable
+            ? () =>
+                edit.setDraft({
+                  base: current,
+                  value: "",
+                  saved: null,
+                })
+            : null
+        }
       />
-    ) : (
+    );
+  } else if (editable) {
+    body = (
+      <TeamGuideEditor
+        key={edit.resetCount}
+        target={target}
+        version={current}
+        draft={edit.draft}
+        showWinner={
+          edit.issue?.kind === "conflict" &&
+          edit.draft !== null &&
+          edit.draft.base.revision !== current.revision
+        }
+        onDraft={edit.setDraft}
+        onIssue={edit.setIssue}
+        onReset={edit.reset}
+      />
+    );
+  } else {
+    body = (
       <MarkdownEditPreview
-        value={data.text}
+        value={current.text}
         onChange={() => {}}
         readOnly
         placeholder={undefined}
@@ -135,7 +208,8 @@ function GuideOnHost({
   }
   return (
     <>
-      <ConfigurationWriteFeedback issue={issue} />
+      <ConfigurationWriteFeedback issue={edit.issue} />
+      {failure}
       {body}
     </>
   );
@@ -169,14 +243,26 @@ function TeamGuideUnset(props: {
   );
 }
 
+function canSaveGuide(draft: GuideDraft | null, showWinner: boolean): boolean {
+  return (
+    !showWinner &&
+    draft !== null &&
+    draft.saved === null &&
+    draft.value !== draft.base.text
+  );
+}
+
 function TeamGuideEditor(props: {
   readonly target: GuideTarget;
-  readonly text: string;
-  readonly revision: string;
+  readonly version: GuideVersion;
+  readonly draft: GuideDraft | null;
+  readonly showWinner: boolean;
+  readonly onDraft: (draft: GuideDraft | null) => void;
+  readonly onReset: () => void;
   /** A save's or a reset's answer: a lost compare-and-set, or not saved. */
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
-  const { target } = props;
+  const { target, version, draft, showWinner } = props;
   const personal = useConfigurationIsPersonal();
   const teamName = useConfigurationName();
   const { set, reset } = useConfigurationGuideMutations(target);
@@ -184,7 +270,20 @@ function TeamGuideEditor(props: {
     target.client.getActiveHostId(),
     "environment.configuration.guide.reset",
   );
-  const [value, setValue] = useState(props.text);
+  const base = draft?.base ?? version;
+  const value = showWinner ? version.text : (draft?.value ?? version.text);
+  const busy = set.isPending || reset.isPending;
+  const setValue = (text: string): void => {
+    props.onDraft(
+      text === base.text && draft?.saved === null
+        ? null
+        : {
+            base,
+            value: text,
+            saved: draft?.saved ?? null,
+          },
+    );
+  };
   const [confirm, setConfirm] = useState(false);
   const showResetConfirmation = confirm && canReset;
   const save = (): void => {
@@ -192,35 +291,65 @@ function TeamGuideEditor(props: {
       {
         environmentId: target.environmentId,
         text: value,
-        revision: props.revision,
+        revision: base.revision,
       },
       {
-        onSuccess: (result) =>
-          props.onIssue(typedWriteIssue(result, "Couldn't save the guide.")),
+        onSuccess: (result) => {
+          if (result.outcome === "set") {
+            props.onDraft({ base, value, saved: value });
+          }
+          props.onIssue(typedWriteIssue(result, "Couldn't save the guide."));
+        },
       },
     );
   };
   return (
     <>
+      {showWinner ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ui-sm">Showing the saved guide.</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => props.onIssue(null)}
+          >
+            Restore my draft
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              props.onDraft(null);
+              props.onIssue(null);
+            }}
+          >
+            Use saved guide
+          </Button>
+        </div>
+      ) : null}
       <AgentSelectionGuideEditorSurface
         titleId="team-guide-heading"
         value={value}
         onValueChange={setValue}
         onBlur={null}
-        disabled={set.isPending || reset.isPending}
+        disabled={busy || showWinner}
         placeholder={undefined}
         ariaLabel="Agent selection guide"
         testId="team-guide-input"
         editorClassName="flex-1"
         className="h-full"
-        revertDisabled={!canReset || set.isPending || reset.isPending}
+        revertDisabled={!canReset || busy}
         onRevert={() => setConfirm(true)}
         revertTestId="team-guide-revert"
         status={
           <Button
             type="button"
             size="sm"
-            disabled={value === props.text || set.isPending || reset.isPending}
+            disabled={busy || !canSaveGuide(draft, showWinner)}
             onClick={save}
           >
             Save{set.isPending ? <MutedAgentSpinner /> : null}
@@ -247,6 +376,7 @@ function TeamGuideEditor(props: {
               {
                 onSuccess: (result) => {
                   setConfirm(false);
+                  if (result.outcome === "reset") props.onReset();
                   props.onIssue(
                     typedWriteIssue(result, "Couldn't reset the guide."),
                   );

@@ -37,6 +37,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 }));
 
 const VERSION_1 = { major: 1, minor: 0 } as const;
+const GUIDE_GET_1_1 = { major: 1, minor: 1 } as const;
 
 const PERSONAL: EnvironmentDescriptorV11 = {
   environmentId: "env-personal",
@@ -145,7 +146,7 @@ function mountBoundary(options: {
   readonly activeHost: RemoteHostDirectoryEntry;
 }): void {
   negotiateMethodsOn(reachableHost.hostId, {
-    "environment.configuration.guide.get": VERSION_1,
+    "environment.configuration.guide.get": GUIDE_GET_1_1,
     "environment.configuration.guide.set": VERSION_1,
     "environment.configuration.guide.reset": VERSION_1,
   });
