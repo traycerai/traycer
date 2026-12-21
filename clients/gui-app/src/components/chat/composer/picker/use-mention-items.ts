@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useEpicMentionEntries } from "@/hooks/composer/use-epic-mention-entries";
 import {
@@ -86,9 +87,10 @@ import {
 } from "./task-bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
-import type {
-  ComposerPickerItem,
-  ComposerPickerStore,
+import {
+  pruneHeldTeamMentions,
+  type ComposerPickerItem,
+  type ComposerPickerStore,
 } from "./composer-picker-store";
 
 export const MENTION_RESULT_LIMIT = 25;
@@ -401,6 +403,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspaceEntries: EMPTY_WORKSPACE_ENTRIES,
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
+      teamMembers: [],
       botEntries: EMPTY_CHAT_ENTRIES,
       threadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
@@ -423,6 +426,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspaceEntries: EMPTY_WORKSPACE_ENTRIES,
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
+      teamMembers: [],
       botEntries: EMPTY_CHAT_ENTRIES,
       threadEntries: EMPTY_CHAT_ENTRIES,
       unlistedChatEntries: EMPTY_CHAT_ENTRIES,
@@ -461,6 +465,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const collaborators = useMentionTeam(params, slice, cloudAuthorized);
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
     () =>
       active && cloudAuthorized
@@ -568,6 +573,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
           : EMPTY_WORKSPACE_ENTRIES,
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
+      teamMembers: collaborators.data?.ownerTeam?.members ?? [],
       botEntries: taskBotEntries.bots,
       threadEntries: taskBotEntries.threads,
       unlistedChatEntries: taskBotEntries.unlisted,
@@ -581,6 +587,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     }),
     [
       currentEpicId,
+      collaborators.data,
       taskBotEntries,
       epicTerminalEntries,
       epicAttachedRoots,
@@ -641,6 +648,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       workspacePending: workspaceLoading,
       epicRequested: epicRequests.length > 0,
       epicPending: epicLoading,
+      membersPending: collaborators.isLoading,
       githubPending: github.loading,
     });
 
@@ -657,6 +665,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       // sections drive it too. They sit in the same menu as the section that
       // does; reporting in-flight work differently there would read as one of
       // them being broken.
+      membersPending: collaborators.isFetching,
       githubPending: github.checking,
     });
 
@@ -692,7 +701,15 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     // has - built for the previous query, and stamped as such, so the store
     // refuses to commit from it (see `commitActiveItem`) - rather than taking
     // that list re-ranked under the live query and then the host's answer.
-    if (!active || sessionId === null || holdPublishedItems) return;
+    if (!active || sessionId === null) return;
+    if (holdPublishedItems) {
+      pruneHeldTeamMentions(
+        pickerStore,
+        sessionId,
+        resolvedContext.teamMembers,
+      );
+      return;
+    }
     pickerStore.getState().setItems({
       sessionId,
       kind: "mention",
@@ -711,6 +728,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [
     active,
     holdPublishedItems,
+    resolvedContext.teamMembers,
     items,
     loading,
     pickerStore,
@@ -784,12 +802,30 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [dismissForNoMatches, pickerStore, sessionId]);
 }
 
+function useMentionTeam(
+  { hostClient, currentEpicId }: UseMentionItemsParams,
+  { active, step }: MentionPickerSlice,
+  cloudAuthorized: boolean,
+) {
+  return useEpicCollaboratorsQuery(currentEpicId ?? "", {
+    client: hostClient,
+    enabled:
+      active &&
+      cloudAuthorized &&
+      currentEpicId !== null &&
+      (step.kind === "root" || step.providerId === "members"),
+    poll: false,
+    staleTime: undefined,
+  });
+}
+
 interface SourcePendingInput {
   readonly sandboxPending: boolean;
   readonly workspaceRequested: boolean;
   readonly workspacePending: boolean;
   readonly epicRequested: boolean;
   readonly epicPending: boolean;
+  readonly membersPending: boolean;
   readonly githubPending: boolean;
 }
 
@@ -798,6 +834,7 @@ function anySourcePending(input: SourcePendingInput): boolean {
     input.sandboxPending ||
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && input.epicPending) ||
+    input.membersPending ||
     input.githubPending
   );
 }

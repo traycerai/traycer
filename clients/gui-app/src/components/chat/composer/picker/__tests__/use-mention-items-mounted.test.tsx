@@ -129,6 +129,38 @@ vi.mock("../use-github-mention-sections", () => ({
   useGithubMentionSections: () => stableMocks.githubResult,
 }));
 
+const team = vi.hoisted(() => ({
+  ownerTeam: {
+    members: [
+      {
+        userId: "ada",
+        displayName: "Ada Lee",
+        handle: "analyst",
+        email: "ada@example.org",
+      },
+    ],
+  },
+  flatRows: [
+    {
+      userId: "guest",
+      displayName: "Ada Guest",
+      handle: "guest",
+      email: "guest@example.org",
+    },
+  ],
+}));
+
+vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
+  useEpicCollaboratorsQuery: (
+    epicId: string,
+    options: { enabled: boolean },
+  ) => ({
+    data: options.enabled && epicId === "team-task" ? team : undefined,
+    isFetching: false,
+    isLoading: false,
+  }),
+}));
+
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => stableMocks.cloudTasksResult,
 }));
@@ -332,6 +364,41 @@ afterEach(() => {
 });
 
 describe("useMentionItems mounted publication", () => {
+  it("offers only the owning team's members and removes them on loss of authorization", () => {
+    stableMocks.authState.status = "signed-in";
+    const pickerStore = createComposerPickerStore();
+    openMention(pickerStore, 1, "");
+    const { rerender } = renderMentionItems(pickerStore, "team-task");
+    const ids = () => pickerStore.getState().items.map((item) => item.id);
+    expect(ids()).toContain("provider:members");
+    act(() =>
+      pickerStore.getState().setStep({
+        kind: "provider",
+        providerId: "members",
+        stepId: "root",
+        workspacePath: null,
+      }),
+    );
+    expect(ids()).toEqual(["mention-back", "user:ada"]);
+    stableMocks.authState.status = "signed-out";
+    rerender();
+    expect(ids()).toEqual(["mention-back"]);
+  });
+
+  it("withdraws a teammate even while a workspace refresh holds the root results", () => {
+    stableMocks.authState.status = "signed-in";
+    const pickerStore = createComposerPickerStore();
+    openMention(pickerStore, 1, "ada");
+    const { rerender } = renderMentionItems(pickerStore, "team-task");
+    expect(pickerStore.getState().items.map((item) => item.id)).toContain(
+      "user:ada",
+    );
+    setWorkspaceResult([], { isLoading: false, isFetching: true });
+    stableMocks.authState.status = "signed-out";
+    rerender();
+    expect(pickerStore.getState().items).toEqual([]);
+  });
+
   it("subscribes to the host directory only while the picker is active", async () => {
     const pickerStore = createComposerPickerStore();
     renderMentionItems(pickerStore, null);

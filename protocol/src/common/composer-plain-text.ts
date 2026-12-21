@@ -166,7 +166,7 @@ export function quotePrefixLines(text: string): string {
 }
 
 /**
- * What a mention chip projects to: `@` plus the path its attributes RESOLVE to.
+ * A user mention reads as @name. Other mentions read as @ plus the resolved path.
  *
  * Goes through the full attribute decode rather than reading `attrs.path`,
  * because the two are not the same string - see `composer-mention-attrs.ts`.
@@ -178,6 +178,10 @@ export function mentionPlainTextFromAttrs(
 ): string {
   if (attrs === undefined) return "";
 
+  if (attrs.contextType === "user") {
+    const name = stringValue(attrs.label) ?? stringValue(attrs.id);
+    return name === null ? "" : `@${name}`;
+  }
   const mention = mentionAttachmentFromAttrs(attrs);
   if (mention === null) return "";
   return `@${mention.path}`;

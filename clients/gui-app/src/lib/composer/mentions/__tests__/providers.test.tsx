@@ -29,6 +29,7 @@ function context(
     workspaceEntries: [],
     epicEntries: [],
     currentEpicId: null,
+    teamMembers: [],
     botEntries: [],
     threadEntries: [],
     unlistedChatEntries: [],
