@@ -20,7 +20,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import {
+  __setAgentActivityStateForTests,
+  __setHostAgentActivityHealthForTests,
+} from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import {
   createNotificationIndicatorsStore,
@@ -121,6 +124,10 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot-idle", "Idle bot", { chatKind: "bot" }),
   chat("bot-unread", "Unread bot", { chatKind: "bot" }),
   chat("thread-tab", "Thread tab", {
+    chatKind: "thread",
+    threadOf: "bot-reply",
+  }),
+  chat("thread-coverage", "Idle coverage thread", {
     chatKind: "thread",
     threadOf: "bot-reply",
   }),
@@ -283,6 +290,7 @@ declare global {
       mark: "failed" | "reply" | "approval" | "working" | null,
     ): void;
     __setWorkerFailure(chatId: string, failed: boolean): void;
+    __setThreadHostServed(served: boolean): void;
     __activateBotTab(tileInstanceId: string): void;
   }
 }
@@ -324,6 +332,15 @@ window.__setWorkerFailure = (chatId, failed) => {
         },
       },
     };
+  });
+};
+window.__setThreadHostServed = (served) => {
+  __setHostAgentActivityHealthForTests(FIXTURE_HOST_ID, {
+    connectionStatus: served ? "open" : "closed",
+    servedBy: served ? "local" : null,
+    cloudSyncStatus: null,
+    stateFrameSeenThisEpoch: served,
+    settled: served,
   });
 };
 window.__activateBotTab = (tileInstanceId) => {

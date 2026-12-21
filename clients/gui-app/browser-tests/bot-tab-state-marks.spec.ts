@@ -11,6 +11,7 @@ declare global {
       mark: "failed" | "reply" | "approval" | "working" | null,
     ): void;
     __setWorkerFailure(chatId: string, failed: boolean): void;
+    __setThreadHostServed(served: boolean): void;
     __activateBotTab(tileInstanceId: string): void;
   }
 }
@@ -175,15 +176,25 @@ async function assertDotPaint(
     expect(paint.boxShadow).toBe(
       await tokenValue(page, tokenClass, "boxShadow"),
     );
-    const swatch = await page.evaluate(() => {
+    // The swatch's classes go in as a list, so no class string is composed.
+    const swatchClasses = [
+      "fixed",
+      "left-1",
+      "top-1",
+      "size-2",
+      "bg-canvas",
+      "ring-1",
+      "ring-inset",
+      "ring-muted-foreground",
+    ];
+    const swatch = await page.evaluate((classes) => {
       const element = document.createElement("span");
-      element.className =
-        "fixed left-1 top-1 size-2 bg-canvas ring-1 ring-inset ring-muted-foreground";
+      element.classList.add(...classes);
       element.dataset.paintSwatch = "background";
       document.body.append(element);
       const bounds = element.getBoundingClientRect();
       return { x: bounds.x, y: bounds.y };
-    });
+    }, swatchClasses);
     const ring = await pixelAt(page, paint.x + 0.5, paint.y + 4);
     const clearCentre = await pixelAt(page, paint.x + 4, paint.y + 4);
     expect(ring).not.toEqual(clearCentre);
@@ -197,14 +208,15 @@ async function assertDotPaint(
     expect(paint.backgroundColor).toBe(
       await tokenValue(page, tokenClass, "backgroundColor"),
     );
-    const swatch = await page.evaluate((className) => {
+    const swatchClasses = ["fixed", "left-1", "top-1", "size-2", tokenClass];
+    const swatch = await page.evaluate((classes) => {
       const element = document.createElement("span");
-      element.className = `fixed left-1 top-1 size-2 ${className}`;
+      element.classList.add(...classes);
       element.dataset.paintSwatch = "solid";
       document.body.append(element);
       const bounds = element.getBoundingClientRect();
       return { x: bounds.x, y: bounds.y };
-    }, tokenClass);
+    }, swatchClasses);
     expect(await pixelAt(page, paint.x + 4, paint.y + 4)).toEqual(
       await pixelAt(page, swatch.x + 4, swatch.y + 4),
     );
@@ -319,6 +331,30 @@ test("the bot state dot follows the title while the mascot stays in the icon slo
   await page.evaluate(() => window.__setBotTabMark("bot-reply", null));
   await expect(marked.getByTestId("bot-tab-state-dot")).toHaveCount(0);
   await expect(marked.getByTestId("bot-mascot-bot-reply")).toBeVisible();
+});
+
+test("an unserved idle thread has no status glyph and keeps served idle width", async ({
+  page,
+}) => {
+  const strip = await visit(page, "light", undefined);
+  const thread = tab(strip, "Idle coverage thread");
+  await thread.scrollIntoViewIfNeeded();
+  const slot = thread.getByTestId("tab-state-slot-thread-coverage-tile");
+  const unservedWidth = await thread.evaluate(
+    (element) => element.getBoundingClientRect().width,
+  );
+  await expect(thread.locator("[data-status-dot]")).toHaveCount(0);
+  await expect(
+    thread.getByTestId("chat-tab-state-unknown-activity-thread-coverage"),
+  ).toHaveCount(0);
+  await expect(slot.locator("svg")).toHaveCount(0);
+  await expect(slot.getByRole("status")).toHaveCount(0);
+
+  await page.evaluate(() => window.__setThreadHostServed(true));
+  const servedIdleWidth = await thread.evaluate(
+    (element) => element.getBoundingClientRect().width,
+  );
+  expect(Math.abs(unservedWidth - servedIdleWidth)).toBeLessThanOrEqual(0.5);
 });
 
 test("a long task pane title editor leaves room for the bot state dot", async ({

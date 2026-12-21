@@ -83,7 +83,8 @@ interface NotificationIndicatorIconProps {
   /**
    * `glyph` draws each state as its status glyph in the icon's slot; `dot`
    * draws it as a status dot after a title, named "Failed", "Needs you" or
-   * "Unread", and while it runs `runningTitle` or the background title.
+   * "Unread", and while it runs `runningTitle` or the background title;
+   * nothing where the agent's activity is not known here (`unserved`).
    */
   readonly presentation: "glyph" | "dot";
 }
@@ -137,7 +138,9 @@ export function NotificationIndicatorIcon(
   // above is something a producer said, and none of it is displaced by an
   // absent view. `indeterminate` deliberately falls through to the idle glyph
   // (see `AgentActivityCoverage`).
-  if (props.activityCoverage === "unserved") {
+  // A dot only says a state somebody reported: with nothing known, the dot
+  // presentation draws nothing, and the tab's slot stays as it is at rest.
+  if (props.activityCoverage === "unserved" && props.presentation === "glyph") {
     return (
       <IndicatorSpan indicatorProps={props} tooltip={UNKNOWN_ACTIVITY_TITLE}>
         <UnknownActivityGlyph
