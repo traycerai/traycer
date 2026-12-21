@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { canReadCachedCollaborators } from "@/hooks/epics/epic-collaborators-query-key";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useEpicMentionEntries } from "@/hooks/composer/use-epic-mention-entries";
@@ -799,6 +800,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     terminalLoading: terminalListQuery.isLoading,
     terminalFetching: terminalListQuery.isFetching,
     terminalError: terminalListQuery.error,
+    membersErrored: collaborators.errored,
     githubErrored: github.errored,
     // Only a reference the GitHub sections could actually resolve earns the
     // exemption. The exemption exists because those sections offer a
@@ -839,16 +841,24 @@ function useMentionTeam(
   { active, step }: MentionPickerSlice,
   cloudAuthorized: boolean,
 ) {
-  return useEpicCollaboratorsQuery(currentEpicId ?? "", {
+  const enabled =
+    active &&
+    cloudAuthorized &&
+    currentEpicId !== null &&
+    (step.kind === "root" || step.providerId === "members");
+  const collaborators = useEpicCollaboratorsQuery(currentEpicId ?? "", {
     client: hostClient,
-    enabled:
-      active &&
-      cloudAuthorized &&
-      currentEpicId !== null &&
-      (step.kind === "root" || step.providerId === "members"),
+    enabled,
     poll: true,
     staleTime: undefined,
   });
+  return {
+    ...collaborators,
+    errored:
+      enabled &&
+      collaborators.isError &&
+      canReadCachedCollaborators(collaborators.error),
+  };
 }
 
 interface SourcePendingInput {
@@ -989,6 +999,7 @@ interface MentionNoMatchVerdictInput {
    * pair it with here.
    */
   readonly githubErrored: boolean;
+  readonly membersErrored: boolean;
   readonly referenceQuery: boolean;
 }
 
@@ -1008,7 +1019,8 @@ export function mentionNoMatchDismissVerdict(
     (input.workspaceRequestCount > 0 && input.workspaceError !== null) ||
     (input.epicRequestCount > 0 && input.epicError !== null) ||
     (input.terminalRequested && input.terminalError !== null) ||
-    input.githubErrored;
+    input.githubErrored ||
+    input.membersErrored;
   const terminalPending =
     input.terminalRequested &&
     (input.terminalLoading || input.terminalFetching);

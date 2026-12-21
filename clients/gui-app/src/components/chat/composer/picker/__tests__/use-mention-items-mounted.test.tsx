@@ -129,6 +129,8 @@ vi.mock("../use-github-mention-sections", () => ({
   useGithubMentionSections: () => stableMocks.githubResult,
 }));
 
+const teamLookup = vi.hoisted((): { error: Error | null } => ({ error: null }));
+
 const team = vi.hoisted(() => ({
   ownerTeam: {
     members: [
@@ -155,7 +157,12 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     epicId: string,
     options: { enabled: boolean },
   ) => ({
-    data: options.enabled && epicId === "team-task" ? team : undefined,
+    data:
+      options.enabled && epicId === "team-task" && teamLookup.error === null
+        ? team
+        : undefined,
+    error: teamLookup.error,
+    isError: teamLookup.error !== null,
     isFetching: false,
     isLoading: false,
   }),
@@ -357,6 +364,7 @@ afterEach(() => {
   cleanup();
   mentionDirectory.data = [];
   stableMocks.epicMentionRequests.length = 0;
+  teamLookup.error = null;
   stableMocks.authState.status = "signed-out";
   hostSupportMock.supportsArtifactIndex = false;
   epicHandleMock.handle = null;
@@ -397,6 +405,15 @@ describe("useMentionItems mounted publication", () => {
     stableMocks.authState.status = "signed-out";
     rerender();
     expect(pickerStore.getState().items).toEqual([]);
+  });
+
+  it("keeps the picker open when the team roster failed to load", () => {
+    stableMocks.authState.status = "signed-in";
+    teamLookup.error = new Error("Team roster unavailable");
+    const pickerStore = createComposerPickerStore();
+    openMention(pickerStore, 1, "analyst");
+    renderMentionItems(pickerStore, "team-task");
+    expect(pickerStore.getState()).toMatchObject({ open: true, items: [] });
   });
 
   it("subscribes to the host directory only while the picker is active", async () => {
@@ -600,6 +617,7 @@ describe("useMentionItems mounted publication", () => {
       supportsArtifactIndex: boolean,
     ): ReadonlyArray<string> {
       stableMocks.epicMentionRequests.length = 0;
+      teamLookup.error = null;
       hostSupportMock.supportsArtifactIndex = supportsArtifactIndex;
       const pickerStore = createComposerPickerStore();
       openMention(pickerStore, 1, "");
