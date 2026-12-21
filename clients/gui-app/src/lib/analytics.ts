@@ -33,7 +33,9 @@ export type AnalyticsSource =
   | "host_failover";
 
 export type AnalyticsWorkspaceSurface =
-  "landing" | "new-conversation" | "owner";
+  | "landing"
+  | "new-conversation"
+  | "owner";
 
 export type AnalyticsWorkspaceContextSource = "browse" | "recent";
 
@@ -147,7 +149,13 @@ export type AnalyticsSettingsSection =
   | "worktrees";
 
 export type AnalyticsArtifactKind =
-  "review" | "spec" | "story" | "ticket" | "html" | "canvas" | "file";
+  | "review"
+  | "spec"
+  | "story"
+  | "ticket"
+  | "html"
+  | "canvas"
+  | "file";
 
 /** Which usage surface ran the image export. Deliberately NOT
  * `AnalyticsSource`: that union names the UI gesture that reached a feature
@@ -209,7 +217,12 @@ const ANALYTICS_SHARE_LINE_IDS = new Set<string>(
  * warehouse that no dashboard was built to expect.
  */
 export type AnalyticsEditor =
-  "code-oss" | "cursor" | "vscode" | "vscodium" | "windsurf" | "zed";
+  | "code-oss"
+  | "cursor"
+  | "vscode"
+  | "vscodium"
+  | "windsurf"
+  | "zed";
 
 export type AnalyticsHarness =
   | "amp"
@@ -246,7 +259,12 @@ export type AnalyticsNotificationCategory = "task" | "collaboration" | "system";
  * summary unavailable) - never as a generic "didn't bother computing it"
  * escape hatch. */
 export type AnalyticsCountBucket =
-  "unknown" | "0" | "1" | "2-5" | "6-20" | "21+";
+  | "unknown"
+  | "0"
+  | "1"
+  | "2-5"
+  | "6-20"
+  | "21+";
 
 export type AnalyticsNotificationEntryPoint = Extract<
   AnalyticsSource,
@@ -266,10 +284,15 @@ export type AnalyticsNotificationFilter =
 export type AnalyticsNotificationSection = "attention" | "recent";
 
 export type AnalyticsNotificationSurface =
-  "center" | "toast" | "native" | "home" | "strip";
+  | "center"
+  | "toast"
+  | "native"
+  | "home"
+  | "strip";
 
 export type AnalyticsNotificationAcknowledgmentSource =
-  "explicit_action" | "activation";
+  | "explicit_action"
+  | "activation";
 
 export type AnalyticsNotificationOutcome = "success" | "failure";
 
@@ -291,7 +314,10 @@ export function analyticsCountBucket(
 export type AnalyticsDraftSurface = "start_page" | "avatar_menu";
 export type AnalyticsDraftInput = "keyboard" | "pointer";
 export type AnalyticsDraftEntryPoint =
-  "button" | "shortcut" | "palette" | "menu";
+  | "button"
+  | "shortcut"
+  | "palette"
+  | "menu";
 export type AnalyticsDraftKind = "start_page" | "chat" | "new_agent";
 export type AnalyticsDraftAge = "under_1h" | "1h_24h" | "1d_7d" | "over_7d";
 
@@ -299,7 +325,10 @@ export type AnalyticsDraftAge = "under_1h" | "1h_24h" | "1d_7d" | "over_7d";
  * bugs show up as heap correlating with this bucket, so it is the axis every
  * resource sample must carry. */
 export type AnalyticsSessionAgeBucket =
-  "under_1h" | "1_to_4h" | "4_to_12h" | "over_12h";
+  | "under_1h"
+  | "1_to_4h"
+  | "4_to_12h"
+  | "over_12h";
 
 /** Escalating JS-heap pressure bands. `critical` sits below the renderer's
  * 4 GB old-space ceiling with room to still report before an OOM. */
@@ -428,14 +457,21 @@ export type AnalyticsSetting =
  * can only import it as a type.
  */
 export type AnalyticsHostLifecycleMode =
-  "background" | "ask" | "stop-if-idle" | "linked" | "none";
+  | "background"
+  | "ask"
+  | "stop-if-idle"
+  | "linked"
+  | "none";
 
 /**
  * Who wrote a lifecycle mode: a renderer surface, or `cli` for a
  * `traycer host lifecycle set` the desktop observed.
  */
 export type AnalyticsHostLifecycleSource =
-  "settings" | "quit-modal" | "no-host-card" | "cli";
+  | "settings"
+  | "quit-modal"
+  | "no-host-card"
+  | "cli";
 
 export type AnalyticsTheme =
   | "mode:dark"
@@ -645,7 +681,12 @@ type ResourceMeasurementProperties = {
 };
 type WorkspaceKind = "local" | "unknown" | "worktree";
 export type AnalyticsTargetKind =
-  "artifact" | "chat" | "diff" | "file" | "task" | "terminal";
+  | "artifact"
+  | "chat"
+  | "diff"
+  | "file"
+  | "task"
+  | "terminal";
 
 export function analyticsTargetForCanvasTileType(
   tileType: string,
@@ -916,7 +957,10 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.AgentTabSurfaced]: {
     readonly disposition: "float" | "tile" | "suppress";
     readonly disposition_reason:
-      "mode-off" | "manual-pip-active" | "pip-epic-hidden" | null;
+      | "mode-off"
+      | "manual-pip-active"
+      | "pip-epic-hidden"
+      | null;
   };
   readonly [AnalyticsEvent.TabMoved]: { readonly target: AnalyticsTargetKind };
   readonly [AnalyticsEvent.TabClosed]: { readonly target: AnalyticsTargetKind };
@@ -1197,7 +1241,10 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.ReportIssueBlocked]: {
     readonly report_type: "bug" | "idea" | "other";
     readonly blocked_action:
-      "send" | "open_github_issue" | "report_on_github" | "save_bundle";
+      | "send"
+      | "open_github_issue"
+      | "report_on_github"
+      | "save_bundle";
   };
   readonly [AnalyticsEvent.ReportIssuePrivateSubmit]:
     | {
@@ -3287,7 +3334,12 @@ export function analyticsAppSurface(): "desktop" | "mobile" {
 }
 
 export function analyticsPlatform():
-  "android" | "ios" | "linux" | "macos" | "other" | "windows" {
+  | "android"
+  | "ios"
+  | "linux"
+  | "macos"
+  | "other"
+  | "windows" {
   if (isMobileApp()) {
     // `navigator.platform` reads "iPhone"/"Linux armv8l" inside the mobile
     // WebViews, which the desktop branches below would misfile as other or

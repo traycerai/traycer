@@ -145,7 +145,10 @@ import {
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 export type MergedNotificationSource =
-  "host" | "app-local" | "global" | "cloud";
+  | "host"
+  | "app-local"
+  | "global"
+  | "cloud";
 
 export interface MergedNotificationRow {
   readonly feedId: string;
@@ -164,7 +167,8 @@ export interface MergedNotificationRow {
    * payload. Absent or `null` on every other row, and on a request row whose
    * payload this build cannot read. */
   readonly requestKind?:
-    HostNotificationAgentRequestPayload["requestKind"] | null;
+    | HostNotificationAgentRequestPayload["requestKind"]
+    | null;
   /** A team's review queue and how many messages wait in it, from an
    * `a2a.review.pending` row's typed payload, so the row can name the team.
    * Absent or `null` on every other row. */
