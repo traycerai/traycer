@@ -25,6 +25,7 @@ import { EnvironmentsPage } from "@/components/settings/environments/environment
 import { createAppQueryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "../use-environment-cloud";
 import { useEnvironmentInvitationAcceptMutation } from "../use-environment-invitations";
 
 const mocks = vi.hoisted(() => ({
@@ -298,6 +299,44 @@ describe("accepting an invitation reads the account before the environment list"
       });
     }
     expect(screen.getByTestId("environments-row-team-env-new")).toBeTruthy();
+  });
+
+  it("refreshes a list opened during account revalidation with a warm directory", async () => {
+    const { joined } = await mountAccept(true, null);
+    cleanup();
+    // Retain just the warm directory, as after a Personal-only visit.
+    queryClient.removeQueries({
+      queryKey: hostQueryKeys.methodScope(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        "environment.list",
+      ),
+    });
+    if (auth === null) throw new Error("Account not mounted");
+    const release = Promise.withResolvers<null>();
+    const revalidate = vi
+      .spyOn(auth, "revalidateCurrentContextAfterInvalidation")
+      .mockReturnValueOnce(release.promise);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AcceptButton />
+      </QueryClientProvider>,
+    );
+    joined.current = true;
+    await userEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(revalidate).toHaveBeenCalledOnce());
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EnvironmentsPage />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await act(async () => {
+      release.resolve(null);
+      await release.promise;
+    });
+    expect(
+      await screen.findByTestId("environments-row-team-env-new"),
+    ).toBeTruthy();
   });
 
   it.each([

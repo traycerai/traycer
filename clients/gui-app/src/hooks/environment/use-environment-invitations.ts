@@ -178,28 +178,33 @@ export function useEnvironmentInvitationAcceptMutation() {
           captured.viewerUserId,
         ),
       });
-      // Refresh existing lists even if the account read fails or returns the
-      // same teams. A new team key starts its own read during revalidation.
-      const previousLists = new Set(
-        queryClient.getQueryCache().findAll({
-          predicate: (query) =>
-            hostQueryKeys.matchesMethodOnAnyHost(
-              query.queryKey,
-              "environment.list",
-            ),
-        }),
-      );
-      const existing = {
-        predicate: (query: Query) => previousLists.has(query),
-      };
-      if (accepted && captured.auth !== null) {
-        // Invalidation alone joins an unfinished first read from before acceptance.
-        await queryClient.cancelQueries(existing);
+      const isList = (query: Query) =>
+        hostQueryKeys.matchesMethodOnAnyHost(
+          query.queryKey,
+          "environment.list",
+        );
+      // A first read in flight predates acceptance. Mark both views stale
+      // before revalidation so a list opened during it cannot reuse old rows.
+      if (accepted) await queryClient.cancelQueries({ predicate: isList });
+      await queryClient.invalidateQueries({
+        predicate: isList,
+        refetchType: "none",
+      });
+      if (accepted && captured.auth !== null)
         await captured.auth
           .revalidateCurrentContextAfterInvalidation()
           .catch(() => null);
-      }
-      await Promise.all([invitations, queryClient.invalidateQueries(existing)]);
+      // New team keys start their own read. Join any refresh already in progress.
+      await Promise.all([
+        invitations,
+        queryClient.refetchQueries(
+          {
+            type: "active",
+            predicate: (query) => isList(query) && query.state.isInvalidated,
+          },
+          { cancelRefetch: false },
+        ),
+      ]);
     },
     onError: (error) =>
       toastFromAuthError(error, "Couldn't accept this invitation. Try again."),
