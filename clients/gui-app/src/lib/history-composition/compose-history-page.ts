@@ -11,6 +11,7 @@ import {
 } from "@/lib/view-composition/composed-view";
 import {
   withHistoryRowPeer,
+  withHistorySyncPending,
   type HistoryListedPage,
   type HistoryListedTask,
 } from "./history-row-peer";
@@ -100,6 +101,7 @@ export function composeHistoryPage(
     };
   }
   const read = contribution.read;
+  const pending = new Set(read.syncPendingTaskIds);
   const tombstones = new Set(read.tombstonedEpicIds);
   const poolRows = page.tasks.filter((task) => {
     const epicId = epicIdOf(task);
@@ -145,7 +147,8 @@ export function composeHistoryPage(
     : poolWithoutLocalHomes;
   return {
     ...page,
-    tasks,
+    syncPendingTaskIds: read.syncPendingTaskIds,
+    tasks: tasks.map((row) => withHistorySyncPending(row, pending)),
     completeness: {
       cloudPage: completeness.cloudPage,
       facets:
@@ -176,10 +179,15 @@ export function composeHistoryPageWithoutPool(
     return null;
   }
   const read = input.contribution.read;
+  const pending = new Set(read.syncPendingTaskIds);
   const rows = [...read.localHomeRows, ...read.preservedRows].map((row) =>
-    withHistoryRowPeer(row, contributingPeerId),
+    withHistorySyncPending(
+      withHistoryRowPeer(row, contributingPeerId),
+      pending,
+    ),
   );
   return {
+    syncPendingTaskIds: read.syncPendingTaskIds,
     tasks: orderComposedRows(rows, input.sort, input.query),
     hasMore: false,
     completeness: {
@@ -215,9 +223,11 @@ export function hostLocalHistoryPage(
   read: LocalHistoryReadResponse,
   hostId: string,
 ): HistoryListedPage {
+  const pending = new Set(read.syncPendingTaskIds);
   return {
+    syncPendingTaskIds: read.syncPendingTaskIds,
     tasks: [...read.localHomeRows, ...read.preservedRows].map((row) =>
-      withHistoryRowPeer(row, hostId),
+      withHistorySyncPending(withHistoryRowPeer(row, hostId), pending),
     ),
     hasMore: false,
     completeness: {

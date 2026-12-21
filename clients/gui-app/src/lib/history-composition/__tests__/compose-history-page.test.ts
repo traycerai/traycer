@@ -477,6 +477,40 @@ describe("composeHistoryPage", () => {
   );
 });
 
+it("keeps the serving host's pending marker on a pool row and clears it after drain", () => {
+  const pool = pageOf([plain("shared", 5)], {
+    hasMore: false,
+    nextCursor: undefined,
+  });
+  const cached = historyPageFromAddress(pool, POOL_HOST_ID);
+  const read = completeLocalHistoryRead([], [], []);
+  const queued = compose(
+    cached,
+    {
+      kind: "contributed",
+      read: { ...read, syncPendingTaskIds: ["shared"] },
+    },
+    "admit",
+  );
+  expect(queued.tasks[0]).toMatchObject({ syncPending: true });
+  expect(queued.tasks[0]?.epic?.permission?.role).toBe("owner");
+  expect(queued.tasks[0]?.epic?.roomInfo).toEqual(
+    pool.tasks[0]?.epic?.roomInfo,
+  );
+  expect(queued.tasks[0]).not.toHaveProperty("home");
+  expect(queued.tasks[0]).not.toHaveProperty("isLocalHome");
+
+  const drained = compose(
+    cached,
+    {
+      kind: "contributed",
+      read: { ...read, syncPendingTaskIds: [] },
+    },
+    "admit",
+  );
+  expect(drained.tasks[0]).not.toHaveProperty("syncPending");
+});
+
 describe("composeHistoryPageWithoutPool", () => {
   const input = (
     contribution: HistoryHostContribution,

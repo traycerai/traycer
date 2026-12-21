@@ -950,6 +950,8 @@ import {
   epicEditCommentUpgradeV10ToV11,
   epicFinishArtifactImageV10,
   epicGetTaskContextsV15,
+  epicGetTaskContextsV16,
+  epicGetTaskContextsUpgradeV15ToV16,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -1006,6 +1008,8 @@ import {
   epicResolveCloudChatHeadUpgradeV12ToV13,
   epicGetChatTitleV10,
   epicListTasksV111,
+  epicListTasksV112,
+  epicListTasksUpgradeV111ToV112,
   epicMentionArtifactsV10,
   epicMentionEpicsV10,
   epicMentionReviewsV10,
@@ -1037,6 +1041,8 @@ import {
   epicAttachEnvironmentV10,
   epicAttachEnvironmentV20,
   epicLocalHistoryReadV10,
+  epicLocalHistoryReadV11,
+  epicLocalHistoryReadUpgradeV10ToV11,
   epicSetChatArchivedV10,
   epicSetChatArchivedV11,
   epicSetChatArchivedUpgradeV10ToV11,
@@ -9565,11 +9571,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.listTasks": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 11,
+      latestMinor: 12,
       versions: {
         11: {
           contract: epicListTasksV111,
           upgradeFromPreviousVersion: null,
+        },
+        12: {
+          contract: epicListTasksV112,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV111ToV112,
         },
       },
       downgradePathsFromLatest: {},
@@ -9645,11 +9655,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   // E_HOST_UNSUPPORTED for this call only and degrade to cache-only titles.
   "epic.getTaskContexts": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         5: {
           contract: epicGetTaskContextsV15,
           upgradeFromPreviousVersion: null,
+        },
+        6: {
+          contract: epicGetTaskContextsV16,
+          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -10601,11 +10615,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // refuses this call alone; the app then states reduced coverage.
   "epic.localHistory.read": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicLocalHistoryReadV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicLocalHistoryReadV11,
+          upgradeFromPreviousVersion: epicLocalHistoryReadUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

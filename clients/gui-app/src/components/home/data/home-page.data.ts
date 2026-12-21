@@ -95,6 +95,7 @@ export interface HistoryItem {
   /** True only for a host-synthesized local-home task row. Missing legacy
    *  fixtures and callers are cloud-backed. */
   isLocalHome?: boolean;
+  syncPending?: true;
   /** Storage home supplied by the row itself. Legacy rows can leave it unknown. */
   home?: "local" | "cloud";
   /** Peer that supplied this History row, independent of its storage home. */
@@ -308,6 +309,7 @@ function buildHistoryItem(args: {
   const recentAt = Math.max(light.updatedAt, task.recentAt ?? light.updatedAt);
   return {
     listedByPeerId: task.listedByPeerId,
+    ...(task.syncPending ? { syncPending: true as const } : {}),
     ...(task.home === undefined ? {} : { home: task.home }),
     organization:
       "organization" in task
