@@ -51,6 +51,22 @@ export function historyActionScopeMatches(
   );
 }
 
+/** Only account listing provenance identifies a cloud row without a home field. */
+export function ownedCloudHistoryRow(
+  row: ListTaskLight,
+  hostId: string,
+  userId: string | null,
+): boolean {
+  const grant = row.epic?.permission;
+  return (
+    (row.home === "cloud" ||
+      (hostId === POOL_HOST_ID && row.home === undefined)) &&
+    grant?.accessType === "direct" &&
+    grant.userId === userId &&
+    grant.role === "owner"
+  );
+}
+
 export function withHistoryRowPeer(
   row: ListTaskLight,
   peerId: string,

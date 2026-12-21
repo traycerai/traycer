@@ -953,6 +953,7 @@ export function useCloudEpicTasksQueryForClient(
             hostId,
             request: effectiveRequest,
             ...local,
+            userId,
             cursorPage: false,
           },
         ),
@@ -963,6 +964,7 @@ export function useCloudEpicTasksQueryForClient(
             hostId,
             request: effectiveRequest,
             ...local,
+            userId,
             cursorPage: true,
           }),
         ),
@@ -1101,6 +1103,7 @@ function usePoolHistoryProjection(input: {
     (page, answeringHostId, cursorPage) =>
       projectHistoryPage(page, {
         replicaPage: !cursorPage ? replicaPage : undefined,
+        userId,
         hostId: answeringHostId,
         request,
         contribution:

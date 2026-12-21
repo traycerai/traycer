@@ -1,3 +1,4 @@
+import { admitCloudEpicTasksFirstPage } from "@/lib/cloud-epic-tasks-query/cache";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -10,6 +11,7 @@ import {
 } from "@/lib/history-composition/compose-history-page";
 import type { HistoryHostContributionState } from "@/lib/history-composition/history-local-contribution";
 import {
+  ownedCloudHistoryRow,
   historyPageFromAddress,
   type HistoryListedPage,
 } from "@/lib/history-composition/history-row-peer";
@@ -17,6 +19,7 @@ import {
 const ABSENT_HISTORY_CONTRIBUTION: HistoryHostContribution = { kind: "absent" };
 
 interface HistoryProjectionInput {
+  readonly userId: string | null;
   readonly replicaPage?: ListTasksResponse;
   readonly hostId: string;
   readonly request: ListCloudTasksRequest;
@@ -57,9 +60,7 @@ function offlineRows(
         const id = row.epic?.light?.id;
         return (
           id &&
-          row.home === "cloud" &&
-          row.epic?.permission?.role === "owner" &&
-          row.epic.permission.accessType === "direct" &&
+          ownedCloudHistoryRow(row, input.hostId, input.userId) &&
           !known.has(id) &&
           pending.has(id)
         );
@@ -70,6 +71,21 @@ function offlineRows(
 }
 
 export function projectHistoryPage(
+  page: ListTasksResponse,
+  input: HistoryProjectionInput,
+): HistoryListedPage {
+  const { userId, hostId } = input;
+  const composed = composeCurrentHistory(page, input);
+  if (!userId || composed.tasks.length === 0) return composed;
+  // The local contribution can finish after an account delete. Apply the
+  // same ledger after merging, including to rows absent from the pool.
+  const admitted = admitCloudEpicTasksFirstPage(composed, { hostId, userId });
+  return admitted === composed
+    ? composed
+    : historyPageFromAddress(admitted, hostId);
+}
+
+function composeCurrentHistory(
   page: ListTasksResponse,
   input: HistoryProjectionInput,
 ): HistoryListedPage {

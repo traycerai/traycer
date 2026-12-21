@@ -62,6 +62,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { rememberHistoryFirstPage } from "@/lib/view-replica/history-replica";
 import {
+  ownedCloudHistoryRow,
   historyPageFromAddress,
   type HistoryListedPage,
 } from "@/lib/history-composition/history-row-peer";
@@ -271,15 +272,9 @@ function offlineFirstPage(
         )
       : undefined;
   const eligible =
-    cached?.tasks.filter((task) => {
-      const grant = task.epic?.permission;
-      return (
-        task.home === "cloud" &&
-        grant?.accessType === "direct" &&
-        grant.userId === userId &&
-        grant.role === "owner"
-      );
-    }) ?? [];
+    cached?.tasks.filter((task) =>
+      ownedCloudHistoryRow(task, hostId, userId),
+    ) ?? [];
   // Keep the pool cache account-scoped. Projection supplies the computer.
   if (hostId === POOL_HOST_ID)
     return { ...UNAVAILABLE_POOL_HISTORY_PAGE, tasks: eligible };
