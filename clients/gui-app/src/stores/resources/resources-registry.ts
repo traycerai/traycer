@@ -1,5 +1,5 @@
-import { useCallback, useSyncExternalStore } from "react";
-import { create, useStore } from "zustand";
+import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import { create, createStore, useStore } from "zustand";
 import {
   areResourcesSuspended,
   subscribeResourcesSuspension,
@@ -150,7 +150,40 @@ class ResourcesRegistry {
   }
 
   /** A closed trigger only needs totals. Leave owner grouping to the panel. */
-  getResourceHeader(): ResourceHeader {
+  getResourceHeader(binding: {
+    readonly client: object | null;
+    readonly precheck: boolean;
+  }): ResourceHeader | null {
+    // A replacement transport can render before the old lease's passive
+    // cleanup. An unsupported probe supplies no data, so only the epic
+    // leases need to match the client in that case.
+    const entry = this.usableGlobalEntry();
+    const token = entry?.clientToken;
+    if (
+      typeof token === "object" &&
+      token !== null &&
+      "transport" in token &&
+      token.transport !== binding.client
+    )
+      return null;
+    if (entry) {
+      if (binding.precheck) return null;
+    } else {
+      if (this.entries.size === 0) return EMPTY_GLOBAL_RESOURCE_PROJECTION;
+      // Epic leases use the client directly, or a factory in lieu of a
+      // transport when the renderer is running with a stream override.
+      for (const { clientToken } of this.entries.values()) {
+        if (
+          clientToken !== binding.client &&
+          !(binding.client === null && typeof clientToken === "function")
+        )
+          return null;
+      }
+    }
+    return this.getLiveResourceHeader();
+  }
+
+  getLiveResourceHeader(): ResourceHeader {
     if (this.header !== null) return this.header;
     const entry = this.usableGlobalEntry();
     if (entry !== null) {
@@ -701,7 +734,15 @@ export function useGlobalResourcesScopeSupport(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+// Only the Resources panel consumes the full projection. Count committed
+// readers, so a notice, a trigger and an abandoned render never count.
+export const resourcePanelReaders = createStore<number>(() => 0);
+
 export function useGlobalResourceProjection(): GlobalResourceProjection {
+  useLayoutEffect(() => {
+    resourcePanelReaders.setState((count) => count + 1);
+    return () => resourcePanelReaders.setState((count) => count - 1);
+  }, []);
   const subscribe = useCallback(
     (onChange: () => void) => resourcesRegistry.subscribeGlobal(onChange),
     [],

@@ -32,11 +32,27 @@ import {
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
 import { createResourcesStore } from "@/stores/resources/resources-store";
 import { RESOURCES_SUSPEND_GRACE_MS } from "@/stores/resources/resources-window-suspension";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { recordStreamClientViewer } from "@/lib/host/stream-runtime-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { __visibleIntervalWakeupsForTests } from "@/lib/dom/visible-interval";
+import type {
+  SystemResumeEvent,
+  SystemSuspendCause,
+} from "@traycer-clients/shared/platform/runner-host";
 
-const transport = vi.hoisted(() => ({ hostId: "host-a" }));
+const transport = vi.hoisted(
+  (): { hostId: string; client: FakeStreamClient | null } => ({
+    hostId: "host-a",
+    client: null,
+  }),
+);
 vi.mock("@/lib/host/stream-runtime-context", async (original) => ({
   ...(await original<typeof import("@/lib/host/stream-runtime-context")>()),
   useStreamHostId: () => transport.hostId,
+  useWsStreamClient: () => transport.client,
 }));
 vi.mock("@/hooks/host-scope/use-watch-host-scope", () => ({
   useWatchHostScope: () => ({
@@ -186,7 +202,14 @@ function resetCounts() {
   renders.calls.length = 0;
 }
 
+// Existing leaf-render assertions compare successive display periods.
 function publish(payload: ResourcesProjectionPayload) {
+  deliver(payload);
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
+}
+function deliver(payload: ResourcesProjectionPayload) {
   const handle = resourcesRegistry.getGlobal();
   if (!handle) throw new Error("No global store");
   const delivered = vi.fn();
@@ -203,9 +226,15 @@ async function tick(share: number) {
   expect(ipc.mock.calls.length).toBe(before + 1);
 }
 
+async function desktopPeriod(share: number) {
+  await tick(share);
+  await advance(4000);
+}
+
 beforeEach(() => {
   resetCounts();
   transport.hostId = "host-a";
+  transport.client = null;
   vi.useFakeTimers();
   ipc.mockReset().mockResolvedValue(desktop(0));
   vi.stubGlobal("runnerHost", {
@@ -272,9 +301,9 @@ it("skips equivalent raw deliveries and changes only the CPU text and name on ei
     for (const [delivery, text, changed] of [
       [() => publish(frame(0.75, 1)), "0.75%", false],
       [() => publish(frame(0.751, 2)), "0.75%", false],
-      [() => tick(0), "0.75%", false],
-      [() => tick(0.001), "0.75%", false],
-      [() => tick(0.25), "1.0%", true],
+      [() => desktopPeriod(0), "0.75%", false],
+      [() => desktopPeriod(0.001), "0.75%", false],
+      [() => desktopPeriod(0.25), "1.0%", true],
       [() => publish(frame(0.85, 3)), "1.1%", true],
     ] as const) {
       resetCounts();
@@ -314,12 +343,12 @@ it("uses unrounded inputs across a boundary in both arrival orders", async () =>
   await start(0.744);
   expect(value()?.textContent).toBe("0.74%");
   quietHost(frame(0.7448, 2));
-  await tick(0.0004);
+  await desktopPeriod(0.0004);
   expect(value()?.textContent).toBe("0.75%");
   publish(frame(0.7441, 3));
   expect(value()?.textContent).toBe("0.74%");
   resetCounts();
-  await tick(0.0007);
+  await desktopPeriod(0.0007);
   expectRenders();
   publish(frame(0.7444, 4));
   expect(value()?.textContent).toBe("0.75%");
@@ -429,7 +458,7 @@ it("polls an empty compact footer without a lease and follows another holder", a
   expect(button().getAttribute("aria-label")).toBe(
     "Resources: cpu unavailable",
   );
-  await tick(1);
+  await desktopPeriod(1);
   const holder = render(<GlobalResourcesStreamMount interactive={false} />);
   publish(frame(9, 1));
   expect(button().getAttribute("aria-label")).toBe(
@@ -437,7 +466,7 @@ it("polls an empty compact footer without a lease and follows another holder", a
   );
   expect(button().textContent).toBe("");
   resetCounts();
-  await tick(2);
+  await desktopPeriod(2);
   expect(button().getAttribute("aria-label")).toBe(
     "Resources: cpu 11% (1.8 of 16 cores)",
   );
@@ -453,13 +482,13 @@ it("polls an empty compact footer without a lease and follows another holder", a
     "Resources: cpu unavailable",
   );
   resetCounts();
-  await tick(3);
+  await desktopPeriod(3);
   expectRenders();
 });
 
 it("mounts mid-stream under Strict Mode and keeps the shared sampler until last release", async () => {
   const first = await start(10);
-  await tick(2);
+  await desktopPeriod(2);
   const second = render(
     <StrictMode>
       <TooltipProvider>{footer("host-a", true, null)}</TooltipProvider>
@@ -468,11 +497,11 @@ it("mounts mid-stream under Strict Mode and keeps the shared sampler until last 
   expect(
     screen.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
   ).toEqual(Array(2).fill("Resources: cpu 12% (1.9 of 16 cores), procs 4"));
-  expect(ipc).toHaveBeenCalledTimes(2);
-  await tick(3);
+  expect(ipc).toHaveBeenCalledTimes(6);
+  await desktopPeriod(3);
   expect(screen.getAllByText("13%")).toHaveLength(2);
   second.unmount();
-  await tick(4);
+  await desktopPeriod(4);
   expect(value()?.textContent).toBe("14%");
   first.unmount();
   const calls = ipc.mock.calls.length;
@@ -482,7 +511,7 @@ it("mounts mid-stream under Strict Mode and keeps the shared sampler until last 
 
 it("drops the retired host and desktop when the pick moves to a remote host", async () => {
   const root = await start(10);
-  await tick(2);
+  await desktopPeriod(2);
   const stale = stream();
   const trigger = button();
   const anchor = screen.getByTestId("status-bar-resource-metric-cpu");
@@ -503,7 +532,7 @@ it("drops the retired host and desktop when the pick moves to a remote host", as
   expect(tooltip.textContent).toBe("0.6 of 16 cores");
   expect(value()?.textContent).toBe("4.0%");
   await act(() => vi.advanceTimersByTimeAsync(1000));
-  expect(ipc).toHaveBeenCalledTimes(2);
+  expect(ipc).toHaveBeenCalledTimes(6);
 });
 
 it("catches up on show, keeps the base across silence and reconnect, and rejects the old stream", async () => {
@@ -518,14 +547,16 @@ it("catches up on show, keeps the base across silence and reconnect, and rejects
   expect(ipc).toHaveBeenCalledTimes(2);
   expect(stream()).not.toBe(old);
   act(() => old.onUpdate(frame(70, 1)));
+  expect(value()?.textContent).toBe("10%");
+  await advance(5000);
   expect(value()?.textContent).toBe("13%");
   resetCounts();
   act(() => stream().onConnectionStatus("reconnecting", null));
   expectRenders();
   await act(() => vi.advanceTimersByTimeAsync(6000));
-  expect(ipc).toHaveBeenCalledTimes(8);
+  expect(ipc).toHaveBeenCalledTimes(13);
   expectRenders();
-  await tick(4);
+  await desktopPeriod(4);
   expect(value()?.textContent).toBe("14%");
   resetCounts();
   act(() => stream().onConnectionStatus("open", null));
@@ -549,10 +580,12 @@ it("ignores a late IPC after teardown, resamples once and clears the contributio
   pending.resolve(desktop(55));
   await settle();
   expect(ipc).toHaveBeenCalledTimes(2);
+  expect(value()?.textContent).toBe("20%");
+  await advance(5000);
   expect(value()?.textContent).toBe("22%");
   expect(commits).toHaveBeenCalledOnce();
-  ipc.mockRejectedValueOnce(new Error("offline"));
-  await act(() => vi.advanceTimersByTimeAsync(1000));
+  ipc.mockRejectedValue(new Error("offline"));
+  await advance(5000);
   expect(value()?.textContent).toBe("20%");
 });
 
@@ -561,7 +594,7 @@ function epic(
   hostId: string,
   sample: ResourcesProjectionPayload,
 ) {
-  resourcesRegistry.acquire(epicId, {}, hostId, () =>
+  resourcesRegistry.acquire(epicId, transport.client, hostId, () =>
     createResourcesStore({
       scope: { kind: "epic", epicId },
       streamClientFactory: (_scope, callbacks) => {
@@ -571,6 +604,26 @@ function epic(
     }),
   );
 }
+
+it("shows the matching epic fallback while a different client's unsupported global probe is still leased", () => {
+  // A chip on the ambient client keeps its epic lease while the monitor
+  // watches another host. Return to the ambient client before probe cleanup.
+  const ambient = new FakeStreamClient(false);
+  transport.client = ambient;
+  epic("one", "host-b", frame(25, 3));
+
+  transport.client = new FakeStreamClient(false);
+  render(<GlobalResourcesStreamMount interactive={false} />);
+  act(() => stream().onScopeSupport("unsupported"));
+  transport.client = ambient;
+  transport.hostId = "host-b";
+  render(<TooltipProvider>{footer("host-b", false, null)}</TooltipProvider>);
+
+  expect(resourcesRegistry.getGlobalScopeSupport("host-a")).toBe("unsupported");
+  expect(resourcesRegistry.getGlobalProjection().hostId).toBe("host-b");
+  expect(value()?.textContent).toBe("25%");
+  expect(button().getAttribute("aria-label")).toContain("cpu 25%");
+});
 
 it("matches the full fallback on ties, independent sample times and mixed hosts without reading owners", () => {
   const a = frame(10, 3);
@@ -602,6 +655,9 @@ it("matches the full fallback on ties, independent sample times and mixed hosts 
       app: null,
     }),
   );
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
   check("20%", 3, 1, 4);
   act(() =>
     epic("four", "host-a", {
@@ -610,6 +666,9 @@ it("matches the full fallback on ties, independent sample times and mixed hosts 
       app: { ...b.app, sampledAt: 6, hostCpuCount: 8 },
     }),
   );
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
   check("40%", 6, 1, 6);
   act(() => epic("five", "host-b", a));
   expect(button().getAttribute("aria-label")).toContain("cpu unavailable");
@@ -631,7 +690,7 @@ it("switches between samples, compact and detailed readings from the current inp
   await settle();
   expect(value()?.textContent).toBe("90%");
   expect(value()?.className).toContain(RUNNING_LOW_TEXT_CLASS_NAME);
-  await tick(2);
+  await desktopPeriod(2);
   act(() =>
     useLayoutStore
       .getState()
@@ -651,15 +710,18 @@ it("switches between samples, compact and detailed readings from the current inp
       .getByTestId("status-bar-resource-metric-processes")
       .hasAttribute("data-slot"),
   ).toBe(false);
-  expect(ipc).toHaveBeenCalledTimes(2);
+  expect(ipc).toHaveBeenCalledTimes(6);
   quietHost(frame(60, 3));
 });
 
 it("continues on the remaining global lease after one of two triggers leaves", async () => {
   const first = await start(10);
+  deliver(frame(60, 2));
   const second = render(monitor(footer("host-a", true, null)));
-  publish(frame(9, 2));
-  await tick(2);
+  expect(screen.getAllByText("10%")).toHaveLength(2);
+  deliver(frame(9, 2));
+  expect(screen.getAllByText("10%")).toHaveLength(2);
+  await desktopPeriod(2);
   expect(screen.getAllByText("11%")).toHaveLength(2);
   first.unmount();
   resetCounts();
@@ -749,7 +811,12 @@ it("measures rows once per changed display and skips equal output", async () => 
     const before = fields.map((field) => field.textContent);
     measured.mockClear();
     observe.mockClear();
-    publish(sample);
+    deliver(sample);
+    expect(measured).not.toHaveBeenCalled();
+    expect(fields.map((field) => field.textContent)).toEqual(before);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
     expect(
       fields.filter((field, index) => field.textContent !== before[index]),
     ).toHaveLength(changes);
@@ -1032,4 +1099,302 @@ it("keeps the footer tooltip anchored when compact switches to empty detailed an
   } finally {
     observer.disconnect();
   }
+});
+
+function advance(ms: number) {
+  return act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+it("samples every printed metric together on the closed clock while the raw desktop feed stays live", async () => {
+  useLayoutStore
+    .getState()
+    .setRegionValues("resourceMonitor", { memory: true, ramShare: true });
+  await start(10);
+  const raw = renderHook(() => useDesktopAppResourceUsage(true));
+  const initial = button().getAttribute("aria-label");
+  const before = button().textContent;
+  resetCounts();
+  for (let second = 1; second <= 4; second++) {
+    const next = frame(10 + second, second + 1);
+    deliver({
+      ...next,
+      hostTree: {
+        ...next.hostTree,
+        processCount: second + 3,
+        rssBytes: 512 + second * 100,
+      },
+    });
+    await tick(second);
+    expect(raw.result.current?.cpuSharePercent).toBe(second);
+  }
+  await advance(999);
+  expect(button().getAttribute("aria-label")).toBe(initial);
+  expect(button().textContent).toBe(before);
+  expectRenders();
+  await advance(1);
+  expect(value()?.textContent).toBe("18%");
+  expect(button().getAttribute("aria-label")).toContain("procs 8");
+  expectRenders(
+    "MetricValue",
+    "MetricValue",
+    "MetricValue",
+    "MetricValue",
+    "ResourceButton",
+  );
+  resetCounts();
+  await advance(5000);
+  expectRenders();
+});
+
+it("keeps a focused tooltip, new reader and forced parent render on the same displayed reading", async () => {
+  const root = await start(10);
+  await tick(40);
+  fireEvent.focus(screen.getByTestId("status-bar-resource-metric-cpu"));
+  await settle();
+  const tooltip = screen.getByRole("tooltip");
+  expect(tooltip.textContent).toBe("1.6 of 16 cores");
+  deliver(frame(50, 2));
+  root.rerender(monitor(footer("host-a", true, null)));
+  render(<TooltipProvider>{footer("host-a", true, null)}</TooltipProvider>);
+  expect(screen.getAllByText("10%")).toHaveLength(2);
+  expect(
+    screen.getAllByRole("button", { name: /cpu 10% \(1.6 of 16 cores\)/ }),
+  ).toHaveLength(2);
+  expect(tooltip.textContent).toBe("1.6 of 16 cores");
+  const wakes = __visibleIntervalWakeupsForTests();
+  await advance(4000);
+  // Four raw desktop polls plus one display callback for both readers.
+  expect(__visibleIntervalWakeupsForTests() - wakes).toBe(5);
+  expect(screen.getAllByText("90%")).toHaveLength(2);
+  expect(tooltip.textContent).toBe("14.4 of 16 cores");
+});
+
+it.each(["host", "desktop"])(
+  "takes both deliveries before the tick with %s first",
+  async (first) => {
+    ipc.mockResolvedValue(desktop(60));
+    await start(10);
+    if (first === "host") deliver(frame(20, 2));
+    await tick(5);
+    if (first === "desktop") deliver(frame(20, 2));
+    await advance(3999);
+    expect(value()?.textContent).toBe("70%");
+    await advance(1);
+    expect(value()?.textContent).toBe("25%");
+  },
+);
+
+it.each(["host", "desktop"])(
+  "samples the current stock total on either side of the tick with %s first",
+  async (first) => {
+    ipc.mockResolvedValue(desktop(60));
+    await start(10);
+    const host = () => deliver(frame(20, 2));
+    const shell = () => tick(5);
+    await advance(3000);
+    if (first === "host") host();
+    else await shell();
+    await advance(first === "host" ? 1999 : 999);
+    expect(value()?.textContent).toBe("70%");
+    await advance(1);
+    const intermediate = first === "host" ? "80%" : "15%";
+    expect(value()?.textContent).toBe(intermediate);
+    if (first === "host") await shell();
+    else host();
+    expect(value()?.textContent).toBe(intermediate);
+    await advance(first === "host" ? 4000 : 5000);
+    expect(value()?.textContent).toBe("25%");
+  },
+);
+
+it("retires the same host's numbers when its viewer leaves before the transport", async ({
+  onTestFinished,
+}) => {
+  const { contextMetadata } = useAuthStore.getState();
+  onTestFinished(() => useAuthStore.setState({ contextMetadata }));
+  transport.client = new FakeStreamClient(false);
+  recordStreamClientViewer(transport.client, "original");
+  const root = await start(10);
+  expect(value()?.textContent).toBe("10%");
+  act(() =>
+    useAuthStore.setState({
+      contextMetadata: { userId: "next", username: "next" },
+    }),
+  );
+  expect(button().getAttribute("aria-label")).toContain("cpu unavailable");
+  deliver(frame(70, 2));
+  await advance(5000);
+  expect(button().getAttribute("aria-label")).toContain("cpu unavailable");
+  transport.client = new FakeStreamClient(false);
+  recordStreamClientViewer(transport.client, "next");
+  root.rerender(monitor(footer("host-a", true, null)));
+  deliver(frame(30, 1));
+  expect(value()?.textContent).toBe("30%");
+});
+
+it("does not seed from the retiring same-ID transport during layout", async () => {
+  transport.client = new FakeStreamClient(false);
+  const root = await start(10);
+  const rendered: string[] = [];
+  transport.client = new FakeStreamClient(false);
+  root.rerender(
+    <TooltipProvider delayDuration={0}>
+      <Profiler
+        id="reading"
+        onRender={() => rendered.push(button().textContent)}
+      >
+        <ResourceMonitorPopover
+          trigger="custom"
+          contentSide="top"
+          claimsOpenAction={false}
+          triggerNode={footer("host-a", true, null)}
+        />
+      </Profiler>
+    </TooltipProvider>,
+  );
+  expect(rendered.length).toBeGreaterThan(0);
+  expect(rendered.join(" ")).not.toContain("10%");
+  deliver(frame(20, 1));
+  expect(value()?.textContent).toBe("20%");
+});
+
+function windowEvents() {
+  const suspended = new Set<(cause: SystemSuspendCause) => void>();
+  const resumed = new Set<(event: SystemResumeEvent) => void>();
+  const runner = createFakeRunnerHost({
+    onSystemSuspended(cb) {
+      suspended.add(cb);
+      return { dispose: () => suspended.delete(cb) };
+    },
+    onSystemResumed(cb) {
+      resumed.add(cb);
+      return { dispose: () => resumed.delete(cb) };
+    },
+  });
+  return { runner, suspended, resumed };
+}
+
+it("stops on cover, page hide and locked wake and samples once on visible return", async () => {
+  const { runner, suspended, resumed } = windowEvents();
+  const root = render(
+    <RunnerHostProvider runnerHost={runner}>
+      {monitor(footer("host-a", false, null))}
+    </RunnerHostProvider>,
+  );
+  deliver(frame(10, 1));
+  const initial = __visibleIntervalWakeupsForTests();
+  act(() => setDesktopWindowOnScreen(false));
+  deliver(frame(20, 2));
+  expect(value()?.textContent).toBe("10%");
+  await advance(6000);
+  expect(__visibleIntervalWakeupsForTests()).toBe(initial);
+  act(() => setDesktopWindowOnScreen(true));
+  expect(__visibleIntervalWakeupsForTests()).toBe(initial + 1);
+  expect(value()?.textContent).toBe("20%");
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    for (const cb of suspended) cb("locked");
+  });
+  deliver(frame(30, 3));
+  act(() => {
+    window.dispatchEvent(new Event("pageshow"));
+    for (const cb of resumed)
+      cb({ backgroundedForMs: null, screenLocked: true });
+  });
+  await advance(6000);
+  expect(__visibleIntervalWakeupsForTests()).toBe(initial + 1);
+  expect(value()?.textContent).toBe("20%");
+  act(() => {
+    for (const cb of resumed)
+      cb({ backgroundedForMs: null, screenLocked: false });
+  });
+  expect(value()?.textContent).toBe("30%");
+  deliver(frame(40, 4));
+  await advance(4999);
+  expect(value()?.textContent).toBe("30%");
+  await advance(1);
+  expect(value()?.textContent).toBe("40%");
+  root.unmount();
+  expect(suspended.size + resumed.size).toBe(0);
+  const stopped = __visibleIntervalWakeupsForTests();
+  await advance(5000);
+  expect(__visibleIntervalWakeupsForTests()).toBe(stopped);
+});
+
+it.each([
+  ["lock", "direct"],
+  ["lock", "gap"],
+  ["pagehide", "direct"],
+  ["pagehide", "gap"],
+] as const)(
+  "keeps the clock paused across the last reader changing during %s (%s)",
+  async (edge, transition) => {
+    const { runner, suspended, resumed } = windowEvents();
+    const windowView = (hostId: string | null) => (
+      <RunnerHostProvider runnerHost={runner}>
+        {hostId === null ? null : monitor(footer(hostId, false, null))}
+      </RunnerHostProvider>
+    );
+    const root = render(windowView("host-a"));
+    deliver(frame(10, 1));
+    expect(value()?.textContent).toBe("10%");
+    act(() => {
+      if (edge === "lock") for (const cb of suspended) cb("locked");
+      else window.dispatchEvent(new Event("pagehide"));
+    });
+    const before = __visibleIntervalWakeupsForTests();
+    await advance(5000);
+    expect(__visibleIntervalWakeupsForTests()).toBe(before);
+    if (transition === "gap") {
+      root.rerender(windowView(null));
+      expect(resourcesRegistry.getGlobal()).toBeNull();
+      await advance(5000);
+    }
+    transport.hostId = "host-b";
+    root.rerender(windowView("host-b"));
+    deliver(frame(20, 1));
+    deliver(frame(30, 2));
+    await advance(5000);
+    const wakes = __visibleIntervalWakeupsForTests() - before;
+    const paused = button().getAttribute("aria-label");
+    deliver(frame(40, 3));
+    act(() => {
+      if (edge === "lock")
+        for (const cb of resumed)
+          cb({ backgroundedForMs: null, screenLocked: false });
+      else window.dispatchEvent(new Event("pageshow"));
+    });
+    expect({ wakes, paused, returned: value()?.textContent }).toEqual({
+      wakes: 0,
+      paused: "Resources: cpu unavailable, procs unavailable",
+      returned: "40%",
+    });
+    deliver(frame(50, 4));
+    await advance(4999);
+    expect(value()?.textContent).toBe("40%");
+    await advance(1);
+    expect(value()?.textContent).toBe("50%");
+  },
+);
+
+it("consumes a populated seed across a re-probe and reconnect", async () => {
+  render(<GlobalResourcesStreamMount interactive={false} />);
+  deliver(frame(10, 1));
+  render(<TooltipProvider>{footer("host-a", false, null)}</TooltipProvider>);
+  expect(value()?.textContent).toBe("10%");
+  const original = stream();
+  await advance(4999);
+  render(<GlobalResourcesStreamMount interactive={false} />);
+  expect(stream()).not.toBe(original);
+  expect(value()?.textContent).toBe("10%");
+  await advance(1);
+  expect(button().getAttribute("aria-label")).toContain("cpu unavailable");
+  act(() => stream().onConnectionStatus("reconnecting", null));
+  act(() => stream().onConnectionStatus("open", null));
+  await advance(1);
+  deliver(frame(40, 2));
+  await advance(4998);
+  expect(button().getAttribute("aria-label")).toContain("cpu unavailable");
+  await advance(1);
+  expect(value()?.textContent).toBe("40%");
 });
