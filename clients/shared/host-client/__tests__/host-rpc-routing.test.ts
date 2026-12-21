@@ -251,6 +251,8 @@ const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
 ].sort();
 
 const POOL_TASK_READ_UNARY = [
+  "browser.catalog.read",
+  "simulator.catalog.read",
   "epic.fetchArtifactAttachment",
   "epic.listChatRecords",
   "epic.listCollaborators",
@@ -259,6 +261,7 @@ const POOL_TASK_READ_UNARY = [
 ] as const;
 
 const POOL_TASK_READ_STREAMS = [
+  "host.catalog.subscribe",
   "artifact.subscribe",
   "epic.state.subscribe",
   "epic.status.subscribe",

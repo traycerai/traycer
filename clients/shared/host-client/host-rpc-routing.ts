@@ -72,6 +72,7 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
  *   titles and contexts (`epic.getTaskContexts`), its host list
  *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
+ *   the change hints for both catalogs (`host.catalog.subscribe`),
  *   its agent graph feed (`host.communicationGraph.subscribe`) and the agent
  *   a reference names (`agent.resolveReference`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
@@ -1152,7 +1153,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.browserPreparation.subscribe": "target-host",
   "host.chatRecords.subscribe": "target-host",
   "host.communicationGraph.subscribe": "addressed-peer",
-  "host.catalog.subscribe": "target-host",
+  "host.catalog.subscribe": "addressed-peer",
   "host.hostInventory.subscribe": "target-host",
   "host.notifications.cloudFeed.subscribe": "account-wide",
   "host.notifications.feed.subscribe": "target-host",
