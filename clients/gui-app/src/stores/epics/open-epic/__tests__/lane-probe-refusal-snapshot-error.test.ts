@@ -59,6 +59,83 @@ function openTask(
 }
 
 describe("required Epic lane refusal", () => {
+  it.each(["live-failure", "snapshot-failure"] as const)(
+    "keeps ERASURE on the Prepare screen and resumes with upload after %s",
+    async (delivery) => {
+      const retryMigration = vi.fn(() => Promise.resolve());
+      const lanes = createLaneSessionDriver({
+        unaries: { ...absentLaneUnaries(), retryMigration },
+        onLanesOpened: null,
+      });
+      const handle = openStoreForTest({
+        epicId: `epic-erasure-${delivery}`,
+        userId: "owner",
+        factories: lanes.factories,
+        writeCommand: null,
+      });
+      onTestFinished(() => handle.dispose());
+      const authorityEpoch = "migration-hold";
+      const status = lanes.statusCallbacks();
+      status.onConnectionStatus("open", null, null, null);
+      status.onSnapshot(
+        {
+          ...laneStatusSnapshot({
+            authorityEpoch,
+            permissionRole: null,
+            deletion: { state: "unknown" },
+            chatMigrationGeneration: null,
+          }),
+          migration:
+            delivery === "snapshot-failure"
+              ? { state: "failed", reason: "ERASURE" }
+              : {
+                  state: "running",
+                  progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+                },
+        },
+        true,
+      );
+      if (delivery === "live-failure")
+        status.onTransition(
+          {
+            kind: "migrationFailed",
+            authorityEpoch,
+            hasBinaryPayload: false,
+            reason: "ERASURE",
+          },
+          true,
+        );
+      await handle.flush();
+      expect(handle.store.getState().migration).toMatchObject({
+        status: "running",
+        phase: "prepare",
+      });
+      expect(handle.store.getState().migration.failureCode).toBeUndefined();
+      handle.store.getState().retryMigration();
+      expect(retryMigration).not.toHaveBeenCalled();
+
+      status.onTransition(
+        {
+          kind: "migrationProgress",
+          authorityEpoch,
+          hasBinaryPayload: false,
+          phase: "upload",
+          chunksDone: 1,
+          chunksTotal: 2,
+        },
+        true,
+      );
+      await handle.flush();
+      expect(handle.store.getState().migration).toMatchObject({
+        status: "running",
+        phase: "upload",
+        chunksDone: 1,
+        chunksTotal: 2,
+      });
+      expect(retryMigration).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps migration Retry available while the known refusal still applies", async () => {
     let missingArtifact = false;
     const { handle, lanes } = openTask((name) =>

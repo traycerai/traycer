@@ -50,6 +50,13 @@ import {
   EMPTY_CHAT_MIGRATION_SLICE,
 } from "./chat-migration-slice";
 
+const PREPARING_MIGRATION = {
+  status: "running",
+  phase: "prepare",
+  chunksDone: 0,
+  chunksTotal: 1,
+} as const;
+
 export const EPIC_CONTROL_PLANE_ID = "epic-control";
 
 type FatalStreamCloseReason = Extract<
@@ -1023,14 +1030,7 @@ export function createEpicControlReplica(
     },
 
     markMigrationRetrying(): number {
-      publish({
-        migration: {
-          status: "running",
-          phase: "prepare",
-          chunksDone: 0,
-          chunksTotal: 1,
-        },
-      });
+      publish({ migration: PREPARING_MIGRATION });
       // AFTER the publish, which advanced the counter itself. The token means
       // "nothing has touched the migration slice since this flip", so it has
       // to include the flip.
@@ -1095,14 +1095,7 @@ export function createEpicControlReplica(
         // placeholder counts so the modal can render the Prepare row
         // immediately - the host will follow up with a
         // `migrationProgress(prepare, 0, 1)` frame right away.
-        publish({
-          migration: {
-            status: "running",
-            phase: "prepare",
-            chunksDone: 0,
-            chunksTotal: 1,
-          },
-        });
+        publish({ migration: PREPARING_MIGRATION });
         return;
       case "progress":
         publish({
@@ -1115,6 +1108,11 @@ export function createEpicControlReplica(
         });
         return;
       case "failed":
+        // Only the eraser can release this hold. The status lane stays live.
+        if (migration.reason === "ERASURE") {
+          publish({ migration: PREPARING_MIGRATION });
+          return;
+        }
         // Host kept the WS alive so the modal's Retry button can fire
         // `retryMigration` in-stream. Log the reason so support can diagnose
         // failed migrations from a renderer console dump even when the host log

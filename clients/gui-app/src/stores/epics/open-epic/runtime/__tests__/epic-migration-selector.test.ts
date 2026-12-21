@@ -31,35 +31,64 @@ describe("selectEpicMigrationState", () => {
     });
   });
 
-  it("keeps the wait visible after reconnect until the host reports progress", () => {
-    const waiting = {
-      status: "running" as const,
-      phase: "prepare" as const,
-      chunksDone: 0,
-      chunksTotal: 1,
-    };
-
+  it("shows offline Prepare when the host is open but cloud access is reconnecting", () => {
     expect(
       selectEpicMigrationState(
         state({
           controlTransportStatus: "open",
-          cloudSyncStatus: "disconnected",
-          migration: waiting,
+          cloudSyncStatus: "reconnecting",
+          migration: {
+            status: "running",
+            phase: "prepare",
+            chunksDone: 0,
+            chunksTotal: 1,
+          },
         }),
       ),
-    ).toMatchObject({ waitingForConnection: true });
+    ).toMatchObject({
+      status: "running",
+      phase: "prepare",
+      waitingForConnection: true,
+    });
+  });
 
-    const progress = {
-      status: "running" as const,
-      phase: "upload" as const,
-      chunksDone: 1,
-      chunksTotal: 3,
-    };
+  it.each([
+    { phase: "prepare", chunksDone: 0, chunksTotal: 1 },
+    { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    { phase: "finalize", chunksDone: 0, chunksTotal: 1 },
+  ] as const)(
+    "preserves host-reported $phase while cloud remains disconnected",
+    (progress) => {
+      const migration = { status: "running" as const, ...progress };
+      expect(
+        selectEpicMigrationState(
+          state({
+            controlTransportStatus: "open",
+            cloudSyncStatus: "disconnected",
+            migration,
+          }),
+        ),
+      ).toBe(migration);
+    },
+  );
+
+  it("shows the wait only until the control connection returns during Upload", () => {
+    const migration = {
+      status: "running",
+      phase: "upload",
+      chunksDone: 2,
+      chunksTotal: 5,
+    } as const;
+    const disconnected = state({ cloudSyncStatus: "disconnected", migration });
+    expect(selectEpicMigrationState(disconnected).waitingForConnection).toBe(
+      true,
+    );
     expect(
-      selectEpicMigrationState(
-        state({ controlTransportStatus: "open", migration: progress }),
-      ),
-    ).toBe(progress);
+      selectEpicMigrationState({
+        ...disconnected,
+        controlTransportStatus: "open",
+      }),
+    ).toBe(migration);
   });
 
   it("does not replace an access loss or terminal open error with a connection wait", () => {

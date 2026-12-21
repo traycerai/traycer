@@ -994,11 +994,11 @@ export function selectEpicMigrationState(
     !s.accessLost &&
     s.epicDeleted === null &&
     s.snapshotFetchError === null &&
-    ((migration.status === "idle" &&
-      controlTransportStatus === "reconnecting") ||
+    ((controlTransportStatus === "reconnecting" &&
+      (migration.status === "idle" || migration.status === "running")) ||
       (migration.status === "running" &&
-        (controlTransportStatus === "reconnecting" ||
-          cloudSyncStatus === "disconnected")))
+        migration.phase === "prepare" &&
+        cloudSyncStatus === "reconnecting"))
   )
     return WAITING_FOR_MIGRATION_CONNECTION;
   return migration;
