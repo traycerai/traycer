@@ -21,6 +21,10 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  scrollPanelTo,
+  scrollPanelToBottom,
+} from "@/components/task-bots/task-panel/__tests__/task-panel-archive-paging";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -795,6 +799,24 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
+/** Scrolls the panel down, a page of archived bots at a time, to one bot's row. */
+function revealArchivedBot(chatId: string): HTMLElement {
+  for (let step = 0; step < 40; step += 1) {
+    const row = screen
+      .queryAllByTestId("task-panel-archived-bot-row")
+      .find((element) => element.dataset.chatId === chatId);
+    if (row !== undefined) return row;
+    scrollPanelToBottom();
+  }
+  const panel = screen.getByTestId("task-panel-view-bots");
+  const ids = screen
+    .queryAllByTestId("task-panel-archived-bot-row")
+    .map((row) => row.dataset.chatId);
+  throw new Error(
+    `${chatId} was not revealed at ${String(panel.scrollTop)} of ${String(panel.scrollHeight)} (viewport ${String(panel.clientHeight)}, mounted ${ids.join(", ")})`,
+  );
+}
+
 describe("task panel Restore through the archive hook", () => {
   it("holds the real Restore through scrolling and a tab remount until its host responds", async () => {
     const chats = Array.from({ length: 100 }, (_, index) =>
@@ -841,11 +863,7 @@ describe("task panel Restore through the archive hook", () => {
       </TooltipProvider>,
       { wrapper: fixture.wrapper },
     );
-    taskPanelLayout.scrollTo(2_000);
-    const row = screen
-      .getAllByTestId("task-panel-archived-bot-row")
-      .find((element) => element.dataset.chatId === "archived-040");
-    if (row === undefined) throw new Error("archived bot was not mounted");
+    const row = revealArchivedBot("archived-040");
     fireEvent.click(within(row).getByRole("button", { name: "Restore" }));
     await waitFor(() =>
       expect(fixture.archiveCalls).toEqual([
@@ -860,7 +878,7 @@ describe("task panel Restore through the archive hook", () => {
         .disabled,
     ).toBe(true);
     screen.getByTestId("task-panel-bots-search-input").focus();
-    taskPanelLayout.scrollTo(0);
+    scrollPanelTo(0);
     expect(row.isConnected).toBe(true);
     fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-artifacts"), {
       button: 0,
@@ -869,11 +887,7 @@ describe("task panel Restore through the archive hook", () => {
     fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-bots"), {
       button: 0,
     });
-    taskPanelLayout.scrollTo(2_000);
-    const returned = screen
-      .getAllByTestId("task-panel-archived-bot-row")
-      .find((element) => element.dataset.chatId === "archived-040");
-    if (returned === undefined) throw new Error("pending bot did not remount");
+    const returned = revealArchivedBot("archived-040");
     expect(returned).not.toBe(row);
     expect(
       within(returned).getByRole<HTMLButtonElement>("button", {
@@ -891,7 +905,7 @@ describe("task panel Restore through the archive hook", () => {
         fixture.handle.store.getState().chats.byId["archived-040"]?.archivedAt,
       ).toBeNull(),
     );
-    taskPanelLayout.scrollTo(0);
+    scrollPanelTo(0);
     await waitFor(() =>
       expect(
         screen

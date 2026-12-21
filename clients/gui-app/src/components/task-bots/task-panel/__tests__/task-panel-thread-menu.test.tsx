@@ -67,6 +67,10 @@ import {
 } from "@/lib/focus/primary-focus-coordinator";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
+import {
+  archivedThreadIdsUnder,
+  threadsToggle,
+} from "./task-panel-archive-paging";
 import { TaskPanelScrollerContext } from "../task-rail-context";
 import { useOpenTaskBots } from "../use-task-bots";
 
@@ -404,6 +408,13 @@ function renderTab(_tab: "bots", inDrawer: boolean): QueryClient {
     </QueryClientProvider>,
   );
   return client;
+}
+
+/** Opens an archived bot's archived threads, which start collapsed. */
+async function openArchivedBotThreads(botId: string): Promise<void> {
+  const toggle = threadsToggle(botId);
+  if (toggle === null) throw new Error(`${botId} has no Show threads`);
+  await userEvent.setup().click(toggle);
 }
 
 function showArchived(on: boolean): void {
@@ -818,9 +829,12 @@ describe("Show archived in the Bots tab", () => {
     });
   });
 
-  it("lists an archived bot's archived threads under its row", () => {
+  it("lists an archived bot's archived threads under its row once Show threads opens them", async () => {
     showArchived(true);
     renderTab("bots", false);
+    expect(archivedThreadIdsUnder(OLD_BOT)).toEqual([]);
+    expect(archivedThreadIdsUnder(BOT)).toEqual(["t-old"]);
+    await openArchivedBotThreads(OLD_BOT);
 
     const botRow = screen.getByTestId("task-panel-archived-bot-row");
     expect(botRow.dataset.chatId).toBe(OLD_BOT);
@@ -834,6 +848,11 @@ describe("Show archived in the Bots tab", () => {
     ).toBe("archived-thread:t-old-bot");
   });
 
+  /**
+   * 2,000 archived threads under the archived bot, 63 of them shown: the
+   * preview and 20 presses of Show more threads, drawn in a viewport that
+   * holds them all, then windowed by a short one.
+   */
   function mountManyArchivedThreads(): QueryClient {
     const count = 2_000;
     warmTaskWith(
@@ -841,16 +860,29 @@ describe("Show archived in the Bots tab", () => {
         thread(
           `bulk-${String(index).padStart(4, "0")}`,
           index === 0 ? "" : `Archived ${String(index)}`,
-          { threadOf: OLD_BOT, archivedAt: 10_000 - index },
+          {
+            threadOf: OLD_BOT,
+            archivedAt: 10_000 - index,
+            createdAt: 100_000 - index,
+          },
         ),
       ),
     );
     showArchived(true);
-    taskPanelLayout.setViewport(240);
-    return renderTab("bots", false);
+    const client = renderTab("bots", false);
+    const toggle = threadsToggle(OLD_BOT);
+    if (toggle === null) throw new Error("no Show threads");
+    fireEvent.click(toggle);
+    const more = screen.getByRole("button", {
+      name: "Show more threads for Retired bot",
+    });
+    for (let press = 0; press < 20; press += 1)
+      fireEvent.click(more, { detail: 1 });
+    act(() => taskPanelLayout.setViewport(240));
+    return client;
   }
 
-  it("windows thousands of archived threads and holds their menu, rename and confirmation while scrolling", async () => {
+  it("keeps a revealed thread’s menu, rename and confirmation while scrolling it out of view", async () => {
     const target = "bulk-0001";
     mountManyArchivedThreads();
     const rows = screen.getAllByTestId("task-panel-archived-thread-row");
@@ -861,7 +893,7 @@ describe("Show archived in the Bots tab", () => {
     const user = userEvent.setup();
     await openMore(target);
     expect(screen.getByRole("menu")).not.toBeNull();
-    taskPanelLayout.scrollTo(50_000);
+    taskPanelLayout.scrollTo(1_200);
     expect(host.isConnected).toBe(true);
     expect(screen.getByRole("menu")).not.toBeNull();
     await user.click(
@@ -870,7 +902,7 @@ describe("Show archived in the Bots tab", () => {
     const input = await screen.findByTestId(
       `task-panel-thread-rename-input-${target}`,
     );
-    taskPanelLayout.scrollTo(55_000);
+    taskPanelLayout.scrollTo(1_500);
     expect(host.isConnected).toBe(true);
     expect(input.isConnected).toBe(true);
     await user.keyboard("{Escape}");
@@ -884,12 +916,12 @@ describe("Show archived in the Bots tab", () => {
     const deleteHost = screen.getByTestId(
       `task-panel-thread-menu-host-${target}`,
     );
-    taskPanelLayout.scrollTo(50_000);
+    taskPanelLayout.scrollTo(1_200);
     await user.click(
       await screen.findByTestId(entryId("more", "delete", target)),
     );
     const dialog = await screen.findByRole("dialog");
-    taskPanelLayout.scrollTo(55_000);
+    taskPanelLayout.scrollTo(1_500);
     expect(deleteHost.isConnected).toBe(true);
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(
@@ -912,7 +944,7 @@ describe("Show archived in the Bots tab", () => {
     act(() => trigger.focus());
     await user.keyboard("{Enter}");
     const host = screen.getByTestId(`task-panel-thread-menu-host-${target}`);
-    taskPanelLayout.scrollTo(50_000);
+    taskPanelLayout.scrollTo(1_200);
     await user.click(
       await screen.findByTestId(entryId("more", "delete", target)),
     );
@@ -964,7 +996,7 @@ describe("Show archived in the Bots tab", () => {
     if (shell === null)
       throw new Error("the archived thread has no virtual shell");
     expect(Number(shell.dataset.index)).toBeGreaterThan(0);
-    taskPanelLayout.scrollTo(50_000);
+    taskPanelLayout.scrollTo(1_200);
     expect(host.isConnected).toBe(true);
     const entry = await screen.findByTestId(entryId("more", "delete", target));
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -989,7 +1021,7 @@ describe("Show archived in the Bots tab", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(sends.deleteChat).not.toHaveBeenCalled();
     act(() => screen.getByTestId("task-panel-bots-search-input").focus());
-    taskPanelLayout.scrollTo(55_000);
+    taskPanelLayout.scrollTo(1_500);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(host.isConnected).toBe(false);
   });
@@ -1005,7 +1037,7 @@ describe("Show archived in the Bots tab", () => {
       throw new Error("the archived thread has no virtual shell");
     expect(Number(shell.dataset.index)).toBeGreaterThan(0);
     expect(Number(shell.dataset.index)).toBeLessThan(30);
-    taskPanelLayout.scrollTo(50_000);
+    taskPanelLayout.scrollTo(1_200);
     expect(host.isConnected).toBe(true);
     expect(screen.getByRole("menu")).not.toBeNull();
     expect(
@@ -1014,7 +1046,7 @@ describe("Show archived in the Bots tab", () => {
         .some((candidate) => {
           const id = candidate.dataset.chatId ?? "";
           const index = Number(id.replace("bulk-", ""));
-          return id.startsWith("bulk-") && index > 1_000 && index < 1_900;
+          return id.startsWith("bulk-") && index > 20 && index < 62;
         }),
     ).toBe(true);
 
@@ -1073,6 +1105,109 @@ describe("Show archived in the Bots tab", () => {
     }
   });
 
+  /** Archived threads of the live bot, newest started first: a1, a2, a3, a4. */
+  const OF_BOT = [
+    thread("a1", "A1", { archivedAt: 41, createdAt: 50 }),
+    thread("a2", "A2", { archivedAt: 42, createdAt: 40 }),
+    thread("a3", "A3", { archivedAt: 43, createdAt: 30 }),
+    thread("a4", "A4", { archivedAt: 44, createdAt: 20 }),
+  ];
+
+  it("keeps an open Delete confirmation on the third archived thread when a newer archive pushes it past the preview", async () => {
+    warmTaskWith([...OF_BOT, thread("t-new", "New thread", { createdAt: 99 })]);
+    showArchived(true);
+    renderTab("bots", false);
+    expect(archivedThreadIdsUnder(BOT)).toEqual(["a1", "a2", "a3"]);
+    const user = userEvent.setup();
+    await openMore("a3");
+    await user.click(
+      await screen.findByTestId(entryId("more", "delete", "a3")),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const host = screen.getByTestId("task-panel-thread-menu-host-a3");
+
+    markArchived("t-new", 60);
+
+    expect(archivedThreadIdsUnder(BOT)[0]).toBe("t-new");
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(host.isConnected).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(sends.deleteChat).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        chatId: "a3",
+        hostId: HOST,
+      });
+    });
+  });
+
+  it("keeps an open Delete confirmation on a previewed archived thread when its bot is archived and collapses, revealing no other archived thread", async () => {
+    warmTaskWith(OF_BOT);
+    showArchived(true);
+    renderTab("bots", false);
+    expect(archivedThreadIdsUnder(BOT)).toEqual(["a1", "a2", "a3"]);
+    const user = userEvent.setup();
+    await openMore("a3");
+    await user.click(
+      await screen.findByTestId(entryId("more", "delete", "a3")),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const host = screen.getByTestId("task-panel-thread-menu-host-a3");
+
+    markArchived(BOT, 60);
+
+    expect(
+      screen
+        .getAllByTestId("task-panel-archived-bot-row")
+        .some((row) => row.dataset.chatId === BOT),
+    ).toBe(true);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(host.isConnected).toBe(true);
+    expect(archivedThreadIdsUnder(BOT)).toEqual(["a3"]);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(sends.deleteChat).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        chatId: "a3",
+        hostId: HOST,
+      });
+    });
+  });
+
+  it("moves focus to the first new archived thread's row when the last Show more threads press reveals only set-aside threads", async () => {
+    warmTaskWith([
+      ...OF_BOT,
+      thread("a5", "A5", { archivedAt: 45, createdAt: 10 }),
+    ]);
+    showArchived(true);
+    renderTab("bots", false);
+    // The preview is a1, a2, a3; the press reveals a4, a5 and t-old.
+    setAside(["a4", "a5", "t-old"]);
+    const more = screen.getByRole("button", {
+      name: /^Show more threads for /,
+    });
+    act(() => more.focus());
+
+    await userEvent.setup().keyboard("{Enter}");
+
+    expect(archivedThreadIdsUnder(BOT)).toEqual([
+      "a1",
+      "a2",
+      "a3",
+      "a4",
+      "a5",
+      "t-old",
+    ]);
+    expect(
+      screen.queryByRole("button", { name: /^Show more threads for / }),
+    ).toBeNull();
+    const row = screen
+      .getAllByTestId("task-panel-archived-thread-row")
+      .find((candidate) => candidate.dataset.chatId === "a4");
+    if (row === undefined) throw new Error("no row for a4");
+    expect(document.activeElement).toBe(row.closest('[tabindex="-1"]'));
+  });
+
   it("lists no archived thread row while Show archived is off", () => {
     renderTab("bots", false);
 
@@ -1119,10 +1254,11 @@ describe("an archived set-aside thread", () => {
     { whose: "an archived bot's", chatId: "t-old-bot" },
   ])(
     "under $whose bot offers Report alone: no menu host, no more button, no context menu",
-    ({ chatId }) => {
+    async ({ chatId }) => {
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
       showArchived(true);
       renderTab("bots", false);
+      if (chatId === "t-old-bot") await openArchivedBotThreads(OLD_BOT);
       setAside([chatId]);
 
       const row = screen
@@ -1290,6 +1426,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
     ]);
     showArchived(true);
     renderTab("bots", false);
+    await openArchivedBotThreads("bot-blank");
 
     const botRow = screen
       .getAllByTestId("task-panel-archived-bot-row")
@@ -1334,7 +1471,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
         .getAllByTestId("task-panel-archived-thread-row")
         .map((row) => row.dataset.chatId)
         .sort(),
-    ).toEqual(["t-old", "t-old-bot"]);
+    ).toEqual(["t-old"]);
     expect(
       screen.getByTestId("task-panel-archived-threads-row").textContent,
     ).toContain("1 archived thread");
