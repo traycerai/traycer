@@ -693,7 +693,7 @@ export function ProviderCliCandidatesSection({
   // and the protocol is explicit that `candidates` must not be trusted until
   // it settles ("A pending row always carries `available: false` semantically"
   // — provider-schemas). An empty interim list is therefore not evidence of
-  // absence: for the PATH-only providers (amp, cursor) this pane would tell
+  // absence: for the PATH-only providers (cursor, hermes) this pane would tell
   // people to install a binary the in-flight probe is about to find, and offer
   // an install guide for a CLI they already have.
   const managedLines = managedLineRowsFor({
