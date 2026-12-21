@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 interface EpicSelectorsMockState {
   migration: EpicMigrationSlice;
@@ -41,6 +42,7 @@ describe("<EpicMigrationModal />", () => {
     };
     epicSelectorsMockState.retryMigration = vi.fn();
     navigateMock.mockReset();
+    useDesktopDialogStore.setState({ reportIssueAvailable: false });
   });
 
   it("renders the epic-open migration blocker in-place under the epic pane", () => {
@@ -132,6 +134,32 @@ describe("<EpicMigrationModal />", () => {
 
     expect(screen.getByText(message)).toBeTruthy();
     expect(screen.queryByText(failureCode)).toBeNull();
+    expect(screen.getByTestId("epic-migration-retry-button")).toBeTruthy();
+  });
+
+  it("shows the oversized-document message with Close and Report issue but no Retry", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    epicSelectorsMockState.migration = {
+      status: "error",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+      failureCode: "DOCUMENT_TOO_LARGE",
+    };
+
+    render(
+      <div data-testid="epic-pane" className="relative">
+        <div data-testid="epic-shell" data-epic-shell-root="true" />
+        <EpicMigrationModal tabId="tab-a" />
+      </div>,
+    );
+
+    expect(
+      screen.getByText("A document in this task is too large to migrate."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+    expect(screen.queryByTestId("epic-migration-retry-button")).toBeNull();
   });
 
   it("renders the viewer 'not allowed' state with a Close-tab button and no Retry", () => {
