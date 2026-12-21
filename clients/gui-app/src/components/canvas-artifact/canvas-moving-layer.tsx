@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import {
   canvasPageAvailable,
   handOnWheel,
+  KEEPS_CANVAS_TOUCHES_ATTRIBUTE,
   leaseCanvasPage,
   standInForCanvasPageBox,
   type CanvasOnScreen,
@@ -597,11 +598,17 @@ function cutByOverflow(
  * navigation drawer) makes the rest of the page inert, and a raised dialog
  * (an expanded artifact) says it is modal. A raised dialog is known by what
  * it says of itself rather than by `:modal`, which older Safari lacks.
+ *
+ * A non-modal layer that closes on any outside touch (the notification
+ * center) lets touches through, but asks for the same with
+ * `KEEPS_CANVAS_TOUCHES_ATTRIBUTE`: a touch the canvas page took would never
+ * reach its outside-press handling, and it would stay open over the canvas.
  */
 function unreachable(hole: HTMLElement): boolean {
   return (
     window.getComputedStyle(hole).pointerEvents === "none" ||
     hole.closest("[inert]") !== null ||
+    document.querySelector(`[${KEEPS_CANVAS_TOUCHES_ATTRIBUTE}]`) !== null ||
     [...document.querySelectorAll('dialog[open][aria-modal="true"]')].some(
       (dialog) => !dialog.contains(hole),
     )
