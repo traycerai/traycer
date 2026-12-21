@@ -1,4 +1,7 @@
-import { use, useCallback, useRef, type ReactNode } from "react";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { Bot, CornerDownRight } from "lucide-react";
+import { ThreadPlacementDialog } from "./thread-placement-dialog";
+import { useState, use, useCallback, useRef, type ReactNode } from "react";
 import {
   chatRowArchiveState,
   chatRowManageEntries,
@@ -94,7 +97,11 @@ export function ManagedThreadRow(props: {
     commit: commitRename,
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
-  useOverlayAnchorHold(isRenaming || deletion.open || deletion.pending);
+  const [action, setAction] = useState<"move" | "promote" | null>(null);
+  if (!canMutate && action !== null) setAction(null);
+  useOverlayAnchorHold(
+    action !== null || isRenaming || deletion.open || deletion.pending,
+  );
   return (
     <>
       <SidebarRowMenuHost
@@ -103,6 +110,7 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
+              onAction={setAction}
               epicId={epicId}
               chatId={chatId}
               canMutate={canMutate}
@@ -144,6 +152,7 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
+            onAction={setAction}
             epicId={epicId}
             chatId={chatId}
             canMutate={canMutate}
@@ -165,6 +174,15 @@ export function ManagedThreadRow(props: {
           />
         )}
       </SidebarRowMenuHost>
+      {action !== null && (
+        <ThreadPlacementDialog
+          epicId={epicId}
+          chatId={chatId}
+          title={displayTitle}
+          action={action}
+          close={() => setAction(null)}
+        />
+      )}
       <AgentDeleteConfirmDialog
         nodeId={chatId}
         blockedReason={manage.botDeleteReason}
@@ -211,6 +229,7 @@ export function ManagedThreadRow(props: {
  * offers no archive entry at all.
  */
 function ThreadRowMenuContent(props: {
+  readonly onAction: (action: "move" | "promote") => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly canMutate: boolean;
@@ -218,6 +237,20 @@ function ThreadRowMenuContent(props: {
   readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
+  const version = useHostMethodSchemaVersion(
+    manage.ownerHostId,
+    "epic.reparentChat",
+  );
+  const movable = useEpicStore((state) => {
+    const chat = state.chats.byId[chatId];
+    return (
+      Object.hasOwn(state.chats.byId, chatId) &&
+      chat.chatKind === "thread" &&
+      chat.ownedByViewer &&
+      !chat.external &&
+      !chat.pendingMove
+    );
+  });
   const status = useChatRowOwnStatusKind({
     epicId,
     nodeId: chatId,
@@ -253,7 +286,34 @@ function ThreadRowMenuContent(props: {
         onToggleSharing: sharing.onToggle,
         onPerformDelete: manage.deletion.perform,
       },
-      { first: [], beforeDelete: [] },
+      {
+        first: [],
+        beforeDelete:
+          movable && version?.major === 1 && version.minor >= 1
+            ? (["move", "promote"] as const).map(
+                (action): SidebarRowMenuEntry => ({
+                  kind: "item",
+                  id: action,
+                  label: action === "move" ? "Move thread…" : "Make bot…",
+                  icon:
+                    action === "move" ? (
+                      <CornerDownRight className="size-3.5" />
+                    ) : (
+                      <Bot className="size-3.5" />
+                    ),
+                  disabled:
+                    !canMutate || manage.writeRoutes.rename !== "registry-rpc",
+                  disabledTooltip: null,
+                  variant: "default",
+                  testIds: {
+                    dropdown: `thread-${action}-${chatId}`,
+                    context: `thread-context-${action}-${chatId}`,
+                  },
+                  onSelect: () => props.onAction(action),
+                }),
+              )
+            : [],
+      },
     ),
   );
 }

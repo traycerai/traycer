@@ -108,6 +108,7 @@ import {
   reparentArtifactRequestSchema,
   reparentArtifactResponseSchema,
   reparentChatRequestSchema,
+  reparentChatRequestSchemaV10,
   reparentChatResponseSchema,
   replyToCommentThreadRequestSchema,
   replyToCommentThreadRequestSchemaPreHtml,
@@ -902,8 +903,26 @@ export const epicDeleteChatUpgradeV11ToV12 = defineUpgradePath<
 export const epicReparentChatV10 = defineRpcContract({
   method: "epic.reparentChat",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: reparentChatRequestSchemaV10,
+  responseSchema: reparentChatResponseSchema,
+});
+
+// Older hosts must never interpret promotion as a generic parent clear.
+export const epicReparentChatV11 = defineRpcContract({
+  method: "epic.reparentChat",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: reparentChatRequestSchema,
   responseSchema: reparentChatResponseSchema,
+});
+
+export const epicReparentChatUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicReparentChatV10,
+  typeof epicReparentChatV11
+>({
+  from: epicReparentChatV10.schemaVersion,
+  to: epicReparentChatV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Optional (non-floor) capability: durable host-backed archive toggle for a
