@@ -1,60 +1,115 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
-import { NotificationWatchDialog } from "../notification-watch-dialog";
+import { expect, it, onTestFinished } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { NotificationWatchMode } from "@traycer/protocol/host/notifications/contracts";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import { NotificationWatchDialog } from "../notification-watch-dialog";
 
-const dispatch = vi.hoisted(() => vi.fn());
-vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
-  useEpicSessionHostId: () => "task-host",
-}));
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod: () => true,
-}));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (id: string) => id,
-}));
-vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: () => ({
-    allIds: ["thread"],
-    byId: {
-      thread: {
-        id: "thread",
-        title: "Release",
-        chatKind: "thread",
-        hostId: "thread-host",
+it("saves a thread override on the conversation’s host and shows the saved setting", async () => {
+  const taskHost = mockLocalHostEntry;
+  const threadHost = mockRemoteHostEntry;
+  const method = "host.notifications.watch";
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  let threadMode: NotificationWatchMode = "automatic";
+  let requestId = 0;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => String(++requestId),
+    handlers: {
+      [method]: (request) => {
+        if (request.chatId !== "thread") return { mode: "automatic" };
+        if (request.mode !== undefined) threadMode = request.mode;
+        return { mode: threadMode };
       },
     },
-  }),
-}));
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({ data: { mode: "automatic" } }),
-  useHostMutation: (args: {
-    client: string;
-    method: string;
-    mapVariables: (value: NotificationWatchMode) => unknown;
-  }) => ({
-    mutate: (mode: NotificationWatchMode) => {
-      dispatch(args.client, args.method, args.mapVariables(mode));
+  });
+  const hosts = [taskHost, threadHost];
+  const client = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) => hosts.find((host) => host.hostId === id) ?? null,
+    messenger,
+  });
+  client.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "settings-test",
+    }),
+  );
+  for (const host of hosts) recordNegotiatedHostMethods(host.hostId, [method]);
+  onTestFinished(resetNegotiatedManifests);
+  const binding = Object.assign(Object.create(null), {
+    hostClient: client.createRequester(taskHost),
+    hostId: taskHost.hostId,
+  }) as HostRuntimeBinding<HostRpcRegistry>;
+  const epic = newEmptyEpicSession("task-id", taskHost.hostId).handle;
+  epic.store.setState({
+    chats: {
+      allIds: ["thread"],
+      byId: {
+        thread: chatProjection("thread", {
+          title: "Release",
+          chatKind: "thread",
+          hostId: threadHost.hostId,
+        }),
+      },
     },
-  }),
-}));
-afterEach(cleanup);
-it("saves a thread override on the conversation’s host", async () => {
+  });
   const user = userEvent.setup();
-  render(<NotificationWatchDialog epicId="task-id" />);
+  render(
+    <HostRuntimeContext.Provider value={binding}>
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext value={epic}>
+          <NotificationWatchDialog epicId="task-id" />
+        </EpicSessionContext>
+      </QueryClientProvider>
+    </HostRuntimeContext.Provider>,
+  );
   await user.click(
     screen.getByRole("button", { name: "Notification settings" }),
   );
   await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
   await user.click(screen.getByRole("option", { name: /Release/ }));
   await user.click(
-    screen.getByRole("combobox", { name: "Notification level" }),
+    await screen.findByRole("combobox", { name: "Notification level" }),
   );
   await user.click(screen.getByRole("option", { name: "Mute" }));
-  expect(dispatch).toHaveBeenCalledWith(
-    "thread-host",
-    "host.notifications.watch",
-    { epicId: "task-id", chatId: "thread", mode: "mute" },
-  );
+  await screen.findByText("Mute", { selector: '[data-slot="select-value"]' });
+  expect(
+    messenger.calls.filter(
+      (call) =>
+        call.method === method &&
+        typeof call.params === "object" &&
+        call.params !== null &&
+        "mode" in call.params &&
+        call.params.mode === "mute",
+    ),
+  ).toMatchObject([
+    {
+      authority: { endpoint: { hostId: threadHost.hostId } },
+      params: { epicId: "task-id", chatId: "thread", mode: "mute" },
+    },
+  ]);
 });

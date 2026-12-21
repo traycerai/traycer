@@ -146,16 +146,34 @@ function WatchMode({
     mapVariables: (mode) => ({ epicId, chatId, mode }),
     options: {
       mutationKey: notificationsMutationKeys.watch(),
+      scope: { id: JSON.stringify([method, hostId, epicId, chatId]) },
       onSuccess: async () => {
         await current.refetch();
       },
     },
   });
-  if (!supported || client === null || current.isError)
+  if (!supported || client === null)
     return (
       <p role="alert">
         Notification settings are unavailable on this computer.
       </p>
+    );
+  if (current.isError)
+    return (
+      <>
+        <p role="alert">Couldn’t load notification settings.</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={current.isFetching}
+          onClick={() => {
+            void current.refetch();
+          }}
+        >
+          Try again
+        </Button>
+      </>
     );
   if (!current.data)
     return (
