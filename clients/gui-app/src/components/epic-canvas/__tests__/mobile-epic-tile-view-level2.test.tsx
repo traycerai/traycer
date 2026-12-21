@@ -1,5 +1,12 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -518,8 +525,9 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
     });
 
-    it("opens the selector for the engaged split pane", async () => {
+    it("opens the one task drawer, not a Switch tab sheet, from the engaged second pane", async () => {
       const user = userEvent.setup();
+      presentEpicTab();
       renderView();
       await user.click(screen.getByTestId("mobile-tile-split"));
       await user.click(
@@ -530,9 +538,8 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       const second = screen.getByTestId("mobile-epic-second-tile");
       await user.click(within(second).getByTestId("tile-spec-2"));
       act(() => useMobileSwitcherStore.getState().swipeOpenByTabId[TAB_ID]?.());
-      expect(
-        await screen.findByTestId("mobile-tab-switcher-sheet"),
-      ).not.toBeNull();
+      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
       expect(sheetOpen()).toBe(false);
     });
 
@@ -573,6 +580,59 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
 
       act(() => showTaskPanel(EPIC_ID, "bots", null));
 
+      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
+    });
+
+    it("closes for the pane header's Switch tab sheet", async () => {
+      presentEpicTab();
+      renderView();
+      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+
+      fireEvent.click(screen.getByTestId("mobile-tile-switch-button"));
+
+      expect(
+        await screen.findByTestId("mobile-tab-switcher-sheet"),
+      ).not.toBeNull();
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+    });
+
+    it("closes the pane sheet when the task drawer opens", async () => {
+      const user = userEvent.setup();
+      presentEpicTab();
+      renderView();
+      await user.click(screen.getByRole("button", { name: "Switch tab" }));
+      expect(
+        await screen.findByTestId("mobile-tab-switcher-sheet"),
+      ).not.toBeNull();
+
+      act(() => showTaskPanel(EPIC_ID, "bots", null));
+
+      expect(sheetOpen()).toBe(false);
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
+      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
+    });
+
+    it("hides the second pane's sheet while the task drawer is open", async () => {
+      const user = userEvent.setup();
+      presentEpicTab();
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      renderView();
+      await user.click(screen.getByTestId("mobile-tile-split"));
+      await user.click(
+        within(screen.getByTestId("mobile-tile-chooser")).getByRole("button", {
+          name: "Open Spec 2",
+        }),
+      );
+      const second = screen.getByTestId("mobile-epic-second-tile");
+      await user.click(within(second).getByTestId("mobile-tile-switch-button"));
+      expect(
+        await screen.findByTestId("mobile-tab-switcher-sheet"),
+      ).not.toBeNull();
+
+      act(() => showTaskPanel(EPIC_ID, "bots", null));
+
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
       expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
     });
   });
@@ -722,6 +782,16 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       expect(
         screen.queryByRole("button", { name: "Close this side" }),
       ).toBeNull();
+    });
+
+    it("registers the task drawer for an edge swipe with no tile open", () => {
+      presentEpicTab();
+      renderEmpty();
+
+      act(() => useMobileSwitcherStore.getState().swipeOpenByTabId[TAB_ID]?.());
+
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
+      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
     });
 
     it("renders just the children and the task's drawer at bar", () => {

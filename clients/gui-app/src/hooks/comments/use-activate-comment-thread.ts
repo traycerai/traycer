@@ -88,8 +88,12 @@ function useOpenArtifactComments(
       return;
     }
     panels.setActivePanelId(viewTabId, "comments");
-    if (form === "bar")
+    if (form === "bar") {
       useMobileTaskPanelStore.getState().setOpen(viewTabId, true);
-    else useMobileSwitcherStore.getState().setOpen(viewTabId, true);
+      return;
+    }
+    // The sheet and the task's drawer are never open together.
+    useMobileTaskPanelStore.getState().setOpen(viewTabId, false);
+    useMobileSwitcherStore.getState().setOpen(viewTabId, true);
   }, [epicId, artifactId, viewTabId, mobile, form]);
 }
