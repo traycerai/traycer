@@ -13,6 +13,7 @@ import {
 import {
   dismissFailedReturn,
   type ReturnView,
+  subscribeReturns,
   withdrawGithubRelink,
 } from "@/components/settings/environment/connector-return-broker";
 import { runConnectorOperation } from "@/components/settings/environment/connector-return-operation";
@@ -128,11 +129,14 @@ export function useGithubConnect(
     "github",
     null,
   );
-  // On Settings, losing the right to edit ends a failed Connect's relink
-  // offer for good, so regaining it later shows none.
+  // On Settings, while the person can't edit, the install's relink offer
+  // ends for good, including on an attempt restored or answered meanwhile, so
+  // regaining the right later shows none.
   useEffect(() => {
-    if (scope === "settings" && !canEdit && environmentId !== null)
-      withdrawGithubRelink(environmentId);
+    if (scope !== "settings" || canEdit || environmentId === null) return;
+    const withdraw = () => withdrawGithubRelink(environmentId);
+    withdraw();
+    return subscribeReturns(withdraw);
   }, [scope, canEdit, environmentId]);
   const person = useGithubPersonReturn(
     scope === "settings" ? environmentId : null,

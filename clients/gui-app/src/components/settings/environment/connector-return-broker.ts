@@ -303,7 +303,7 @@ export function dismissFailedReturn(view: ReturnView): void {
   if (view.state.kind === "failed" && owner?.view === view && owner.live())
     owner.remove();
 }
-/** Ends the relink offer of `environmentId`'s failed GitHub install, if any. */
+/** Ends the relink offer of `environmentId`'s GitHub install, if any, for good. */
 export function withdrawGithubRelink(environmentId: string): void {
   owners.get(connectorKey(environmentId, "github", null))?.withdrawRelink();
 }
@@ -577,6 +577,7 @@ class Connection {
   private restored = false;
   private previewing: number | null = null;
   private relink = false;
+  private relinkWithdrawn = false;
   private readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
 
@@ -643,8 +644,9 @@ class Connection {
       });
     }
   }
-  /** Ends this failed install's relink offer for good. */
+  /** Ends this install's relink offer for good, one its claim has yet to answer included. */
   withdrawRelink(): void {
+    this.relinkWithdrawn = true;
     if (!this.relink) return;
     this.relink = false;
     if (this.view.relink) {
@@ -1139,6 +1141,7 @@ class Connection {
         // status, preview, relaunch and cancel answers drop the linked login,
         // so its absence there proves nothing.
         this.relink =
+          !this.relinkWithdrawn &&
           this.github !== null &&
           source === "claim" &&
           purposeByPart[attempt.selection.part] === "install" &&

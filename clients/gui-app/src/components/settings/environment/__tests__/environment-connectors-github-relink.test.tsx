@@ -9,6 +9,7 @@ import {
   json,
   newWorld,
   rowOf,
+  servicesReads,
   spinners,
   spinningButtons,
   topConnect,
@@ -18,6 +19,7 @@ import {
   renderVisit,
   githubItem,
 } from "./environment-connectors-github-test-support";
+import { useEffect } from "react";
 import {
   act,
   fireEvent,
@@ -31,10 +33,14 @@ import { EnvironmentMcpServersPage } from "@/components/settings/environment/env
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { GithubFeedback } from "@/components/settings/environment/github-connector-row";
 import {
+  connectorKey,
   deliverConnectorReturn,
   refreshConnectorReturns,
+  returnView,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
+import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
+import type { ConnectorAttemptRecord } from "@traycer-clients/shared/platform/connector-return";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
@@ -115,6 +121,25 @@ function pageAs(role: "editor" | "viewer") {
     <ConfigurationSourceContext.Provider value={poolSource(role)}>
       <EnvironmentMcpServersPage />
     </ConfigurationSourceContext.Provider>
+  );
+}
+
+/** Every `relink` the broker publishes for env-a's GitHub install, in order. */
+function RelinkHistory({ seen }: { readonly seen: boolean[] }) {
+  const view = useConnectorReturn("env-a", "github", null);
+  useEffect(() => {
+    if (view !== null) seen.push(view.relink);
+  });
+  return null;
+}
+
+/** The page for `role`, beside a probe that records every relink the broker publishes. */
+function pageWithHistory(role: "editor" | "viewer", seen: boolean[]) {
+  return (
+    <>
+      {pageAs(role)}
+      <RelinkHistory seen={seen} />
+    </>
   );
 }
 
@@ -446,6 +471,114 @@ describe("the relink offer on the Connectors page", () => {
     expect(linkButtons(document.body)).toEqual([]);
     expect(wire.prepares()).toHaveLength(1);
     expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]);
+  });
+
+  it("does not offer Link my account for a mismatch that answers after the editor became a viewer, once the role returns", async () => {
+    const release = Promise.withResolvers<undefined>();
+    const { harness, wire, runtime } = await mountGithubReturns(
+      newWorld([]),
+      "editor",
+      {
+        attempt: (call, operation) =>
+          operation === "redeem"
+            ? release.promise.then(() =>
+                wireEnvelope(call, MISMATCH, WIRE_PHASE_ID),
+              )
+            : null,
+      },
+    );
+    const seen: boolean[] = [];
+    const view = render(pageWithHistory("editor", seen), {
+      wrapper: harness.Wrapper,
+    });
+    const github = await githubItem();
+    await waitFor(() => expect(topConnect(github).textContent).toBe("Connect"));
+    fireEvent.click(topConnect(github));
+    await awaitLaunch(runtime);
+    returnFromBrowser(wire);
+    await waitFor(() =>
+      expect(wire.attemptCalls().map((call) => call.operation)).toEqual([
+        "redeem",
+      ]),
+    );
+
+    view.rerender(pageWithHistory("viewer", seen));
+    release.resolve(undefined);
+
+    // The claim answers while the person is a viewer: the attempt failed, and
+    // the offer it would have made was withdrawn before it existed.
+    await waitFor(() =>
+      expect(returnView(connectorKey("env-a", "github", null))).toMatchObject({
+        state: { kind: "failed" },
+        relink: false,
+      }),
+    );
+    expect(linkButtons(document.body)).toEqual([]);
+
+    view.rerender(pageWithHistory("editor", seen));
+
+    expect(await screen.findByText(FAILED_LINE)).toBeTruthy();
+    expect(linkButtons(document.body)).toEqual([]);
+    // No published view ever carried the offer, not even for a moment.
+    expect(seen).not.toContain(true);
+    expect(wire.prepares().map((call) => call.body.purpose)).toEqual([
+      "install",
+    ]);
+    expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]);
+  });
+
+  it("does not offer Link my account for a mismatch that settles an install restored after the viewer's page was up, once the role returns", async () => {
+    const attemptId = "55555555-5555-4555-8555-555555555555";
+    const world = newWorld([]);
+    const { harness, wire, runtime } = await mountGithubReturns(
+      world,
+      "editor",
+      {
+        attempt: (call, operation) =>
+          operation === "redeem"
+            ? wireEnvelope(call, MISMATCH, WIRE_PHASE_ID)
+            : null,
+      },
+    );
+    const seen: boolean[] = [];
+    const view = render(pageWithHistory("viewer", seen), {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(0));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const key = connectorKey("env-a", "github", null);
+    // The viewer's page is up and its effect has run: no Connection exists yet.
+    expect(returnView(key)).toBeNull();
+    const stored: ConnectorAttemptRecord = {
+      environmentId: "env-a",
+      provider: "github",
+      attemptId,
+      verifier: "E".repeat(43),
+      selection: githubSelection(rowOf(world), "events"),
+      phaseId: WIRE_PHASE_ID,
+      expiresAtMs: Date.now() + 600_000,
+      copies: 0,
+    };
+    wire.serve(attemptId, "github");
+    await runtime.persist(stored);
+
+    // The platform delivers the browser's return to this window, which owns
+    // nothing: the mount restores the stored attempt, then claims with it.
+    act(() => {
+      runtime.receive({ attemptId, receipt: RECEIPT });
+    });
+
+    await waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    expect(returnView(key)?.relink).toBe(false);
+    expect(linkButtons(document.body)).toEqual([]);
+
+    view.rerender(pageWithHistory("editor", seen));
+
+    expect(await screen.findByText(FAILED_LINE)).toBeTruthy();
+    expect(linkButtons(document.body)).toEqual([]);
+    expect(seen).not.toContain(true);
+    expect(wire.prepares()).toEqual([]);
+    expect(runtime.opened).toEqual([]);
   });
 
   it("offers no Link my account on a focused Connect visit after the same mismatch", async () => {
