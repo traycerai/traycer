@@ -77,7 +77,7 @@
   outline-offset: 2px;
 }
 
-/* Keep "Set for one host" at 0.5 effective opacity inside an inert off-provider
+/* Keep the host picker at 0.5 effective opacity inside an inert off-provider
  * pane (never double-dimmed to 0.25 by stacking button:disabled opacity). */
 [data-host-override-inert-body] [data-host-override-set-host] button:disabled {
   opacity: 1;
