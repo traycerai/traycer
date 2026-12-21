@@ -5418,7 +5418,7 @@ describe("the streaming row's byte charge", () => {
     // and owned no ordinal yet was discarded and stayed gone until the
     // replacement index named it.
     const seeded = appendLiveRecords(windowWithSkeleton(10), {
-      messages: [],
+      messages: [userMessage("m-live", 9)],
       events: [event("evt-live", 5)],
     });
     expect(seeded.liveEvents).toHaveLength(1);
@@ -5435,6 +5435,50 @@ describe("the streaming row's byte charge", () => {
     expect(voided.liveEvents.map((entry) => entry.eventId)).toEqual([
       "evt-live",
     ]);
+    // What the void retains is charged: the fresh tier is empty, so the
+    // figure is the live set's bytes, and nothing else may move it.
+    expect(voided.liveMessages.map((entry) => entry.messageId)).toEqual([
+      "m-live",
+    ]);
+    expect(voided.hydratedBytes).toBeGreaterThan(0);
+    expect(voided.hydratedBytes).toBe(transcriptWindowChargedBytes(voided));
+  });
+
+  it("keeps the carried live charge exact when a later event trims the oldest", () => {
+    // The carried events are charged at the void, so the trim's own
+    // subtraction has something to subtract from: an uncharged carry would
+    // leave a negative figure here once the trimmed event outweighs the one
+    // appended.
+    const heavy = event(`evt-heavy-${"x".repeat(2_000)}`, 0);
+    const seeded = appendLiveRecords(windowWithSkeleton(10), {
+      messages: [],
+      events: [
+        heavy,
+        ...Array.from({ length: MAX_LIVE_EVENTS - 1 }, (_unused, index) =>
+          event(`evt-${index}`, index + 1),
+        ),
+      ],
+    });
+    const voided = applyIndexChange(seeded, {
+      activeTurnId: null,
+      epoch: 2,
+      rowCount: 10,
+      indexRevision: 1,
+      changes: [{ type: "reindexed" }],
+    });
+    expect(voided.liveEvents).toHaveLength(MAX_LIVE_EVENTS);
+
+    const appended = appendLiveRecords(voided, {
+      messages: [],
+      events: [event("evt-new", MAX_LIVE_EVENTS)],
+    });
+
+    expect(appended.liveEvents).toHaveLength(MAX_LIVE_EVENTS);
+    expect(appended.liveEvents.map((entry) => entry.eventId)).not.toContain(
+      heavy.eventId,
+    );
+    expect(appended.hydratedBytes).toBeGreaterThan(0);
+    expect(appended.hydratedBytes).toBe(transcriptWindowChargedBytes(appended));
   });
 
   it("drops live events when the void's authority says no rows remain", () => {
@@ -5455,6 +5499,7 @@ describe("the streaming row's byte charge", () => {
     });
 
     expect(voided.liveEvents).toEqual([]);
+    expect(voided.hydratedBytes).toBe(0);
   });
 
   it("keeps the warmest carry when the fresh tier alone is over budget", () => {
