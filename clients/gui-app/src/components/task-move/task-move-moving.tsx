@@ -112,6 +112,8 @@ export function TaskMoveMovingView(props: {
   /** Muted lines for a step that is taking long; empty otherwise. */
   readonly slowLines: ReadonlyArray<string>;
   readonly cancelling: boolean;
+  /** The agent whose Stop now is out; every Stop now waits for it. */
+  readonly stoppingChatId: string | null;
   readonly actions: TaskMoveMovingActions;
 }): ReactNode {
   const { model, actions } = props;
@@ -212,8 +214,17 @@ export function TaskMoveMovingView(props: {
                       type="button"
                       variant="outline"
                       size="xs"
+                      disabled={props.stoppingChatId !== null}
                       onClick={() => actions.onStop(row.chatId)}
                     >
+                      {props.stoppingChatId === row.chatId ? (
+                        <AgentSpinningDots
+                          className={undefined}
+                          testId={undefined}
+                          variant={undefined}
+                          tone="muted"
+                        />
+                      ) : null}
                       Stop now
                     </Button>
                   ) : null}
@@ -405,6 +416,7 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
           model={movingModel}
           slowLines={taskMoveSlowLines(move, surroundings, slow)}
           cancelling={moving.cancelling}
+          stoppingChatId={moving.stoppingChatId}
           actions={moving.actions}
         />
       )}
@@ -488,7 +500,11 @@ function useMovingActions(
   epicId: string,
   move: TaskMove | null,
   surroundings: TaskMoveSurroundings,
-): { readonly actions: TaskMoveMovingActions; readonly cancelling: boolean } {
+): {
+  readonly actions: TaskMoveMovingActions;
+  readonly cancelling: boolean;
+  readonly stoppingChatId: string | null;
+} {
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
   const stop = useFocusStopAgent();
   const send = useTaskMoveSendMutation((answer) => {
@@ -525,7 +541,11 @@ function useMovingActions(
       });
     },
   };
-  return { actions, cancelling: send.isPending };
+  return {
+    actions,
+    cancelling: send.isPending,
+    stoppingChatId: stop.isPending ? stop.variables.agentId : null,
+  };
 }
 
 /**

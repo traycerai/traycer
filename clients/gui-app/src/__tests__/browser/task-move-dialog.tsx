@@ -785,6 +785,7 @@ function MovingFixture(): ReactElement {
             finishingLong: STATE === "finish-long",
           })}
           cancelling={false}
+          stoppingChatId={null}
           actions={ACTIONS}
         />
       </TaskMoveSurfaceLayer>
@@ -898,6 +899,7 @@ function WalkFixture(): ReactElement {
             model={buildTaskMoveMovingModel(move, surroundings)}
             slowLines={[]}
             cancelling={false}
+            stoppingChatId={null}
             actions={ACTIONS}
           />
         )}

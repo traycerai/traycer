@@ -1,4 +1,8 @@
-import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type UseMutationResult,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { activateTabIntent } from "@/lib/tab-navigation";
@@ -25,6 +29,7 @@ import {
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
   type MoveChoices,
+  type MoveInputs,
 } from "@/lib/task-move/task-move-overview";
 import type {
   TaskMovePlan,
@@ -214,6 +219,47 @@ function TaskMoveAcceptDialog(props: {
   );
 }
 
+/** The preview is settled and answered the plan that is shown, target included. */
+function previewAnswersPlan(
+  query: UseQueryResult<TaskMovePreviewRead>,
+  asked: TaskMovePlan | null,
+  shown: TaskMovePlan | null,
+): boolean {
+  return (
+    !query.isPlaceholderData &&
+    !query.isFetching &&
+    asked?.targetHostId === shown?.targetHostId
+  );
+}
+
+/**
+ * The plan the preview is asked about names a target, and which targets may
+ * be picked depends on what the first answer says about coverage: so the plan
+ * is built again from that answer, and the preview returned is the one asked
+ * about that plan.
+ */
+function usePlannedPreview(
+  taskId: string,
+  inputs: MoveInputs,
+  choices: MoveChoices,
+): {
+  readonly draftPlan: TaskMovePlan | null;
+  readonly previewQuery: UseQueryResult<TaskMovePreviewRead>;
+} {
+  const first = useTaskMovePreviewQuery(
+    taskId,
+    buildMoveOverview(inputs, choices).draftPlan,
+  ).data;
+  const draftPlan = buildMoveOverview(
+    { ...inputs, preview: first?.kind === "preview" ? first.preview : null },
+    choices,
+  ).draftPlan;
+  return {
+    draftPlan,
+    previewQuery: useTaskMovePreviewQuery(taskId, draftPlan),
+  };
+}
+
 /**
  * Reads what the overview needs, asks the server's preview for the plan as it
  * stands, and starts the move. The answers live here for as long as the
@@ -250,8 +296,11 @@ function TaskMoveOverviewDialog(props: {
   const moveId = acceptMoveId ?? mintedMoveId;
   const reads = useTaskMoveReads(target, toPerson);
   const baseInputs = reads.inputs;
-  const draftPlan = buildMoveOverview(baseInputs, choices).draftPlan;
-  const previewQuery = useTaskMovePreviewQuery(target.taskId, draftPlan);
+  const { draftPlan, previewQuery } = usePlannedPreview(
+    target.taskId,
+    baseInputs,
+    choices,
+  );
   const preview =
     previewQuery.data?.kind === "preview" ? previewQuery.data.preview : null;
   const overview = buildMoveOverview({ ...baseInputs, preview }, choices);
@@ -268,8 +317,11 @@ function TaskMoveOverviewDialog(props: {
     target.teamName,
   );
   // Move is never pressed on an answer for an older plan.
-  const previewCurrent =
-    !previewQuery.isPlaceholderData && !previewQuery.isFetching;
+  const previewCurrent = previewAnswersPlan(
+    previewQuery,
+    draftPlan,
+    overview.plan,
+  );
   const shownOverview = {
     ...overview,
     blockers:
