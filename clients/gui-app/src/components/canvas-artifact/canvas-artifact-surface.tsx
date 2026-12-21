@@ -4,6 +4,11 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { deriveCollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { Button } from "@/components/ui/button";
+import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
+import {
+  allowsHostUpdateGuidance,
+  describeVersionSkew,
+} from "@/lib/host/version-skew-copy";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -170,6 +175,37 @@ function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
     />
   );
 }
+function canvasOpenError(reason: StreamCloseReason | null, hostId: string) {
+  if (reason?.kind === "fatalError") {
+    const { code, upgradeGuidance } = reason.details;
+    if (code === "INCOMPATIBLE") {
+      const skew = describeVersionSkew({
+        hostAppVersion: null,
+        clientAppVersion: null,
+        guidance: upgradeGuidance,
+      });
+      if (
+        skew.direction === "host-outdated" &&
+        !allowsHostUpdateGuidance(hostId)
+      )
+        return {
+          message: "This canvas isn’t available in the cloud yet.",
+          retry: false,
+        };
+      return { message: skew.title, retry: false };
+    }
+    if (code === "FORBIDDEN" || code === "UNAUTHORIZED") {
+      return {
+        message: reason.signInVerdict
+          ? "Sign in again to open this canvas."
+          : "You don’t have access to this canvas.",
+        retry: false,
+      };
+    }
+  }
+  return { message: "Couldn’t open this canvas.", retry: true };
+}
+
 function RecordsCanvasSurface({
   hostId,
   onRetry,
@@ -185,14 +221,17 @@ function RecordsCanvasSurface({
     props.artifactId,
   );
   if (store?.hasOpenFailed()) {
+    const failure = canvasOpenError(store.openFailureReason(), hostId);
     return (
       <div className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 px-4 text-center">
-        <p className="text-sm text-muted-foreground">
-          Couldn’t reach the host to open this canvas.
+        <p role="alert" className="text-sm text-muted-foreground">
+          {failure.message}
         </p>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          Retry
-        </Button>
+        {failure.retry ? (
+          <Button variant="outline" size="sm" onClick={onRetry}>
+            Retry
+          </Button>
+        ) : null}
       </div>
     );
   }

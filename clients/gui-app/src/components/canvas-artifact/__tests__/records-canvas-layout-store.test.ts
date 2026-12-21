@@ -118,6 +118,16 @@ function baseSnapshotFrame(overrides: {
   };
 }
 
+function reconnectSnapshot(readOnly: boolean): CanvasSubscribeServerFrameV10 {
+  return baseSnapshotFrame({
+    tooLarge: false,
+    readOnly,
+    byteLength: 512,
+    canUndo: false,
+    canRedo: false,
+  });
+}
+
 describe("RecordsCanvasLayoutStore", () => {
   it("subscribes on canvas.subscribe, waits for first snapshot, and sends typed mutations", () => {
     const { client, sessions } = createFakeStreamClient();
@@ -328,6 +338,7 @@ describe("RecordsCanvasLayoutStore", () => {
   it("publishes monotonic cursor/drag presence, filters out self, and clears on dispose", () => {
     const { client, sessions } = createFakeStreamClient();
     const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(reconnectSnapshot(false));
     const user = { name: "Ada", color: "#2244aa" };
     store.presence.publishCursor("p1", 10, 20, user);
     store.presence.publishDrag("p1", user, [
@@ -488,6 +499,72 @@ describe("RecordsCanvasLayoutStore", () => {
     store.renameBoard("a.html", "blocked after close");
     expect(sessions[0].sent).toHaveLength(2);
 
+    store.dispose();
+  });
+
+  it("keeps a writable straggler read-only through a held reconnect and accepts edits after continued open", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(reconnectSnapshot(false));
+
+    sessions[0].emitStatus("reconnecting", "held");
+    expect(store.getSnapshot().readOnly).toBe(true);
+    sessions[0].emit(reconnectSnapshot(false));
+    expect(store.getSnapshot().readOnly).toBe(true);
+
+    store.setNoteText("n1", "blocked while the old connection is held");
+    expect(sessions[0].sent).toHaveLength(0);
+
+    sessions[0].emitStatus("open", "continued");
+    expect(store.getSnapshot().readOnly).toBe(false);
+    store.setNoteText("n1", "sent after continued open");
+    expect(sessions[0].sent).toMatchObject([
+      {
+        kind: "updateNote",
+        noteId: "n1",
+        patch: { text: "sent after continued open" },
+        auto: false,
+      },
+    ]);
+    store.dispose();
+  });
+
+  it("keeps a viewer straggler read-only after a held stream continues", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(reconnectSnapshot(false));
+
+    sessions[0].emitStatus("reconnecting", "held");
+    sessions[0].emit(reconnectSnapshot(true));
+    expect(store.getSnapshot().readOnly).toBe(true);
+
+    sessions[0].emitStatus("open", "continued");
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.renameBoard("a.html", "viewer cannot rename");
+    expect(sessions[0].sent).toHaveLength(0);
+    store.dispose();
+  });
+
+  it("requires a fresh open and snapshot after a reset even if a writable straggler arrives first", () => {
+    const { client, sessions } = createFakeStreamClient();
+    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    sessions[0].emit(reconnectSnapshot(false));
+
+    sessions[0].emitStatus("reconnecting", null);
+    sessions[0].emit(reconnectSnapshot(false));
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.setNoteText("n1", "blocked before the replacement opens");
+    expect(sessions[0].sent).toHaveLength(0);
+
+    sessions[0].emitStatus("open", null);
+    expect(store.getSnapshot().readOnly).toBe(true);
+    store.setNoteText("n1", "blocked until the replacement snapshot");
+    expect(sessions[0].sent).toHaveLength(0);
+
+    sessions[0].emit(reconnectSnapshot(false));
+    expect(store.getSnapshot().readOnly).toBe(false);
+    store.setNoteText("n1", "allowed after replacement snapshot");
+    expect(sessions[0].sent).toHaveLength(1);
     store.dispose();
   });
 

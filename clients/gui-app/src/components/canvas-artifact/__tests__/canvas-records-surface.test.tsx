@@ -6,16 +6,12 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  IStreamSession,
-  StatusChangeHandler,
-  StreamConnectionStatus,
-  StreamContinuity,
-} from "@traycer/protocol/host-transport/stream-session";
-import type {
-  CanvasSubscribeOpenRequestV10,
-  CanvasSubscribeServerFrameV10,
-} from "@traycer/protocol/host/epic/canvas-subscribe";
+import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
+import type { IncompatibilityUpgradeGuidance } from "@traycer/protocol/framework/ws-protocol";
+import {
+  canvasSnapshot,
+  createCanvasStreamClient,
+} from "./canvas-records-test-support";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { CanvasLayoutStorePort } from "../canvas-layout-store";
@@ -118,97 +114,20 @@ const ARTIFACT: ArtifactProjection = {
   createdManually: true,
 };
 
-type ServerFrameHandler = Parameters<IStreamSession["onServerFrame"]>[0];
-type Session = {
-  readonly method: string;
-  readonly params: CanvasSubscribeOpenRequestV10;
-  closed: boolean;
-  frameHandler: ServerFrameHandler | null;
-  statusHandler: StatusChangeHandler | null;
-  emit: (frame: CanvasSubscribeServerFrameV10) => void;
-  transition: (
-    status: StreamConnectionStatus,
-    continuity: StreamContinuity,
-  ) => void;
-};
-
-function createStreamClient(): {
-  readonly client: CanvasStreamClient;
-  readonly sessions: Session[];
-} {
-  const sessions: Session[] = [];
-  const client: CanvasStreamClient = {
-    subscribe: (method, params): IStreamSession => {
-      const session: Session = {
-        method,
-        params,
-        closed: false,
-        frameHandler: null,
-        statusHandler: null,
-        emit: (frame) => session.frameHandler?.(frame, null),
-        transition: (status, continuity) =>
-          session.statusHandler?.(status, null, null, continuity),
-      };
-      sessions.push(session);
-      return {
-        sendClientFrame: () => undefined,
-        onServerFrame: (handler) => {
-          session.frameHandler = handler;
-        },
-        onStatusChange: (handler) => {
-          session.statusHandler = handler;
-        },
-        requestReconnect: () => undefined,
-        hasSentOpenRequest: () => true,
-        getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
-        close: () => {
-          session.closed = true;
-        },
-      };
-    },
-  };
-  return { client, sessions };
-}
-
-function snapshot(title: string): CanvasSubscribeServerFrameV10 {
+function fatalClose(
+  code: string,
+  guidance: IncompatibilityUpgradeGuidance | null,
+  signInVerdict: { readonly signIn: string } | null,
+): StreamCloseReason {
   return {
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    artifactId: "art-1",
-    snapshot: {
-      v: 1,
-      title,
-      pages: [{ id: "p1", name: "Flow", pos: "a0" }],
-      boards: {
-        "boards/overview.html": {
-          x: 20,
-          y: 30,
-          w: 400,
-          h: 300,
-          pos: "a0",
-          page: "p1",
-        },
-      },
-      order: ["boards/overview.html"],
-      notes: {
-        n1: {
-          type: "sticky",
-          x: 40,
-          y: 50,
-          w: 180,
-          h: 100,
-          text: "Keep the first step simple",
-          page: "p1",
-        },
-      },
-      extra: {},
+    kind: "fatalError",
+    details: {
+      code,
+      reason: "The canvas stream was refused.",
+      incompatibleMethods: null,
+      upgradeGuidance: guidance,
     },
-    canUndo: false,
-    canRedo: false,
-    revision: 1,
-    byteLength: 128,
-    tooLarge: false,
-    readOnly: false,
+    signInVerdict,
   };
 }
 
@@ -239,7 +158,7 @@ afterEach(() => {
 
 describe("CanvasArtifactSurface task stream", () => {
   it("opens the task and artifact on the tab host and renders the first board and note snapshot", () => {
-    const { client, sessions } = createStreamClient();
+    const { client, sessions } = createCanvasStreamClient();
     mockState.streamClient = client;
 
     mountSurface("host-task");
@@ -252,7 +171,7 @@ describe("CanvasArtifactSurface task stream", () => {
     expect(mockState.bindingHostIds).toContain("host-task");
     expect(screen.getByText("Opening canvas…")).toBeTruthy();
 
-    act(() => sessions[0].emit(snapshot("Project flow")));
+    act(() => sessions[0].emit(canvasSnapshot("Project flow", false)));
 
     expect(screen.getByTestId("mock-canvas-editor").textContent).toBe(
       "Project flow|Flow|boards/overview.html|Keep the first step simple",
@@ -261,7 +180,7 @@ describe("CanvasArtifactSurface task stream", () => {
   });
 
   it("waits when the task host has no stream binding", () => {
-    const { client, sessions } = createStreamClient();
+    const { client, sessions } = createCanvasStreamClient();
     mockState.streamClient = client;
     mockState.binding = false;
 
@@ -275,15 +194,15 @@ describe("CanvasArtifactSurface task stream", () => {
   it.each([false, true])(
     "offers Retry when the stream closes before its first snapshot (connecting first: %s), then ignores late frames from the old session",
     (connectingFirst) => {
-      const { client, sessions } = createStreamClient();
+      const { client, sessions } = createCanvasStreamClient();
       mockState.streamClient = client;
 
       mountSurface("host-task");
       expect(sessions).toHaveLength(1);
       if (connectingFirst) {
-        act(() => sessions[0].transition("connecting", null));
+        act(() => sessions[0].transition("connecting", null, null));
       }
-      act(() => sessions[0].transition("closed", null));
+      act(() => sessions[0].transition("closed", null, null));
 
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
@@ -294,13 +213,13 @@ describe("CanvasArtifactSurface task stream", () => {
         artifactId: "art-1",
       });
 
-      act(() => sessions[0].emit(snapshot("Late old snapshot")));
+      act(() => sessions[0].emit(canvasSnapshot("Late old snapshot", false)));
       expect(screen.queryByTestId("mock-canvas-editor")).toBeNull();
       expect(screen.getByRole("status").textContent).toContain(
         "Opening canvas",
       );
 
-      act(() => sessions[1].emit(snapshot("Fresh canvas")));
+      act(() => sessions[1].emit(canvasSnapshot("Fresh canvas", false)));
       expect(screen.getByTestId("mock-canvas-editor").textContent).toContain(
         "Fresh canvas|Flow|boards/overview.html|Keep the first step simple",
       );
@@ -308,11 +227,11 @@ describe("CanvasArtifactSurface task stream", () => {
   );
 
   it("disposes and replaces a subscription when the same stream client binding disappears and returns", () => {
-    const { client, sessions } = createStreamClient();
+    const { client, sessions } = createCanvasStreamClient();
     mockState.streamClient = client;
 
     const view = mountSurface("host-task");
-    act(() => sessions[0].emit(snapshot("Before binding loss")));
+    act(() => sessions[0].emit(canvasSnapshot("Before binding loss", false)));
 
     mockState.binding = false;
     view.rerender(surfaceTree("host-task"));
@@ -324,27 +243,107 @@ describe("CanvasArtifactSurface task stream", () => {
     view.rerender(surfaceTree("host-task"));
 
     expect(sessions).toHaveLength(2);
-    act(() => sessions[0].emit(snapshot("Late after binding loss")));
+    act(() =>
+      sessions[0].emit(canvasSnapshot("Late after binding loss", false)),
+    );
     expect(screen.queryByText(/Late after binding loss/)).toBeNull();
 
-    act(() => sessions[1].emit(snapshot("After binding returns")));
+    act(() => sessions[1].emit(canvasSnapshot("After binding returns", false)));
     expect(screen.getByTestId("mock-canvas-editor").textContent).toContain(
       "After binding returns|Flow|boards/overview.html|Keep the first step simple",
     );
     expect(mockYjsLeaseCalls).toEqual({ fragment: 0, awareness: 0 });
   });
 
-  it("keeps the current snapshot and subscription through a held reconnect", () => {
-    const { client, sessions } = createStreamClient();
+  it.each([
+    {
+      label: "host update",
+      reason: fatalClose(
+        "INCOMPATIBLE",
+        { hostShouldUpgrade: true, clientShouldUpgrade: false },
+        null,
+      ),
+      expected: "Host update needed",
+      replay: true,
+    },
+    {
+      label: "app update",
+      reason: fatalClose(
+        "INCOMPATIBLE",
+        { hostShouldUpgrade: false, clientShouldUpgrade: true },
+        null,
+      ),
+      expected: "Your app is too old",
+      replay: false,
+    },
+    {
+      label: "sign in",
+      reason: fatalClose("UNAUTHORIZED", null, { signIn: "sign-in-1" }),
+      expected: "Sign in again to open this canvas.",
+      replay: false,
+    },
+    {
+      label: "task permission",
+      reason: fatalClose("UNAUTHORIZED", null, null),
+      expected: "You don’t have access to this canvas.",
+      replay: false,
+    },
+    {
+      label: "access",
+      reason: fatalClose("FORBIDDEN", null, null),
+      expected: "You don’t have access to this canvas.",
+      replay: false,
+    },
+  ])(
+    "shows the terminal $label reason without Retry, including a close replayed on status registration",
+    ({ reason, expected, replay }) => {
+      const { client, sessions, replayStatus } = createCanvasStreamClient();
+      mockState.streamClient = client;
+      if (replay) replayStatus("closed", null, reason);
+
+      mountSurface("host-task");
+
+      if (!replay) act(() => sessions[0].transition("closed", null, reason));
+      expect(screen.getByRole("alert").textContent).toBe(expected);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(sessions).toHaveLength(1);
+    },
+  );
+
+  it("keeps Retry for a recoverable stream close reason", () => {
+    const { client, sessions } = createCanvasStreamClient();
     mockState.streamClient = client;
 
     mountSurface("host-task");
-    act(() => sessions[0].emit(snapshot("Project flow")));
+    act(() =>
+      sessions[0].transition(
+        "closed",
+        null,
+        fatalClose("RPC_ERROR", null, null),
+      ),
+    );
 
-    act(() => {
-      sessions[0].transition("reconnecting", "held");
-      sessions[0].transition("open", "continued");
-    });
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Couldn’t open this canvas.",
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("keeps the current snapshot and subscription through a held reconnect", () => {
+    const { client, sessions } = createCanvasStreamClient();
+    mockState.streamClient = client;
+
+    mountSurface("host-task");
+    act(() => sessions[0].emit(canvasSnapshot("Project flow", false)));
+
+    act(() => sessions[0].transition("reconnecting", "held", null));
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].closed).toBe(false);
+    expect(screen.getByTestId("mock-canvas-editor").textContent).toContain(
+      "Project flow|Flow|boards/overview.html|Keep the first step simple",
+    );
+
+    act(() => sessions[0].transition("open", "continued", null));
 
     expect(sessions).toHaveLength(1);
     expect(sessions[0].closed).toBe(false);

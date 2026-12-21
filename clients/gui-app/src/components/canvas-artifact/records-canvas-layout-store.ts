@@ -2,6 +2,7 @@ import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { isUnsyncedExitFenceHeld } from "@/lib/windows/unsynced-exit-fence";
 import type {
   IStreamSession,
+  StreamCloseReason,
   StreamConnectionStatus,
   StreamContinuity,
 } from "@traycer/protocol/host-transport/stream-session";
@@ -73,9 +74,9 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private ready = false;
   private disposed = false;
   private hostReadOnly = false;
-  private streamWritable = true;
-  private streamClosed = false;
-  private awaitingFreshSnapshot = false;
+  private streamStatus: StreamConnectionStatus | null = null;
+  private awaitingFreshSnapshot = true;
+  private closeReason: StreamCloseReason | null = null;
   private cursorSeq = 0;
   private dragSeq = 0;
   private cursorPublished = false;
@@ -174,19 +175,19 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     });
 
     this.session.onServerFrame((envelope) => {
-      if (this.disposed) return;
+      if (this.disposed || this.streamStatus === "closed") return;
       const parsed = canvasSubscribeServerFrameSchemaV10.safeParse(envelope);
       if (!parsed.success) return;
       const frame = parsed.data;
       if (frame.kind === "snapshot") {
         this.ready = true;
         this.hostReadOnly = frame.readOnly;
-        this.awaitingFreshSnapshot = false;
+        // A frame already in flight can arrive while the transport is held.
+        // Only a frame on the new connection satisfies a fresh open.
+        if (this.streamStatus === null || this.streamStatus === "open")
+          this.awaitingFreshSnapshot = false;
         this.pendingBoardFrames.clear();
         this.pendingNoteText.clear();
-        if (!this.streamClosed) {
-          this.streamWritable = true;
-        }
         this.state = {
           layout: frame.snapshot,
           canUndo: frame.canUndo,
@@ -242,16 +243,16 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       }
     });
 
-    this.session.onStatusChange(
-      (
-        status: StreamConnectionStatus,
-        _reason,
-        _retryCause,
-        continuity: StreamContinuity,
-      ) => {
-        if (this.disposed) return;
-        this.handleStreamStatus(status, continuity);
-      },
+    this.session.onStatusChange((status, reason, _retryCause, continuity) => {
+      if (this.disposed) return;
+      this.handleStreamStatus(status, reason, continuity);
+    });
+  }
+
+  private get streamWritable(): boolean {
+    return (
+      (this.streamStatus === null || this.streamStatus === "open") &&
+      !this.awaitingFreshSnapshot
     );
   }
 
@@ -266,62 +267,32 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     this.notifyPresence();
   }
 
-  private syncReadOnly(): void {
-    const nextReadOnly = this.hostReadOnly || !this.streamWritable;
-    if (nextReadOnly === this.state.readOnly) return;
-    this.state = {
-      ...this.state,
-      readOnly: nextReadOnly,
-    };
-    this.notify();
-  }
-
   private handleStreamStatus(
     status: StreamConnectionStatus,
+    reason: StreamCloseReason | null,
     continuity: StreamContinuity,
   ): void {
+    this.streamStatus = status;
+    this.closeReason = reason;
     if (status === "open") {
-      this.streamClosed = false;
-      if (continuity === "continued" || !this.awaitingFreshSnapshot) {
-        this.streamWritable = true;
-      }
-      this.syncReadOnly();
-      return;
-    }
-    if (status === "connecting") {
-      this.streamClosed = false;
-      this.streamWritable = false;
+      if (continuity !== "continued") this.awaitingFreshSnapshot = true;
+    } else if (continuity !== "held" || !this.ready) {
       this.awaitingFreshSnapshot = true;
-      this.syncReadOnly();
-      return;
+      this.pendingBoardFrames.clear();
+      this.pendingNoteText.clear();
+      this.cursorPublished = false;
+      this.activeDragPage = null;
+      this.clearRemotePresence();
     }
-    if (status === "reconnecting") {
-      this.streamClosed = false;
-      this.streamWritable = false;
-      if (continuity !== "held" || !this.ready) {
-        this.awaitingFreshSnapshot = true;
-        this.pendingBoardFrames.clear();
-        this.pendingNoteText.clear();
-        this.cursorPublished = false;
-        this.activeDragPage = null;
-        this.clearRemotePresence();
-      }
-      this.syncReadOnly();
-      return;
+
+    const readOnly = this.hostReadOnly || !this.streamWritable;
+    if (readOnly !== this.state.readOnly) {
+      this.state = { ...this.state, readOnly };
+      this.notify();
+    } else if (this.hasOpenFailed()) {
+      // Connecting may already have made the store read-only.
+      this.notify();
     }
-    // status === "closed"
-    this.streamClosed = true;
-    this.streamWritable = false;
-    this.awaitingFreshSnapshot = true;
-    this.pendingBoardFrames.clear();
-    this.pendingNoteText.clear();
-    this.cursorPublished = false;
-    this.activeDragPage = null;
-    this.clearRemotePresence();
-    // Connecting may already have made the store read-only. The surface
-    // still needs the terminal close to offer a new subscription.
-    if (!this.ready && this.state.readOnly) this.notify();
-    this.syncReadOnly();
   }
 
   private notify(): void {
@@ -361,7 +332,9 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     this.sendRaw(frame);
   }
 
-  readonly hasOpenFailed = (): boolean => !this.ready && this.streamClosed;
+  readonly hasOpenFailed = (): boolean =>
+    !this.ready && this.streamStatus === "closed";
+  readonly openFailureReason = (): StreamCloseReason | null => this.closeReason;
   readonly isReady = (): boolean => this.ready;
   readonly isActive = (): boolean => !this.disposed;
   readonly getSnapshot = (): CanvasLayoutState => this.state;
