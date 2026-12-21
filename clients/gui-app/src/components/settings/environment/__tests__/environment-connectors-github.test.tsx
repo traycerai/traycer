@@ -681,18 +681,12 @@ describe("GitHub beside the tools read", () => {
     },
   );
 
-  it("shows Differs on the overriding host on a legacy token server and lists it under Set for one host", async () => {
+  it("shows Differs on the overriding host on a legacy token server", async () => {
     const { harness, world } = legacyHarness({
       accounts: [githubAccount(1, {})],
       item: true,
     });
-    // Two hosts, so Set for one host draws a menu.
-    const other = {
-      ...reachableHost,
-      hostId: "host-b",
-      hostLabel: "Linux box",
-    };
-    world.hosts = [reachableHost, other];
+    world.hosts = [reachableHost];
     vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
       hosts: world.hosts.map((host) => ({
         ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
@@ -728,12 +722,6 @@ describe("GitHub beside the tools read", () => {
     expect(
       (await within(card).findByTestId("differs-on-link")).textContent,
     ).toContain("Differs on Mac mini");
-
-    await userEvent.click(screen.getByTestId("set-for-one-host-button"));
-    const host = await within(document.body).findByRole("menuitem", {
-      name: /Mac mini/u,
-    });
-    expect(host.textContent).toContain("Claude Code · Legacy GitHub");
   });
 
   it("removes a legacy token server that was never switched on with only the server DELETE", async () => {

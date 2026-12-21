@@ -1,4 +1,4 @@
-import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import {
   Box,
   Check,
@@ -9,7 +9,6 @@ import {
   Monitor,
   Search,
 } from "lucide-react";
-import type { HostOverrideSummaryEntryRead } from "@traycer-clients/shared/environment/host-overrides";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import { hostMatchesSearch } from "@/components/settings/environments/environments-page-model";
 import { Button } from "@/components/ui/button";
@@ -22,7 +21,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { cn } from "@/lib/utils";
@@ -34,26 +32,18 @@ import {
 } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
-  useCanEditConfiguration,
-  useConfigurationEnvironmentId,
   useConfigurationSource,
   type ConfigurationSource,
 } from "./configuration-source";
 import {
-  EnvironmentConnectorOverridesContext,
   OS_LABEL,
-  entryMatchesScopedRules,
   firstByHostId,
   hostsReachedByRow,
   EnvironmentHostsCompleteContext,
   type OsRow,
   formatDiffersLabel,
-  formatHostOverrideFieldSummary,
   formatUsedByLabel,
-  resolveOverrideLandingTarget,
-  useEnvironmentOverrideHosts,
   type EnvironmentOverrideHost,
-  type OverrideScopeMatch,
   type ResolvedOverrideLandingTarget,
 } from "./environment-host-controls-model";
 import "./host-overrides.css";
@@ -202,17 +192,6 @@ export function UsedByHostsLabel(props: {
       {formatUsedByLabel(reachedIds.size, differing.size)}
     </span>
   );
-}
-
-export interface SetForOneHostProps {
-  readonly tab: HostPageTab;
-  readonly providerId: string | null;
-  readonly segment: HostProviderSegment | null;
-  readonly focusKey: string | null;
-  readonly returnTo: HostPageReturn;
-  readonly scope: OverrideScopeMatch;
-  /** Heading for "See all N" when more than 5 hosts differ. */
-  readonly hostFilterLabel: string;
 }
 
 function HostPickerMenuItem(props: {
@@ -572,142 +551,5 @@ export function HostOverrideDropdown(props: {
         </DropdownMenuContent>
       </DropdownMenu>
     </span>
-  );
-}
-
-/**
- * `Set for one host` / `Set for <host>` / `View one host` control placed on
- * cloud/team environment pages. Never shown on Local or 0-host environments.
- * Uses `onCloseAutoFocus` prevention when transferring focus after picking.
- */
-export function SetForOneHostButton(props: SetForOneHostProps): ReactNode {
-  const source = useConfigurationSource();
-  const environmentId = useConfigurationEnvironmentId();
-  const canEdit = useCanEditConfiguration();
-  const hosts = useEnvironmentOverrideHosts();
-  const toolBackedConnectors = useContext(EnvironmentConnectorOverridesContext);
-  const summary = useHostOverridesSummaryReadQuery({
-    environmentId,
-    enabled: source.kind === "pool" && environmentId !== null,
-  });
-
-  const { matchedEntriesByHostId, fieldSummariesByHostId, diffIds } =
-    useMemo(() => {
-      const scopes = [props.scope];
-      const entriesMap = new Map<
-        string,
-        readonly HostOverrideSummaryEntryRead[]
-      >();
-      const summaryMap = new Map<string, string>();
-      for (const host of summary.data ?? []) {
-        const matched = host.entries.filter((entry) =>
-          entryMatchesScopedRules({
-            entry,
-            scopes,
-            toolBackedConnectors,
-          }),
-        );
-        if (matched.length === 0) continue;
-        entriesMap.set(host.hostId, matched);
-        const text = formatHostOverrideFieldSummary({
-          entries: matched,
-          groupByProvider:
-            props.providerId === null && props.tab === "providers",
-          toolBackedConnectors,
-        });
-        if (text.length > 0) summaryMap.set(host.hostId, text);
-      }
-      return {
-        matchedEntriesByHostId: entriesMap,
-        fieldSummariesByHostId: summaryMap,
-        diffIds: new Set(entriesMap.keys()),
-      };
-    }, [
-      props.providerId,
-      props.scope,
-      props.tab,
-      summary.data,
-      toolBackedConnectors,
-    ]);
-
-  if (source.kind !== "pool" || hosts.length === 0) return null;
-
-  const verb = canEdit ? "Set for" : "View";
-
-  const openForHost = (
-    hostId: string,
-    hostFilter: readonly string[] | null,
-  ): void => {
-    const matched = matchedEntriesByHostId.get(hostId) ?? [];
-    const landing = resolveOverrideLandingTarget(matched);
-    const resolvedProviderId =
-      props.providerId ??
-      (props.tab === "providers" ? landing.providerId : null);
-    const crossProvider =
-      props.segment === "connectors" || props.segment === "skills";
-    const resolvedFocusKey =
-      props.focusKey ?? (crossProvider ? landing.focusKey : null);
-    const confirmedPlacement = confirmedPlacementForHost(
-      source,
-      hosts.find((host) => host.hostId === hostId),
-    );
-    if (confirmedPlacement === null) return;
-    useSettingsEnvironmentPickStore.getState().endFollows();
-    openHostPage({
-      hostId,
-      tab: props.tab,
-      providerId: resolvedProviderId,
-      segment: props.segment,
-      focusKey: resolvedFocusKey,
-      returnTo: props.returnTo,
-      hostFilter,
-      ...(hostFilter !== null && crossProvider
-        ? {
-            filteredProviderTargets: new Map(
-              hostFilter.map((id) => [
-                id,
-                resolveOverrideLandingTarget(
-                  matchedEntriesByHostId.get(id) ?? [],
-                ),
-              ]),
-            ),
-          }
-        : {}),
-      hostFilterLabel: hostFilter === null ? null : props.hostFilterLabel,
-      confirmedPlacement,
-    });
-  };
-
-  if (hosts.length === 1) {
-    const sole = hosts[0];
-    return (
-      <span className="inline-flex items-center" data-host-override-set-host="">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="set-for-one-host-button"
-          onClick={() => openForHost(sole.hostId, null)}
-        >
-          <HostKindIcon kind={sole.kind} isThisComputer={sole.isThisComputer} />
-          <span>
-            {verb} {sole.name}
-          </span>
-        </Button>
-      </span>
-    );
-  }
-
-  return (
-    <HostOverrideDropdown
-      label={`${verb} one host`}
-      testId="set-for-one-host-button"
-      candidateHosts={hosts}
-      selectedHostId={null}
-      diffIds={diffIds}
-      fieldSummariesByHostId={fieldSummariesByHostId}
-      osFilter={null}
-      onOpenForHost={openForHost}
-    />
   );
 }

@@ -15,12 +15,8 @@ import {
 } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
+import { DiffersOnLink } from "./environment-host-controls";
 import {
-  DiffersOnLink,
-  SetForOneHostButton,
-} from "./environment-host-controls";
-import {
-  EnvironmentConnectorOverridesContext,
   connectorDifferencesByServer,
   firstByHostId,
   useEnvironmentOverrideHosts,
@@ -259,16 +255,12 @@ function GithubVisit({
   );
 }
 
-function McpPage(props: {
-  readonly headerAction?: ReactNode;
-  readonly children: ReactNode;
-}): ReactNode {
+function McpPage(props: { readonly children: ReactNode }): ReactNode {
   const reachLine = useEnvironmentReachLine(null);
   return (
     <SettingsPanelShell
       title="Connectors"
       description={reachLine ?? undefined}
-      headerAction={props.headerAction}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       {props.children}
@@ -435,32 +427,7 @@ function connectorServicesGate(props: {
       </McpPage>
     );
   }
-  return (
-    <McpPage
-      headerAction={
-        <SetForOneHostButton
-          tab="providers"
-          providerId={null}
-          segment="connectors"
-          focusKey={null}
-          returnTo={{
-            section: "mcp-servers",
-            label: "Connectors",
-          }}
-          scope={{
-            kinds: ["mcp_server_toggle", "host_mcp_server"],
-            exactKey: null,
-            keyPrefix: null,
-            keys: null,
-            envOs: null,
-          }}
-          hostFilterLabel="Connectors"
-        />
-      }
-    >
-      {loading}
-    </McpPage>
-  );
+  return <McpPage>{loading}</McpPage>;
 }
 
 interface ListedConnectorModel {
@@ -960,18 +927,8 @@ function githubServerRows(
         genericServers.push(server);
     }
   }
-  const toolBackedConnectors = new Map(
-    genericServers.map((server) => [
-      server.serverId,
-      connectorDisplayName(server),
-    ]),
-  );
-  for (const server of legacy) {
-    toolBackedConnectors.set(server.serverId, server.name);
-  }
   return {
     genericServers,
-    toolBackedConnectors,
     githubServers: { hasService: githubService !== undefined, managed, legacy },
   };
 }
@@ -1142,8 +1099,7 @@ function EnvironmentMcpServers({
     () => undefined,
   );
   const rows = connectorServiceRows(services);
-  const { genericServers, githubServers, toolBackedConnectors } =
-    githubServerRows(rows, query);
+  const { genericServers, githubServers } = githubServerRows(rows, query);
   const members = firstByHostId(overrideHosts);
   const differences = connectorDifferencesByServer(
     overrideSummary.data,
@@ -1538,32 +1494,7 @@ function EnvironmentMcpServers({
     );
   }
   return (
-    <McpPage
-      headerAction={
-        <EnvironmentConnectorOverridesContext.Provider
-          value={toolBackedConnectors}
-        >
-          <SetForOneHostButton
-            tab="providers"
-            providerId={null}
-            segment="connectors"
-            focusKey={null}
-            returnTo={{
-              section: "mcp-servers",
-              label: "Connectors",
-            }}
-            scope={{
-              kinds: ["mcp_server_toggle", "host_mcp_server"],
-              exactKey: null,
-              keyPrefix: null,
-              keys: null,
-              envOs: null,
-            }}
-            hostFilterLabel="Connectors"
-          />
-        </EnvironmentConnectorOverridesContext.Provider>
-      }
-    >
+    <McpPage>
       <section className="flex flex-col gap-3" aria-label="Connectors">
         {connectFeedback}
         <ConfigurationWriteFeedback issue={issue} />
