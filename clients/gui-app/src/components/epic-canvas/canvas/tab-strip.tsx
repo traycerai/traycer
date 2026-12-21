@@ -34,6 +34,7 @@ import {
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
+  LayoutDashboard,
   Trash2,
   ArrowLeftRight,
   X,
@@ -1713,6 +1714,10 @@ function renderFixedTabIcon(
       return <CommGraphTileIcon className="size-3.5" />;
     case "published-chat":
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
+    case "dashboard":
+      return (
+        <LayoutDashboard className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case "deleted-artifacts":
       return <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />;
     case "agent-conversation":

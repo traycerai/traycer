@@ -15,14 +15,69 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { cn } from "@/lib/utils";
 
-export function TaskDashboardDialog(props: {
+import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
+import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { Button } from "@/components/ui/button";
+import { PanelsTopLeft } from "lucide-react";
+import { DashboardRequestContext } from "./dashboard-request-context";
+import { DashboardRequest } from "./dashboard-request";
+
+interface DashboardProps {
   readonly epicId: string;
+  readonly viewTabId: string;
+  readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
+}
+export function TaskDashboardTile({
+  epicId,
+  viewTabId,
+}: Pick<DashboardProps, "epicId" | "viewTabId">): ReactNode {
+  const client = useTabHostClient();
+  const hostId = useTabHostId();
+  const visible = useTileBodyVisible();
+  const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
+  if (!supported)
+    return (
+      <p className="p-4 text-ui-sm text-muted-foreground">
+        Dashboard is unavailable on this computer.
+      </p>
+    );
+  return (
+    <DashboardSurface
+      hostId={hostId}
+      key={hostId}
+      epicId={epicId}
+      viewTabId={viewTabId}
+      client={client}
+      open={visible}
+      onOpenChange={null}
+    />
+  );
+}
+
+export function TaskDashboardDialog(
+  props: DashboardProps & { readonly onOpenChange: (open: boolean) => void },
+): ReactNode {
+  return <DashboardSurface {...props} />;
+}
+
+function DashboardSurface({
+  epicId,
+  viewTabId,
+  client,
+  hostId,
+  open,
+  onOpenChange,
+}: DashboardProps & {
+  readonly onOpenChange: ((open: boolean) => void) | null;
 }): ReactNode {
-  const { client, epicId, open, onOpenChange } = props;
-  const hostId = client?.getActiveHostId() ?? null;
+  const navigation = useEpicTileNavigation();
+
   const [windowDays, setWindowDays] = useState<UsageSummaryWindowDays>(7);
   const configSupported = useHostSupportsMethod(
     hostId,
@@ -41,6 +96,80 @@ export function TaskDashboardDialog(props: {
   });
   const config = configSupported ? (query.data ?? null) : null;
   const widgets = useMemo(() => visibleFactoryWidgets(config), [config]);
+
+  const target = useMemo(
+    () => ({
+      epicId,
+      viewTabId,
+      windowDays,
+      onLeave: onOpenChange === null ? null : () => onOpenChange(false),
+    }),
+    [epicId, viewTabId, windowDays, onOpenChange],
+  );
+  const picker = (
+    <UsageWindowPicker
+      windowDays={windowDays}
+      onChange={(days) => {
+        if (!showHostUpdateNeededForGesture(hostId)) setWindowDays(days);
+      }}
+      triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
+    />
+  );
+  const content = (
+    <DashboardRequestContext value={target}>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <DashboardRequest widget={null} />
+        {onOpenChange !== null ? (
+          <Button
+            size="sm"
+            type="button"
+            variant="outline"
+
+            onClick={() => {
+              navigation.openTile(
+                tileIntent(
+                  makeDashboardTileRef(epicId, hostId),
+                  { tabId: viewTabId },
+                  "explicit",
+                  "direct_ui",
+                ),
+                "user",
+              );
+              onOpenChange(false);
+            }}
+          >
+            <PanelsTopLeft />
+            Open as tile
+          </Button>
+        ) : null}
+      </div>
+      <FactoryDashboard
+        client={client}
+        hostId={hostId}
+        epicId={epicId}
+        open={open}
+        windowDays={windowDays}
+        config={config}
+        widgets={widgets}
+        itemsSupported={itemsSupported}
+        readSupported={readSupported}
+        customSupported={customSupported}
+      />
+    </DashboardRequestContext>
+  );
+  if (onOpenChange === null)
+    return (
+      <div
+        className="@container h-full min-w-0 overflow-auto p-4"
+        data-testid="task-dashboard-tile"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-medium">Dashboard</h2>
+          {picker}
+        </div>
+        {content}
+      </div>
+    );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -55,31 +184,11 @@ export function TaskDashboardDialog(props: {
       >
         <UsageDialogFrame
           title="Dashboard"
-          description="Track inputs, deliveries and custom metrics for this task."
+          description="Ask a bot to add charts, change filters or rearrange this dashboard."
           footer={null}
-          headerControls={
-            <UsageWindowPicker
-              windowDays={windowDays}
-              onChange={(days) => {
-                if (!showHostUpdateNeededForGesture(hostId))
-                  setWindowDays(days);
-              }}
-              triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
-            />
-          }
+          headerControls={picker}
         >
-          <FactoryDashboard
-            client={client}
-            hostId={hostId}
-            epicId={epicId}
-            open={open}
-            windowDays={windowDays}
-            config={config}
-            widgets={widgets}
-            itemsSupported={itemsSupported}
-            readSupported={readSupported}
-            customSupported={customSupported}
-          />
+          {content}
         </UsageDialogFrame>
       </DialogContent>
     </Dialog>

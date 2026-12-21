@@ -512,6 +512,8 @@ function renderSurface(
   const dialog = (): ReactNode =>
     viewKind === "dashboard" ? (
       <TaskDashboardDialog
+        hostId={mockLocalHostEntry.hostId}
+        viewTabId={"view-tab"}
         epicId="epic-1"
         client={client}
         open

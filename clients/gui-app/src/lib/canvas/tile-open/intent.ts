@@ -240,6 +240,7 @@ const TILE_CATEGORY_BY_KIND: Record<TileKindId, TileCategory> = {
   "published-chat": "content",
   "pr-detail": "content",
   "pr-diff": "content",
+  dashboard: "content",
   "deleted-artifacts": "content",
   "agent-conversation": "content",
   "chat-draft": "content",

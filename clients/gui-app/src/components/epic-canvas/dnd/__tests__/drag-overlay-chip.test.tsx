@@ -74,6 +74,7 @@ import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/bro
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
@@ -304,6 +305,7 @@ describe("<EpicRootDragOverlayContent />", () => {
         hostId: "host-1",
       }),
       "comm-graph": makeCommGraphTileRef("epic-1"),
+      dashboard: makeDashboardTileRef("epic-1", "host-1"),
       "deleted-artifacts": makeDeletedArtifactsTileRef("epic-1", "host-1"),
       "published-chat": publishedChat,
       "agent-conversation": makeAgentConversationTileRef({

@@ -20,6 +20,7 @@ import {
   Globe,
   Lock,
   Smartphone,
+  LayoutDashboard,
   Trash2,
   ArrowLeftRight,
 } from "lucide-react";
@@ -340,10 +341,14 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
-  if (isDeletedArtifactsTileRef(props.node)) {
+  if (
+    props.node.type === "dashboard" ||
+    isDeletedArtifactsTileRef(props.node)
+  ) {
+    const Icon = props.node.type === "dashboard" ? LayoutDashboard : Trash2;
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-        <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );
