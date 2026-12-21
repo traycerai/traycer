@@ -124,9 +124,10 @@ See `protocol/README.md`.
    Chat, terminal and machine-content tiles (workspace files, diffs, browsers,
    pull requests) keep the host stamped at open for life. Check reachability
    at tab-open only. Clone a terminal or machine-content tile to change hosts.
-   For chats, Continue Here (`chat.continueHere`) can transfer authority through
-   a server-authorized Give or Take. Keep the chat ID and open a fresh tile
-   on the confirmed owner host. The existing tile never changes hosts.
+   Continue Here (`chat.continueHere`) keeps the chat ID. The app can navigate
+   to the returned host while a Give is pending. Only a server-authorized Give
+   or Take moves authority. Reuse the matching destination tile if present,
+   otherwise open a new one. Never retarget an existing tile.
    Task-record tiles (artifacts and Deleted artifacts) follow the server that
    holds the task, a computer or Traycer cloud.
 
