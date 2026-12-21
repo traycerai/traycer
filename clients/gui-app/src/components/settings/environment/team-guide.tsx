@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-guide-editor-surface";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
@@ -180,6 +180,16 @@ function GuideOnHost({
   const current = guideVersion(data);
   const key = query.entryHash;
   const edit = page.edits.get(key) ?? emptyEdit;
+  // A retry or reconnect may be the first read to confirm a saved draft.
+  // Retire it before a later peer revision can expose its old base again.
+  useEffect(() => {
+    if (
+      page.holder === null &&
+      data?.outcome === "ok" &&
+      edit.draft?.value === data.text
+    )
+      page.update(key, { ...edit, draft: null, issue: null });
+  }, [data, edit, key, page]);
   const setDraft = (draft: GuideDraft | null): void => {
     if (page.holder === null) page.update(key, { ...edit, draft, issue: null });
   };

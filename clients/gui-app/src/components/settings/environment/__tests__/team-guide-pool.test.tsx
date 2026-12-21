@@ -1085,6 +1085,114 @@ describe("TeamGuide on a pool build", () => {
     expect(save).toBe(2);
   });
 
+  it.each(["reply received", "reply lost"] as const)(
+    "retires the matching draft after Retry before a peer update (Save %s)",
+    async (reply) => {
+      hostHasGuideV11(reachableHost.hostId, guideWrites);
+      let current = { text: "A guide", revision: "rev-A" };
+      let failNextRead = false;
+      let saveCount = 0;
+      const harness = mountTeamPageOnPoolBuild(
+        poolSource("editor"),
+        handlers({
+          hosts: [reachableHost],
+          get: () => {
+            if (failNextRead) {
+              failNextRead = false;
+              throw guideRpcFailure(
+                "committed-guide-reread-failed",
+                "environment.configuration.guide.get",
+              );
+            }
+            return { outcome: "ok", ...current };
+          },
+          set: (params) => {
+            saveCount += 1;
+            current = {
+              text: params.text,
+              revision: saveCount === 1 ? "rev-B" : "rev-D",
+            };
+            if (saveCount === 1) {
+              failNextRead = true;
+              if (reply === "reply lost") {
+                throw guideRpcFailure(
+                  "committed-guide-save-reply-lost",
+                  "environment.configuration.guide.set",
+                );
+              }
+            }
+            return { outcome: "set" };
+          },
+        }),
+      );
+      render(<TeamGuide />, { wrapper: harness.Wrapper });
+      await screen.findByTestId("team-guide-input");
+      replaceText("B guide");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect(
+        await screen.findByText("Couldn't read Acme's selection guide."),
+      ).toBeTruthy();
+      expect(
+        harness.queryClient.getQueryData(
+          guideQueryKey(reachableHost.hostId, "env-a"),
+        ),
+      ).toBeUndefined();
+
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => {
+        expect(guideEditor().state.doc.toString()).toBe("B guide");
+        expect(
+          screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+        ).toBe(true);
+      });
+      expect(
+        harness.queryClient.getQueryData(
+          guideQueryKey(reachableHost.hostId, "env-a"),
+        ),
+      ).toEqual({
+        outcome: "ok",
+        text: "B guide",
+        revision: "rev-B",
+      });
+
+      current = { text: "Peer C", revision: "rev-C" };
+      await act(async () => {
+        await harness.queryClient.refetchQueries({
+          queryKey: guideQueryKey(reachableHost.hostId, "env-a"),
+          exact: true,
+        });
+      });
+      await waitFor(() =>
+        expect(guideEditor().state.doc.toString()).toBe("Peer C"),
+      );
+      expect(
+        screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+      ).toBe(true);
+
+      replaceText("D guide");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(harness.paramsOf("environment.configuration.guide.set")).toEqual(
+          [
+            { environmentId: "env-a", text: "B guide", revision: "rev-A" },
+            { environmentId: "env-a", text: "D guide", revision: "rev-C" },
+          ],
+        ),
+      );
+      await waitFor(() =>
+        expect(
+          harness.queryClient.getQueryData(
+            guideQueryKey(reachableHost.hostId, "env-a"),
+          ),
+        ).toEqual({
+          outcome: "ok",
+          text: "D guide",
+          revision: "rev-D",
+        }),
+      );
+    },
+  );
+
   it("restores D on the displayed hash when a deleted guide regenerates from A to B without a peer save", async () => {
     hostHasGuideV11(reachableHost.hostId, guideWrites);
     let current = { text: "Generated default A", revision: "hash-A" };
