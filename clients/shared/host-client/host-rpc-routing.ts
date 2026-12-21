@@ -1152,6 +1152,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.browserPreparation.subscribe": "target-host",
   "host.chatRecords.subscribe": "target-host",
   "host.communicationGraph.subscribe": "addressed-peer",
+  "host.catalog.subscribe": "target-host",
   "host.hostInventory.subscribe": "target-host",
   "host.notifications.cloudFeed.subscribe": "account-wide",
   "host.notifications.feed.subscribe": "target-host",

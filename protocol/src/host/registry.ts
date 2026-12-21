@@ -1475,6 +1475,7 @@ import {
   hostCommunicationGraphCloudFeedSubscribeV11,
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
+import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import {
   hostInventorySubscribeV10,
   hostInventorySubscribeV11,
@@ -17111,6 +17112,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
           contract: hostCommunicationGraphCloudFeedSubscribeV11,
         },
       },
+    },
+  },
+  "host.catalog.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: catalogSubscribeV10 } },
     },
   },
   // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,

@@ -47,6 +47,9 @@ const POOL_TABS: BrowserCatalogRecord = {
   tabs: [{ tabId: "tab-1", title: "Docs", url: "https://example.com" }],
 };
 
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => null,
+}));
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: () => ({
     hostId: "traycer-pool",
