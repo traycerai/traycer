@@ -11,11 +11,14 @@ const guiAppSrc = path.resolve(import.meta.dirname, "../../..");
 
 const FILE_ARTIFACT_VIEWER_WRITER =
   "components/epic-canvas/renderers/file-artifact-viewer.tsx";
+const ENVIRONMENT_DIRECTORY_WRITER =
+  "hooks/environment/use-environment-list-query.ts";
 const GIT_REFRESH_WRITER = "hooks/git/use-git-submodule-snapshot-refresh.ts";
 const RATE_LIMIT_WRITER = "lib/rate-limits/provider-rate-limit-fetch.ts";
 // In the order the source scan discovers them.
 const OBSERVER_FREE_FETCH_QUERY_WRITERS = [
   FILE_ARTIFACT_VIEWER_WRITER,
+  ENVIRONMENT_DIRECTORY_WRITER,
   GIT_REFRESH_WRITER,
   RATE_LIMIT_WRITER,
 ] as const;
@@ -75,7 +78,7 @@ const NONCONDITION_RETRY_CALLSITES = [
 ] as const;
 
 describe("observer-free host fetchQuery producer inventory", () => {
-  it("covers only the file viewer's full-save read, git manual refresh and the provider rate-limit fetch writer", () => {
+  it("covers the file viewer, environment directory, git refresh and provider rate-limit reads", () => {
     const productionSources = sourceFiles(guiAppSrc).filter(
       (relativePath) => !relativePath.includes("__tests__"),
     );
@@ -96,6 +99,14 @@ describe("observer-free host fetchQuery producer inventory", () => {
   });
 
   it("stamps each observer-free writer with its host method", () => {
+    const directory = readFileSync(
+      path.join(guiAppSrc, ENVIRONMENT_DIRECTORY_WRITER),
+      "utf8",
+    );
+    expect(directory).toMatch(
+      /const METHOD = "environment\.list"[\s\S]*stampHostRpcMethod\(undefined, METHOD\)[\s\S]*\.fetchQuery\(directoryOptions\)/,
+    );
+
     const gitRefresh = readFileSync(
       path.join(guiAppSrc, GIT_REFRESH_WRITER),
       "utf8",

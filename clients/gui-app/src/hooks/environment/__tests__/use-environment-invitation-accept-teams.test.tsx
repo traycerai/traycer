@@ -162,8 +162,6 @@ describe("accepting an invitation reads the account before the environment list"
   let auth: AuthService | null = null;
 
   beforeEach(() => {
-    // The new row's member count observes the list again on mount. Use the
-    // app's freshness policy so it can reuse the just-refreshed directory.
     queryClient = createAppQueryClient();
     const defaults = queryClient.getDefaultOptions();
     queryClient.setDefaultOptions({
@@ -187,7 +185,10 @@ describe("accepting an invitation reads the account before the environment list"
     });
   });
 
-  async function mountAccept(accountHasTeam: boolean): Promise<{
+  async function mountAccept(
+    accountHasTeam: boolean,
+    initialRead: Promise<EnvironmentDirectoryResult> | null,
+  ): Promise<{
     readonly events: string[];
     readonly joined: { current: boolean };
   }> {
@@ -198,39 +199,27 @@ describe("accepting an invitation reads the account before the environment list"
     const services = createFakeEnvironmentCloudServices({
       listEnvironments: () => {
         events.push("list-request");
-        return Promise.resolve(directoryRows(rows()));
+        return initialRead !== null && !joined.current
+          ? initialRead
+          : Promise.resolve(directoryRows(rows()));
       },
       transport: createFakeEnvironmentCloudTransport({
         environments: rows,
         onRequest: (request) => {
           if (
             request.method !== "GET" ||
-            !joined.current ||
             new URL(request.url).pathname !==
-              `/api/v3/environments/${TEAM_ROW.environmentId}/members`
+              "/api/v3/environments/me/settings-summary"
           )
             return null;
           return jsonEnvironmentAnswer({
-            viewer: {
-              effectiveRole: TEAM_ROW.effectiveRole,
-              legacyRoleNoticeSeenAt: null,
-              legacyMembers: [],
-            },
-            members: [
-              {
-                id: "seat-new",
-                email: "",
-                user: {
-                  id: AUTHENTICATED_USER_FIXTURE_ID,
-                  name: "Test User",
-                  avatarUrl: null,
-                },
-                effectiveRole: TEAM_ROW.effectiveRole,
-                linkedPlan: true,
-                inviteState: "accepted",
-                invitedAddress: null,
-              },
-            ],
+            version: 1,
+            summaries: rows().map((row) => ({
+              environmentId: row.environmentId,
+              effectiveRole: row.effectiveRole,
+              hostCount: row.hostCount,
+              memberCount: row.ownerKind === "user" ? null : 1,
+            })),
           });
         },
       }),
@@ -286,12 +275,30 @@ describe("accepting an invitation reads the account before the environment list"
     );
     await waitFor(() => {
       expect(events).toEqual(["list-request"]);
-      expect(queryClient.isFetching()).toBe(0);
+      if (initialRead === null) expect(queryClient.isFetching()).toBe(0);
     });
     expect(screen.queryByTestId("environments-row-team-env-new")).toBeNull();
 
     return { events, joined };
   }
+
+  it("replaces a directory read started before accepting a seat on a known team", async () => {
+    const prior = Promise.withResolvers<EnvironmentDirectoryResult>();
+    const { joined } = await mountAccept(true, prior.promise);
+    joined.current = true;
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Accept" }));
+      expect(
+        await screen.findByTestId("environments-row-team-env-new"),
+      ).toBeTruthy();
+    } finally {
+      await act(async () => {
+        prior.resolve(directoryRows([PERSONAL_ROW]));
+        await prior.promise;
+      });
+    }
+    expect(screen.getByTestId("environments-row-team-env-new")).toBeTruthy();
+  });
 
   it.each([
     {
@@ -306,7 +313,7 @@ describe("accepting an invitation reads the account before the environment list"
       expectedEvents: ["reread", "list-request"],
     },
   ])("$title", async ({ accountHasTeam, expectedEvents }) => {
-    const { events, joined } = await mountAccept(accountHasTeam);
+    const { events, joined } = await mountAccept(accountHasTeam, null);
     events.length = 0;
     joined.current = true;
     const unsubscribe = useAuthStore.subscribe((state, previous) => {

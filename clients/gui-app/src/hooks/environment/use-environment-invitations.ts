@@ -13,6 +13,7 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type Query,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -177,22 +178,28 @@ export function useEnvironmentInvitationAcceptMutation() {
           captured.viewerUserId,
         ),
       });
-      // The account is read again first so the new team is among them; the list is still
-      // invalidated after, for an accept that changes no team or a failed read.
-      if (accepted && captured.auth !== null)
-        await captured.auth
-          .revalidateCurrentContextAfterInvalidation()
-          .catch(() => null);
-      await Promise.all([
-        invitations,
-        queryClient.invalidateQueries({
+      // Refresh existing lists even if the account read fails or returns the
+      // same teams. A new team key starts its own read during revalidation.
+      const previousLists = new Set(
+        queryClient.getQueryCache().findAll({
           predicate: (query) =>
             hostQueryKeys.matchesMethodOnAnyHost(
               query.queryKey,
               "environment.list",
             ),
         }),
-      ]);
+      );
+      const existing = {
+        predicate: (query: Query) => previousLists.has(query),
+      };
+      if (accepted && captured.auth !== null) {
+        // Invalidation alone joins an unfinished first read from before acceptance.
+        await queryClient.cancelQueries(existing);
+        await captured.auth
+          .revalidateCurrentContextAfterInvalidation()
+          .catch(() => null);
+      }
+      await Promise.all([invitations, queryClient.invalidateQueries(existing)]);
     },
     onError: (error) =>
       toastFromAuthError(error, "Couldn't accept this invitation. Try again."),
