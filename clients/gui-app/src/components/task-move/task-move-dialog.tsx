@@ -203,17 +203,10 @@ function TaskMoveAcceptDialog(props: {
       closedLine={endedLine ?? request.closedLine}
       declining={decline.isPending}
       onDecline={() =>
-        decline.mutate(
-          {
-            op: "decline",
-            body: { taskId: target.taskId, moveId: target.moveId },
-          },
-          {
-            onError: () => {
-              toast.error("Couldn't decline. Try again.");
-            },
-          },
-        )
+        decline.mutate({
+          op: "decline",
+          body: { taskId: target.taskId, moveId: target.moveId },
+        })
       }
       onChoose={() => setChoosing(true)}
       onClose={onClose}
@@ -295,14 +288,10 @@ function TaskMoveOverviewDialog(props: {
   const start = () => {
     const plan = shownOverview.plan;
     if (plan === null || send.isPending) return;
-    send.mutate(
-      { op: "start", body: { taskId: target.taskId, moveId, plan } },
-      {
-        onError: () => {
-          toast.error("Couldn't start the move. Try again.");
-        },
-      },
-    );
+    send.mutate({
+      op: "start",
+      body: { taskId: target.taskId, moveId, plan },
+    });
   };
 
   const answerFolder = (folderKey: string, answer: "bring" | "leave") =>

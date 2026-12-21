@@ -38,6 +38,10 @@ const harness = vi.hoisted(() => ({
   ownSettings: null as ReadonlyArray<string> | null,
   onHostIds: [] as ReadonlyArray<string>,
   statusAsked: [] as ReadonlyArray<string>,
+  // Chats added to the task's list.
+  extraChats: [] as ReadonlyArray<object>,
+  // The list gave up, as an older host's refusal does.
+  chatListFailed: false,
 }));
 
 vi.mock("@/hooks/host/use-host-lease", () => ({
@@ -79,36 +83,40 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
 vi.mock("@/lib/host", () => ({ useHostClient: () => null }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
-  useCloudChatList: () => ({
-    data: {
-      chats: [
-        {
-          identity: {
-            taskId: "task-1",
-            chatId: "c-box",
-            ownerUserId: "env-acme",
+  useCloudChatList: () =>
+    harness.chatListFailed
+      ? { data: undefined, isError: true }
+      : {
+          data: {
+            chats: [
+              {
+                identity: {
+                  taskId: "task-1",
+                  chatId: "c-box",
+                  ownerUserId: "env-acme",
+                },
+                ownerHostId: "host-box",
+                visibility: "task",
+                title: "On the team computer",
+                parentChatId: null,
+                isOwnedByViewer: false,
+              },
+              {
+                identity: {
+                  taskId: "task-1",
+                  chatId: "c-dana",
+                  ownerUserId: "user-dana",
+                },
+                ownerHostId: "host-dana",
+                visibility: "task",
+                title: "On Dana's laptop",
+                parentChatId: null,
+                isOwnedByViewer: false,
+              },
+              ...harness.extraChats,
+            ],
           },
-          ownerHostId: "host-box",
-          visibility: "task",
-          title: "On the team computer",
-          parentChatId: null,
-          isOwnedByViewer: false,
         },
-        {
-          identity: {
-            taskId: "task-1",
-            chatId: "c-dana",
-            ownerUserId: "user-dana",
-          },
-          ownerHostId: "host-dana",
-          visibility: "task",
-          title: "On Dana's laptop",
-          parentChatId: null,
-          isOwnedByViewer: false,
-        },
-      ],
-    },
-  }),
 }));
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   useEpicCollaboratorsQuery: () => harness.collaborators,
@@ -209,7 +217,11 @@ function newClient(): QueryClient {
 }
 
 function openReads(client: QueryClient) {
-  return renderHook(() => useTaskMoveReads(TARGET, false), {
+  return openReadsFor(client, TARGET);
+}
+
+function openReadsFor(client: QueryClient, target: typeof TARGET) {
+  return renderHook(() => useTaskMoveReads(target, false), {
     wrapper: ({ children }: { readonly children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
@@ -251,6 +263,8 @@ beforeEach(() => {
   harness.statusAsked = [];
   harness.gate = null;
   harness.projectedTitles = null;
+  harness.extraChats = [];
+  harness.chatListFailed = false;
 });
 
 afterEach(() => {
@@ -272,6 +286,14 @@ describe("useTaskMoveReads for a team's task", () => {
 
   it("shows a failed owner read as failed, never as the person's own task", () => {
     harness.collaborators = { data: undefined, isError: true };
+    const { result } = openReads(newClient());
+    expect(result.current.failed).toBe(true);
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("shows a chat list that gave up as failed, not checking", () => {
+    harness.collaborators = TEAM_OWNED;
+    harness.chatListFailed = true;
     const { result } = openReads(newClient());
     expect(result.current.failed).toBe(true);
     expect(result.current.loading).toBe(false);
@@ -313,6 +335,43 @@ describe("useTaskMoveReads for a team's task", () => {
         (source) => source.hostId === "host-dana",
       ),
     ).toEqual({ hostId: "host-dana", label: "Dana Whitfield", state: "off" });
+  });
+});
+
+describe("useTaskMoveReads for a person's task", () => {
+  it("asks the target team's computer that runs the person's own agent", async () => {
+    harness.extraChats = [
+      {
+        identity: {
+          taskId: "task-1",
+          chatId: "c-mine",
+          ownerUserId: "user-me",
+        },
+        ownerHostId: "host-box",
+        visibility: "task",
+        title: "Mine, on the team computer",
+        parentChatId: null,
+        isOwnedByViewer: true,
+      },
+    ];
+    harness.collaborators = {
+      data: { directUsers: [], ownerTeam: null },
+      isError: false,
+    };
+    harness.hostLists = new Map([
+      [
+        "env-acme",
+        [{ hostId: "host-box", hostLabel: "build-box-01", reachable: true }],
+      ],
+    ]);
+    const { result } = openReadsFor(newClient(), {
+      ...TARGET,
+      environmentId: "env-acme",
+      teamName: "Acme Platform",
+    });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.inputs.direction).toBe("personal-to-team");
+    expect(harness.asked).toEqual(["host-box"]);
   });
 });
 

@@ -50,6 +50,8 @@ export interface TeamsAccessProps {
   readonly loadState: SharingAccessLoadState;
   readonly rows: ReadonlyArray<TeamRow>;
   readonly accessPermission: SharingAccessPermission;
+  /** The task may be shared with a team: a task a team owns may not. */
+  readonly canShare: boolean;
   readonly pending: TeamPendingState;
   readonly onShareTeam: (team: TeamRow) => void;
   readonly onRevokeRequest: (team: TeamRow) => void;
@@ -173,6 +175,7 @@ export function TeamsAccess(props: TeamsAccessProps) {
           key={row.key}
           row={row}
           isOwner={props.accessPermission === "owner"}
+          canShare={props.canShare}
           isPending={props.pending.anyMutation}
           isSharePending={props.pending.shareTeamId === row.teamId}
           isRevokePending={props.pending.revokeTeamId === row.teamId}
@@ -393,6 +396,7 @@ function CollaboratorRow(props: {
 function TeamAccessRow(props: {
   row: TeamRow;
   isOwner: boolean;
+  canShare: boolean;
   isPending: boolean;
   isSharePending: boolean;
   isRevokePending: boolean;
@@ -459,7 +463,7 @@ function TeamAccessRow(props: {
         </>
       ) : (
         <>
-          {isOwner ? (
+          {isOwner && props.canShare ? (
             <Button
               type="button"
               size="sm"

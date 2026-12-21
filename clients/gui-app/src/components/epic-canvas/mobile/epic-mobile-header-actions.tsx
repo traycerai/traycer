@@ -1,4 +1,5 @@
 import { useCallback, useEffect, type ReactNode } from "react";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { SquareStack } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -135,6 +136,8 @@ export function MobileEpicHeaderTitle(props: {
   const queryClient = useQueryClient();
   const handleCommit = useCallback(
     async (next: string) => {
+      // An edit opened before a move started still commits on blur or Enter.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(epicId)) return;
       // Re-checked at COMMIT, not only at admission: an edit opened before a
       // demotion would otherwise land on the retained credential after the
       // verdict was withdrawn. Same exemption as the gate above.

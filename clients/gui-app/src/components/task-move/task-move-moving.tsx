@@ -31,9 +31,7 @@ import {
   useTaskMoveFreeze,
   useTaskMoveSurroundings,
 } from "@/hooks/task-move/use-task-move-progress";
-import { useHostBinding } from "@/lib/host";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { toastFromHostError } from "@/lib/host-error-toast";
+import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -59,7 +57,6 @@ import {
   type WaitingTaskMoveRequest,
 } from "@/stores/task-move/task-move-dialog-store";
 import { TaskMoveRequestBarView } from "./task-move-request";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 /** Every read a moved chat's old owner or computer shows. */
 const MOVED_TASK_READS = [
@@ -246,6 +243,14 @@ export function TaskMoveMovingView(props: {
             onClick={actions.onCancel}
             data-testid="task-move-cancel"
           >
+            {props.cancelling ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+                tone="muted"
+              />
+            ) : null}
             Cancel move
           </Button>
         ) : null}
@@ -485,7 +490,7 @@ function useMovingActions(
   surroundings: TaskMoveSurroundings,
 ): { readonly actions: TaskMoveMovingActions; readonly cancelling: boolean } {
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
-  const binding = useHostBinding();
+  const stop = useFocusStopAgent();
   const send = useTaskMoveSendMutation((answer) => {
     if (answer.kind === "refused") {
       toast(taskMoveRefusalSentence(answer.code, surroundings.toName));
@@ -503,18 +508,8 @@ function useMovingActions(
     },
     onStop: (chatId) => {
       const hostId = surroundings.agentHosts.get(chatId);
-      const client =
-        hostId === undefined ? null : resolveNamedHostClient(binding, hostId);
-      if (client === null) return;
-      client
-        .request("agent.stop", { epicId, agentId: chatId, cascade: false })
-        .catch((error: unknown) => {
-          if (error instanceof HostRpcError) {
-            toastFromHostError(error, "Couldn't stop the agent.");
-          } else {
-            toast.error("Couldn't stop the agent.");
-          }
-        });
+      if (hostId === undefined || stop.isPending) return;
+      stop.mutate({ hostId, epicId, agentId: chatId, cascade: false });
     },
     onProblem: (problem, answer) => {
       if (moveId === null) return;
@@ -621,14 +616,10 @@ function TaskMoveRequestBar(props: {
     action = {
       label: "Cancel request",
       run: () =>
-        send.mutate(
-          { op: "cancel", body: { taskId: epicId, moveId: request.moveId } },
-          {
-            onError: () => {
-              toast.error("Couldn't cancel the request. Try again.");
-            },
-          },
-        ),
+        send.mutate({
+          op: "cancel",
+          body: { taskId: epicId, moveId: request.moveId },
+        }),
     };
   }
   return (

@@ -554,3 +554,11 @@ export function buildTaskMoveAcceptModel(input: {
     ],
   };
 }
+
+/** A read that failed with nothing to show: a failed refetch keeps its data. */
+export function readGaveUp(read: {
+  readonly isError: boolean;
+  readonly data: unknown;
+}): boolean {
+  return read.isError && read.data === undefined;
+}

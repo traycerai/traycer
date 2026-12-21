@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
   afterEach,
@@ -389,29 +396,36 @@ describe("the move overview dialog", () => {
   });
 
   it("hands over a start that timed out when the polled move carries the dialog's id, without opening the task", async () => {
-    const user = userEvent.setup();
-    tabNavigationController.setHydrationReady(true, router.navigate, false);
-    answers.start = { kind: "unavailable" };
-    mount();
-    await answerAllChoices(user);
-    await waitFor(() => expect(moveButton().disabled).toBe(false));
-    await user.click(moveButton());
-    await waitFor(() => expect(sentCalls("start")).toHaveLength(1));
-    const call = sentCalls("start").at(0);
-    if (call?.op !== "start") throw new Error("expected a start call");
-    expect(useTaskMoveDialogStore.getState().started).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
+      tabNavigationController.setHydrationReady(true, router.navigate, false);
+      answers.start = { kind: "unavailable" };
+      mount();
+      await settle();
+      fireEvent.click(screen.getByLabelText(/Copy to build-box-01/));
+      fireEvent.click(screen.getByLabelText(/Leave it with me/));
+      await settle();
+      expect(moveButton().disabled).toBe(false);
+      fireEvent.click(moveButton());
+      await settle();
+      expect(sentCalls("start")).toHaveLength(1);
+      const call = sentCalls("start").at(0);
+      if (call?.op !== "start") throw new Error("expected a start call");
+      expect(useTaskMoveDialogStore.getState().started).toBeNull();
 
-    answers.get = runningMove(call.body.moveId);
-    await waitFor(
-      () =>
-        expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
-          call.body.moveId,
-        ),
-      { timeout: 6_000 },
-    );
-    // Another window with this dialog open sees the same move; only the
-    // window whose start answered opens the task.
-    expect(router.navigate).not.toHaveBeenCalled();
+      answers.get = runningMove(call.body.moveId);
+      // Two poll turns: the first can still read the old answer.
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
+      expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
+        call.body.moveId,
+      );
+      // Another window with this dialog open sees the same move; only the
+      // window whose start answered opens the task.
+      expect(router.navigate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

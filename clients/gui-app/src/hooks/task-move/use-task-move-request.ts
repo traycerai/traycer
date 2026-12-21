@@ -10,7 +10,10 @@ import {
 } from "@/hooks/task-move/use-task-move-calls";
 import { useHostClient } from "@/lib/host";
 import { taskMoveRequestRefusalSentence } from "@/lib/task-move/task-move-overview";
-import { taskMoveEndedLine } from "@/lib/task-move/task-move-progress";
+import {
+  readGaveUp,
+  taskMoveEndedLine,
+} from "@/lib/task-move/task-move-progress";
 import type { TaskMoveAcceptTarget } from "@/stores/task-move/task-move-dialog-store";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 
@@ -50,7 +53,8 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   const members = useEnvironmentMembersList(fromId, fromId !== null).members;
   const startedByViewer = startedBy(move, viewerId);
   const closedLine = acceptClosedLine(read.data, move, viewerId, {
-    failed: read.isError,
+    // A poll that failed after a read keeps the last answer.
+    failed: readGaveUp(read),
     teamName: team?.label ?? null,
   });
   const personal = environments.find(

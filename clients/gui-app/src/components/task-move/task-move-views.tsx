@@ -58,7 +58,7 @@ export function TaskMoveDialogContent(props: {
     <DialogContent
       layout="banded"
       closeDisabled={props.closeDisabled}
-      className="flex max-h-[min(85dvh,48rem)] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
+      className="flex max-h-[min(85dvh,48rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,40rem)] flex-col overflow-hidden sm:max-w-none"
       onOpenAutoFocus={focusDialogItself}
     >
       {props.children}

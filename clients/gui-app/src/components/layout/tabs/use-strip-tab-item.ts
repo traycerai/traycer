@@ -87,6 +87,7 @@ import {
 } from "@/stores/tabs/types";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { tabRefKey } from "@/stores/tabs/layout";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 
@@ -296,6 +297,8 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
   const commitEpicTitle = useCallback(
     async (next: string, write: WritePress) => {
       if (tab.kind !== "epic") return;
+      // An edit opened before a move started still commits on blur or Enter.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(tab.epicId)) return;
       // Re-checked at COMMIT: an edit opened before a demotion must not land
       // on the retained credential afterwards.
       if (

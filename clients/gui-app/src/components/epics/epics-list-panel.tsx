@@ -1,5 +1,6 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
@@ -848,6 +849,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   // `epic.batchDelete` for the same id. Excluded here so the row action, the
   // bulk selection and the confirm re-filter all refuse it from one set.
   const pendingDeleteEpicIds = usePendingDeleteEpicIds();
+  // A moving task's row refuses delete (`useHistoryRowDeleteGate`), so the
+  // bulk selection and the confirm re-filter refuse it from the same set.
+  const movingTasks = useTaskMoveDialogStore((state) => state.frozenTasks);
   const queryClient = useQueryClient();
   const selectableItemIds = useMemo(
     () =>
@@ -855,10 +859,11 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
         .filter(
           (item) =>
             canDeleteHistoryItem(item, cloudAuthorized) &&
-            !pendingDeleteEpicIds.has(item.epicId),
+            !pendingDeleteEpicIds.has(item.epicId) &&
+            !movingTasks.has(item.epicId),
         )
         .map((item) => item.epicId),
-    [cloudAuthorized, items, pendingDeleteEpicIds],
+    [cloudAuthorized, items, movingTasks, pendingDeleteEpicIds],
   );
   const selectableIdSet = useMemo(
     () => new Set(selectableItemIds),
@@ -1100,6 +1105,8 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     );
     const ids = scope.ids.filter((id) => {
       if (pendingDeleteEpicIds.has(id)) return false;
+      // Read now: a move can start after the selection was made.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(id)) return false;
       const item = itemsByEpicId.get(id);
       if (item === undefined) return authorizedNow;
       return canDeleteHistoryItem(item, authorizedNow);

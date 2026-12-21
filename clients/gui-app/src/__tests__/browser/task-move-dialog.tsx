@@ -693,7 +693,7 @@ function SampleTask(props: {
 }): ReactElement {
   return (
     <div className="flex h-screen bg-background text-foreground">
-      <aside className="w-60 shrink-0 border-r p-3 text-ui-sm text-muted-foreground">
+      <aside className="w-1/4 max-w-60 shrink-0 border-r p-3 text-ui-sm text-muted-foreground">
         <p className="mb-2 text-ui-xs uppercase">Personal</p>
         <p className="rounded-md bg-foreground/8 px-2 py-1.5 text-foreground">
           Checkout latency regression
@@ -953,6 +953,7 @@ function RequestFixture(): ReactElement {
               taskTitle="Checkout latency regression"
               teamName="Acme Platform"
               members={MEMBERS}
+              onRetryMembers={null}
               picked={picked}
               sending={false}
               onPick={setPicked}

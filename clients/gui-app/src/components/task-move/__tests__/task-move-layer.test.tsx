@@ -23,7 +23,7 @@ const harness = vi.hoisted(() => ({
   surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
-  hostRequest: vi.fn(),
+  stopAgent: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
@@ -42,9 +42,8 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
 }));
 
-vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
-  resolveNamedHostClient: () => ({ request: harness.hostRequest }),
+vi.mock("@/hooks/home-focus/use-focus-stop-agent-mutation", () => ({
+  useFocusStopAgent: () => ({ mutate: harness.stopAgent, isPending: false }),
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
@@ -121,8 +120,7 @@ beforeEach(() => {
   harness.surroundings = surroundingsOf({});
   harness.move = null;
   harness.toast.mockClear();
-  harness.hostRequest.mockReset();
-  harness.hostRequest.mockResolvedValue({});
+  harness.stopAgent.mockReset();
   harness.taskMove.mockReset();
   harness.taskMove.mockResolvedValue({
     kind: "move",
@@ -308,8 +306,8 @@ describe("TaskMoveLayer", () => {
     const stops = screen.getAllByRole("button", { name: "Stop now" });
     expect(stops).toHaveLength(1);
     await user.click(stops[0]);
-    await waitFor(() => expect(harness.hostRequest).toHaveBeenCalled());
-    expect(harness.hostRequest).toHaveBeenCalledWith("agent.stop", {
+    expect(harness.stopAgent).toHaveBeenCalledWith({
+      hostId: "host-laptop",
       epicId: "task-1",
       agentId: "chat-1",
       cascade: false,

@@ -1379,6 +1379,30 @@ describe("<SharingPanel /> task move entry points", () => {
     });
   });
 
+  it("offers Move here, and no Share, on another team's row for a task a team owns", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: OWNER_TEAM,
+      teams: [],
+      flatRows: [...OWNER_TEAM.members],
+    };
+    testState.shareableTeams = [
+      { teamId: "team-owner", slug: "acme-bots", avatarUrl: null },
+      { teamId: "team-2", slug: "platform", avatarUrl: null },
+    ];
+    testState.moveTeams = {
+      targets: [PLATFORM],
+      adminOf: new Set(["team-owner"]),
+    };
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-share-button")).toBeNull();
+    fireEvent.click(screen.getByTestId("team-move-button"));
+    expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
+      "env-platform",
+    );
+  });
+
   it("offers nothing to someone who does not own the task", () => {
     offerMoveToPlatform();
     testState.role = "editor";

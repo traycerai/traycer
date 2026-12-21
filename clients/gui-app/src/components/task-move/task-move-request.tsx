@@ -39,6 +39,8 @@ export function TaskMoveRequestPickerView(props: {
   readonly teamName: string;
   /** `null` while the team's members load. */
   readonly members: ReadonlyArray<TaskMoveMemberOption> | null;
+  /** Reads the members again; `null` unless the read failed. */
+  readonly onRetryMembers: (() => void) | null;
   readonly picked: string | null;
   readonly sending: boolean;
   readonly onPick: (userId: string) => void;
@@ -58,7 +60,23 @@ export function TaskMoveRequestPickerView(props: {
         className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4"
         data-testid="task-move-request"
       >
-        {props.members === null ? (
+        {props.onRetryMembers === null ? null : (
+          <div
+            className="flex items-center justify-between gap-3 rounded-md border p-3"
+            data-testid="task-move-members-failed"
+          >
+            <p className="text-muted-foreground">Couldn’t load the members.</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={props.onRetryMembers}
+            >
+              Try again
+            </Button>
+          </div>
+        )}
+        {props.members === null && props.onRetryMembers === null ? (
           <p className="flex items-center gap-2 text-muted-foreground">
             <AgentSpinningDots
               className={undefined}
@@ -68,7 +86,8 @@ export function TaskMoveRequestPickerView(props: {
             />
             Loading members
           </p>
-        ) : (
+        ) : null}
+        {props.members === null ? null : (
           <div className="rounded-md border p-3">
             <RadioGroup
               aria-label="Member"
@@ -138,7 +157,7 @@ export function TaskMoveRequestDialog(props: {
     readonly recipient: string;
   } | null>(null);
   const members =
-    list.isPending && list.members.length === 0
+    list.isError || (list.isPending && list.members.length === 0)
       ? null
       : list.members
           .filter((member) => member.inviteState !== "pending")
@@ -160,12 +179,9 @@ export function TaskMoveRequestDialog(props: {
       toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
       return;
     }
-    // A late answer closes only the dialog it was sent from, not one opened
-    // for another task since.
-    if (
-      useTaskMoveDialogStore.getState().requestTarget?.taskId ===
-      call.body.taskId
-    ) {
+    // A late answer closes only the opening it was sent from, not a picker
+    // opened since (each opening holds its own target object).
+    if (useTaskMoveDialogStore.getState().requestTarget === target) {
       onClose();
     }
     // The request the server holds names its recipient: say that one.
@@ -190,6 +206,7 @@ export function TaskMoveRequestDialog(props: {
       taskTitle={taskTitle}
       teamName={target.teamName}
       members={members}
+      onRetryMembers={list.isError ? list.retry : null}
       picked={picked}
       sending={send.isPending}
       onPick={setPicked}
@@ -202,17 +219,10 @@ export function TaskMoveRequestDialog(props: {
             ? previous.moveId
             : crypto.randomUUID();
         lastSend.current = { moveId, recipient: picked };
-        send.mutate(
-          {
-            op: "request",
-            body: { taskId: target.taskId, moveId, recipientUserId: picked },
-          },
-          {
-            onError: () => {
-              toast.error("Couldn't send the request. Try again.");
-            },
-          },
-        );
+        send.mutate({
+          op: "request",
+          body: { taskId: target.taskId, moveId, recipientUserId: picked },
+        });
       }}
     />
   );
@@ -277,6 +287,14 @@ export function TaskMoveAcceptView(props: {
           onClick={props.onDecline}
           data-testid="task-move-decline"
         >
+          {props.declining ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
           Decline
         </Button>
         <Button
@@ -314,6 +332,14 @@ export function TaskMoveRequestBarView(props: {
           disabled={props.pending}
           onClick={props.action.run}
         >
+          {props.pending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
           {props.action.label}
         </Button>
       )}

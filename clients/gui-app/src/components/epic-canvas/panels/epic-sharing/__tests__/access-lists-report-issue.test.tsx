@@ -37,6 +37,7 @@ function renderTeamsError(): void {
         loadState="error"
         rows={[]}
         accessPermission="owner"
+        canShare
         pending={{
           anyMutation: false,
           shareTeamId: null,

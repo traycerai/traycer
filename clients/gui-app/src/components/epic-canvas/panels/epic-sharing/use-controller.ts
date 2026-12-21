@@ -199,12 +199,13 @@ export function useEpicSharingPanelController(
     moving,
   });
   const directUsers = collaborators?.directUsers ?? EMPTY_DIRECT_USERS;
+  const move = useTaskMoveEntry(epicId, isOwner, collaborators);
   const { ownerTeam, teamRows, sharedTeamCount } = useTeamAccessRows(
     collaborators,
     shareableTeams,
     canShareWithTeam,
+    move.teamIds,
   );
-  const move = useTaskMoveEntry(epicId, isOwner, collaborators);
   const isLoading = computeIsLoading(collaboratorsQuery);
   const loadState = buildSharingAccessLoadState(
     isLoading,
@@ -464,12 +465,14 @@ export function useEpicSharingPanelController(
       // (never the owning team), none for anyone else.
       availableCount: teamRows.length,
       movable: move.teamIds.size > 0,
+      canShare: canShareWithTeam,
       cloudAuthorized,
     }),
     teamsProps: {
       loadState,
       rows: teamRows,
       accessPermission: ownerWrites ? "owner" : "read_only",
+      canShare: canShareWithTeam,
       pending: teamPending,
       onShareTeam: handleShareTeam,
       movableTeamIds: move.teamIds,
@@ -550,6 +553,7 @@ function useTeamAccessRows(
   collaborators: EpicCollaboratorsView | undefined,
   shareableTeams: ReadonlyArray<EpicShareableTeam>,
   includeUnsharedTeams: boolean,
+  movableTeamIds: ReadonlySet<string>,
 ): {
   readonly ownerTeam: OwnerTeamRow | null;
   readonly teamRows: ReadonlyArray<TeamRow>;
@@ -563,13 +567,18 @@ function useTeamAccessRows(
   );
   const teamRows = useMemo(
     () =>
-      buildTeamRows(
-        teams,
-        shareableTeams,
+      buildTeamRows(teams, shareableTeams, {
         includeUnsharedTeams,
-        ownerTeamView?.teamId ?? null,
-      ),
-    [includeUnsharedTeams, ownerTeamView, teams, shareableTeams],
+        movableTeamIds,
+        ownerTeamId: ownerTeamView?.teamId ?? null,
+      }),
+    [
+      includeUnsharedTeams,
+      movableTeamIds,
+      ownerTeamView,
+      teams,
+      shareableTeams,
+    ],
   );
   return { ownerTeam, teamRows, sharedTeamCount: teams.length };
 }
@@ -642,9 +651,13 @@ function useTaskMoveEntry(
 function buildTeamRows(
   teams: ReadonlyArray<EpicTeamCollaboratorView>,
   shareableTeams: ReadonlyArray<EpicShareableTeam>,
-  includeUnsharedTeams: boolean,
-  ownerTeamId: string | null,
+  options: {
+    readonly includeUnsharedTeams: boolean;
+    readonly movableTeamIds: ReadonlySet<string>;
+    readonly ownerTeamId: string | null;
+  },
 ): ReadonlyArray<TeamRow> {
+  const { includeUnsharedTeams, movableTeamIds, ownerTeamId } = options;
   const teamsById = new Map(shareableTeams.map((team) => [team.teamId, team]));
   const sharedIds = new Set(teams.map((team) => team.teamId));
   if (ownerTeamId !== null) sharedIds.add(ownerTeamId);
@@ -661,17 +674,21 @@ function buildTeamRows(
         members: team.members,
       };
     }),
-    ...(includeUnsharedTeams
-      ? shareableTeams
-          .filter((team) => !sharedIds.has(team.teamId))
-          .map((team): TeamRow => ({
-            kind: "unshared",
-            key: `unshared-${team.teamId}`,
-            teamId: team.teamId,
-            name: team.slug,
-            avatarUrl: team.avatarUrl,
-          }))
-      : []),
+    // A team the task cannot be shared with still shows when it can be moved
+    // there, for "Move here" alone.
+    ...shareableTeams
+      .filter(
+        (team) =>
+          !sharedIds.has(team.teamId) &&
+          (includeUnsharedTeams || movableTeamIds.has(team.teamId)),
+      )
+      .map((team): TeamRow => ({
+        kind: "unshared",
+        key: `unshared-${team.teamId}`,
+        teamId: team.teamId,
+        name: team.slug,
+        avatarUrl: team.avatarUrl,
+      })),
   ];
 }
 
@@ -734,6 +751,7 @@ function buildTeamHint(input: {
   readonly availableCount: number;
   /** Some team row offers "Move here". */
   readonly movable: boolean;
+  readonly canShare: boolean;
   readonly cloudAuthorized: boolean;
 }): string {
   const { sharedCount, availableCount, cloudAuthorized } = input;
@@ -748,6 +766,7 @@ function buildTeamHint(input: {
     return `${sharedCount} ${subject} access.`;
   }
   if (availableCount > 0) {
+    if (!input.canShare) return "Move the task to one of your teams.";
     return input.movable
       ? "Share with one of your teams, or move the task to it."
       : "Share with one of your teams.";

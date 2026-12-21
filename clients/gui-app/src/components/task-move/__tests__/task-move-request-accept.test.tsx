@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
@@ -54,23 +61,28 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
     },
   }),
 }));
+const memberRead = vi.hoisted(() => ({ failed: false, retry: vi.fn() }));
 vi.mock("@/hooks/environment/use-environment-members-list", () => ({
   useEnvironmentMembersList: () => ({
     isPending: false,
-    members: [
-      {
-        userId: "user-dana",
-        displayName: "Dana",
-        email: "dana@acme.com",
-        inviteState: "accepted",
-      },
-      {
-        userId: "user-me",
-        displayName: "Me",
-        email: "me@acme.com",
-        inviteState: "accepted",
-      },
-    ],
+    isError: memberRead.failed,
+    retry: memberRead.retry,
+    members: memberRead.failed
+      ? []
+      : [
+          {
+            userId: "user-dana",
+            displayName: "Dana",
+            email: "dana@acme.com",
+            inviteState: "accepted",
+          },
+          {
+            userId: "user-me",
+            displayName: "Me",
+            email: "me@acme.com",
+            inviteState: "accepted",
+          },
+        ],
   }),
 }));
 // The person's own computers, and the team's task's chats on the team's.
@@ -172,6 +184,8 @@ beforeEach(() => {
   );
   harness.toast.mockReset();
   harness.toastError.mockReset();
+  memberRead.failed = false;
+  memberRead.retry.mockReset();
 });
 
 afterEach(() => {
@@ -357,39 +371,72 @@ describe("a team's task moving to one of its members", () => {
   });
 
   it("hands a start whose answer is lost to the moving view when the polled move shows it, instead of calling the request answered", async () => {
-    const user = userEvent.setup();
-    mount();
-    useTaskMoveDialogStore.getState().openAccept({
-      taskId: "task-1",
-      moveId: REQUEST_ID,
-      taskTitle: "Checkout latency",
-      atOverview: true,
-    });
-    const move = await screen.findByTestId("task-move-start");
-    await waitFor(() => expect(move.hasAttribute("disabled")).toBe(false));
-    harness.taskMove.mockImplementation((call: TaskMoveCall) => {
-      if (call.op !== "start") return Promise.resolve(answers[call.op]);
-      answers.get = answered({ ...request(), state: "preparing" });
-      return new Promise(() => undefined);
-    });
-    await user.click(move);
-    await waitFor(() => expect(sent("start")).toHaveLength(1));
-    // The next poll reads the move as started.
-    const readAfterStart = () => {
+    vi.useFakeTimers();
+    try {
+      const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
+      mount();
+      useTaskMoveDialogStore.getState().openAccept({
+        taskId: "task-1",
+        moveId: REQUEST_ID,
+        taskTitle: "Checkout latency",
+        atOverview: true,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      const move = screen.getByTestId("task-move-start");
+      expect(move.hasAttribute("disabled")).toBe(false);
+      harness.taskMove.mockImplementation((call: TaskMoveCall) => {
+        if (call.op !== "start") return Promise.resolve(answers[call.op]);
+        answers.get = answered({ ...request(), state: "preparing" });
+        return new Promise(() => undefined);
+      });
+      fireEvent.click(move);
+      await settle();
+      expect(sent("start")).toHaveLength(1);
+      // The next poll reads the move as started; the overview, which owns the
+      // hand-off, is there to show the move.
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
       const ops = harness.taskMove.mock.calls.map(([call]) => call.op);
-      return ops.slice(ops.indexOf("start")).includes("get");
-    };
-    await waitFor(() => expect(readAfterStart()).toBe(true), {
-      timeout: 5_000,
-    });
-    // The overview, which owns the hand-off, was there to show the move.
-    await waitFor(() =>
+      expect(ops.slice(ops.indexOf("start"))).toContain("get");
       expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(
         REQUEST_ID,
-      ),
-    );
-    expect(screen.queryByText("This request was already answered.")).toBeNull();
-  }, 10_000);
+      );
+      expect(
+        screen.queryByText("This request was already answered."),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the request open when a later poll fails", async () => {
+    vi.useFakeTimers();
+    try {
+      openRequest();
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByTestId("task-move-accept")).toBeTruthy();
+      answers.get = { kind: "unavailable" };
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
+      expect(screen.getByTestId("task-move-accept")).toBeTruthy();
+      expect(screen.queryByTestId("task-move-request-closed")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failed member read with a retry, not an empty list", async () => {
+    memberRead.failed = true;
+    mount();
+    useTaskMoveDialogStore.getState().openRequest({
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      environmentId: "env-acme",
+      teamName: "Acme Platform",
+    });
+    expect(await screen.findByTestId("task-move-members-failed")).toBeTruthy();
+    expect(screen.queryByTestId("task-move-member")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(memberRead.retry).toHaveBeenCalledTimes(1);
+  });
 
   it("hands a request its own accept already started to the moving view, not the 'already answered' line", async () => {
     answers.get = answered({ ...request(), state: "committed" });

@@ -7,6 +7,7 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type {
   TaskMoveCall,
   TaskMoveResult,
@@ -195,6 +196,15 @@ export function useTaskMoveStarting(): boolean {
   );
 }
 
+/** What a call that failed outright says, by its op. */
+const WRITE_FAILURE_LINES: Readonly<Record<TaskMoveWriteCall["op"], string>> = {
+  start: "Couldn't start the move. Try again.",
+  cancel: "Couldn't cancel. Try again.",
+  request: "Couldn't send the request. Try again.",
+  decline: "Couldn't decline. Try again.",
+  problem: "Couldn't send your answer. Try again.",
+};
+
 /**
  * Sends a call that changes a move and reads the move again. The answer is
  * the move as the server holds it, or its refusal; an unusable answer is the
@@ -214,6 +224,9 @@ export function useTaskMoveSendMutation(
       throw new Error(UNAVAILABLE);
     },
     onSuccess: (answer, call) => onAnswer?.(answer, call),
+    onError: (_error, call) => {
+      toast.error(WRITE_FAILURE_LINES[call.op]);
+    },
     onSettled: (_answer, _error, call) =>
       queryClient.invalidateQueries({
         queryKey: taskMoveQueryKeys.move(session.viewerId, call.body.taskId),

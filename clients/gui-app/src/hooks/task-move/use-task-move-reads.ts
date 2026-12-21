@@ -1,3 +1,4 @@
+import { readGaveUp } from "@/lib/task-move/task-move-progress";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -82,25 +83,23 @@ export function useTaskMoveReads(
   const viewerUserId = useCloudChatViewerId();
   const owner = useTaskMoveOwner(target, toPerson);
   const { direction, names, teamHosts, sourceTeamHosts } = owner;
-  const teamHostIds = useMemo(
-    () => new Set((teamHosts ?? EMPTY_HOSTS).map((host) => host.hostId)),
-    [teamHosts],
-  );
   const directory = useHostDirectoryList().data ?? [];
   const listedChats = chatList.data?.chats ?? NO_CHATS;
   const chats = useMemo(
     () => moveChatsOf(listedChats, target.taskId),
     [listedChats, target.taskId],
   );
-  // `null` until the target's computers and the owner are known; a lent
-  // task's chats on the target's computers stay.
+  // `null` until the target's computers and the owner are known.
   const sourceLabels =
     teamHosts === null || !owner.known
       ? null
       : sourceLabelsOf({
           chats: listedChats,
           direction,
-          targetHostIds: teamHostIds,
+          destinationOwnerId:
+            direction === "team-to-person"
+              ? viewerUserId
+              : target.environmentId,
           sourceTeamHosts,
           names,
         });
@@ -138,11 +137,13 @@ export function useTaskMoveReads(
   };
   const waiting =
     chatList.data === undefined || sourceLabels === null || !local.answered;
+  // A list that gave up (an older host cannot serve it) never loads.
+  const failed = owner.failed || readGaveUp(chatList);
   return {
     inputs,
-    failed: owner.failed,
+    failed,
     outsideOwner: owner.outsideOwner,
-    loading: (!owner.failed && waiting) || stillAsking(sources, targets),
+    loading: (!failed && waiting) || stillAsking(sources, targets),
   };
 }
 
@@ -348,17 +349,19 @@ function ownerOf(
 function sourceLabelsOf(input: {
   readonly chats: ReadonlyArray<CloudChatSummary>;
   readonly direction: MoveDirection;
-  readonly targetHostIds: ReadonlySet<string>;
+  /** Who owns a chat the move leaves out: the one the target already owns. */
+  readonly destinationOwnerId: string;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV11>;
   readonly names: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, string> {
-  const { chats, direction, targetHostIds, sourceTeamHosts, names } = input;
+  const { chats, direction, destinationOwnerId, sourceTeamHosts, names } =
+    input;
   const labels = new Map<string, string>();
   const teamLabels = new Map(
     sourceTeamHosts.map((host) => [host.hostId, host.hostLabel ?? ""]),
   );
   for (const chat of chats) {
-    if (targetHostIds.has(chat.ownerHostId)) continue;
+    if (chat.identity.ownerUserId === destinationOwnerId) continue;
     if (direction === "personal-to-team" && !chat.isOwnedByViewer) continue;
     const member = chat.isOwnedByViewer
       ? undefined

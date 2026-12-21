@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
@@ -169,12 +169,12 @@ describe("useTaskMoveAvailable", () => {
 
 describe("useTaskMoveSendMutation", () => {
   it("rejects an unusable answer and reads the move again", async () => {
-    vi.useRealTimers();
     harness.taskMove.mockResolvedValue({ kind: "unavailable" });
     const read = renderHook(() => useTaskMoveQuery("task-1", false), {
       wrapper,
     });
-    await waitFor(() => expect(read.result.current.isFetched).toBe(true));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(read.result.current.isFetched).toBe(true);
     const readsBefore = getCalls().length;
 
     const send = renderHook(() => useTaskMoveSendMutation(null), { wrapper });
@@ -184,10 +184,11 @@ describe("useTaskMoveSendMutation", () => {
         body: { taskId: "task-1", moveId: MOVE_ID },
       });
     });
-    await waitFor(() => expect(send.result.current.isError).toBe(true));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(send.result.current.isError).toBe(true);
     expect(send.result.current.error?.message).toBe(
       "The move could not be read",
     );
-    await waitFor(() => expect(getCalls().length).toBeGreaterThan(readsBefore));
+    expect(getCalls().length).toBeGreaterThan(readsBefore);
   });
 });

@@ -538,6 +538,32 @@ describe("buildMoveOverview questions", () => {
     expect(withFolder.targetOptions[0]?.pickable).toBe(false);
   });
 
+  it("keeps a computer that is off pickable when the only folder's repo moves without its code", () => {
+    const off: TargetComputer = { ...physical, off: true };
+    const laptop = laptopOk();
+    const apiOnly: MoveInputs = {
+      ...withPreview({
+        repos: [
+          { repo: { owner: "acme", repo: "checkout-api" }, covered: false },
+        ],
+      }),
+      sources: [
+        {
+          ...laptop,
+          facts: {
+            ...laptop.facts,
+            folders: laptop.facts.folders.filter(
+              (folder) => folder.repo !== null,
+            ),
+          },
+        },
+      ],
+      targets: [off, sandbox],
+    };
+    const overview = buildMoveOverview(apiOnly, ANSWERED);
+    expect(overview.targetOptions[0]).toMatchObject({ pickable: true });
+  });
+
   it("asks for a repo a physical target lacks, offering the team sandbox and 'without code'", () => {
     const overview = buildMoveOverview(
       { ...INPUTS, targets: [physical, sandbox] },
@@ -957,7 +983,7 @@ describe("buildMoveOverview trees, as the server decides them by their top agent
     // c-api, c-notes, c-scratch and its sub-agent; Compare pool sizes needs a choice.
     expect(overview.comesAlong).toBe("4 agents and their 2 folders");
     expect(overview.notes).toContain(
-      "1 agent is already on Acme Platform's computers and stay where they are.",
+      "1 agent is already on Acme Platform's computers and stays where it is.",
     );
   });
 

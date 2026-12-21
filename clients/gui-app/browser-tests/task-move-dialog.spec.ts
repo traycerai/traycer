@@ -483,18 +483,35 @@ test("walks overview, Move, the move running, done", async ({
     },
   });
   const page = await context.newPage();
-  await openTask(page, "walk");
+  // The fixture's seven steps run on a timer; the clock is stepped, not waited.
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.goto(`${fixture("task-move-dialog")}?state=walk&theme=dark`);
   await page.getByTestId("task-move-start").click();
   // Before the owner changes, agents arrive while Cancel is still offered.
   await expect(page.getByTestId("task-move-cancel")).toBeVisible();
-  await expect(page.getByText("Finishing the move")).toBeVisible({
-    timeout: 15_000,
-  });
+  const stepOnce = async (): Promise<void> => {
+    await page.clock.runFor(1_100);
+    // Lets the render the step caused land before the next one.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => resolve();
+          channel.port2.postMessage(null);
+        }),
+    );
+  };
+  for (let step = 0; step < 4; step += 1) await stepOnce();
+  await stepOnce();
+  await expect(page.getByText("Finishing the move")).toBeVisible();
   await expect(
     page.getByRole("dialog", { name: "Moving to Acme Platform" }),
   ).toBeVisible();
+  await stepOnce();
+  await stepOnce();
   await expect(
     page.getByRole("dialog", { name: "Moved to Acme Platform" }),
-  ).toContainText("Moved to Acme Platform", { timeout: 15_000 });
+  ).toContainText("Moved to Acme Platform");
   await context.close();
 });

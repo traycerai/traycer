@@ -669,18 +669,30 @@ function collectFolders(
     );
     const agentsIn = (folderPath: string) =>
       chats.filter((chat) => chat.folderPaths.includes(folderPath)).length;
+    // An agent in several copies of one workspace counts once for it.
+    const workspaceOfFolder = new Map(
+      source.facts.folders.map((folder) => [
+        folder.folderPath,
+        folder.workspacePath,
+      ]),
+    );
+    const agentsByWorkspace = new Map<string, Set<string>>();
+    for (const chat of chats) {
+      for (const folderPath of chat.folderPaths) {
+        const workspace = workspaceOfFolder.get(folderPath);
+        if (workspace === undefined) continue;
+        const agents = agentsByWorkspace.get(workspace) ?? new Set<string>();
+        agents.add(chat.chatId);
+        agentsByWorkspace.set(workspace, agents);
+      }
+    }
     return source.facts.folders.flatMap((folder) => {
       const agentCount = agentsIn(folder.folderPath);
       if (agentCount === 0) return [];
       const workspaceName = workspaceFolderName(folder.workspacePath);
       const copyName = copyNameOf(folder);
-      const workspaceAgentCount = chats.filter((chat) =>
-        source.facts.folders.some(
-          (other) =>
-            other.workspacePath === folder.workspacePath &&
-            chat.folderPaths.includes(other.folderPath),
-        ),
-      ).length;
+      const workspaceAgentCount =
+        agentsByWorkspace.get(folder.workspacePath)?.size ?? 0;
       return [
         {
           key: folderKeyOf(source.hostId, folder.folderPath),
@@ -1139,6 +1151,11 @@ function syncedCopyNotes(
   });
 }
 
+function staysNote(count: number, computers: string): string {
+  const verb = count === 1 ? "stays where it is" : "stay where they are";
+  return `${plural(count, "agent is", "agents are")} already on ${computers} and ${verb}.`;
+}
+
 /**
  * Agents on a computer that answered whose tree moves from the cloud's copy:
  * the server brings no folder of such a tree.
@@ -1188,9 +1205,7 @@ function noteLines(
     );
   }
   if (split.staysOnTeam.length > 0) {
-    notes.push(
-      `${plural(split.staysOnTeam.length, "agent is", "agents are")} already on ${destination.computers} and stay where they are.`,
-    );
+    notes.push(staysNote(split.staysOnTeam.length, destination.computers));
   }
   const ownStaying = split.candidates.length - split.moving.length;
   const othersStaying = Math.max(
@@ -1774,8 +1789,15 @@ export function buildMoveOverview(
   ];
   // A computer that is off takes a move only when no folder has to travel to
   // it: the owner switch does not wait on it, a folder's staging does.
+  // A repository the team's connection does not cover moves without its code.
+  // The person's own access decides what they can clone; no team connection
+  // is asked.
+  const covered = destination.person ? () => null : coveredBy(inputs.preview);
   const foldersTravel = sourceFolders.some(
-    (entry) => !notBrought.has(entry.key),
+    (entry) =>
+      !notBrought.has(entry.key) &&
+      (entry.folder.repo === null ||
+        covered(repoKey(entry.folder.repo)) !== false),
   );
   const pickable = inputs.targets.filter(
     (candidate) => !candidate.off || !foldersTravel,
@@ -1789,9 +1811,7 @@ export function buildMoveOverview(
       target,
       targetName,
       sandbox: pickable.find((candidate) => candidate.sandbox) ?? null,
-      // The person's own access decides what they can clone; no team
-      // connection is asked.
-      covered: destination.person ? () => null : coveredBy(inputs.preview),
+      covered,
       previewed: inputs.preview !== null,
     },
     choices,
