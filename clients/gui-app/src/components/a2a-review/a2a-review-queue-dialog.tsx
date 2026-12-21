@@ -44,7 +44,6 @@ import type { HostQueryResult } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import type { A2aReviewSessionEntry } from "@/lib/a2a-review/a2a-review-desk";
 import type { A2aReviewPageAnswer } from "@/lib/a2a-review/a2a-review-desk-state";
-import { messageReviewEditorSupported } from "@/lib/a2a-review/message-review-gate";
 import {
   a2aReviewRowIds,
   a2aReviewShortIds,
@@ -241,11 +240,8 @@ function useA2aReviewQueueNames(args: {
   return {
     environmentLabels,
     teamLabel: environmentLabels.get(args.environmentId) ?? null,
-    // Shown exactly where Settings shows the message review editor
-    // (`TeamMessageReview`): this build offers it, the session is verified,
-    // and the team's role is Admin. Only there does the hint lead anywhere.
-    rulesHint:
-      messageReviewEditorSupported() && session !== null && role === "admin",
+    // Approvals offers the queue to verified team admins.
+    rulesHint: session !== null && role === "admin",
     naming: {
       viewerId: args.viewerId,
       teamLabels: a2aReviewTeamLabels(environments),

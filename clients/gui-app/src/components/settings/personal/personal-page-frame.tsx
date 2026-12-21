@@ -151,7 +151,8 @@ export function PersonalPageFrame(props: {
     if (
       pick.kind === "personal" &&
       (CLOUD_ONLY_SECTIONS.has(props.section) ||
-        props.section === "permissions")
+        props.section === "permissions" ||
+        props.section === "approvals")
     ) {
       return (
         <CloudPageFrame
@@ -295,11 +296,15 @@ function HostPageContents(props: {
   if (
     kinds === null &&
     props.section !== "permissions" &&
+    props.section !== "approvals" &&
     props.section !== "secrets" &&
     props.section !== "members"
   )
     return props.children;
-  if (kinds === null && props.section === "permissions")
+  if (
+    kinds === null &&
+    (props.section === "permissions" || props.section === "approvals")
+  )
     return (
       <PermissionsFrame section={props.section}>
         {props.children}
@@ -351,6 +356,7 @@ function PermissionsFrame(props: {
 
 /** Preserve the page while its proven Personal computer supplies notices. */
 export function PersonalPermissionsComputerStatus(props: {
+  readonly section: "permissions" | "approvals";
   readonly active: boolean;
   readonly scope: HostScope;
   readonly children: ReactNode;
@@ -382,7 +388,7 @@ export function PersonalPermissionsComputerStatus(props: {
       <PersonalPageContext.Provider
         value={
           props.active
-            ? { ...environment, section: "permissions", pick }
+            ? { ...environment, section: props.section, pick }
             : previous
         }
       >

@@ -38,7 +38,7 @@ export interface OpenSettingsModalOpts {
    * ignores a tab it does not have.
    */
   readonly tab: string | null;
-  /** A prepared rule for the Permissions page, or `null`. */
+  /** A prepared rule for the Approvals page, or `null`. */
   readonly draft: SettingsRuleDraft | null;
   /**
    * The machine the caller has in mind, for a page whose controls act on one

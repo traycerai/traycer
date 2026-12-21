@@ -272,7 +272,7 @@ export function A2aReviewDeskList(props: {
   readonly narrow: boolean;
   /** A decision is being sent: the selection holds still. */
   readonly selectionDisabled: boolean;
-  /** "Team settings → Permissions → Rules", where this viewer may edit them. */
+  /** "Team settings → Approvals", where this viewer may open the queue. */
   readonly rulesHint: boolean;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
@@ -390,7 +390,7 @@ export function A2aReviewDeskList(props: {
           className="shrink-0 border-t px-4 py-3.5 text-ui-xs text-muted-foreground"
           data-testid="a2a-review-queue-rules-hint"
         >
-          Team settings → Permissions → Rules
+          Team settings → Approvals
         </p>
       ) : null}
       {props.narrow && waiting && picked > 0 ? (

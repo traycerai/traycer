@@ -61,6 +61,7 @@ export type SettingsSectionId =
   | "machine-setup"
   | "notifications"
   | "permissions"
+  | "approvals"
   | "agents"
   | "fallback"
   | "keybindings"
@@ -376,6 +377,12 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     // A key, the common permissions glyph; a gavel at sidebar size read as a
     // broom.
     icon: KeyRound,
+    group: "personal",
+  },
+  {
+    id: "approvals",
+    label: "Approvals",
+    icon: ShieldCheck,
     group: "personal",
   },
   // The selection guide agents read to pick a harness, model and effort.

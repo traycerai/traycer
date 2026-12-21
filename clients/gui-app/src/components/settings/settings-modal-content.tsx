@@ -37,7 +37,10 @@ import {
 } from "@/components/settings/panels/providers-settings-panel";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
-import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
+import {
+  ApprovalsSettingsPanel,
+  PermissionsSettingsPanel,
+} from "@/components/settings/panels/permissions-settings-panel";
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import { UsageSettingsPanel } from "@/components/settings/panels/usage-settings-panel";
 import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
@@ -139,6 +142,7 @@ const SETTINGS_PANELS = {
   // Retired with notification hooks; opens Alerts like its route.
   notifications: AlertsSettingsPanel,
   permissions: PermissionsSettingsPanel,
+  approvals: ApprovalsSettingsPanel,
   agents: AgentsSettingsPanel,
   fallback: FallbackSettingsPanel,
   keybindings: KeybindingsSettingsPanel,

@@ -450,7 +450,7 @@ different answers:
   stream and a negotiated import capability; host Diagnostics' Log detail and
   both Shell cards, Terminal shell · New terminals and Host environment ·
   After restart, which a host too old for the config RPC replaces with a
-  notice; the bodies of Permissions' Judge, Rules, Activity and Allowed tabs,
+  notice; the Approvals rules editor and Permissions’ Judge, Activity and Allowed tabs,
   which a host that predates `autoJudge.get` / `autoPolicy.get` /
   `autoJudge.listRecent` / `permissionAllows.list` has no notion of at all; and
   every card inside the Overview's tab bodies - Installation and Danger zone
@@ -4576,38 +4576,33 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   `panels/permissions-settings-panel.tsx`) How much an agent may do on its own,
   and who reviews the rest; on Personal its subtitle reads "What your agents
   may do without asking, on every computer and sandbox running Personal."
-  Rules carries **Reset to default**, which saves the empty policy after a
-  confirm (the custom rules go; the built-in ones stay). The confirmation
-  stays blocked if the current policy cannot be read freshly, its opening
-  read has not completed, or the host no longer supports the write. Shared
-  search metadata makes no scope claim. Its own page, not rows on Agent selection: that
+  Its own page, not rows on Agent selection: that
   page is about which agent gets CHOSEN for a task, and permissions are a
   different question, asked at a different time (a user decision, 2026-09-12).
-  Six tabs, one per question, in this order: **Modes**, **Judge**, **Rules**,
+  Five tabs, one per question, in this order: **Modes**, **Judge**,
   **Activity**, **Allowed** (`panels/permissions/*-tab.tsx`) and **Browser**
   (`panels/browser-agent-access-group.tsx`). The definitions live in
   `permissions-settings.definitions.ts`: one group per tab, which anchors on
   that tab's TRIGGER, plus contributor groups for everything inside a tab (see
   § Search, "Gated on the SELECTED HOST").
-  A selected environment uses the same tab layout: a Team's Rules contains its
-  versioned approval policy and Browser reads the selected configuration item. Judge
+  A selected environment uses the same tab layout. Browser reads the selected
+  configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
   environment, and so do Allowed and Activity (the host lists a team member
   only their own chats' decisions, and Activity offers no "Allow from now
-  on…" there: a team has no account rules to draft into). Local retains the computer's account Rules and Activity; a
-  matching Personal computer retains those existing account-scoped paths. With
-  no matching Personal computer, the empty Rules tab is hidden.
+  on…" there: a team has no account rules to draft into). Local and a matching
+  Personal computer retain account-scoped Activity.
   Personal stays read-only when that physical computer's ownership is unknown,
   including when an unenrolled desktop is absent from the registry.
   - **The page is laid out for the scope rule.** Modes is application-scoped and
     renders with no host at all. Browser is the configuration's switch, read
     through the ambient binding `EnvironmentHostBinding` re-provides, and its
     group answers for itself when the host cannot, so it is not gated either.
-    On a Local pick, Judge, Rules and Activity are per machine, and
+    On a Local pick, Judge and Activity are per machine, and
     `HostScopeGate` wraps each of their BODIES, never the page, so the tab bar
     is always drawn (see "Scope: the organising idea"). Inside the gate, each
     body sits behind `AutoModeHostGate` (`permissions/auto-mode-host-gate.tsx`),
-    which asks about that tab's OWN method: `autoJudge.get`, `autoPolicy.get` or
+    which asks about that tab's OWN method: `autoJudge.get` or
     `autoJudge.listRecent`. They are negotiated independently, so one answering
     is not evidence about another.
     - Support is the tri-state `useHostMethodSupport`. `null` (no handshake
@@ -5059,158 +5054,6 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
         `hostId: null`, since Settings is already scoped to this machine. The
         Providers page consumes both once on mount, and has the Permissions
         tab whenever this line can render.
-  - **Rules** (`rules-tab.tsx`) edits the ACCOUNT's Auto mode policy in place,
-    over `autoPolicy.get` / `autoPolicy.set`. Its **Auto mode rules** heading
-    carries the muted xs **Experimental** badge, including on direct navigation.
-    It shows four sections in
-    Traycer's order (Environment, Always allow, Ask first, Never allow), plus
-    **Notes** for text under none of them. Each section has its tagline,
-    description, a monospace textarea, and the built-in rules it extends.
-    - **One document, split and joined.** `auto-policy-document.ts` splits the
-      stored body with a line-for-line mirror of the host's
-      `parseAutoPolicyDocument`: canonical heading synonyms; a deeper
-      subheading stays in its section; any other heading at the same depth or
-      shallower falls to notes. The join is canonical:
-      - an all-empty document is `""`
-      - Notes come first, then `## Environment` / `## Allow` / `## Soft deny` /
-        `## Hard deny`, each followed by its body when it has one
-      - one trailing newline
-      - every marker escalates to `#` when any section body carries a heading
-        of depth ≤2, so that heading stays inside its section on the host's
-        next read
-        A shared fixture pins the agreement in both repos:
-        `panels/__tests__/__fixtures__/auto-policy-canonical-documents.json`,
-        byte-identical to the host's copy under
-        `domain/chat/auto-judge/__tests__/__fixtures__/`.
-    - **A line the split would move is refused, never rewritten.**
-      `unrepresentableSectionLine(section, text)`, beside the split and
-      sharing its title map, finds the first such line. There are two causes:
-      - a `#` heading in a section body, which no escalation keeps inside
-        its section
-      - in any body, a heading of any depth whose title normalises to a
-        section name or alias, which opens that section
-    - It reads the body as Save WRITES it. The join trims each body whole,
-      which takes the indentation off the first non-blank line, so
-      `   # Production` typed first becomes a heading on save although the
-      textarea never showed one. Only the ends are trimmed: an indented `#`
-      further down stays indented and is no heading to either parser, so it
-      is accepted. The line number is still counted in the text as typed,
-      blank leading lines included.
-    - The section names the line and the fix in one sentence, for example
-      "Line 3 starts a new section: use ## for a heading inside this
-      section, and don't name it after a section." Its textarea is
-      `aria-invalid` and described by that sentence, and Save stays off while
-      any section holds such a line.
-    - Notes are written first, so an unknown `#` heading there round-trips
-      and is accepted: a stored document that opens with `# Title` stays
-      saveable. The refused inputs are not in the shared fixture, because
-      they are the GUI's refusal, not a document either side stores.
-    - A stored body that is not already canonical shows "Saved in Traycer's
-      section order." Saving writes the canonical form, which moves text but
-      never drops it.
-    - Save is explicit, never debounced. The record is ACCOUNT-wide and
-      last-write-wins, so an auto-saved keystroke races another device.
-    - The footer is sticky and carries three things:
-      - the record summary: "Saved {relative}", "Set" (a cached copy invents
-        no date), "Not set", or the warning lines for unreadable and stale
-        copies
-      - a UTF-8 byte pre-flight against the 64 KiB cap, a courtesy only,
-        since the server enforces the cap
-      - Discard and "Save rules"
-    - **Save is held off** while the record is not `fresh`, while the host
-      cannot write (`autoPolicy.set`), and until the opening read has settled.
-      One banner joins the sentences that apply. It is also held off while a
-      section holds a line the split would move. That section's own line says
-      so (above).
-      - `readState` is consulted before `body`: an unreadable read's
-        `null` body is evidence of nothing, so the editor shows no text rather
-        than an empty policy it could save over.
-      - A host that predates the field resolves to `fresh`
-        (`autoPolicyReadStateFor`).
-    - **Every showing re-reads the record.** Becoming active fires a refetch.
-      The stale-edit warning compares the `updatedAt` the edit started from
-      against that answer. This includes null to a real stamp: a policy
-      CREATED elsewhere while the editor was open. A generation guard stops an
-      older read's late answer from unlocking Save.
-    - **The tab mounts on its first visit** (`rulesVisited`). Opening
-      Permissions on another tab starts no Rules read. A draft handed to
-      Rules counts as a visit. From then on the tab stays force-mounted,
-      hidden while another tab shows, so a save in flight, whose answer
-      re-seeds the editor, survives a look elsewhere.
-    - **The edit belongs to the account, and lives as long as this window's
-      Settings.** A per-window store, not persisted
-      (`panels/permissions/rules-edit-store.ts`), holds the editor's last
-      committed state (text, drafted markers, the last draft taken) and the
-      drafts not yet taken. The page reads it through `useRulesEdit`, and
-      nothing outside Settings reads it. It is keyed by the signed-in viewer
-      only: the partition applies on every read, so no frame shows one account
-      another's edit, and on every write.
-      - Settings is one instance per window: the modal on a wide window (or
-        the tab the person opened from it), the Settings page on a phone,
-        never both. No component lives as long as
-        it does, which is why the edit is a store. Everything below replaces
-        the page and keeps the edit and the drafts already taken:
-        - leaving Permissions for another section, as Judge's own "Open
-          Providers" link does
-        - the theme editor (Appearance ▸ Create theme), which flips the
-          modal to non-modal, and Radix remounts the modal's content
-        - widening a window past the phone width, which turns the phone's
-          Settings page into the modal
-        - "Open as tab", which replaces the modal's body with the tab's. The
-          Settings overlay's `promotion.prepare` sets the handoff flag first;
-          a refused promotion clears it (`cancelRulesEditHandoff`) and the
-          modal keeps the edit
-        - the strip evicting a hidden Settings page and rebuilding it
-          (`durableState: reconstruct`)
-      - Only an actual close resets it. `SystemTabModalHost`, always mounted,
-        observes "Settings open": the modal shows Settings, or the Settings
-        page exists. The reset fires on the transition to closed
-        (`useRulesEditLifetime`), so closing the modal, closing the page, and
-        switching the modal to History all reset it. A Settings page a wide
-        window restored is removed once the app is up, so it cannot keep
-        Settings reading as open behind a closed modal. Discard resets the
-        text as before.
-      - A switch of machine re-keys the editor under the gate. The new mount
-        resumes from the stored copy and re-takes its opening read on the
-        machine now showing. The unreadable and stale banners then govern
-        Save exactly as for a fresh edit.
-      - There is no warning dialog: the switch changes the reader, not the
-        document.
-      - A switch of ACCOUNT drops the edit. A viewer id resolving from
-        unknown keeps it, and so does signing out and back in as the same
-        account.
-      - A resumed editor does not scroll again to a draft it already showed.
-      - A save in flight when the machine switches loses the editor that
-        would have taken its answer. When the new machine's read returns a
-        newer record whose text equals the edit, it re-seeds the editor
-        anyway, so the user's own save never reads as a change made
-        elsewhere. The re-seed covers any newer FRESH record equal to the
-        edit, since nothing is left to save. A `stale` copy equal to the edit
-        does not count: it would mark the edit clean, and the next fresh
-        record, the text the edit was changing, would replace it silently.
-      - The editor stays authoritative while mounted and reports each
-        committed state upward. If the store owned the state and the editor
-        wrote it back from an effect, a queued write could overwrite fresh
-        keystrokes or append a draft twice.
-    - **Drafts.** A prepared rule, from an approval card's "Allow from now on…"
-      or from Activity, reaches the store as a queued draft with an id that
-      counts up for the life of the edit. The editor appends it to its section in render, whether or not the
-      edit is already dirty, marks that section with "Applies to every
-      repository on your account. Keep it specific.", scrolls to it, and
-      reports the id consumed. So a remounted editor never applies a draft
-      twice. A draft waits while a save is in flight (the save's own re-seed
-      would swallow it) and while the record is unreadable.
-    - **Built-in rules**: a "Built-in: N rules" disclosure per tier, from the
-      host's `shippedDefaults`. It is open by default for Never allow, where it
-      reads "Built-in: N rules, always on". Each rule is a chip that expands to
-      its text (`parseShippedAutoPolicyRules`). Built-in rules come with each
-      machine's Traycer version, and the tab says so once.
-    - **The policy cache is partitioned by SIGNED-IN USER.** The record is
-      account-owned while the query is host-shaped. `useAutoPolicyQuery` puts
-      the viewer id in `cacheKeyIdentity`, and the save's write-through
-      addresses that one partition (`hostQueryKeys.autoPolicyForViewer`), not
-      the method-scope prefix. `autoJudge.get` takes neither: it answers from a
-      file only this GUI writes on that machine.
   - **Activity** (`activity-tab.tsx`) is the host's recent judge decisions,
     newest first, from `autoJudge.listRecent` (the whole 200-entry ring,
     refetched on every mount).
@@ -5230,7 +5073,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     - **"Allow from now on…"** appears on an Asked you or Refused row with tier
       `soft` and a rule, the card's own rule. It drafts the same narrow text as
       the card (`autoModeRuleDraftText`, narrowed by the chat's workspace when
-      this window holds the chat open) and hands it to Rules. A draft must
+      this window holds the chat open) and opens Approvals with the draft. A draft must
       name the action (`autoModeRuleDraftAction`), so an entry offers no draft
       when it has no input and no tool name, or only a generic tool name such
       as `Bash`, which would allow every command of that tool.
@@ -5321,6 +5164,161 @@ min`): "The judge didn't finish in time, so it's asking you instead."
     section (`browser-agent-access.definitions.ts`) is retired and never
     offered. The Browser tab's trigger carries the search anchor on every pick.
 
+- `Approvals` (section id `approvals`, route `/settings/approvals`) shows
+  the selected team's approval policy and **Open review queue** for current
+  team admins. On Local and a matching Personal computer it shows the
+  account's Auto rules. **Reset to default** confirms before clearing custom
+  rules and requires a fresh opening read and a host that supports the write.
+  Draft links that previously opened Permissions on Rules now open Approvals.
+  - **Rules** (`rules-tab.tsx`) edits the ACCOUNT's Auto mode policy in place,
+    over `autoPolicy.get` / `autoPolicy.set`. Its **Auto mode rules** heading
+    carries the muted xs **Experimental** badge, including on direct navigation.
+    It shows four sections in
+    Traycer's order (Environment, Always allow, Ask first, Never allow), plus
+    **Notes** for text under none of them. Each section has its tagline,
+    description, a monospace textarea, and the built-in rules it extends.
+    - **One document, split and joined.** `auto-policy-document.ts` splits the
+      stored body with a line-for-line mirror of the host's
+      `parseAutoPolicyDocument`: canonical heading synonyms; a deeper
+      subheading stays in its section; any other heading at the same depth or
+      shallower falls to notes. The join is canonical:
+      - an all-empty document is `""`
+      - Notes come first, then `## Environment` / `## Allow` / `## Soft deny` /
+        `## Hard deny`, each followed by its body when it has one
+      - one trailing newline
+      - every marker escalates to `#` when any section body carries a heading
+        of depth ≤2, so that heading stays inside its section on the host's
+        next read
+        A shared fixture pins the agreement in both repos:
+        `panels/__tests__/__fixtures__/auto-policy-canonical-documents.json`,
+        byte-identical to the host's copy under
+        `domain/chat/auto-judge/__tests__/__fixtures__/`.
+    - **A line the split would move is refused, never rewritten.**
+      `unrepresentableSectionLine(section, text)`, beside the split and
+      sharing its title map, finds the first such line. There are two causes:
+      - a `#` heading in a section body, which no escalation keeps inside
+        its section
+      - in any body, a heading of any depth whose title normalises to a
+        section name or alias, which opens that section
+    - It reads the body as Save WRITES it. The join trims each body whole,
+      which takes the indentation off the first non-blank line, so
+      `   # Production` typed first becomes a heading on save although the
+      textarea never showed one. Only the ends are trimmed: an indented `#`
+      further down stays indented and is no heading to either parser, so it
+      is accepted. The line number is still counted in the text as typed,
+      blank leading lines included.
+    - The section names the line and the fix in one sentence, for example
+      "Line 3 starts a new section: use ## for a heading inside this
+      section, and don't name it after a section." Its textarea is
+      `aria-invalid` and described by that sentence, and Save stays off while
+      any section holds such a line.
+    - Notes are written first, so an unknown `#` heading there round-trips
+      and is accepted: a stored document that opens with `# Title` stays
+      saveable. The refused inputs are not in the shared fixture, because
+      they are the GUI's refusal, not a document either side stores.
+    - A stored body that is not already canonical shows "Saved in Traycer's
+      section order." Saving writes the canonical form, which moves text but
+      never drops it.
+    - Save is explicit, never debounced. The record is ACCOUNT-wide and
+      last-write-wins, so an auto-saved keystroke races another device.
+    - The footer is sticky and carries three things:
+      - the record summary: "Saved {relative}", "Set" (a cached copy invents
+        no date), "Not set", or the warning lines for unreadable and stale
+        copies
+      - a UTF-8 byte pre-flight against the 64 KiB cap, a courtesy only,
+        since the server enforces the cap
+      - Discard and "Save rules"
+    - **Save is held off** while the record is not `fresh`, while the host
+      cannot write (`autoPolicy.set`), and until the opening read has settled.
+      One banner joins the sentences that apply. It is also held off while a
+      section holds a line the split would move. That section's own line says
+      so (above).
+      - `readState` is consulted before `body`: an unreadable read's
+        `null` body is evidence of nothing, so the editor shows no text rather
+        than an empty policy it could save over.
+      - A host that predates the field resolves to `fresh`
+        (`autoPolicyReadStateFor`).
+    - **Every showing re-reads the record.** Becoming active fires a refetch.
+      The stale-edit warning compares the `updatedAt` the edit started from
+      against that answer. This includes null to a real stamp: a policy
+      CREATED elsewhere while the editor was open. A generation guard stops an
+      older read's late answer from unlocking Save.
+    - **The editor mounts on Approvals.** Opening Permissions starts no
+      Rules read. A link carrying a draft opens Approvals and hands it to
+      the editor.
+    - **The edit belongs to the account, and lives as long as this window's
+      Settings.** A per-window store, not persisted
+      (`panels/permissions/rules-edit-store.ts`), holds the editor's last
+      committed state (text, drafted markers, the last draft taken) and the
+      drafts not yet taken. The page reads it through `useRulesEdit`, and
+      nothing outside Settings reads it. It is keyed by the signed-in viewer
+      only: the partition applies on every read, so no frame shows one account
+      another's edit, and on every write.
+      - Settings is one instance per window: the modal on a wide window (or
+        the tab the person opened from it), the Settings page on a phone,
+        never both. No component lives as long as
+        it does, which is why the edit is a store. Everything below replaces
+        the page and keeps the edit and the drafts already taken:
+        - leaving Approvals for another section
+        - the theme editor (Appearance ▸ Create theme), which flips the
+          modal to non-modal, and Radix remounts the modal's content
+        - widening a window past the phone width, which turns the phone's
+          Settings page into the modal
+        - "Open as tab", which replaces the modal's body with the tab's. The
+          Settings overlay's `promotion.prepare` sets the handoff flag first;
+          a refused promotion clears it (`cancelRulesEditHandoff`) and the
+          modal keeps the edit
+        - the strip evicting a hidden Settings page and rebuilding it
+          (`durableState: reconstruct`)
+      - Only an actual close resets it. `SystemTabModalHost`, always mounted,
+        observes "Settings open": the modal shows Settings, or the Settings
+        page exists. The reset fires on the transition to closed
+        (`useRulesEditLifetime`), so closing the modal, closing the page, and
+        switching the modal to History all reset it. A Settings page a wide
+        window restored is removed once the app is up, so it cannot keep
+        Settings reading as open behind a closed modal. Discard resets the
+        text as before.
+      - A switch of machine re-keys the editor under the gate. The new mount
+        resumes from the stored copy and re-takes its opening read on the
+        machine now showing. The unreadable and stale banners then govern
+        Save exactly as for a fresh edit.
+      - There is no warning dialog: the switch changes the reader, not the
+        document.
+      - A switch of ACCOUNT drops the edit. A viewer id resolving from
+        unknown keeps it, and so does signing out and back in as the same
+        account.
+      - A resumed editor does not scroll again to a draft it already showed.
+      - A save in flight when the machine switches loses the editor that
+        would have taken its answer. When the new machine's read returns a
+        newer record whose text equals the edit, it re-seeds the editor
+        anyway, so the user's own save never reads as a change made
+        elsewhere. The re-seed covers any newer FRESH record equal to the
+        edit, since nothing is left to save. A `stale` copy equal to the edit
+        does not count: it would mark the edit clean, and the next fresh
+        record, the text the edit was changing, would replace it silently.
+      - The editor stays authoritative while mounted and reports each
+        committed state upward. If the store owned the state and the editor
+        wrote it back from an effect, a queued write could overwrite fresh
+        keystrokes or append a draft twice.
+    - **Drafts.** A prepared rule, from an approval card's "Allow from now on…"
+      or from Activity, reaches the store as a queued draft with an id that
+      counts up for the life of the edit. The editor appends it to its section in render, whether or not the
+      edit is already dirty, marks that section with "Applies to every
+      repository on your account. Keep it specific.", scrolls to it, and
+      reports the id consumed. So a remounted editor never applies a draft
+      twice. A draft waits while a save is in flight (the save's own re-seed
+      would swallow it) and while the record is unreadable.
+    - **Built-in rules**: a "Built-in: N rules" disclosure per tier, from the
+      host's `shippedDefaults`. It is open by default for Never allow, where it
+      reads "Built-in: N rules, always on". Each rule is a chip that expands to
+      its text (`parseShippedAutoPolicyRules`). Built-in rules come with each
+      machine's Traycer version, and the tab says so once.
+    - **The policy cache is partitioned by SIGNED-IN USER.** The record is
+      account-owned while the query is host-shaped. `useAutoPolicyQuery` puts
+      the viewer id in `cacheKeyIdentity`, and the save's write-through
+      addresses that one partition (`hostQueryKeys.autoPolicyForViewer`), not
+      the method-scope prefix. `autoJudge.get` takes neither: it answers from a
+      file only this GUI writes on that machine.
 - `Agents` (section id `agents`, route `/settings/agents` - both kept as
   compatibility identifiers), tabs Selection guide and Definitions. Selection
   guide is the editor for the **global** agent selection guide

@@ -38,15 +38,6 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
     availableWhen: alwaysAvailable,
     keywords: ["judge", "reviewer", "who reviews"],
   },
-  rulesTab: {
-    kind: "group",
-    search: { anchor: "permissions-tab-rules" },
-    label: "Rules",
-    description: "Your Auto mode rules, on top of Traycer's built-in ones.",
-    breadcrumb: "Permissions",
-    availableWhen: alwaysAvailable,
-    keywords: ["rules", "policy", "auto mode policy"],
-  },
   activityTab: {
     kind: "group",
     search: { anchor: "permissions-tab-activity" },
@@ -151,43 +142,6 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
       "copilot",
     ],
   },
-  ruleSections: {
-    kind: "group",
-    search: { contributesTo: "rulesTab" },
-    label: "Your rules",
-    description:
-      "Your rules go on top of Traycer's built-in ones and apply to your account on every host.",
-    breadcrumb: "Rules",
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "environment",
-      "always allow",
-      "allow rule",
-      "allow",
-      "ask first",
-      "never allow",
-      "deny",
-      "soft deny",
-      "hard deny",
-      "notes",
-      "auto-policy.md",
-    ],
-  },
-  builtInRules: {
-    kind: "group",
-    search: { contributesTo: "rulesTab" },
-    label: "Built-in rules",
-    description: "Built-in rules come with each host's Traycer version.",
-    breadcrumb: "Rules",
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "built-in rules",
-      "default rules",
-      "always asks",
-      "blocked",
-      "what the judge blocks",
-    ],
-  },
   recentDecisions: {
     kind: "group",
     search: { contributesTo: "activityTab" },
@@ -206,11 +160,62 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
   },
 });
 
+export const APPROVALS = defineSettingsSection("approvals", {
+  page: {
+    availableWhen: alwaysAvailable,
+    label: "Approvals",
+    description: "Review messages and manage approval rules.",
+    keywords: [
+      "rules",
+      "policy",
+      "auto mode policy",
+      "message review",
+      "review queue",
+    ],
+  },
+  ruleSections: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Your rules",
+    description:
+      "Your rules go on top of Traycer's built-in ones and apply to your account on every host.",
+    breadcrumb: "Approvals",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "environment",
+      "always allow",
+      "allow rule",
+      "allow",
+      "ask first",
+      "never allow",
+      "deny",
+      "soft deny",
+      "hard deny",
+      "notes",
+      "auto-policy.md",
+    ],
+  },
+  builtInRules: {
+    kind: "group",
+    search: { contributesTo: "page" },
+    label: "Built-in rules",
+    description: "Built-in rules come with each host's Traycer version.",
+    breadcrumb: "Approvals",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "built-in rules",
+      "default rules",
+      "always asks",
+      "blocked",
+      "what the judge blocks",
+    ],
+  },
+});
+
 /** The page's tabs, in order. The open intent's `tab` names one of these. */
 export const PERMISSIONS_TABS = [
   "modes",
   "judge",
-  "rules",
   "activity",
   "allowed",
   "browser",
@@ -228,7 +233,6 @@ export function isPermissionsTab(
 export const PERMISSIONS_TAB_GROUPS = {
   modes: PERMISSIONS.definitions.modesTab,
   judge: PERMISSIONS.definitions.judgeTab,
-  rules: PERMISSIONS.definitions.rulesTab,
   activity: PERMISSIONS.definitions.activityTab,
   allowed: PERMISSIONS.definitions.allowedTab,
   browser: PERMISSIONS.definitions.browserTab,

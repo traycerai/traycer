@@ -26,6 +26,7 @@ import { Route as SettingsAlertsRouteImport } from "./routes/settings.alerts";
 import { Route as SettingsAppDiagnosticsRouteImport } from "./routes/settings.app-diagnostics";
 import { Route as SettingsAppNotificationsRouteImport } from "./routes/settings.app-notifications";
 import { Route as SettingsAppearanceRouteImport } from "./routes/settings.appearance";
+import { Route as SettingsApprovalsRouteImport } from "./routes/settings.approvals";
 import { Route as SettingsBrowserRouteImport } from "./routes/settings.browser";
 import { Route as SettingsBrowserAgentAccessRouteImport } from "./routes/settings.browser-agent-access";
 import { Route as SettingsCreditsRouteImport } from "./routes/settings.credits";
@@ -144,6 +145,11 @@ const SettingsAppNotificationsRoute =
 const SettingsAppearanceRoute = SettingsAppearanceRouteImport.update({
   id: "/appearance",
   path: "/appearance",
+  getParentRoute: () => SettingsRoute,
+} as any);
+const SettingsApprovalsRoute = SettingsApprovalsRouteImport.update({
+  id: "/approvals",
+  path: "/approvals",
   getParentRoute: () => SettingsRoute,
 } as any);
 const SettingsBrowserRoute = SettingsBrowserRouteImport.update({
@@ -325,6 +331,7 @@ export interface FileRoutesByFullPath {
   "/settings/app-diagnostics": typeof SettingsAppDiagnosticsRoute;
   "/settings/app-notifications": typeof SettingsAppNotificationsRoute;
   "/settings/appearance": typeof SettingsAppearanceRoute;
+  "/settings/approvals": typeof SettingsApprovalsRoute;
   "/settings/browser": typeof SettingsBrowserRoute;
   "/settings/browser-agent-access": typeof SettingsBrowserAgentAccessRoute;
   "/settings/credits": typeof SettingsCreditsRoute;
@@ -374,6 +381,7 @@ export interface FileRoutesByTo {
   "/settings/app-diagnostics": typeof SettingsAppDiagnosticsRoute;
   "/settings/app-notifications": typeof SettingsAppNotificationsRoute;
   "/settings/appearance": typeof SettingsAppearanceRoute;
+  "/settings/approvals": typeof SettingsApprovalsRoute;
   "/settings/browser": typeof SettingsBrowserRoute;
   "/settings/browser-agent-access": typeof SettingsBrowserAgentAccessRoute;
   "/settings/credits": typeof SettingsCreditsRoute;
@@ -426,6 +434,7 @@ export interface FileRoutesById {
   "/settings/app-diagnostics": typeof SettingsAppDiagnosticsRoute;
   "/settings/app-notifications": typeof SettingsAppNotificationsRoute;
   "/settings/appearance": typeof SettingsAppearanceRoute;
+  "/settings/approvals": typeof SettingsApprovalsRoute;
   "/settings/browser": typeof SettingsBrowserRoute;
   "/settings/browser-agent-access": typeof SettingsBrowserAgentAccessRoute;
   "/settings/credits": typeof SettingsCreditsRoute;
@@ -479,6 +488,7 @@ export interface FileRouteTypes {
     | "/settings/app-diagnostics"
     | "/settings/app-notifications"
     | "/settings/appearance"
+    | "/settings/approvals"
     | "/settings/browser"
     | "/settings/browser-agent-access"
     | "/settings/credits"
@@ -528,6 +538,7 @@ export interface FileRouteTypes {
     | "/settings/app-diagnostics"
     | "/settings/app-notifications"
     | "/settings/appearance"
+    | "/settings/approvals"
     | "/settings/browser"
     | "/settings/browser-agent-access"
     | "/settings/credits"
@@ -579,6 +590,7 @@ export interface FileRouteTypes {
     | "/settings/app-diagnostics"
     | "/settings/app-notifications"
     | "/settings/appearance"
+    | "/settings/approvals"
     | "/settings/browser"
     | "/settings/browser-agent-access"
     | "/settings/credits"
@@ -746,6 +758,13 @@ declare module "@tanstack/react-router" {
       path: "/appearance";
       fullPath: "/settings/appearance";
       preLoaderRoute: typeof SettingsAppearanceRouteImport;
+      parentRoute: typeof SettingsRoute;
+    };
+    "/settings/approvals": {
+      id: "/settings/approvals";
+      path: "/approvals";
+      fullPath: "/settings/approvals";
+      preLoaderRoute: typeof SettingsApprovalsRouteImport;
       parentRoute: typeof SettingsRoute;
     };
     "/settings/browser": {
@@ -994,6 +1013,7 @@ interface SettingsRouteChildren {
   SettingsAppDiagnosticsRoute: typeof SettingsAppDiagnosticsRoute;
   SettingsAppNotificationsRoute: typeof SettingsAppNotificationsRoute;
   SettingsAppearanceRoute: typeof SettingsAppearanceRoute;
+  SettingsApprovalsRoute: typeof SettingsApprovalsRoute;
   SettingsBrowserRoute: typeof SettingsBrowserRoute;
   SettingsBrowserAgentAccessRoute: typeof SettingsBrowserAgentAccessRoute;
   SettingsCreditsRoute: typeof SettingsCreditsRoute;
@@ -1035,6 +1055,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsAppDiagnosticsRoute: SettingsAppDiagnosticsRoute,
   SettingsAppNotificationsRoute: SettingsAppNotificationsRoute,
   SettingsAppearanceRoute: SettingsAppearanceRoute,
+  SettingsApprovalsRoute: SettingsApprovalsRoute,
   SettingsBrowserRoute: SettingsBrowserRoute,
   SettingsBrowserAgentAccessRoute: SettingsBrowserAgentAccessRoute,
   SettingsCreditsRoute: SettingsCreditsRoute,

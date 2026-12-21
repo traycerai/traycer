@@ -11,6 +11,7 @@ export type EnvironmentPageId =
   | "mcp-servers"
   | "skills"
   | "permissions"
+  | "approvals"
   | "agents"
   | "model-routing"
   | "variables"
@@ -96,6 +97,7 @@ const PAGE_SECTIONS: Readonly<Record<EnvironmentPageId, SettingsSectionId>> = {
   "mcp-servers": "mcp-servers",
   skills: "skills",
   permissions: "permissions",
+  approvals: "approvals",
   agents: "agents",
   "model-routing": "fallback",
   variables: "shell",

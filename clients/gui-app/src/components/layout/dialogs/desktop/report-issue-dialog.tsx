@@ -127,6 +127,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/app-diagnostics": "Settings - App diagnostics",
   "/settings/app-notifications": "Settings - Sounds",
   "/settings/appearance": "Settings - Appearance",
+  "/settings/approvals": "Settings - Approvals",
   "/settings/browser": "Settings - Browser",
   "/settings/browser-agent-access": "Settings - Browser agent access",
   "/settings/machine-setup": "Settings - Machine setup",

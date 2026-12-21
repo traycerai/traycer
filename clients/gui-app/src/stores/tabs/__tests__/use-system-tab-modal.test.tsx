@@ -564,9 +564,10 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
   const intentProbe: { current: SettingsOpenIntent | null } = { current: null };
   function IntentProbe() {
-    const intent = useSettingsOpenIntent("permissions");
+    const permissions = useSettingsOpenIntent("permissions");
+    const approvals = useSettingsOpenIntent("approvals");
     useEffect(() => {
-      intentProbe.current = intent;
+      intentProbe.current = approvals ?? permissions;
     });
     return null;
   }
@@ -636,7 +637,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     useSettingsSectionStore.setState({ section: null });
   });
 
-  it("desktop: delivers the tab and draft to a probe reading useSettingsOpenIntent, plus the modal/section state", async () => {
+  it("desktop: routes a legacy Rules draft to Approvals", async () => {
     setInnerWidth(1024);
     const router = buildIntentRouter();
     render(<RouterProvider router={router} />);
@@ -654,14 +655,14 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
     await waitFor(() => {
       expect(intentProbe.current).toMatchObject({
-        section: "permissions",
-        tab: "rules",
+        section: "approvals",
+        tab: null,
         draft: DRAFT,
       });
     });
     expect(modalProbe.current?.active).toMatchObject({
       kind: "settings",
-      section: "permissions",
+      section: "approvals",
     });
     expect(router.state.location.search).toMatchObject({
       settingsOverlay: true,
@@ -899,13 +900,17 @@ describe("openSettings carries tab and draft into the settings-open-intent store
         hostId: null,
       });
     });
-    await waitFor(() => expect(intentProbe.current?.tab).toBe("rules"));
+    await waitFor(() => expect(intentProbe.current?.section).toBe("approvals"));
 
     act(() => {
       acknowledgeSettingsOpenIntent(staleId);
     });
 
-    expect(intentProbe.current).toMatchObject({ tab: "rules", draft: DRAFT });
+    expect(intentProbe.current).toMatchObject({
+      section: "approvals",
+      tab: null,
+      draft: DRAFT,
+    });
   });
 });
 

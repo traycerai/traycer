@@ -126,7 +126,9 @@ export function ConfigurationSourceBoundary(props: {
   const windowOwnership = useWindowHostOwnership();
   const physicalOwnership = usePhysicalHostOwnership();
   const onTeamComputer =
-    (props.section === "permissions" || props.section === "fallback"
+    (props.section === "permissions" ||
+    props.section === "approvals" ||
+    props.section === "fallback"
       ? physicalOwnership
       : windowOwnership) !== "not-team";
   const { list, descriptor } = useConfigurationTarget(target);

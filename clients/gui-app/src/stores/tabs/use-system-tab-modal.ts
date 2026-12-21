@@ -121,14 +121,19 @@ export function useSystemTabModalActions(): SystemTabModalActions {
         rawOpts.section === null
           ? undefined
           : RETIRED_SECTION_HOST_TABS[rawOpts.section];
-      const opts: OpenSettingsModalOpts =
-        retiredHostTab === undefined
-          ? rawOpts
-          : {
-              ...rawOpts,
-              section: "host",
-              tab: rawOpts.tab ?? retiredHostTab,
-            };
+      let opts = rawOpts;
+      if (retiredHostTab !== undefined) {
+        opts = {
+          ...rawOpts,
+          section: "host",
+          tab: rawOpts.tab ?? retiredHostTab,
+        };
+      } else if (
+        rawOpts.section === "permissions" &&
+        (rawOpts.tab === "rules" || rawOpts.draft !== null)
+      ) {
+        opts = { ...rawOpts, section: "approvals", tab: null };
+      }
       // The tab and draft ride a one-shot store rather than either navigation
       // below, because only the phone's is a route: armed first, so the page
       // reads the same intent whichever surface mounts it. A call with

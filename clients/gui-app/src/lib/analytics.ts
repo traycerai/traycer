@@ -140,6 +140,7 @@ export type AnalyticsSettingsSection =
   | "notifications"
   | "opening-behavior"
   | "permissions"
+  | "approvals"
   | "providers"
   | "sandboxes"
   | "secrets"
@@ -1518,6 +1519,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     notifications: true,
     "opening-behavior": true,
     permissions: true,
+    approvals: true,
     providers: true,
     sandboxes: true,
     members: true,
