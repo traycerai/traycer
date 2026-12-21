@@ -268,7 +268,9 @@ function ProvidersPhoneNav(props: {
     );
   }
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    // A narrow column puts the provider's name under Back rather than
+    // cutting it to a letter.
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <Button
         type="button"
         variant="ghost"
@@ -281,7 +283,9 @@ function ProvidersPhoneNav(props: {
       </Button>
       <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium text-foreground">
         <HarnessIcon harnessId={providerIdToGuiHarnessId(providerId)} />
-        <span className="truncate">{PROVIDER_DISPLAY_NAMES[providerId]}</span>
+        <span className="min-w-0 wrap-anywhere">
+          {PROVIDER_DISPLAY_NAMES[providerId]}
+        </span>
       </span>
     </div>
   );
