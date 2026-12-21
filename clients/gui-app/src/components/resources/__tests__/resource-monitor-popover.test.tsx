@@ -19,6 +19,8 @@
  * passing.
  */
 import { Profiler } from "react";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
+import { __visibleIntervalWakeupsForTests } from "@/lib/dom/visible-interval";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   forgetUnrestorableTileInstances,
@@ -45,13 +47,17 @@ import type {
 } from "@traycer-clients/shared/host-transport/resources-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { StatusBarResourceSegment } from "@/components/layout/status-bar/status-bar-resource-segment";
 import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
-import type { StreamRuntimeBinding } from "@/lib/host/stream-runtime-context";
+import {
+  StreamRuntimeContext,
+  type StreamRuntimeBinding,
+} from "@/lib/host/stream-runtime-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicResourcesLease } from "@/hooks/resources/use-epic-resources-lease";
 import type { BarReadingForm } from "@/components/layout/tabs/side-strip/side-strip-tokens";
@@ -115,7 +121,6 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/host/stream-runtime-context")>();
   return {
     ...actual,
-    useWsStreamClient: () => null,
     useStreamMethodSupport: () => null,
     useStreamMethodSchemaVersion: () => streamVersionMock.version,
   };
@@ -740,9 +745,8 @@ function watchingSecondHostScope(overrides: Partial<HostScope>): HostScope {
 }
 
 /**
- * Non-null is the whole assertion this stands in for: "the pick resolved to a
- * transport of its own". Nothing below ever calls through it - the resources
- * stream itself is driven by `__setResourcesStreamClientFactoryForTests`.
+ * The real context hooks read this transport's identity. The fixture
+ * supplies deliveries through `__setResourcesStreamClientFactoryForTests`.
  */
 function fakeScopedStreamBinding(): StreamRuntimeBinding {
   const client: IHostStreamClient<HostStreamRpcRegistry> = {
@@ -5311,6 +5315,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     hostScopeMock.scope = watchingSecondHostScope({});
     hostScopeMock.hasExplicitPick = true;
     hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    installStubFactory();
     // Host A served the app before the pick. Its rows still carry that attribution.
     globalResourceProjectionMock.projection = ownerRowsProjection("host-a");
     renderPopover();
@@ -5325,6 +5330,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     hostScopeMock.scope = watchingSecondHostScope({});
     hostScopeMock.hasExplicitPick = true;
     hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    installStubFactory();
     globalResourceProjectionMock.projection = ownerRowsProjection("host-b");
     renderPopover();
 
@@ -5536,6 +5542,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     hostScopeMock.scope = watchingSecondHostScope({ returnToActive });
     hostScopeMock.hasExplicitPick = true;
     hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    installStubFactory();
     globalResourcesUnsupportedMock.unsupported = true;
     renderPopover();
 
@@ -5563,6 +5570,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     });
     hostScopeMock.hasExplicitPick = true;
     hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    installStubFactory();
     globalResourcesUnsupportedMock.unsupported = true;
     renderPopover();
 
@@ -5772,6 +5780,13 @@ describe("ResourceMonitorPopover · host picker", () => {
  * trigger that kept the header's downward panel would open off the bottom of
  * the window, which is exactly what the discriminated prop exists to prevent.
  */
+function installFakeTimers() {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
 describe("ResourceMonitorPopover · custom trigger", () => {
   function renderWithCustomTrigger(): void {
     render(
@@ -5812,6 +5827,7 @@ describe("ResourceMonitorPopover · custom trigger", () => {
   });
 
   it("does not re-render the wrapper when a new resource sample lands", () => {
+    installFakeTimers();
     const stub = installStubFactory();
     const commits = vi.fn();
     render(
@@ -5855,6 +5871,9 @@ describe("ResourceMonitorPopover · custom trigger", () => {
       );
     });
 
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
     expect(reading.getAttribute("aria-label")).not.toBe(before);
     expect(commits).not.toHaveBeenCalled();
   });
@@ -5898,6 +5917,297 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     );
     return stub;
   }
+
+  it.each(["closed", "after closing", "first sampled while open"])(
+    "holds a same-transport replay after an empty tick until the next tick (%s)",
+    (phase) => {
+      const period = 5000;
+      installFakeTimers();
+      // Each complete monitor opens a fresh probe wrapper. Deliver the
+      // replacement snapshot explicitly so it can land after the tick.
+      const streams: ResourcesStreamCallbacks[] = [];
+      __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
+        streams.push(callbacks);
+        return { close: () => undefined, setDemand: () => undefined };
+      });
+      const mount = () =>
+        render(
+          <TooltipProvider>
+            <ResourceMonitorPopover
+              trigger="header-button"
+              form="inline"
+              claimsOpenAction={false}
+            />
+          </TooltipProvider>,
+        );
+      const show = (index: number, share: number) =>
+        act(() =>
+          streams[index].onSnapshot(
+            projection({ app: { ...app(), cpuPercent: share * 16 } }),
+          ),
+        );
+      const advance = (ms: number) =>
+        act(() => {
+          vi.advanceTimersByTime(ms);
+        });
+      const names = () =>
+        screen
+          .getAllByTestId("resource-monitor-header-button")
+          .map((node) => node.getAttribute("aria-label"));
+      mount();
+      const trigger = screen.getByTestId("resource-monitor-header-button");
+      if (phase === "first sampled while open") fireEvent.click(trigger);
+      show(0, 10);
+      if (phase === "after closing") {
+        fireEvent.click(trigger);
+        expect(screen.getByRole("searchbox")).toBeTruthy();
+        fireEvent.click(trigger);
+      }
+      advance(period - 1);
+      mount();
+      expect(streams).toHaveLength(2);
+      if (phase === "first sampled while open") {
+        fireEvent.click(trigger);
+      } else {
+        expect(names()).toEqual(
+          Array(2).fill(expect.stringContaining("cpu 10%")),
+        );
+        advance(1);
+      }
+      const empty = names();
+      expect(empty).toEqual(
+        Array(2).fill(expect.stringContaining("cpu unavailable")),
+      );
+      advance(1);
+      show(1, 40);
+      expect(names()).toEqual(empty);
+      advance(period - 2);
+      expect(names()).toEqual(empty);
+      advance(1);
+      expect(names()).toEqual(
+        Array(2).fill(expect.stringContaining("cpu 40%")),
+      );
+    },
+  );
+
+  it.each(["switch while open", "open under cover"])(
+    "keeps a named binding's first sample consumed across an empty close (%s)",
+    (entry) => {
+      installFakeTimers();
+      onTestFinished(() => setDesktopWindowOnScreen(true));
+      const streams: ResourcesStreamCallbacks[] = [];
+      __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
+        streams.push(callbacks);
+        return { close: () => undefined, setDemand: () => undefined };
+      });
+      const ambient = { ...fakeScopedStreamBinding(), hostId: "host-a" };
+      const monitor = () => (
+        <StreamRuntimeContext.Provider value={ambient}>
+          <TooltipProvider>
+            <ResourceMonitorPopover
+              trigger="header-button"
+              form="inline"
+              claimsOpenAction={false}
+            />
+          </TooltipProvider>
+        </StreamRuntimeContext.Provider>
+      );
+      const show = (share: number) =>
+        act(() =>
+          streams[streams.length - 1].onSnapshot(
+            projection({ app: { ...app(), cpuPercent: share * 16 } }),
+          ),
+        );
+      const advance = (ms: number) =>
+        act(() => {
+          vi.advanceTimersByTime(ms);
+        });
+      const readings = () =>
+        screen
+          .getAllByTestId("resource-monitor-header-button")
+          .map((button) => ({
+            name: button.getAttribute("aria-label"),
+            text: button.textContent,
+          }));
+
+      if (entry === "open under cover") setDesktopWindowOnScreen(false);
+      const first = render(monitor());
+      const trigger = screen.getByTestId("resource-monitor-header-button");
+      if (entry === "switch while open") show(15);
+      fireEvent.click(trigger);
+      if (entry === "switch while open") {
+        expect(trigger.getAttribute("aria-label")).toContain("cpu 15%");
+        hostScopeMock.scope = watchingSecondHostScope({});
+        hostScopeMock.hasExplicitPick = true;
+        hostScopeMock.streamBinding = fakeScopedStreamBinding();
+        first.rerender(monitor());
+      } else {
+        act(() => setDesktopWindowOnScreen(true));
+      }
+      show(10);
+      expect(screen.getByRole("searchbox")).toBeTruthy();
+      expect(trigger.getAttribute("aria-label")).toContain("cpu 10%");
+
+      // Reuse the named client. Only the probe wrapper changes on mount.
+      const count = streams.length;
+      render(monitor());
+      expect(streams).toHaveLength(count + 1);
+      fireEvent.click(trigger);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const closed = readings();
+      expect(closed.map(({ name }) => name)).toEqual(
+        Array(2).fill(expect.stringContaining("cpu unavailable")),
+      );
+      advance(1);
+      show(40);
+      expect(readings()).toEqual(closed);
+      advance(4998);
+      expect(readings()).toEqual(closed);
+      advance(1);
+      const updated = readings();
+      expect(updated).toHaveLength(2);
+      for (const { name, text } of updated) {
+        expect(name).toContain("cpu 40%");
+        expect(text).toContain("40%");
+      }
+    },
+  );
+
+  it("keeps the footer and headline equal on open and every host and desktop delivery", async () => {
+    installFakeTimers();
+    const desktop = Promise.withResolvers<DesktopProcessMetricsSnapshot>();
+    installDesktopMetricsBridge(() => desktop.promise);
+    const stub = renderPopoverForm("inline");
+    render(
+      <TooltipProvider>
+        <StatusBarResourceSegment
+          hostId={null}
+          hostLabel="Local"
+          hasExplicitPick={false}
+          watchesThisMachine
+          interactive
+        />
+      </TooltipProvider>,
+    );
+    const trigger = screen.getByTestId("resource-monitor-header-button");
+    const footer = screen.getByTestId("status-bar-resource-segment");
+    const show = (share: number) =>
+      act(() =>
+        stub
+          .emit()
+          .onSnapshot(
+            projection({ app: { ...app(), cpuPercent: share * 16 } }),
+          ),
+      );
+    const agree = (share: number) => {
+      const cpu = within(screen.getByRole("dialog"))
+        .getAllByText("CPU")
+        .find(
+          (node) => node.parentElement?.getAttribute("tabindex") === "0",
+        )?.parentElement;
+      expect(cpu?.textContent).toContain(share + "%");
+      expect(footer.getAttribute("aria-label")).toContain("cpu " + share + "%");
+      expect(trigger.getAttribute("aria-label")).toContain(
+        "cpu " + share + "%",
+      );
+    };
+    show(10);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    show(20);
+    expect(footer.getAttribute("aria-label")).toContain("cpu 10%");
+    fireEvent.click(trigger);
+    agree(20);
+    act(() => {
+      vi.advanceTimersByTime(125);
+    });
+    show(30);
+    agree(30);
+    await act(async () => {
+      desktop.resolve({
+        appMetrics: [desktopMetric({ cpu: { cpuSharePercent: 5 } })],
+      });
+      await desktop.promise;
+    });
+    agree(35);
+    act(() => {
+      vi.advanceTimersByTime(125);
+    });
+    show(40);
+    agree(45);
+  });
+
+  it("adds no display timer while open and resumes live readings on uncover", () => {
+    installFakeTimers();
+    onTestFinished(() => setDesktopWindowOnScreen(true));
+    const stub = renderPopoverForm("inline");
+    const trigger = screen.getByTestId("resource-monitor-header-button");
+    const show = (share: number) =>
+      act(() =>
+        stub
+          .emit()
+          .onSnapshot(
+            projection({ app: { ...app(), cpuPercent: share * 16 } }),
+          ),
+      );
+    show(10);
+    fireEvent.click(trigger);
+    const before = __visibleIntervalWakeupsForTests();
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    // Only the stock desktop sampler wakes once per second.
+    expect(__visibleIntervalWakeupsForTests() - before).toBe(2);
+    act(() => setDesktopWindowOnScreen(false));
+    show(50);
+    act(() => {
+      vi.advanceTimersByTime(6000);
+    });
+    expect(__visibleIntervalWakeupsForTests() - before).toBe(2);
+    expect(trigger.getAttribute("aria-label")).toContain("cpu 10%");
+    act(() => setDesktopWindowOnScreen(true));
+    expect(trigger.getAttribute("aria-label")).toContain("cpu 50%");
+    show(60);
+    expect(trigger.getAttribute("aria-label")).toContain("cpu 60%");
+  });
+
+  it("captures at close between deliveries and holds for five seconds from close", () => {
+    installFakeTimers();
+    const stub = renderPopoverForm("inline");
+    const trigger = screen.getByTestId("resource-monitor-header-button");
+    const show = (share: number) =>
+      act(() =>
+        stub
+          .emit()
+          .onSnapshot(
+            projection({ app: { ...app(), cpuPercent: share * 16 } }),
+          ),
+      );
+    const advance = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    const check = (share: number) =>
+      expect(trigger.getAttribute("aria-label")).toContain(
+        "cpu " + share + "%",
+      );
+    show(10);
+    advance(4800);
+    show(20);
+    fireEvent.click(trigger);
+    check(20);
+    advance(350);
+    show(30);
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    check(30);
+    show(40);
+    advance(4999);
+    check(30);
+    advance(1);
+    check(40);
+  });
 
   it("keeps the open panel attached to its trigger across header forms", () => {
     installStubFactory();
@@ -6002,7 +6312,8 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     );
   });
 
-  it("redraws the header button's reading when a new sample lands", () => {
+  it("redraws the header button's reading on the next display tick", () => {
+    installFakeTimers();
     const stub = renderPopoverForm("inline");
     act(() => {
       stub.emit().onSnapshot(projection({ app: app(), owners: [owner({})] }));
@@ -6020,6 +6331,9 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
       );
     });
 
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
     expect(button.getAttribute("aria-label")).not.toBe(before);
     expect(button.getAttribute("aria-label")).toContain("cpu 10");
   });
@@ -6094,6 +6408,7 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
 
     // The threshold itself is held once, at the status bar segment.
     it("turns the top strip's CPU icon the warning color once CPU crosses the threshold, and prints no number", () => {
+      installFakeTimers();
       const stub = renderPopoverForm("strip");
       const icon = (): Element | null =>
         screen
@@ -6106,10 +6421,16 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
         "text-warning-foreground",
       );
       emitCpu(stub, 1344);
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
       expect(icon()?.getAttribute("class")).not.toContain(
         "text-warning-foreground",
       );
       emitCpu(stub, 1360);
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
       expect(icon()?.getAttribute("class")).toContain(
         "text-warning-foreground",
       );
@@ -6149,6 +6470,7 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
   });
 
   it("Detailed reads the CPU value in the warning color once it crosses the threshold", () => {
+    installFakeTimers();
     const stub = renderPopoverForm("rows");
     const emitCpu = (cpu: number): void => {
       act(() => {
@@ -6168,6 +6490,9 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     emitCpu(100);
     expect(cpuValue()).not.toContain("text-warning-foreground");
     emitCpu(1472);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
     expect(cpuValue()).toContain("text-warning-foreground");
   });
 
@@ -6326,10 +6651,7 @@ describe.each([false, true])(
 
 describe("ResourceMonitorPopover · Traycer cloud with no computer", () => {
   it("offers one Connect a computer in place of the wait, and never Waiting for resource data", async () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
+    installFakeTimers();
     mountTestSelectionAuthority({ hosts: [] });
     hostScopeMock.scope = SINGLE_HOST_SCOPE;
     renderPopover();
@@ -6345,4 +6667,100 @@ describe("ResourceMonitorPopover · Traycer cloud with no computer", () => {
     expect(screen.getAllByText("Connect a computer")).toHaveLength(1);
     expect(screen.queryByText("Waiting for resource data.")).toBeNull();
   });
+});
+
+it("keeps a second renderer on five-second ticks while the first follows every live delivery", async () => {
+  installFakeTimers();
+  const first = installStubFactory();
+  const open = render(
+    <TooltipProvider>
+      <ResourceMonitorPopover
+        trigger="header-button"
+        form="inline"
+        claimsOpenAction={false}
+      />
+    </TooltipProvider>,
+  );
+  const trigger = screen.getByTestId("resource-monitor-header-button");
+  fireEvent.click(trigger);
+  expect(screen.getByRole("searchbox")).toBeTruthy();
+  // A second renderer has its own module graph, including its own registry.
+  vi.resetModules();
+  vi.doUnmock("@/stores/resources/resources-registry");
+  const { StatusBarResourceSegment: OtherSegment } =
+    await import("@/components/layout/status-bar/status-bar-resource-segment");
+  const { TooltipProvider: OtherProvider } =
+    await import("@/components/ui/tooltip");
+  const { resourcesRegistry: other } =
+    await import("@/stores/resources/resources-registry");
+  const { createResourcesStore } =
+    await import("@/stores/resources/resources-store");
+  const streams: ResourcesStreamCallbacks[] = [];
+  other.acquireGlobal({ transport: null }, null, () =>
+    createResourcesStore({
+      scope: { kind: "global" },
+      streamClientFactory: (_scope, callbacks) => {
+        streams.push(callbacks);
+        return { close: () => undefined, setDemand: () => undefined };
+      },
+    }),
+  );
+  const closed = render(
+    <OtherProvider>
+      <OtherSegment
+        hostId={null}
+        hostLabel="Local"
+        hasExplicitPick={false}
+        watchesThisMachine={false}
+        interactive={false}
+      />
+    </OtherProvider>,
+  );
+  try {
+    const button = screen.getByTestId("status-bar-resource-segment");
+    const show = (share: number) =>
+      act(() => {
+        const sample = projection({
+          app: { ...app(), cpuPercent: 16 * share },
+          owners: [],
+        });
+        first.emit().onSnapshot(sample);
+        streams[0].onSnapshot(sample);
+      });
+    show(10);
+    const changes = [0, 0];
+    for (let second = 1; second <= 60; second++) {
+      const before = [trigger, button].map((node) =>
+        node.getAttribute("aria-label"),
+      );
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      show(10 + second);
+      expect(trigger.getAttribute("aria-label")).toContain(
+        "cpu " + (10 + second) + "%",
+      );
+      act(() => {
+        vi.advanceTimersByTime(749);
+      });
+      expect(button.getAttribute("aria-label")).toBe(before[1]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(trigger.getAttribute("aria-label")).toContain(
+        "cpu " + (10 + second) + "%",
+      );
+      expect(button.getAttribute("aria-label")).toContain(
+        "cpu " + (10 + second - (second % 5)) + "%",
+      );
+      for (const [index, node] of [trigger, button].entries()) {
+        if (node.getAttribute("aria-label") !== before[index]) changes[index]++;
+      }
+    }
+    expect(changes).toEqual([60, 12]);
+  } finally {
+    closed.unmount();
+    other.releaseGlobal();
+    open.unmount();
+  }
 });

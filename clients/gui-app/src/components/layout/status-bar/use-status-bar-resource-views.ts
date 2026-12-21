@@ -4,11 +4,7 @@ import {
   useMemo,
   useSyncExternalStore,
 } from "react";
-import type { DesktopAppResourceUsage } from "@/lib/resources/desktop-app-resource-usage";
-import {
-  getDesktopAppResourceSnapshot,
-  subscribeDesktopAppResourceUsage,
-} from "@/hooks/resources/use-desktop-app-resource-usage";
+import { subscribeDesktopAppResourceUsage } from "@/hooks/resources/use-desktop-app-resource-usage";
 import { useGlobalResourcesPreCheckUnsupported } from "@/hooks/resources/use-global-resources-unsupported";
 import {
   statusBarResourceMetricViews,
@@ -16,10 +12,7 @@ import {
   type StatusBarResourceMetricView,
 } from "@/lib/resources/status-bar-resource-reading";
 import { CPU_WARNING_PERCENT } from "@/lib/layout/reading-density";
-import {
-  resourcesRegistry,
-  type ResourceHeader,
-} from "@/stores/resources/resources-registry";
+import { EMPTY_GLOBAL_RESOURCE_PROJECTION } from "@/stores/resources/resources-registry";
 import { useRegionValues } from "@/lib/layout-overrides";
 import {
   shownResourceMetrics,
@@ -27,6 +20,36 @@ import {
 } from "@/lib/layout/layout-values";
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
 import { SAMPLE_RESOURCE_VALUES } from "@/components/sample-workspace/sample-workspace-scene";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
+import {
+  useWsStreamClient,
+  readStreamClientViewerGeneration,
+} from "@/lib/host/stream-runtime-context";
+import {
+  type ResourceDisplayBinding,
+  type ResourceDisplayCut,
+  displayedResources,
+  holdResourceDisplay,
+  isResourceDisplayLive,
+} from "./resource-display-clock";
+
+function useDisplayScope(hostId: string | null) {
+  const client = useWsStreamClient();
+  const viewer = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+    currentViewerGeneration,
+  );
+  const owner = client && readStreamClientViewerGeneration(client);
+  return useMemo(
+    () =>
+      owner !== null && owner !== viewer ? null : { hostId, client, viewer },
+    [hostId, client, viewer, owner],
+  );
+}
 
 const CPU_ONLY: ReadonlyArray<ResourceMetric> = ["cpu"];
 
@@ -90,28 +113,33 @@ export function useStatusBarResourceMetrics(
   const live = input.active && metrics.length > 0 && !sample;
   const local = live && watchesThisMachine;
   const listeners = useMemo(() => createListeners(), []);
-  // The stream sibling releases its lease in passive cleanup. Disconnect
-  // first so that release cannot fan out to already detached readings.
-  useLayoutEffect(() => {
-    if (!live) return;
-    const release = resourcesRegistry.subscribeGlobal(listeners.publish);
-    // A delivery may have landed between render and this subscription.
-    listeners.publish();
-    return release;
-  }, [listeners, live]);
+  const scope = useDisplayScope(hostId);
+  const binding = useMemo(
+    () =>
+      live && scope ? { ...scope, local, hasExplicitPick, precheck } : null,
+    [live, scope, local, hasExplicitPick, precheck],
+  );
+  useLayoutEffect(
+    () =>
+      binding ? holdResourceDisplay(binding, listeners.publish) : undefined,
+    [binding, listeners],
+  );
   useEffect(() => {
     if (!local) return;
-    const release = subscribeDesktopAppResourceUsage(listeners.publish);
-    listeners.publish();
+    const publishLive = () => {
+      if (isResourceDisplayLive()) listeners.publish();
+    };
+    const release = subscribeDesktopAppResourceUsage(publishLive);
+    publishLive();
     return release;
-  }, [listeners, local]);
+  }, [local, listeners]);
 
   return useMemo(
     () =>
       createReadings({
         metrics,
         subscribe: listeners.subscribe,
-        local,
+        binding,
         precheck,
         hostId,
         hostLabel,
@@ -121,7 +149,7 @@ export function useStatusBarResourceMetrics(
     [
       metrics,
       listeners,
-      local,
+      binding,
       precheck,
       hostId,
       hostLabel,
@@ -136,7 +164,7 @@ export function useStatusBarResourceMetrics(
 function createReadings(
   input: Pick<ReadingScope, "hostId" | "hostLabel" | "hasExplicitPick"> &
     Pick<ResourceReadings, "metrics" | "subscribe"> & {
-      readonly local: boolean;
+      readonly binding: ResourceDisplayBinding | null;
       readonly precheck: boolean;
       readonly sample: boolean;
     },
@@ -144,7 +172,7 @@ function createReadings(
   const {
     metrics,
     subscribe,
-    local,
+    binding,
     precheck,
     hostId,
     hostLabel,
@@ -153,8 +181,8 @@ function createReadings(
   } = input;
   let previous:
     | {
-        readonly header: ResourceHeader;
-        readonly desktop: DesktopAppResourceUsage | null;
+        readonly header: ResourceDisplayCut["header"];
+        readonly desktop: ResourceDisplayCut["desktop"];
         readonly unsupported: boolean;
         readonly display: ResourceDisplay;
       }
@@ -163,11 +191,10 @@ function createReadings(
     metrics,
     subscribe,
     read() {
-      const header = resourcesRegistry.getResourceHeader();
-      const desktop = local ? getDesktopAppResourceSnapshot() : null;
-      const unsupported =
-        precheck ||
-        resourcesRegistry.getGlobalScopeSupport(hostId) === "unsupported";
+      const cut = displayedResources(binding);
+      const header = cut?.header ?? EMPTY_GLOBAL_RESOURCE_PROJECTION;
+      const desktop = cut?.desktop ?? null;
+      const unsupported = cut?.unsupported ?? precheck;
       if (
         previous?.header === header &&
         previous.desktop === desktop &&
