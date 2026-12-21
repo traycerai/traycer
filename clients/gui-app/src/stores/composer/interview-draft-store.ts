@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { create } from "zustand";
 import { retiredInterviewDraftKeyPrefix } from "@/lib/persist/keys";
 import type { DraftDocument } from "@traycer/protocol/host";
@@ -735,7 +736,7 @@ function applyInterviewHostDocumentChecked(
   // task, or an empty one, has no row to land on. A row saved under an empty
   // task or chat would not survive the next load, which skips such keys.
   if (epicId === null || chatId === null || blockId === null) return false;
-  const address = { epicId, chatId };
+  const address = { epicId, chatId: cloudChatIdOf(chatId) };
   if (writableChatDraftKey(address) === null) return false;
   useInterviewDraftStore.setState((state) => {
     const current = selectInterviewDraft(

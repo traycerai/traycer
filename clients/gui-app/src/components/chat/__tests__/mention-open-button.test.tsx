@@ -527,6 +527,32 @@ describe.each(RENDERERS)(
       expect(toastError).not.toHaveBeenCalled();
     });
 
+    it("opens the migrated chat named by a saved phase mention", async () => {
+      warmAnsweredTask([]);
+      const tabId = openTaskTab();
+      const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+      applyListedChats([
+        { chatId, ownerUserId: "teammate", pendingMove: false },
+      ]);
+      await drawn(
+        draw(
+          chatAttrs(
+            OPEN_TASK,
+            "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+          ),
+        ),
+        {
+          inOpenTask: true,
+          tabId: null,
+        },
+      );
+      await userEvent.click(chip());
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+        { role: "threads", tabs: [chatId] },
+      ]);
+    });
+
     it("opens a teammate's chat the task's list names but its own chats do not", async () => {
       warmAnsweredTask([]);
       const tabId = openTaskTab();

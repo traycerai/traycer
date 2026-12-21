@@ -8,12 +8,16 @@ import {
   type Mock,
 } from "vitest";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
   parseNotificationPayload,
   routeNotificationForHost,
 } from "@/lib/notifications/payload";
-import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
+import {
+  rowFromCloudFeedRow,
+  rowFromHostEntry,
+} from "@/stores/notifications/merged-notifications";
 import type {
   NotificationPayload,
   TerminalNotificationPayload,
@@ -30,6 +34,7 @@ import {
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import type {
   EpicCanvasState,
@@ -130,6 +135,91 @@ afterEach(() => {
 });
 
 describe("open-chat notification routing, same-id tile in the same canvas", () => {
+  it.each(["host", "cloud"])(
+    "routes a pre-migration chat-stopped %s feed row to its current tile",
+    (origin) => {
+      const sourceChatId =
+        "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+      const canonicalChatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+      const feedRow: HostNotificationsCloudFeedRowV112 = {
+        entryId: "phase-chat-stopped",
+        originHostId: "host-a",
+        coalesceKey: `agent.stopped:${sourceChatId}`,
+        entry: {
+          id: "phase-chat-stopped",
+          updatedAt: 10,
+          readAt: null,
+          kind: "agent.stopped",
+          sourceRef: sourceChatId,
+          severity: "done",
+          outcome: "completed",
+          epicId: "epic-1",
+          chatId: sourceChatId,
+          payload: {
+            kind: "chat",
+            epicId: "epic-1",
+            chatId: sourceChatId,
+            hostId: "host-a",
+            agentName: "Phase agent",
+            taskTitle: "Phase task",
+            outcome: "completed",
+          },
+        },
+        presentation: { epicTitle: "Phase task", chatTitle: "Phase agent" },
+      };
+      const cloud = useCloudNotificationsStore.getState();
+      cloud.reset();
+      try {
+        cloud.applySnapshot({
+          rows: [feedRow],
+          summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+          version: 1,
+        });
+        const normalized =
+          useCloudNotificationsStore.getState().rawSnapshot?.rowList[0];
+        if (normalized === undefined) {
+          throw new Error("expected the accepted cloud feed row");
+        }
+        const row =
+          origin === "host"
+            ? rowFromHostEntry(feedRow.entry)
+            : rowFromCloudFeedRow(normalized);
+        if (row.payload === null) throw new Error("expected a chat route");
+        const tile = makeOpenableNodeRef({
+          id: canonicalChatId,
+          instanceId: "inst-phase-chat",
+          type: "chat",
+          name: "Phase chat",
+          hostId: "host-a",
+        });
+        seedCanvasWithTiles([tile]);
+        const navigate = vi.fn();
+
+        expect(row.payload).toMatchObject({
+          kind: "chat",
+          epicId: "epic-1",
+          chatId: canonicalChatId,
+          hostId: "host-a",
+        });
+        expect(
+          routeNotificationForHost(navigate, row.payload, 1_000, {
+            originHostId: normalized.originHostId,
+            effectiveHostId: "host-a",
+          }),
+        ).toBe(true);
+        const intent: unknown = navigate.mock.calls[0]?.[0];
+        expect(intent).toMatchObject({
+          search: {
+            focusArtifactId: canonicalChatId,
+            focusTileInstanceId: tile.instanceId,
+          },
+        });
+      } finally {
+        useCloudNotificationsStore.getState().reset();
+      }
+    },
+  );
+
   it.each([
     [
       "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",

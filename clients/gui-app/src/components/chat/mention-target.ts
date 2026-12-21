@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { MentionAttachment } from "@traycer/protocol/common/composer-mention-attrs";
 
 /** What an @-mention in a sent message names. */
@@ -68,7 +69,9 @@ function entityTarget(mention: MentionAttachment): MentionTarget | null {
     case "epic":
       return { kind: "task", taskId };
     case "chat":
-      return inTask(mention.chatId);
+      return inTask(
+        mention.chatId === null ? null : cloudChatIdOf(mention.chatId),
+      );
     case "terminal-agent":
       return inTask(mention.terminalAgentId);
     case "bot":

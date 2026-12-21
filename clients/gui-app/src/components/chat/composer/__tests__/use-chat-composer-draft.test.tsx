@@ -35,6 +35,8 @@ import {
 } from "../../quote/append-quote-to-draft";
 
 import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
 import { chatMention } from "./chat-mention-fixture";
@@ -48,6 +50,7 @@ import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { composerHostDocument } from "./composer-host-document-fixture";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
 import {
   useComposerHashPaste,
@@ -202,6 +205,45 @@ const EMPTY_DOC: JsonContent = {
 };
 
 const EMPTY_SELECTION = { from: 1, to: 1 } as const;
+const PHASE_CHAT_ID = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+const CLOUD_PHASE_CHAT_ID = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+const DRAFT_STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
+
+function savedDraft(text: string, draftId: string, generation: number) {
+  return {
+    content: doc(text),
+    selection: null,
+    draftId,
+    revision: generation,
+    resetEpoch: 0,
+    hostRevision: 0,
+    lastTouchedAt: generation,
+    generation,
+    syncedGeneration: 0,
+    ownerHostId: null,
+    origin: null,
+    supersedes: null,
+    publication: null,
+    chatTitle: null,
+    epicTitle: null,
+  };
+}
+
+async function rehydrateSavedDrafts(
+  drafts: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const locks = installFakeWebLocks();
+  try {
+    window.localStorage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({ version: 1, state: { drafts } }),
+    );
+    await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
+  } finally {
+    locks.restore();
+  }
+}
 
 function fakeHandle(ready: boolean) {
   const { handle, setContent, syncContent, resetContent, markReady } =
@@ -251,6 +293,74 @@ function renderBridgeHook(initial: BridgeHookProps) {
 }
 
 describe("useChatComposerDraft bridge", () => {
+  it("restores an unsynced phase-chat draft under the chat id of its migrated tile", async () => {
+    await rehydrateSavedDrafts({
+      [chatDraftKey(epic1Chat(PHASE_CHAT_ID))]: savedDraft(
+        "still local and unsynced",
+        "draft-phase-local",
+        3,
+      ),
+    });
+    const editorRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+
+    const restored = renderBridgeHook({
+      chatId: CLOUD_PHASE_CHAT_ID,
+      editorRef,
+      editorReadyTick: 0,
+    });
+
+    expect(restored.result.current.initialContent).toEqual(
+      doc("still local and unsynced"),
+    );
+    expect(
+      readComposerDraftSnapshot(epic1Chat(CLOUD_PHASE_CHAT_ID)).draftId,
+    ).toBe("draft-phase-local");
+  });
+
+  it("keeps both saved edits when the canonical phase-chat draft already exists", async () => {
+    await rehydrateSavedDrafts({
+      [chatDraftKey(epic1Chat(PHASE_CHAT_ID))]: savedDraft(
+        "older phase-key edit",
+        "draft-phase-old",
+        3,
+      ),
+      [chatDraftKey(epic1Chat(CLOUD_PHASE_CHAT_ID))]: savedDraft(
+        "newer canonical edit",
+        "draft-phase-current",
+        6,
+      ),
+    });
+    const editorRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+
+    const restored = renderBridgeHook({
+      chatId: CLOUD_PHASE_CHAT_ID,
+      editorRef,
+      editorReadyTick: 0,
+    });
+
+    expect(restored.result.current.initialContent).toEqual(
+      doc("newer canonical edit"),
+    );
+    expect(
+      readComposerDraftSnapshot(epic1Chat(CLOUD_PHASE_CHAT_ID)),
+    ).toMatchObject({
+      content: doc("newer canonical edit"),
+      draftId: "draft-phase-current",
+      revision: 6,
+      syncedGeneration: 0,
+    });
+    expect(readComposerDraftSnapshot(epic1Chat(PHASE_CHAT_ID))).toMatchObject({
+      content: doc("older phase-key edit"),
+      draftId: "draft-phase-old",
+      revision: 3,
+      syncedGeneration: 0,
+    });
+  });
+
   it("applies a resetEpoch bump immediately when the handle is already ready (normal epoch-change path)", () => {
     const taskId = "task-1";
     const { handle, syncContent } = fakeHandle(true);

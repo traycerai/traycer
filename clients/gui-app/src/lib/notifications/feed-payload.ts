@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { weakMapMemoize } from "reselect";
 import {
   parseKnownHostNotificationPayloadForKind,
@@ -14,7 +15,15 @@ const validate = weakMapMemoize(
     payload: HostNotificationCloudEntryV212["payload"],
     kind: HostNotificationCloudEntryV212["kind"],
   ) => {
-    const known = parseKnownHostNotificationPayloadForKind(kind, payload);
+    const parsed = parseKnownHostNotificationPayloadForKind(kind, payload);
+    // Host and cloud rows are routed directly from this validated payload.
+    const known =
+      parsed &&
+      "chatId" in parsed &&
+      typeof parsed.chatId === "string" &&
+      !("surface" in parsed && parsed.surface === "terminal")
+        ? { ...parsed, chatId: cloudChatIdOf(parsed.chatId) }
+        : parsed;
     const sender =
       known === null || known.kind === "epic"
         ? null

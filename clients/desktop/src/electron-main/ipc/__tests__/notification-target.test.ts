@@ -511,6 +511,53 @@ describe("findWindowIdForOpenChat", () => {
     },
   );
 
+  it("finds the non-MRU window from its raw pre-migration chat snapshot", () => {
+    const sourceChatId =
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const canonicalChatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const target = parseNotificationClickTarget({
+      kind: "notificationActivation",
+      version: 1,
+      route: { kind: "chat", epicId: "epic-1", chatId: sourceChatId },
+      feed: VALID_FEED,
+      originHostId: "host-a",
+    });
+    const registry = new FakeRegistry(["window-mru", "window-before-save"]);
+    const state = new FakePerWindowState([
+      [
+        "window-mru",
+        snapshotWithTile({
+          tabId: "tab-mru",
+          epicId: "epic-1",
+          tileId: sourceChatId,
+          tileType: "chat",
+          hostId: "host-b",
+        }),
+      ],
+      [
+        "window-before-save",
+        snapshotWithTile({
+          tabId: "tab-before-save",
+          epicId: "epic-1",
+          tileId: sourceChatId,
+          tileType: "chat",
+          hostId: "host-a",
+        }),
+      ],
+    ]);
+
+    expect(target.chatId).toBe(canonicalChatId);
+    expect(
+      findWindowIdForOpenChat(
+        registry,
+        state,
+        "epic-1",
+        target.chatId ?? "",
+        target.originHostId,
+      ),
+    ).toBe("window-before-save");
+  });
+
   it("leaves terminal-surface ids unchanged when matching their open tile", () => {
     const terminalId =
       "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";

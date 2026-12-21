@@ -1,4 +1,5 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+import { knownFeedPayload } from "./feed-payload";
 import type {
   HostNotificationCloudEntryV212,
   HostNotificationsEntityRef,
@@ -17,9 +18,14 @@ export function notificationEntityFromHostEntry(
   entry: HostNotificationCloudEntryV212,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
-  return entry.chatId === null
-    ? { epicId: entry.epicId }
-    : { epicId: entry.epicId, chatId: cloudChatIdOf(entry.chatId) };
+  if (entry.chatId === null) return { epicId: entry.epicId };
+  const payload = knownFeedPayload(entry);
+  const terminal =
+    payload?.kind === "a2a_review_decided" && payload.surface === "terminal";
+  return {
+    epicId: entry.epicId,
+    chatId: terminal ? entry.chatId : cloudChatIdOf(entry.chatId),
+  };
 }
 
 /** Returns the table entity addressed by an app-local notification payload. */

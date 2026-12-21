@@ -66,6 +66,23 @@ afterEach(() => {
 });
 
 describe("an interview draft saved by today's build, keyed by chat and block", () => {
+  it("keeps a phase answer with the same block and task after chat migration", async () => {
+    const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    window.localStorage.setItem(
+      RETIRED_KEY.replace(CHAT, old),
+      row({ targetEpicId: TASK_A }),
+    );
+    rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
+    expect(
+      readInterviewDraftSnapshot({ epicId: TASK_A, chatId }, BLOCK),
+    ).toMatchObject({ draftId: "draft-1", pageIndex: 1 });
+    expect(
+      readInterviewDraftSnapshot({ epicId: TASK_B, chatId }, BLOCK),
+    ).toBeNull();
+  });
+
   it("moves under its task with its value minus the task, and the same chat id in another task sees nothing", async () => {
     window.localStorage.setItem(
       RETIRED_KEY,

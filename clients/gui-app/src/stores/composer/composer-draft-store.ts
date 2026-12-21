@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
   COMPOSER_DRAFTS_KEY as COMPOSER_RECORD_KEY,
   stampDraftKey,
@@ -573,6 +574,22 @@ function maybeClaimDesktopComposerDrafts(
   }
 }
 
+// Resolve addresses only after owner scoping, draft identity derivation and
+// attachment hydration. A distinct edit already in the new slot wins that
+// slot, leaving both edits available by their original draft IDs.
+function restoreChatAddresses(drafts: Partial<Record<string, DraftState>>) {
+  for (const [key, draft] of Object.entries(drafts)) {
+    const address = chatDraftAddressFromKey(key);
+    if (!address || !draft) continue;
+    const chatId = cloudChatIdOf(address.chatId);
+    if (chatId === address.chatId) continue;
+    const target = chatDraftKey({ epicId: address.epicId, chatId });
+    if (drafts[target] !== undefined) continue;
+    drafts[target] = draft;
+    delete drafts[key];
+  }
+}
+
 function scopePersistedComposerState(
   persistedState: unknown,
   owner: string,
@@ -1061,6 +1078,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           if (draft !== undefined) drafts[key] = draft;
         }
         mergeWindowAnnotationsIntoDrafts(drafts, windowAnnotations, held);
+        restoreChatAddresses(drafts);
         Object.assign(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
@@ -1676,7 +1694,23 @@ export function readStoredComposerDraftContent(
   if (!hasDraftMap(persisted)) return null;
   const key = chatDraftKey(address);
   const stamped = stampDraftKey(owner, key);
-  const raw = persisted.drafts[stamped];
+  // A second window can read main's snapshot before the restored composer
+  // has written its first edit under the new key.
+  let raw = persisted.drafts[stamped];
+  if (raw === undefined) {
+    for (const [savedKey, row] of Object.entries(
+      ownerScopedEntries(persisted.drafts, owner),
+    )) {
+      const saved = chatDraftAddressFromKey(savedKey);
+      if (
+        saved?.epicId === address.epicId &&
+        cloudChatIdOf(saved.chatId) === address.chatId
+      ) {
+        raw = row;
+        break;
+      }
+    }
+  }
   const rows =
     draftHome.kind === "desktop"
       ? deserializedEntries({ [key]: raw })
@@ -2153,7 +2187,7 @@ function draftsWithHostDocument(
   // empty one, has no row to land on. A row saved under an empty task or chat
   // would not survive the next load, which skips such keys.
   if (epicId === null || chatId === null) return null;
-  const key = writableChatDraftKey({ epicId, chatId });
+  const key = writableChatDraftKey({ epicId, chatId: cloudChatIdOf(chatId) });
   if (key === null) return null;
   // A row re-keyed by the fork rule (or fenced after a submit) must not be
   // pulled back to a retired identity by an echo for the old id that was

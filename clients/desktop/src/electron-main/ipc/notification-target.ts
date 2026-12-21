@@ -240,7 +240,14 @@ function tileMatchesContent(
   allowedTypes: ReadonlySet<string> | null,
 ): boolean {
   if (!isJsonRecord(tile)) return false;
-  if (tile.id !== contentId) return false;
+  // Main can still hold the serialized tile from before renderer hydration.
+  const id =
+    allowedTypes === CHAT_TILE_TYPES &&
+    tile.type === "chat" &&
+    typeof tile.id === "string"
+      ? cloudChatIdOf(tile.id)
+      : tile.id;
+  if (id !== contentId) return false;
   if (
     allowedTypes !== null &&
     (typeof tile.type !== "string" || !allowedTypes.has(tile.type))
