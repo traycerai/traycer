@@ -68,7 +68,14 @@ export const markdownRevisionAuthorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("person"), userId: z.string().min(1) }).strict(),
     z.object({ kind: z.literal("agent"), chatId: z.string().min(1) }).strict(),
-    z.object({ kind: z.literal("system") }).strict(),
+    z
+      .object({
+        kind: z.literal("system"),
+        // An external save has no editor session or known person. Absence
+        // preserves the original meaning and bytes of system captures.
+        source: z.literal("watcher").optional(),
+      })
+      .strict(),
     z.object({ kind: z.literal("migration") }).strict(),
   ]),
 );
@@ -125,6 +132,20 @@ export const markdownRevisionManifestSchema = lazySchema(() =>
     })
     .strict()
     .superRefine((manifest, ctx) => {
+      if (
+        manifest.author.kind === "system" &&
+        manifest.author.source === "watcher" &&
+        (manifest.parent === null ||
+          manifest.editorSessionId !== null ||
+          (manifest.merge !== null && manifest.merge.superseded.length !== 0))
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "a watcher save updates tracked Markdown outside an editor session",
+          path: ["author", "source"],
+        });
+      }
       if (manifest.merge !== null && manifest.parent === null) {
         ctx.addIssue({
           code: "custom",
