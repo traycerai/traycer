@@ -6299,6 +6299,7 @@ function voidedTranscriptWindow(
       (message.role === "user" ||
         isTransientLiveAssistantMessageId(message.messageId)),
   );
+  const liveEvents = input.rowCount > 0 ? window.liveEvents : [];
   const carriedStaleSpans = input.rowCount > 0 ? staleCarrySpans(window) : [];
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
   return {
@@ -6327,7 +6328,8 @@ function voidedTranscriptWindow(
     // owned no ordinal yet was discarded here and stayed gone until the
     // replacement index named it. Gated on `rowCount` for the same reason the
     // records are: a zero-row authority says those rows no longer exist.
-    liveEvents: input.rowCount > 0 ? window.liveEvents : [],
+    liveEvents,
+    hydratedBytes: recordsByteLength(liveMessages, liveEvents),
     // The discarded bodies stay renderable while the replacement index
     // streams in - see {@link TranscriptWindow.staleSpans}. A zero-row
     // authority means the rows themselves are gone, so nothing is carried.

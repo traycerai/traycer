@@ -77,6 +77,13 @@ function persistedRow<T extends object>(
   return row;
 }
 
+function docOf(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
 function containsB64String(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(containsB64String);
   if (typeof value === "object" && value !== null) {
@@ -242,5 +249,44 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
       content,
     );
     expect(containsB64String(partialized.drafts[stamped(taskId)])).toBe(false);
+  });
+
+  it("persists the held rows under the owner's stamp: an odd key, an updated row and a removed row of separate drafts", () => {
+    const odd = "chat/a b:@%";
+    const store = useComposerDraftStore;
+    store.getState().setSnapshot(epic1Chat("kept"), docOf("one"), null);
+    store.getState().setSnapshot(epic1Chat(odd), docOf("odd"), null);
+    store.getState().setSnapshot(epic1Chat("removed"), docOf("gone"), null);
+    const partialize = store.persist.getOptions().partialize;
+    if (partialize === undefined) throw new Error("the store persists drafts");
+    const first = partialize(store.getState());
+
+    store.getState().setSnapshot(epic1Chat("kept"), docOf("two"), null);
+    const removedKey = chatDraftKey(epic1Chat("removed"));
+    store.setState({
+      drafts: {
+        ...Object.fromEntries(
+          Object.entries(store.getState().drafts).filter(
+            ([key]) => key !== removedKey,
+          ),
+        ),
+        [chatDraftKey(epic1Chat("empty"))]: undefined,
+      },
+    });
+    const second = partialize(store.getState());
+
+    expect(Object.keys(first.drafts)).toEqual(
+      ["kept", odd, "removed"].map(stamped),
+    );
+    expect(persistedRow(first.drafts[stamped("kept")])?.content).toEqual(
+      docOf("one"),
+    );
+    expect(Object.keys(second.drafts)).toEqual([stamped("kept"), stamped(odd)]);
+    expect(persistedRow(second.drafts[stamped("kept")])?.content).toEqual(
+      docOf("two"),
+    );
+    expect(persistedRow(second.drafts[stamped(odd)])?.content).toEqual(
+      docOf("odd"),
+    );
   });
 });
