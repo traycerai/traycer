@@ -458,7 +458,7 @@ function SwitchMenu(props: SwitchProps): ReactNode {
       <PopoverContent
         layout="panel"
         align="start"
-        className="w-80"
+        className="w-[min(92vw,20rem)]"
         aria-label="Switch environment"
       >
         <EnvironmentChoices

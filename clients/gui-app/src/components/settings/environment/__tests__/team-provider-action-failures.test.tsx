@@ -580,7 +580,9 @@ describe("Cloud provider writes", () => {
   it("deletes a host visibility override when the switch returns to the environment value", async () => {
     const harness = await editor({});
     const path = `/api/v3/environments/env-a/host-overrides/${hostMode.hostId}/model_provider_config`;
-    harness.cloudResponses.set(`DELETE ${path}`, () => authnAnswer(403, {}));
+    harness.cloudResponses.set(`DELETE ${path}`, () =>
+      authnAnswer(200, { outcome: "saved", revision: 5 }),
+    );
     renderModels(
       harness,
       {
@@ -606,7 +608,7 @@ describe("Cloud provider writes", () => {
       const deletion = harness.queryClient
         .getMutationCache()
         .find({ mutationKey: hostOverrideMutationKeys.delete() });
-      expect(deletion?.state.status).toBe("success");
+      expect(deletion?.state.data).toMatchObject({ outcome: "saved" });
     });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   });

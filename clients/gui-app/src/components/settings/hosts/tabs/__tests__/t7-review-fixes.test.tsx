@@ -599,6 +599,12 @@ describe("T7 review fixes", () => {
     expect(screen.getByTestId("use-default-fallback").textContent).toBe(
       "No shell set",
     );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Use default" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Use default" }));
+    await screen.findByRole("dialog", { name: "Use the Acme default?" });
     await user.click(
       screen.getByRole("button", { name: "Use Acme’s shell on Alpha" }),
     );

@@ -958,7 +958,8 @@ scope hint stays hidden.
 Environment rows show **Used by all N**, **Used by both**, or **Used by K of N**
 once the host list is complete. OS rows count hosts with that OS; an `any` row
 skips hosts that have an OS-specific row. Host changes that match the
-environment or default value remove that override. **Use default** previews
+environment or default value remove that override, except variables: a host
+variable saved equal to the environment's value stays the host's own. **Use default** previews
 the host's current value and the environment value before confirming.
 The rail reads **off** when the provider is off on the selected computer, and
 that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model

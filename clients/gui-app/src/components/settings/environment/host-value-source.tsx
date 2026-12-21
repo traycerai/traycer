@@ -73,9 +73,13 @@ export function UseDefaultButton(props: {
   readonly onConfirm: () => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  // A WebKit click does not focus the button, so the dialog is told where to
+  // return focus.
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   return (
     <>
       <Button
+        ref={setTrigger}
         type="button"
         size="sm"
         variant="ghost"
@@ -88,6 +92,7 @@ export function UseDefaultButton(props: {
       </Button>
       <UseDefaultDialog
         open={open}
+        returnFocusTo={trigger}
         onOpenChange={setOpen}
         hostName={props.hostName}
         environmentName={props.environmentName}
@@ -106,6 +111,7 @@ export function UseDefaultButton(props: {
 
 function UseDefaultDialog(props: {
   readonly open: boolean;
+  readonly returnFocusTo: HTMLElement | null;
   readonly onOpenChange: (open: boolean) => void;
   readonly hostName: string;
   readonly environmentName: string;
@@ -121,6 +127,7 @@ function UseDefaultDialog(props: {
       <DialogContent
         layout="banded"
         showCloseButton={false}
+        returnFocusTo={props.returnFocusTo}
         className="flex w-[min(92vw,26rem)] flex-col sm:max-w-md"
         data-testid="use-default-dialog"
       >

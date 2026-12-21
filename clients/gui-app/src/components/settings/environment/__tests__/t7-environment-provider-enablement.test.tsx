@@ -104,7 +104,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(useSettingsScopeStore.getState().entries.providers).toMatchObject({
       hostId: "host-scope",
     });
-    await userEvent.click(screen.getByRole("button", { name: "Environment" }));
+    expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
     await userEvent.click(railButton("Codex"));
     await userEvent.click(
       await screen.findByRole("tab", { name: "Permissions" }),
@@ -115,14 +115,15 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       ).toEqual({
         providerId: "codex",
         segment: "permissions",
-        environmentTab: "permissions",
+        environmentTab: null,
       });
     });
     useSettingsScopeStore.getState().beginHandoff();
     view.unmount();
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
     expect(
-      await screen.findByRole("button", { name: "Choose host" }),
+      screen.getByRole("button", { name: "Host: Scope host" }),
     ).toBeTruthy();
     const rail = screen.getByRole("navigation", { name: "Providers" });
     expect(
