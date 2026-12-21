@@ -191,7 +191,20 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
     expect(decodeMarkdownRevision(encoder.encode(expected))).toEqual(envelope);
   });
 
-  it("strictly refuses watcher metadata on births, other sources, other authors, merges, or editors", () => {
+  it("retains watcher origin and the shared base when two computers edit different paragraphs", () => {
+    const envelope = withManifest({
+      author: { kind: "system", source: "watcher" },
+      editorSessionId: null,
+      parent: HASH_C,
+      merge: { base: HASH_B, superseded: [] },
+    });
+    const bytes = encodeMarkdownRevision(envelope);
+    const decoded = decodeMarkdownRevision(bytes);
+    expect(decoded.manifest).toEqual(envelope.manifest);
+    expect(encodeMarkdownRevision(decoded)).toEqual(bytes);
+  });
+
+  it("strictly refuses watcher metadata on births, other sources, other authors, dropped hunks, or editors", () => {
     const watcher = withManifest({
       author: { kind: "system", source: "watcher" },
       editorSessionId: null,
@@ -212,7 +225,7 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
         encodeMarkdownRevision(
           withManifest({
             author: { kind: "system", source: "watcher" },
-            merge: { base: HASH_B, superseded: [] },
+            merge: { base: HASH_B, superseded: [HASH_C] },
             editorSessionId: null,
           }),
         ),
@@ -229,7 +242,23 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
       /a watcher save updates tracked Markdown outside an editor session/u,
     );
 
-    const invalidAuthors: readonly unknown[] = [
+    const transient = withManifest({ ...watcher.manifest, transient: true });
+    expectInvalid(() => encodeMarkdownRevision(transient), /transient/u);
+    const invalid: readonly unknown[] = [
+      transient,
+      withManifest({ ...watcher.manifest, parent: null }),
+      withManifest({ ...watcher.manifest, editorSessionId: "session-1" }),
+      withManifest({
+        ...watcher.manifest,
+        merge: { base: HASH_B, superseded: [HASH_C] },
+      }),
+      {
+        ...watcher,
+        manifest: {
+          ...watcher.manifest,
+          author: { kind: "migration", source: "watcher" },
+        },
+      },
       {
         ...watcher,
         manifest: {
@@ -252,7 +281,11 @@ describe("encodeMarkdownRevision / decodeMarkdownRevision", () => {
         },
       },
     ];
-    for (const candidate of invalidAuthors) {
+    for (const candidate of invalid) {
+      expectInvalid(
+        () => decodeMarkdownRevision(encoder.encode(JSON.stringify(candidate))),
+        /invalid|unrecognized|transient|watcher/iu,
+      );
       expect(markdownRevisionEnvelopeSchema.safeParse(candidate).success).toBe(
         false,
       );

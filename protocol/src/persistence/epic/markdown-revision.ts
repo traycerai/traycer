@@ -137,7 +137,7 @@ export const markdownRevisionManifestSchema = lazySchema(() =>
         manifest.author.source === "watcher" &&
         (manifest.parent === null ||
           manifest.editorSessionId !== null ||
-          manifest.merge !== null)
+          (manifest.merge !== null && manifest.merge.superseded.length !== 0))
       ) {
         ctx.addIssue({
           code: "custom",
