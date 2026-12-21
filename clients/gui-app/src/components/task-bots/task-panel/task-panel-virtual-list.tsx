@@ -282,6 +282,9 @@ export function TaskPanelVirtualList(props: {
   readonly pinStore?: VirtualRowPinStore;
   readonly canFocusRow: (key: string) => boolean;
   readonly revealActive: boolean;
+  readonly onVisibleRows?:
+    | ((keys: readonly string[] | null) => void)
+    | undefined;
   /**
    * Puts the mounted rows, in row order, inside the caller's own elements,
    * such as a labelled region around a group's rows; `null` draws them as
@@ -293,7 +296,7 @@ export function TaskPanelVirtualList(props: {
     | null;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow } = props;
+  const { rows, canFocusRow, onVisibleRows } = props;
   const [region, setRegion] = useState<HTMLDivElement | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const clearFocusedKey = useCallback((key: string): void => {
@@ -712,6 +715,72 @@ export function TaskPanelVirtualList(props: {
     restoredWindow,
   ]);
   const totalSize = virtualizer.getTotalSize();
+  const viewportHeight = virtualizer.scrollRect?.height;
+  // Overscan, pins and keyboard neighbours may mount rows far outside the
+  // viewport. Only the intersection with the scrollport can trigger reads.
+  useLayoutEffect(() => {
+    if (!onVisibleRows) return;
+    if (!region || !scroller || !viewportHeight) {
+      onVisibleRows(null);
+      return;
+    }
+    const search = scroller.querySelector<HTMLElement>(
+      '[data-testid="task-panel-bots-search-bar"]',
+    );
+    const report = (): void => {
+      if (
+        !region.isConnected ||
+        !scroller.clientWidth ||
+        !scroller.clientHeight ||
+        document.hidden
+      ) {
+        onVisibleRows(null);
+        return;
+      }
+      const covered = search
+        ? Math.max(
+            0,
+            search.getBoundingClientRect().bottom -
+              scroller.getBoundingClientRect().top -
+              scroller.clientTop,
+          )
+        : 0;
+      const top = scroller.scrollTop + scroller.clientTop - margin;
+      const start = Math.max(0, top + covered);
+      const end = Math.min(totalSize, top + scroller.clientHeight);
+      const visible =
+        end > start
+          ? viewportWindow(virtualizer, start + margin, end - start)
+          : null;
+      onVisibleRows(
+        visible === null
+          ? []
+          : rows.slice(visible.first, visible.last + 1).map((row) => row.key),
+      );
+    };
+    report();
+    scroller.addEventListener("scroll", report, { passive: true });
+    document.addEventListener("visibilitychange", report);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(report);
+    observer?.observe(scroller);
+    observer?.observe(region);
+    if (search) observer?.observe(search);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", report);
+      scroller.removeEventListener("scroll", report);
+    };
+  }, [
+    margin,
+    onVisibleRows,
+    region,
+    rows,
+    scroller,
+    totalSize,
+    virtualizer,
+    viewportHeight,
+  ]);
   // A size commit can change the end without a scroller resize or scroll.
   useLayoutEffect(() => {
     if (scroller === null || scroller.clientHeight === 0) return;

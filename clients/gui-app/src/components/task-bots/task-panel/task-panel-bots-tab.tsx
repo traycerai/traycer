@@ -148,6 +148,14 @@ import {
   type ArchivePages,
   type ThreadPages,
 } from "./use-archive-pages";
+import type { ArchivedThreadPreviewParent } from "@traycer/protocol/host/epic/archived-thread-preview";
+import { previewParentKey, type ThreadPreview } from "./archive-thread-session";
+import { useArchiveThreadPreviews } from "./use-archive-thread-previews";
+import {
+  type AppendPreviewRows,
+  hasPreviewAction,
+  useAppendPreviewRows,
+} from "./archive-preview-rows";
 import { TaskBotsSearchingContext } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
@@ -317,6 +325,8 @@ function TaskBotsList(
   const sessionHostId = useEpicSessionHostId();
   const { botLimit, pages, changePage, pins } = archivePages;
   const pinnedKeys = usePinnedRowKeys(pins);
+  const remote = useArchiveThreadPreviews(showArchived && !whole);
+  const appendPreviews = useAppendPreviewRows(remote?.entries, pins);
   const buildLive = useCallback(
     (held: ReadonlySet<string>) =>
       liveBotSection({
@@ -326,6 +336,8 @@ function TaskBotsList(
         pages,
         held,
         bots: props.bots,
+        previews: remote?.entries,
+        appendPreviews,
         viewerId,
         threadFilter,
         showArchived,
@@ -336,6 +348,8 @@ function TaskBotsList(
       props.sessionHostId,
       pages,
       props.bots,
+      remote,
+      appendPreviews,
       viewerId,
       threadFilter,
       showArchived,
@@ -405,6 +419,22 @@ function TaskBotsList(
     () => (held.size === 0 ? removedPage : buildRemoved(held)),
     [buildRemoved, held, removedPage],
   );
+  const reportVisible = useCallback(
+    (keys: readonly string[] | null) => {
+      if (!remote) return;
+      if (keys === null) {
+        remote.setDemand(null);
+        return;
+      }
+      const parents = new Set<ArchivedThreadPreviewParent>();
+      for (const key of keys) {
+        const parent = live.parents.get(key);
+        if (parent) parents.add(parent);
+      }
+      remote.setDemand([...parents]);
+    },
+    [live, remote],
+  );
   const restoreHostIds = canEdit
     ? [...new Set([...removed.restoreHostIds, ...live.restoreHostIds])]
     : [];
@@ -469,20 +499,28 @@ function TaskBotsList(
     [empty, live, removed, teammateRows],
   );
   const canFocusRow = useCallback(
-    (key: string) =>
-      canFocusBotRow(key, {
+    (key: string) => {
+      if (key.startsWith("preview-action:")) {
+        const preview = remote?.entries.get(
+          key.slice("preview-action:".length),
+        );
+        return preview !== undefined && hasPreviewAction(preview);
+      }
+      return canFocusBotRow(key, {
         sections: [live, removed],
         pendingRestores,
         canEdit,
         restoreSupport: restoreSupportByHost,
         reportAvailable,
         isSetAside,
-      }),
+      });
+    },
     [
       canEdit,
       isSetAside,
       live,
       pendingRestores,
+      remote,
       removed,
       reportAvailable,
       restoreSupportByHost,
@@ -500,6 +538,7 @@ function TaskBotsList(
           loadMore={archivePages.loadMore}
           revealActive={props.revealActive}
           canFocusRow={canFocusRow}
+          onVisibleRows={remote ? reportVisible : undefined}
           arrange={null}
         />
       </PendingRestoresContext>
@@ -512,6 +551,7 @@ function TaskBotsList(
  * that stands for one opens, and the host each Restore row restores on.
  */
 interface RowSection {
+  readonly parents: ReadonlyMap<string, ArchivedThreadPreviewParent>;
   readonly rows: ReadonlyArray<PanelVirtualRow>;
   readonly focusChats: ReadonlyMap<string, TaskChatRow>;
   readonly restoreHosts: ReadonlyMap<string, string>;
@@ -520,6 +560,7 @@ interface RowSection {
 }
 
 const NO_SECTION: RowSection = {
+  parents: new Map(),
   rows: [],
   focusChats: new Map(),
   restoreHosts: new Map(),
@@ -537,6 +578,7 @@ const NO_HOLDS: ReadonlySet<string> = new Set();
 
 function newSection() {
   return {
+    parents: new Map<string, ArchivedThreadPreviewParent>(),
     rows: [] as PanelVirtualRow[],
     focusChats: new Map<string, TaskChatRow>(),
     restoreHosts: new Map<string, string>(),
@@ -735,6 +777,12 @@ function pushArchivedThreads(
   }
 }
 
+function previewParent(chat: TaskChatRow): ArchivedThreadPreviewParent | null {
+  const { id, userId, hostId, pendingMove } = chat;
+  if (!userId || !hostId || pendingMove) return null;
+  return { chatId: id, ownerUserId: userId, originHostId: hostId };
+}
+
 /**
  * The task's bots, each with its threads under it: those the person started
  * under My threads, every one under All threads. Every bot is listed either
@@ -745,6 +793,8 @@ function liveBotSection(
     readonly bots: ReadonlyArray<TaskBotSummary>;
     readonly viewerId: string | null;
     readonly threadFilter: TaskThreadFilter;
+    readonly previews: ReadonlyMap<string, ThreadPreview> | undefined;
+    readonly appendPreviews: AppendPreviewRows;
     readonly showArchived: boolean;
     readonly pages: ThreadPages;
     readonly held: ReadonlySet<string>;
@@ -753,7 +803,13 @@ function liveBotSection(
   const { bots, viewerId, threadFilter, showArchived } = input;
   const section = newSection();
   for (const bot of bots) {
-    const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
+    const parent = input.previews ? previewParent(bot.chat) : null;
+    const preview = parent
+      ? input.previews?.get(previewParentKey(parent))
+      : undefined;
+    const hasArchived = input.previews
+      ? Boolean(preview?.layout.threads)
+      : showArchived && bot.archivedThreadIds.length > 0;
     const base = liveRows(
       bot,
       [
@@ -822,6 +878,19 @@ function liveBotSection(
     for (const row of base.rows) section.rows.push(row);
     for (const [key, chat] of base.focusChats)
       section.focusChats.set(key, chat);
+    if (input.previews) {
+      if (parent) {
+        const start = section.rows.length - base.rows.length;
+        if (preview)
+          input.appendPreviews(section.rows, parent, bot.chat.title, preview);
+        // Only the header and the last displayed live thread initiate a
+        // preview. A mounted continuation or preview keeps its group alive.
+        section.parents.set(base.rows[0].key, parent);
+        for (let i = start + base.rows.length - 1; i < section.rows.length; i++)
+          section.parents.set(section.rows[i].key, parent);
+      }
+      continue;
+    }
     if (!hasArchived) continue;
     pushArchivedThreads(section, input, {
       bot: bot.chat,
@@ -999,7 +1068,8 @@ function canFocusBotRow(
     readonly isSetAside: (chat: TaskChatRow) => boolean;
   },
 ): boolean {
-  if (key.startsWith("empty:")) return false;
+  if (key.startsWith("empty:") || key.startsWith("preview-thread:"))
+    return false;
   const section = input.sections.find(
     (candidate) =>
       candidate.focusChats.has(key) || candidate.restoreHosts.has(key),
@@ -1368,6 +1438,7 @@ function TaskBotRow(props: {
         ref={dragRef}
         onPointerDown={onPointerDown}
         data-testid="task-panel-bot-row"
+        tabIndex={powers === "set-aside" ? -1 : undefined}
         data-chat-id={bot.chat.id}
         data-chat-powers={powers}
         data-sidebar-node-id={bot.chat.id}

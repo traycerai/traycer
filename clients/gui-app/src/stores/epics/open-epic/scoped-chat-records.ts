@@ -1,3 +1,4 @@
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
   CompatibleChatRecordSummary,
   UnarchivedRecordListStamp,
@@ -65,9 +66,37 @@ export interface ScopedChatRecordApplication {
   ): Promise<void>;
 }
 
+type ChangeListener = (delta: ChatRecordDelta | null) => void;
+const changes = new WeakMap<
+  StoreApi<OpenEpicState>["getState"],
+  Set<ChangeListener>
+>();
+
+/** A null change means continuity was lost. A scoped snapshot must be
+ * fenced in both cases, but a consumer of individual rows can keep its
+ * unaffected groups through an ordinary push. */
+export function subscribeScopedChatChanges(
+  store: Pick<StoreApi<OpenEpicState>, "getState">,
+  listener: ChangeListener,
+): () => void {
+  const listeners = changes.get(store.getState) ?? new Set<ChangeListener>();
+  changes.set(store.getState, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+type ScopedStore = Pick<StoreApi<OpenEpicState>, "getState" | "setState">;
+
+export function invalidateScopedChatListStamp(store: ScopedStore): void {
+  invalidateScopedChatListForChange(store, null);
+}
+
 /** Fence snapshots already dispatched as well as the reusable stamp. */
-export function invalidateScopedChatListStamp(
-  store: Pick<StoreApi<OpenEpicState>, "getState" | "setState">,
+export function invalidateScopedChatListForChange(
+  store: ScopedStore,
+  delta: ChatRecordDelta | null,
 ): void {
   const state = store.getState();
   if (state.writeSessionEnded || state.chatListCoverage !== "unarchived")
@@ -77,6 +106,7 @@ export function invalidateScopedChatListStamp(
     chatRecordsStreamInvalidationSeq:
       state.chatRecordsStreamInvalidationSeq + 1,
   });
+  for (const listener of changes.get(store.getState) ?? []) listener(delta);
 }
 
 /**
