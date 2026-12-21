@@ -221,7 +221,8 @@ export interface IStreamSession {
    */
   readonly hostAttachment?: {
     isHostAttached(): boolean;
-    subscribeHostAttached(listener: () => void): () => void;
+    /** Includes the initial detach, before the connection status changes. */
+    subscribeAttachmentChange(listener: () => void): () => void;
   };
   captureFirstSubscribeDial?(capture: StreamDialCapture): void;
   /** Method support from this session's current handshake, if exposed. */

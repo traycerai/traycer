@@ -529,7 +529,7 @@ describe("RecordsCanvasLayoutStore", () => {
         },
         hostAttachment: {
           isHostAttached: () => hostAttached,
-          subscribeHostAttached: (listener) => {
+          subscribeAttachmentChange: (listener) => {
             attachedListeners.add(listener);
             return () => {
               attachedListeners.delete(listener);
@@ -542,7 +542,11 @@ describe("RecordsCanvasLayoutStore", () => {
       };
       const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
 
-      hostAttached = false;
+      const setHostAttached = (attached: boolean): void => {
+        hostAttached = attached;
+        for (const listener of attachedListeners) listener();
+      };
+      setHostAttached(false);
       stream.notifyHeld();
       stream.deliverServerFrame(reconnectSnapshot(readOnly), null);
       expect(store.isReady()).toBe(true);
@@ -551,9 +555,8 @@ describe("RecordsCanvasLayoutStore", () => {
       expect(sendStreamFrame).not.toHaveBeenCalled();
 
       if (rebuild) stream.notifyStatus("reconnecting", null, null);
-      hostAttached = true;
+      setHostAttached(true);
       if (!rebuild) stream.notifyContinued();
-      for (const listener of attachedListeners) listener();
       if (rebuild) {
         expect(store.getSnapshot().readOnly).toBe(true);
         store.renameBoard("a.html", "blocked until a fresh snapshot");

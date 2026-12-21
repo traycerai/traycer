@@ -58,7 +58,7 @@ const EMPTY_PRESENCE: CanvasPresenceSnapshot = {
  */
 export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private readonly session: IStreamSession;
-  private readonly unsubscribeAttached: (() => void) | undefined;
+  private readonly unsubscribeAttachment: (() => void) | undefined;
   private readonly sessionId: string = crypto.randomUUID();
   private readonly listeners = new Set<() => void>();
   private readonly presenceListeners = new Set<() => void>();
@@ -175,8 +175,8 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       artifactId,
     });
 
-    this.unsubscribeAttached =
-      this.session.hostAttachment?.subscribeHostAttached(() => {
+    this.unsubscribeAttachment =
+      this.session.hostAttachment?.subscribeAttachmentChange(() => {
         if (!this.disposed) this.updateReadOnly();
       });
     this.session.onServerFrame((envelope) => {
@@ -610,7 +610,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       });
     }
     this.disposed = true;
-    this.unsubscribeAttached?.();
+    this.unsubscribeAttachment?.();
     this.session.close();
     this.listeners.clear();
     this.presenceListeners.clear();

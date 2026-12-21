@@ -22,6 +22,9 @@ export interface CanvasTestSession {
     continuity: StreamContinuity,
     reason: StreamCloseReason | null,
   ) => void;
+  readonly setHostAttached: (attached: boolean) => void;
+  readonly attachmentListenerCount: () => number;
+  hostAttached: boolean;
   closed: boolean;
   frameHandler: Parameters<IStreamSession["onServerFrame"]>[0] | null;
   statusHandler: StatusChangeHandler | null;
@@ -44,19 +47,39 @@ export function createCanvasStreamClient(): {
   } | null = null;
   const client: CanvasStreamClient = {
     subscribe: (method, params): IStreamSession => {
+      const attachmentListeners = new Set<() => void>();
       const session: CanvasTestSession = {
         method,
         params,
         sent: [],
         frameHandler: null,
         statusHandler: null,
-        emit: (frame) => session.frameHandler?.(frame, null),
-        transition: (status, continuity, reason) =>
-          session.statusHandler?.(status, reason, null, continuity),
+        hostAttached: true,
+        emit: (frame) => {
+          session.frameHandler?.(frame, null);
+        },
+        transition: (status, continuity, reason) => {
+          session.statusHandler?.(status, reason, null, continuity);
+        },
+        setHostAttached: (attached) => {
+          if (session.hostAttached === attached) return;
+          session.hostAttached = attached;
+          for (const listener of attachmentListeners) listener();
+        },
+        attachmentListenerCount: () => attachmentListeners.size,
         closed: false,
       };
       sessions.push(session);
       return {
+        hostAttachment: {
+          isHostAttached: () => session.hostAttached,
+          subscribeAttachmentChange: (listener) => {
+            attachmentListeners.add(listener);
+            return () => {
+              attachmentListeners.delete(listener);
+            };
+          },
+        },
         sendClientFrame: (frame) => {
           session.sent.push(frame);
         },

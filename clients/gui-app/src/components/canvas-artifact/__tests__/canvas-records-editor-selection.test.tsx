@@ -1,7 +1,13 @@
-import { act, cleanup, render } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { useEffect, type ComponentType, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NodeChange } from "@xyflow/react";
+import type { NodeChange, NodeProps } from "@xyflow/react";
 import {
   canvasSnapshot,
   createCanvasStreamClient,
@@ -30,6 +36,9 @@ interface FlowInstance {
 
 interface FlowProps {
   readonly nodes: CanvasFlowNode[];
+  readonly nodeTypes: Readonly<
+    Record<string, ComponentType<NodeProps<CanvasFlowNode>>>
+  >;
   readonly onNodesChange: (changes: NodeChange<CanvasFlowNode>[]) => void;
   readonly onInit: (flow: FlowInstance) => void;
   readonly children: ReactNode;
@@ -45,7 +54,13 @@ const mockFlow = vi.hoisted(() => ({
 vi.mock("@xyflow/react", async () => {
   const { useEffect } = await import("react");
   return {
-    ReactFlow: ({ nodes, onNodesChange, onInit, children }: FlowProps) => {
+    ReactFlow: ({
+      nodes,
+      nodeTypes,
+      onNodesChange,
+      onInit,
+      children,
+    }: FlowProps) => {
       useEffect(() => {
         mockFlow.nodes = nodes;
         mockFlow.onNodesChange = onNodesChange;
@@ -59,12 +74,34 @@ vi.mock("@xyflow/react", async () => {
           setViewport: () => Promise.resolve(true),
         });
       }, [onInit]);
+      const noteNodes = nodes.map((node) => {
+        if (!node.data.note || !node.type) return null;
+        const NoteNode = nodeTypes[node.type];
+        return (
+          <NoteNode
+            key={node.id}
+            id={node.id}
+            type={node.type}
+            data={node.data}
+            selected={node.selected ?? false}
+            dragging={false}
+            zIndex={node.zIndex ?? 0}
+            selectable
+            deletable={false}
+            draggable
+            isConnectable={false}
+            positionAbsoluteX={node.position.x}
+            positionAbsoluteY={node.position.y}
+          />
+        );
+      });
       return (
         <div
           className="react-flow__pane"
           role="group"
           aria-label="Canvas workspace"
         >
+          {noteNodes}
           {children}
         </div>
       );
@@ -195,5 +232,80 @@ describe("the Records canvas editor across a held reconnect", () => {
         patch: { title: "allowed after continued open" },
       },
     ]);
+  });
+  it("keeps both drafts through two brief disconnects without replaying edits", () => {
+    const { client, sessions } = createCanvasStreamClient();
+    const tree = (source: CanvasStreamClient) => (
+      <TooltipProvider>
+        <LiveEditor client={source} />
+      </TooltipProvider>
+    );
+    const view = render(tree(client));
+    const session = sessions[0];
+    act(() => session.emit(canvasSnapshot("Project flow", false)));
+    const edit = (text: string) => {
+      fireEvent.doubleClick(
+        screen.getByRole("button", { name: "Edit sticky note" }),
+      );
+      const editor = screen.getByRole("textbox", { name: "Sticky note text" });
+      fireEvent.change(editor, { target: { value: text } });
+      return editor;
+    };
+    const draft = () =>
+      screen.getByRole("textbox", { name: "Unsaved note text" });
+    const first = edit("First unsent note");
+    act(() => session.setHostAttached(false));
+    expect(
+      screen.queryByRole("textbox", { name: "Sticky note text" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Edit sticky note" }),
+    ).toBeNull();
+    fireEvent.blur(first);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Note changes weren’t saved",
+    );
+    expect(draft()).toHaveProperty("readOnly", true);
+    expect(draft()).toHaveProperty("value", "First unsent note");
+    expect(session.sent).toEqual([]);
+    act(() => session.setHostAttached(true));
+    expect(session.sent).toEqual([]);
+
+    const second = edit("Second unsent note");
+    act(() => {
+      session.setHostAttached(false);
+      fireEvent.blur(second);
+    });
+    expect(mountedStore().getSnapshot().readOnly).toBe(true);
+    expect(draft()).toHaveProperty("value", "Second unsent note");
+    expect(session.sent).toEqual([]);
+    act(() => session.setHostAttached(true));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss unsaved note" }),
+    );
+    expect(draft()).toHaveProperty("value", "First unsent note");
+    expect(sessions).toHaveLength(1);
+    expect(session.sent).toEqual([]);
+
+    fireEvent.blur(edit("Deliberate new edit"));
+    expect(session.sent).toMatchObject([
+      {
+        kind: "updateNote",
+        noteId: "n1",
+        patch: { text: "Deliberate new edit" },
+      },
+    ]);
+    act(() => session.emit(canvasSnapshot("View only", true)));
+    expect(session.sent).toHaveLength(1);
+    const replacement = createCanvasStreamClient();
+    view.rerender(tree(replacement.client));
+    expect(session.attachmentListenerCount()).toBe(0);
+    act(() =>
+      replacement.sessions[0].emit(canvasSnapshot("Replacement", false)),
+    );
+    expect(
+      screen.queryByRole("textbox", { name: "Unsaved note text" }),
+    ).toBeNull();
+    expect(replacement.sessions[0].sent).toEqual([]);
   });
 });

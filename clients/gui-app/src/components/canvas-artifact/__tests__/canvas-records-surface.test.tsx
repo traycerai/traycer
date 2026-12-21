@@ -6,6 +6,29 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  createReleasedHostMemory,
+  opensReleasedWay,
+} from "@traycer-clients/shared/host-transport/released-sign-on";
+import { FakeRelayHost } from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import {
+  RemoteSession,
+  type RemoteReleasedSignOn,
+} from "@traycer-clients/shared/host-transport/remote/remote-session";
+import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
+import { defineVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  CANVAS_SUBSCRIBE_METHOD,
+  canvasSubscribeV10,
+} from "@traycer/protocol/host/epic/canvas-subscribe";
+import type { AttachGrantProvision } from "@traycer/protocol/host-transport/remote/grant";
 import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
 import type { IncompatibilityUpgradeGuidance } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -16,6 +39,10 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { CanvasLayoutStorePort } from "../canvas-layout-store";
 import type { CanvasStreamClient } from "../records-canvas-layout-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { AuthService } from "@/lib/auth/auth-service";
+import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
 
 const mockYjsLeaseCalls = { fragment: 0, awareness: 0 };
 const mockState: {
@@ -65,14 +92,6 @@ vi.mock("@/hooks/use-epic-store", () => ({
       };
     }) => unknown,
   ) => selector({ artifacts: { byId: {}, allIds: [] } }),
-}));
-
-vi.mock("@/stores/auth/auth-store", () => ({
-  useAuthStore: (
-    selector: (state: {
-      profile: { userName: string; email: string };
-    }) => unknown,
-  ) => selector({ profile: { userName: "Ada", email: "ada@example.com" } }),
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -354,6 +373,130 @@ describe("CanvasArtifactSurface task stream", () => {
       );
     },
   );
+
+  it("offers Retry on a surviving canvas when GUI sign-in recovery rejects a bare authorization failure", async () => {
+    const previous = useAuthStore.getState();
+    const streamRegistry = defineVersionedStreamRpcRegistry({
+      [CANVAS_SUBSCRIBE_METHOD]: {
+        1: {
+          latestMinor: 0,
+          versions: { 0: { contract: canvasSubscribeV10 } },
+        },
+      },
+    });
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      streamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    relay.decideOpen = () => ({
+      kind: "fatal",
+      details: {
+        code: "UNAUTHORIZED",
+        reason: "released-host-token-refusal",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    const authService = new AuthService({
+      runnerHost: new MockRunnerHost({
+        signInUrl:
+          "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      }),
+    });
+    const revalidate = vi
+      .spyOn(authService, "revalidateCurrentContext")
+      .mockImplementation(() => {
+        useAuthStore.setState({
+          status: "signed-out",
+          profile: null,
+          contextMetadata: null,
+        });
+        return Promise.resolve({ kind: "rejected" as const });
+      });
+    const signIn = new MutableBearerLease(
+      "canvas-test-sign-in",
+      AUTHENTICATED_USER_FIXTURE_ID,
+    );
+    const releasedRow = {
+      owner: { kind: "user" as const, id: AUTHENTICATED_USER_FIXTURE_ID },
+      sandbox: null,
+    };
+    const releasedSignOn: RemoteReleasedSignOn = {
+      signIn: () => signIn,
+      recovery: createStreamAuthRevalidator(authService),
+      hostTokenUnobtainable: () => false,
+      ownerSignInEligible: () => false,
+      heldTokenRefused: () => false,
+      forgetHeldRefusal: () => undefined,
+      mayPresentSignIn: () => true,
+      hosts: createReleasedHostMemory(),
+      opensReleasedWay: () =>
+        opensReleasedWay(releasedRow, AUTHENTICATED_USER_FIXTURE_ID),
+      confirmRow: null,
+    };
+    const grant: AttachGrantProvision = {
+      kind: "ok",
+      grant: { grant: "grant-jws", expiresInSeconds: 300 },
+    };
+    let nextRequestId = 0;
+    const session = new RemoteSession({
+      hostId: "host-canvas",
+      showsNobodySignedIn: false,
+      attachBaseUrl: "wss://relay.test/attach",
+      hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: null,
+      grantProvider: () => Promise.resolve(grant),
+      hostToken: () => "canvas-test-host-token",
+      releasedSignOn,
+      auth: null,
+      door: null,
+      clock: null,
+      rpcRegistry: defineVersionedRpcRegistry({}),
+      streamRegistry,
+      webSocketFactory: relay.factory,
+      requestId: () => `canvas-test-${(nextRequestId += 1)}`,
+      evidence: NO_TRANSPORT_EVIDENCE,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      livenessProbe: null,
+    });
+    mockState.streamClient = session;
+
+    try {
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: AUTHENTICATED_USER_FIXTURE_ID,
+          userName: "Ada",
+          email: "ada@example.com",
+        },
+      });
+      const closed = new Promise<void>((resolve) => session.onClosed(resolve));
+      mountSurface("host-canvas");
+      await act(async () => {
+        await closed;
+      });
+      expect(revalidate).toHaveBeenCalledOnce();
+      expect(useAuthStore.getState().status).toBe("signed-out");
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Couldn’t verify access to this canvas. Check your sign-in and try again.",
+      );
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    } finally {
+      cleanup();
+      session.close();
+      revalidate.mockRestore();
+      authService.dispose();
+      useAuthStore.setState(previous, true);
+      resetNegotiatedManifests();
+    }
+  });
 
   it("keeps Retry for a recoverable stream close reason", () => {
     const { client, sessions } = createCanvasStreamClient();

@@ -1577,6 +1577,38 @@ describe("RemoteSession host-leg resume", () => {
       expect(fixture.readinessLost).not.toHaveBeenCalled();
     });
 
+    it("reports both attachment edges on two short resumes without changing stream statuses", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session, stream, statuses } = fixture;
+      const attachment = stream.hostAttachment;
+      if (attachment === undefined) {
+        throw new Error("the remote stream has no host attachment");
+      }
+      const attachmentStates: boolean[] = [];
+      const unsubscribe = attachment.subscribeAttachmentChange(() => {
+        attachmentStates.push(attachment.isHostAttached());
+      });
+
+      const attached = vi.fn<() => void>();
+      const stopAttached = session.subscribeHostAttached(attached);
+      for (let cycle = 0; cycle < 2; cycle += 1) {
+        host.detach();
+        expect(attachmentStates.at(-1)).toBe(false);
+        expect(attached).toHaveBeenCalledTimes(cycle);
+        expect(session.isReady()).toBe(true);
+        host.attach();
+        await until(() => session.isHostAttached());
+      }
+
+      expect(attachmentStates).toEqual([false, true, false, true]);
+      expect(attached).toHaveBeenCalledTimes(2);
+      expect(statuses).toEqual([]);
+      unsubscribe();
+      stopAttached();
+      expect(host.connections).toHaveLength(1);
+      expect(host.handshakes).toBe(1);
+    });
+
     it("reports the host back once on a resume from down, with the availability edge", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;
