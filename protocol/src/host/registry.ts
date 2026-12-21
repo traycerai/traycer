@@ -1022,6 +1022,8 @@ import {
   epicUpdateChatProfileV10,
   epicReparentArtifactV10,
   epicReparentChatV10,
+  epicReparentChatV11,
+  epicReparentChatUpgradeV10ToV11,
   epicReplyToCommentThreadV10,
   epicReplyToCommentThreadV11,
   epicReplyToCommentThreadUpgradeV10ToV11,
@@ -10547,11 +10549,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.reparentChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicReparentChatV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicReparentChatV11,
+          upgradeFromPreviousVersion: epicReparentChatUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
