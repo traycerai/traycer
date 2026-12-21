@@ -106,6 +106,7 @@ import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { wasUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { epicPreviewArchivedBotsV10 } from "@traycer/protocol/host/epic/archived-bot-preview";
 import {
   epicPreviewArchivedThreadsV10,
   previewArchivedThreadsAnswerForRequest,
@@ -5127,6 +5128,17 @@ describe("WsRpcClient", () => {
     knownParents: [previewParent],
     certifiedParents: new Map<string, typeof previewParent>(),
   };
+
+  it("rejects an archived bot preview against the released floor without dispatching", async () => {
+    await expectUnsupportedAgainstReleasedFloor((client) =>
+      client.request(epicPreviewArchivedBotsV10.method, {
+        kind: "first",
+        epicId: "epic-1",
+        hasDocReplica: false,
+        view: null,
+      }),
+    );
+  });
 
   it("rejects an archived thread preview against the released floor without dispatching", async () => {
     await expectUnsupportedAgainstReleasedFloor((client) =>

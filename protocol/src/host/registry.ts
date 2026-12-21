@@ -1,3 +1,4 @@
+import { epicPreviewArchivedBotsV10 } from "@traycer/protocol/host/epic/archived-bot-preview";
 import { epicPreviewArchivedThreadsV10 } from "@traycer/protocol/host/epic/archived-thread-preview";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -11389,6 +11390,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           // 1.13 caller can send: an older caller's request upgrades with none,
           // and is answered `snapshot` or `unchanged`.
           responseGrowthProjectionGated: true,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.previewArchivedBots": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewArchivedBotsV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
