@@ -31,7 +31,19 @@ import type { TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { taskPanelLayout } from "./task-panel-virtual-layout";
 import { drawn, drawnByTestId } from "./bot-marks-queries";
+import {
+  archivedBotIds,
+  archivedThreadIdsUnder,
+  overflowFirstPage,
+  PAGE,
+  rowsUnder,
+  scrollPanelTo,
+  scrollPanelToBottom,
+  showMoreThreads,
+  threadsToggle,
+} from "./task-panel-archive-paging";
 import {
   archived,
   bot,
@@ -60,7 +72,7 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
 /**
  * The Bots panel through the real panel and the real left-panel store over a
  * seeded task that holds workers: it draws bots and the threads each person
- * started under them, a teammate's bots and the Archived group, and never a
+ * started under them, a teammate's bots and the archived bots, and never a
  * worker, whatever filter a stored blob holds.
  */
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
@@ -333,7 +345,7 @@ describe("the Bots panel lists bots and threads only", () => {
       expect(botRowIds()).toEqual(["botA", "botB"]);
       expect(threadTitles()).toEqual(["Thread th1"]);
       noWorkerIsDrawn();
-      expect(headings()).toEqual(stored.archivedShown ? ["Archived"] : []);
+      expect(headings()).toEqual([]);
       expect(
         screen.queryAllByTestId("task-panel-archived-bot-row"),
       ).toHaveLength(stored.archivedShown ? 1 : 0);
@@ -514,13 +526,13 @@ describe("Show archived", () => {
     archived(worker("zw", "botZ", 40)),
   ];
 
-  it("lists an archived bot under Archived with Restore, and no archived worker, only while it is on", async () => {
+  it("lists an archived bot, with Restore and no archived worker, only while it is on", async () => {
     mountBotsList(ARCHIVED);
     expect(headings()).toEqual([]);
 
     setShowArchived(true);
 
-    expect(headings()).toEqual(["Archived"]);
+    expect(headings()).toEqual([]);
     const archivedRow = screen.getByTestId("task-panel-archived-bot-row");
     expect(archivedRow.getAttribute("data-chat-id")).toBe("botZ");
     expect(archivedRow.textContent).toContain("0 threads");
@@ -626,12 +638,18 @@ describe("Show archived", () => {
     });
   });
 
-  it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {
+  it("draws no Archived heading and no empty note while Show archived is on and none exist", () => {
     mountBotsList(SEED);
     setShowArchived(true);
 
-    expect(headings()).toEqual(["Archived"]);
-    expect(screen.getByText("No archived bots.")).toBeTruthy();
+    expect(headings()).toEqual([]);
+    expect(screen.queryByText("No archived bots.")).toBeNull();
+    expect(screen.queryByTestId("task-panel-archived-threads-row")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Show more threads for / }),
+    ).toBeNull();
+    expect(screen.queryAllByTestId("task-panel-archived-bot-row")).toEqual([]);
+    expect(botRowIds()).toEqual(["botA", "botB"]);
   });
 
   it("reads a stored Archived only as Show archived on, keeping the saved choice", () => {
@@ -643,7 +661,10 @@ describe("Show archived", () => {
         .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Archived);
     });
 
-    expect(headings()).toEqual(["Archived"]);
+    expect(headings()).toEqual([]);
+    expect(
+      screen.getByTestId("task-panel-archived-bot-row").dataset.chatId,
+    ).toBe("botZ");
     expect(botRowIds()).toEqual(["botA", "botB"]);
     expect(
       useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
@@ -747,7 +768,7 @@ describe("the Bots filter menu", () => {
     expect(trigger().textContent).toBe("1");
   });
 
-  it("writes Show archived to the store and lists the Archived group", async () => {
+  it("writes Show archived to the store and lists the archived bots", async () => {
     mountBotsList([...SEED, archived(bot("botZ", 50))]);
     const user = await openMenu();
 
@@ -757,7 +778,9 @@ describe("the Bots filter menu", () => {
     expect(
       useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
     ).toBe(CHAT_ARCHIVE_VISIBILITY.All);
-    expect(headings()).toEqual(["Archived"]);
+    expect(
+      screen.getByTestId("task-panel-archived-bot-row").dataset.chatId,
+    ).toBe("botZ");
 
     await user.click(
       screen.getByRole("menuitemcheckbox", { name: "Show archived" }),
@@ -1087,5 +1110,334 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     const row = screen.getByTestId("task-panel-archived-bot-row");
     expect(row.textContent).toContain("1 thread");
     expect(row.textContent).not.toMatch(/worker/i);
+  });
+});
+
+/** An archived bot; the higher its index, the earlier it was archived. */
+function archivedBotAt(index: number) {
+  return {
+    ...bot(`ab-${String(index).padStart(2, "0")}`, 1),
+    archivedAt: 1_000 - index,
+  };
+}
+
+function archivedBotIdsOf(count: number): string[] {
+  return Array.from({ length: count }, (_, index) => archivedBotAt(index).id);
+}
+
+/**
+ * An archived thread of `parentId`, by when it was started and when it was
+ * archived: the list orders by the first, the task's records by the second.
+ */
+function archivedThreadOf(
+  parentId: string,
+  id: string,
+  startedAt: number,
+  archivedAt: number,
+) {
+  return { ...thread(id, parentId, 1), createdAt: startedAt, archivedAt };
+}
+
+/**
+ * Seven archived threads of `parentId`, listed newest started first as
+ * t4, t6, t2, t7, t3 and then t1 and t5, which started together, so a page of
+ * 3, 3 and 1 splits that tie. Their archive order differs from it.
+ */
+function sevenThreadsOf(parentId: string, suffix: string) {
+  const started = [20, 50, 30, 80, 20, 60, 40];
+  return started.map((startedAt, index) =>
+    archivedThreadOf(
+      parentId,
+      `t${String(index + 1)}${suffix}`,
+      startedAt,
+      10 + index,
+    ),
+  );
+}
+const BY_START = ["t4", "t6", "t2", "t7", "t3", "t1", "t5"];
+
+function requireButton(button: HTMLElement | null, what: string): HTMLElement {
+  if (button === null) throw new Error(`no ${what}`);
+  return button;
+}
+
+describe("Show archived pages the archived bots by scrolling", () => {
+  const BOTS = Array.from({ length: 7 }, (_, index) => archivedBotAt(index));
+
+  it("reveals 3 archived bots after the active ones, then 3 and 1 per downward scroll near the bottom, newest archived first", () => {
+    overflowFirstPage();
+    mountBotsList([...SEED, ...BOTS]);
+    setShowArchived(true);
+
+    expect(botRowIds()).toEqual(["botA", "botB"]);
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(PAGE));
+    expect(chatIdsDrawn().indexOf("botB")).toBeLessThan(
+      chatIdsDrawn().indexOf("ab-00"),
+    );
+
+    scrollPanelTo(36);
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(PAGE));
+
+    scrollPanelToBottom();
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(2 * PAGE));
+
+    scrollPanelTo(0);
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(2 * PAGE));
+
+    scrollPanelToBottom();
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(7));
+    scrollPanelToBottom();
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(7));
+
+    setShowArchived(false);
+    setShowArchived(true);
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(PAGE));
+  });
+
+  it("fills a list too short to scroll", () => {
+    mountBotsList([...SEED, ...BOTS]);
+    setShowArchived(true);
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(7));
+  });
+});
+
+describe("Show archived pages a live bot's archived threads by pressing", () => {
+  const WITH_THREADS = [...SEED, ...sevenThreadsOf("botA", "")];
+
+  it("previews the 3 newest started, then 3 and 1 per Show more threads across a tie, below the live threads and above the count", async () => {
+    mountBotsList([
+      ...WITH_THREADS,
+      archivedThreadOf("botB", "thread-b1", 5, 50),
+      archivedThreadOf("botB", "thread-b2", 6, 51),
+    ]);
+    setShowArchived(true);
+    const user = userEvent.setup();
+
+    expect(archivedThreadIdsUnder("botA")).toEqual(BY_START.slice(0, 3));
+    await user.click(
+      requireButton(showMoreThreads("botA"), "Show more threads"),
+    );
+    expect(archivedThreadIdsUnder("botA")).toEqual(BY_START.slice(0, 6));
+    await user.click(
+      requireButton(showMoreThreads("botA"), "second Show more"),
+    );
+    expect(archivedThreadIdsUnder("botA")).toEqual(BY_START);
+    expect(showMoreThreads("botA")).toBeNull();
+
+    const kinds = rowsUnder("botA").map((row) =>
+      ["thread-row", "archived-thread-row", "archived-threads-row"].find(
+        (kind) =>
+          row.querySelector(`[data-testid="task-panel-${kind}"]`) !== null,
+      ),
+    );
+    expect(kinds).toEqual([
+      "thread-row",
+      ...BY_START.map(() => "archived-thread-row"),
+      "archived-threads-row",
+    ]);
+    expect(
+      screen.getAllByTestId("task-panel-archived-threads-row")[0].textContent,
+    ).toContain("7 archived threads");
+
+    expect(archivedThreadIdsUnder("botB")).toEqual(["thread-b2", "thread-b1"]);
+    expect(showMoreThreads("botB")).toBeNull();
+  });
+
+  it("draws the same previews under My threads and All threads", () => {
+    mountBotsList(WITH_THREADS);
+    setShowArchived(true);
+
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
+    });
+
+    expect(archivedThreadIdsUnder("botA")).toEqual(BY_START.slice(0, 3));
+  });
+
+  it("moves the archived bots by a scroll and each bot's threads by its own press", async () => {
+    // Keep both previews mounted after the first group grows.
+    taskPanelLayout.setViewport(420);
+    mountBotsList([
+      ...WITH_THREADS,
+      ...sevenThreadsOf("botB", "b"),
+      ...Array.from({ length: 7 }, (_, index) => archivedBotAt(index)),
+    ]);
+    setShowArchived(true);
+
+    scrollPanelToBottom();
+    expect(archivedBotIds()).toEqual(archivedBotIdsOf(2 * PAGE));
+    scrollPanelTo(0);
+    expect(archivedThreadIdsUnder("botA")).toHaveLength(PAGE);
+    expect(archivedThreadIdsUnder("botB")).toHaveLength(PAGE);
+
+    await userEvent
+      .setup()
+      .click(
+        requireButton(showMoreThreads("botA"), "Show more threads on botA"),
+      );
+    expect(archivedThreadIdsUnder("botA")).toHaveLength(2 * PAGE);
+    expect(archivedThreadIdsUnder("botB")).toHaveLength(PAGE);
+    scrollPanelToBottom();
+    expect(archivedBotIds()).toHaveLength(7);
+  });
+
+  it("opens Show more threads from the keyboard", async () => {
+    mountBotsList(WITH_THREADS);
+    setShowArchived(true);
+    const more = requireButton(showMoreThreads("botA"), "Show more threads");
+
+    act(() => more.focus());
+    await userEvent.setup().keyboard("{Enter}");
+
+    expect(archivedThreadIdsUnder("botA")).toEqual(BY_START.slice(0, 6));
+  });
+
+  it("restores every archived thread from the group row, however few show", async () => {
+    mountBotsList(WITH_THREADS);
+    setShowArchived(true);
+    expect(archivedThreadIdsUnder("botA")).toHaveLength(PAGE);
+
+    await userEvent
+      .setup()
+      .click(
+        within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
+          "button",
+          { name: "Restore" },
+        ),
+      );
+
+    const [input] = archiveChats.mutateAsync.mock.calls[0] as [
+      { archived: boolean; chats: ReadonlyArray<{ chatId: string }> },
+    ];
+    expect(input.archived).toBe(false);
+    expect(input.chats.map((chat) => chat.chatId).sort()).toEqual(
+      [...BY_START].sort(),
+    );
+  });
+
+  it("restores the expanded archived bot and the thread pages after a search is cleared", async () => {
+    mountBotsList([
+      ...WITH_THREADS,
+      archivedBotAt(0),
+      ...sevenThreadsOf("ab-00", "x"),
+    ]);
+    setShowArchived(true);
+    const user = userEvent.setup();
+    await user.click(
+      requireButton(showMoreThreads("botA"), "Show more threads"),
+    );
+    await user.click(requireButton(threadsToggle("ab-00"), "Show threads"));
+    await user.click(
+      requireButton(showMoreThreads("ab-00"), "Show more threads"),
+    );
+
+    const input = screen.getByTestId("task-panel-bots-search-input");
+    fireEvent.change(input, { target: { value: "Thread" } });
+    expect(screen.queryByTestId("task-panel-bots")).toBeNull();
+    fireEvent.change(input, { target: { value: "" } });
+
+    expect(archivedThreadIdsUnder("botA")).toEqual(BY_START.slice(0, 6));
+    expect(archivedThreadIdsUnder("ab-00")).toEqual(
+      BY_START.slice(0, 6).map((id) => `${id}x`),
+    );
+    expect(threadsToggle("ab-00")?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("pages each pane on its own though both draw the same cached rows", async () => {
+    const mounted = mountBotsList(WITH_THREADS);
+    setShowArchived(true);
+    const second = render(mounted.panelTree("visible"));
+
+    await userEvent.setup().click(
+      within(mounted.view.container).getByRole("button", {
+        name: /^Show more threads for /,
+      }),
+    );
+
+    const previews = (pane: HTMLElement): number =>
+      within(pane).queryAllByTestId("task-panel-archived-thread-row").length;
+    expect(previews(mounted.view.container)).toBe(2 * PAGE);
+    expect(previews(second.container)).toBe(PAGE);
+  });
+});
+
+describe("Show archived pages an archived bot's threads behind Show threads", () => {
+  const BOTS = [
+    archivedBotAt(0),
+    archivedBotAt(1),
+    archivedBotAt(2),
+    ...sevenThreadsOf("ab-00", ""),
+    ...sevenThreadsOf("ab-01", "b"),
+  ];
+
+  it("starts collapsed, offers the button only to a bot with threads, and pages each open bot on its own after the active bots", async () => {
+    mountBotsList([...SEED, ...BOTS]);
+    setShowArchived(true);
+    const user = userEvent.setup();
+
+    expect(screen.queryAllByTestId("task-panel-archived-thread-row")).toEqual(
+      [],
+    );
+    expect(threadsToggle("ab-00")?.getAttribute("aria-expanded")).toBe("false");
+    expect(threadsToggle("ab-02")).toBeNull();
+    expect(
+      screen.getAllByTestId("task-panel-archived-bot-row")[0].textContent,
+    ).toContain("7 threads");
+
+    await user.click(requireButton(threadsToggle("ab-00"), "Show threads"));
+    expect(archivedThreadIdsUnder("ab-00")).toEqual(BY_START.slice(0, 3));
+    expect(archivedThreadIdsUnder("ab-01")).toEqual([]);
+    expect(threadsToggle("ab-00")?.getAttribute("aria-expanded")).toBe("true");
+    expect(chatIdsDrawn().indexOf("ab-00")).toBeGreaterThan(
+      chatIdsDrawn().indexOf("botB"),
+    );
+    expect(screen.queryByTestId("task-panel-archived-threads-row")).toBeNull();
+
+    await user.click(
+      requireButton(showMoreThreads("ab-00"), "Show more threads"),
+    );
+    expect(archivedThreadIdsUnder("ab-00")).toEqual(BY_START.slice(0, 6));
+    expect(archivedThreadIdsUnder("ab-01")).toEqual([]);
+
+    await user.click(requireButton(threadsToggle("ab-00"), "Hide threads"));
+    expect(archivedThreadIdsUnder("ab-00")).toEqual([]);
+  });
+
+  it("toggles from the keyboard", async () => {
+    mountBotsList([...SEED, ...BOTS]);
+    setShowArchived(true);
+    const user = userEvent.setup();
+
+    act(() => requireButton(threadsToggle("ab-00"), "Show threads").focus());
+    await user.keyboard("{Enter}");
+    expect(archivedThreadIdsUnder("ab-00")).toHaveLength(PAGE);
+
+    act(() => requireButton(threadsToggle("ab-00"), "Hide threads").focus());
+    await user.keyboard(" ");
+    expect(archivedThreadIdsUnder("ab-00")).toEqual([]);
+  });
+
+  it("restores the bot and then all its archived threads while collapsed", async () => {
+    mountBotsList([...SEED, ...BOTS]);
+    setShowArchived(true);
+    const row = screen
+      .getAllByTestId("task-panel-archived-bot-row")
+      .find((candidate) => candidate.dataset.chatId === "ab-00");
+    if (row === undefined) throw new Error("no archived row for ab-00");
+
+    await userEvent
+      .setup()
+      .click(within(row).getByRole("button", { name: "Restore" }));
+
+    await waitFor(() =>
+      expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(2),
+    );
+    const [botCall, threadCall] = archiveChats.mutateAsync.mock.calls.map(
+      ([input]) => input as { chats: ReadonlyArray<{ chatId: string }> },
+    );
+    expect(botCall.chats.map((chat) => chat.chatId)).toEqual(["ab-00"]);
+    expect(threadCall.chats.map((chat) => chat.chatId).sort()).toEqual(
+      [...BY_START].sort(),
+    );
   });
 });

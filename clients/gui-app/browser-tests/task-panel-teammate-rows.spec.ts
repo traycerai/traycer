@@ -105,7 +105,7 @@ test("their thread shows under their bot in Bots once All threads is chosen in t
 test("the archived-thread summary gutter scales with root font size", async () => {
   const page = getPage();
   const summary = page.getByTestId("task-panel-archived-threads-row");
-  const nextThread = page.getByTestId("task-panel-archived-thread-row");
+  const archivedThread = page.getByTestId("task-panel-archived-thread-row");
   const nextBot = theirBotRow(page);
 
   try {
@@ -115,24 +115,21 @@ test("the archived-thread summary gutter scales with root font size", async () =
       }, rootSize);
       await nextFrames(page, 2);
       const summaryBox = await summary.boundingBox();
-      const nextThreadBox = await nextThread.boundingBox();
+      const threadBox = await archivedThread.boundingBox();
       const nextBotBox = await nextBot.boundingBox();
-      if (
-        summaryBox === null ||
-        nextThreadBox === null ||
-        nextBotBox === null
-      ) {
+      if (summaryBox === null || threadBox === null || nextBotBox === null) {
         throw new Error(
-          "an archived-thread summary or following thread has no box",
+          "an archived thread, its summary or the following bot has no box",
         );
       }
-      expect(nextThreadBox.y - (summaryBox.y + summaryBox.height)).toBeCloseTo(
+      expect(summaryBox.y - (threadBox.y + threadBox.height)).toBeCloseTo(
+        rootSize / 4 + 1,
+        2,
+      );
+      expect(nextBotBox.y - (summaryBox.y + summaryBox.height)).toBeCloseTo(
         rootSize / 4,
         2,
       );
-      expect(
-        nextBotBox.y - (nextThreadBox.y + nextThreadBox.height),
-      ).toBeCloseTo(rootSize / 4 + 1, 2);
     }
   } finally {
     await page.evaluate(() => {
