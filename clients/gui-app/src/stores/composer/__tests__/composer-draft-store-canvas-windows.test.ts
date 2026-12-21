@@ -110,6 +110,30 @@ afterEach(() => {
 });
 
 describe("canvas annotations in the shared composer drafts", () => {
+  it("keeps a phase annotation bound to its original draft after another window moves the phone row", async () => {
+    const old = {
+      ...ADDRESS,
+      chatId: "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+    };
+    const current = {
+      ...ADDRESS,
+      chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+    };
+    const key = chatDraftKey(current);
+    runAsWindow("window-a");
+    const store = useComposerDraftStore.getState();
+    store.setSnapshot(old, TYPED, null);
+    store.addBrowserAnnotation(old, CANVAS);
+    await relaunchAs("window-b");
+    expect(
+      useComposerDraftStore.getState().drafts[key]?.browserAnnotations,
+    ).toEqual([]);
+    await relaunchAs("window-a");
+    expect(
+      useComposerDraftStore.getState().drafts[key]?.browserAnnotations,
+    ).toEqual([CANVAS]);
+  });
+
   it("keep a canvas card in its own window across a reload, out of the shared drafts, and browser cards stay shared", async () => {
     runAsWindow("window-a");
     const store = useComposerDraftStore.getState();

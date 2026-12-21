@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   COMPOSER_DRAFTS_KEY,
@@ -12,6 +13,7 @@ import {
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
+  chatDraftAddressFromKey,
   chatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
@@ -316,9 +318,18 @@ export function canvasDraftKey(
 ): string | null {
   if (!location.startsWith("/")) return location;
   const key = location.slice(location.indexOf("/", 1) + 1);
-  const id = drafts[key]?.draftId;
-  if (location.startsWith("//")) return id ? null : key;
-  return id && location === boundCanvasKey(key, id) ? key : null;
+  // A different window can still hold a card under the pre-migration
+  // address. Its original draft binding must match the restored row.
+  const address = drafts[key] ? null : chatDraftAddressFromKey(key);
+  const restored = address
+    ? chatDraftKey({
+        epicId: address.epicId,
+        chatId: cloudChatIdOf(address.chatId),
+      })
+    : key;
+  const id = drafts[restored]?.draftId;
+  if (location.startsWith("//")) return id ? null : restored;
+  return id && location === boundCanvasKey(key, id) ? restored : null;
 }
 
 function retireRemovedCards(
