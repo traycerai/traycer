@@ -13,7 +13,10 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
-import { useChatSharingDefaultSupported } from "@/hooks/epic/use-chat-sharing-support";
+import {
+  useChatPrivacyHierarchyHost,
+  useChatSharingDefaultSupported,
+} from "@/hooks/epic/use-chat-sharing-support";
 import { useEpicSetChatSharingDefault } from "@/hooks/epic/use-epic-chat-visibility-mutations";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
@@ -29,6 +32,10 @@ import {
 
 const MY_AGENTS_HINT =
   "Collaborators can view and clone your agents, but never act in them. Turning this off makes all of your agents on this task private, including future ones. You can override per agent from its row menu.";
+
+/** The hint where a private bot keeps its threads and workers private too. */
+const MY_AGENTS_HIERARCHY_HINT =
+  "Collaborators can view and clone your shared bots and threads, but never act in them. Turning this off makes your bots on this task private (including their threads and workers) and sets new bots private by default. You can override per bot or thread from its menu.";
 
 type PendingDirection = CloudChatVisibility;
 
@@ -58,8 +65,24 @@ function MyAgentsSharingSectionBody(props: {
     () => (cloudChats.data?.chats ?? []).filter(cloudRowIsViewersOwn),
     [cloudChats.data],
   );
-  const isOn = deriveChatSharingDefaultOn(ownChats);
+  const hierarchyHost = useChatPrivacyHierarchyHost(sessionHostClient);
+  const sharingDefault = cloudChats.data?.sharingDefault;
+  const hint =
+    hierarchyHost && sharingDefault !== undefined
+      ? MY_AGENTS_HIERARCHY_HINT
+      : MY_AGENTS_HINT;
+  // The task's own default where the list states it; otherwise the rows are
+  // the only evidence of it.
+  const isOn =
+    sharingDefault === undefined
+      ? deriveChatSharingDefaultOn(ownChats)
+      : sharingDefault === "task";
   const privateCount = countOwnPrivateChats(ownChats);
+  const override = sharingDefaultOverride(
+    sharingDefault,
+    privateCount,
+    ownChats.length - privateCount,
+  );
   // The confirm copy counts the chats about to become visible, and the
   // mutation always sends `applyToExisting: true`. Until the list has
   // actually ANSWERED, that count is a guess of zero — the copy would claim
@@ -93,7 +116,7 @@ function MyAgentsSharingSectionBody(props: {
             Share my agents
           </Label>
           <TooltipWrapper
-            label={MY_AGENTS_HINT}
+            label={hint}
             side="top"
             sideOffset={undefined}
             align={undefined}
@@ -122,6 +145,11 @@ function MyAgentsSharingSectionBody(props: {
           data-testid="epic-sharing-my-agents-switch"
         />
       </div>
+      <SharingDefaultOverrideRow
+        override={override}
+        disabled={sharingInFlight || !canArm}
+        onApply={setPendingDirection}
+      />
       <SharingDefaultConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => {
@@ -157,6 +185,71 @@ function MyAgentsSharingSectionBody(props: {
       />
     </section>
   );
+}
+
+interface SharingDefaultOverride {
+  readonly note: string;
+  readonly actionLabel: string;
+  readonly direction: PendingDirection;
+}
+
+function SharingDefaultOverrideRow(props: {
+  readonly override: SharingDefaultOverride | null;
+  readonly disabled: boolean;
+  readonly onApply: (direction: PendingDirection) => void;
+}): ReactNode {
+  const { override } = props;
+  if (override === null) return null;
+  return (
+    <div className="mt-1.5 flex items-center justify-between gap-3">
+      <p className="min-w-0 text-ui-xs text-muted-foreground">
+        {override.note}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={props.disabled}
+        onClick={() => {
+          if (props.disabled) return;
+          props.onApply(override.direction);
+        }}
+        data-testid="epic-sharing-my-agents-apply"
+      >
+        {override.actionLabel}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Where the task's default is known and some of the person's agents differ
+ * from it, the way to bring them all in line: the switch only changes the
+ * default, so it cannot apply the value it already shows.
+ */
+function sharingDefaultOverride(
+  sharingDefault: CloudChatVisibility | undefined,
+  privateCount: number,
+  sharedCount: number,
+): SharingDefaultOverride | null {
+  if (sharingDefault === undefined) return null;
+  const differing = sharingDefault === "task" ? privateCount : sharedCount;
+  if (differing === 0) return null;
+  const agents =
+    differing === 1
+      ? "1 of your agents is"
+      : `${String(differing)} of your agents are`;
+  return sharingDefault === "task"
+    ? {
+        note: `${agents} private.`,
+        actionLabel: "Share all",
+        direction: "task",
+      }
+    : {
+        note: `${agents} shared.`,
+        actionLabel: "Make all private",
+        direction: "private",
+      };
 }
 
 function sharingDefaultConfirmCopy(
