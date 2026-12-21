@@ -97,6 +97,22 @@ export function invalidateConfigurationReads(
   });
 }
 
+/** A first revision verifies item reads, without replacing a fresh directory or placement. */
+export function confirmInitialConfiguration(
+  queries: QueryClient,
+  environmentId: string,
+): void {
+  void queries.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      configurationReadMatches(queryKey, environmentId, REVISION_MOVED_READS) &&
+      !hostQueryKeys.matchesMethodOnAnyHost(
+        queryKey,
+        ENVIRONMENT_LIST_METHOD,
+      ) &&
+      !(hostListEnvironmentId(queryKey) !== null && queryKey.length === 5),
+  });
+}
+
 /** Matches the configuration reads shared by writes and revision recovery. */
 export function configurationReadMatches(
   queryKey: readonly unknown[],

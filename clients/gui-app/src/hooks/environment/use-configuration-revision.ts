@@ -4,6 +4,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   REVISION_MOVED_READS,
+  confirmInitialConfiguration,
   invalidateConfigurationReads,
 } from "./environment-host-list-key";
 import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
@@ -32,9 +33,18 @@ export function useConfigurationRevision(environmentId: string | null): void {
     if (environmentId === null || position === null) return;
     const current = JSON.stringify([viewerId, environmentId, position]);
     if (seen.current === current) return;
+    const first = seen.current === null;
     seen.current = current;
-    // The first position closes a read that raced this mount's first item read.
-    invalidateConfigurationReads(queries, environmentId, REVISION_MOVED_READS);
+    // The first position closes a read that raced this mount’s first item read.
+    if (first) {
+      confirmInitialConfiguration(queries, environmentId);
+    } else {
+      invalidateConfigurationReads(
+        queries,
+        environmentId,
+        REVISION_MOVED_READS,
+      );
+    }
     // Each override's `effectiveEnvOs` follows the environment's rows.
     void queries.invalidateQueries({
       queryKey: hostOverrideQueryKeys.summaries(environmentId),

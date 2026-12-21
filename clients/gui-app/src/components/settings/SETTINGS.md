@@ -1409,7 +1409,12 @@ navigation only.
 
 **One place per host verb.** Hosts (`hosts/hosts-page.tsx`) is that place.
 The list (`HostsListPane`, model in `hosts-page-model.ts`) is computers and
-sandboxes of the picked configuration, plus still-local computers. Search
+sandboxes of the picked configuration, plus still-local computers.
+Personal can open as soon as the directory answers. Settings reads host counts,
+team sizes and the viewer’s roles in one request. A team’s hosts load when
+selected, previewed or searched. Hosts requests summaries without
+per-item reports or setup attempts. The move retrospective reads full reports
+separately to identify computers that applied configuration. Search
 hosts is shown only when the list has more than eight rows
 (`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). **Differs** and **Still local** narrow
 it. A Differs heading counts only hosts that still differ; while the summary
@@ -6918,14 +6923,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
   computer starts those reads.
   A sandbox keeps its own panel even while its summary is pending. An unknown
   kind starts no inventory reads. On first visit to Secrets, the signed-in
-  viewer's environment host list must also identify the selected host as a
+  viewer's read of applied variable names must identify the selected host as a
   computer in the environment reported by its status and binding.
   Changing the selected configuration, viewer, owner or generation hides
   the old inventory. The selected team must match the bound environment.
   This computer's independent ownership read must also agree, including
   its environment and sharing generation when present. A fresh binding and
   membership answer must agree before a new names read. The tab joins the
-  host list and names requests started for this visit. Its names query is
+  variable and secret name requests started for this visit. Its names query is
   scoped to this computer and checks membership at dispatch, even when a
   revision invalidates both lists together. Losing membership confirmation
   unmounts the reader and stops its queued retry. A cancelled binding read

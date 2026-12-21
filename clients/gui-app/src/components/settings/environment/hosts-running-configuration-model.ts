@@ -1,4 +1,4 @@
-import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostNameFromLabel,
   UNNAMED_HOST_LABEL,
@@ -79,7 +79,7 @@ const THIS_COMPUTER_SUFFIX = " (this computer)";
  * hosts share marks this computer's copy ` (this computer)`.
  */
 export function hostsRunningConfiguration(input: {
-  readonly rows: readonly EnvironmentHostRecordV12[];
+  readonly rows: readonly EnvironmentHostSummary[];
   /** The configuration is Personal. */
   readonly personal: boolean;
   readonly localHostIds: ReadonlySet<string>;
@@ -94,7 +94,7 @@ export function hostsRunningConfiguration(input: {
   );
   const unclaimed = (hostId: string): boolean =>
     input.localHostIds.has(hostId) || input.unreadHostIds.has(hostId);
-  const runs = (row: EnvironmentHostRecordV12): boolean =>
+  const runs = (row: EnvironmentHostSummary): boolean =>
     !unclaimed(row.hostId) && !(input.personal && keepsPersonalLocalRow(row));
   const listed: Omit<RunningHost, "name">[] = input.rows
     .filter(runs)
@@ -133,7 +133,7 @@ export function hostsRunningConfiguration(input: {
   };
 }
 
-export function keepsPersonalLocalRow(row: EnvironmentHostRecordV12): boolean {
+export function keepsPersonalLocalRow(row: EnvironmentHostSummary): boolean {
   // An explicit answer wins. Null is a list that does not say, and only
   // then is a Personal computer that never reported still on its Local row.
   if (row.hasLocalRow !== null) return row.hasLocalRow;

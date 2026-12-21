@@ -1,3 +1,4 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useMemo, type ReactNode } from "react";
 import { CircleArrowUp } from "lucide-react";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
@@ -94,6 +95,7 @@ export function HostsSidebarMeta(): ReactNode {
     enabled: environmentId !== null,
     poll: false,
   });
+  const listedHosts = environmentReadData(hostListQuery);
   const sandboxList = useSandboxList().data ?? null;
   const listedSandboxes = useMemo(
     () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
@@ -102,12 +104,11 @@ export function HostsSidebarMeta(): ReactNode {
 
   const cloudSummary = useMemo(() => {
     if (configuration === null) return null;
-    const ready =
-      membership.state === "ready" || hostListQuery.data !== undefined;
+    const ready = membership.state === "ready" || listedHosts !== undefined;
     if (!ready) return null;
     const { envHosts } = buildHostsPageRows({
       isTeamEnvironment: configuration.kind === "team",
-      envRecords: hostListQuery.data?.hosts ?? [],
+      envRecords: listedHosts?.hosts ?? [],
       fallbackMembers:
         configuration.kind === "personal" ? membership.hosts : [],
       stillLocalRows: [],
@@ -123,7 +124,7 @@ export function HostsSidebarMeta(): ReactNode {
   }, [
     configuration,
     globalScope.hosts,
-    hostListQuery.data,
+    listedHosts,
     listedSandboxes,
     membership.hosts,
     membership.state,

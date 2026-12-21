@@ -1,3 +1,4 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -85,6 +86,19 @@ export type CloudConfigurationTarget =
   | { readonly kind: "team"; readonly environmentId: string }
   | { readonly kind: "personal" };
 
+function useConfigurationTarget(target: CloudConfigurationTarget) {
+  const list = useEnvironmentListQuery(
+    target.kind === "personal" ? "personal" : true,
+  );
+  const descriptor = environmentReadData(list)?.environments.find((entry) =>
+    target.kind === "team"
+      ? entry.environmentId === target.environmentId &&
+        entry.ownerKind === "organization"
+      : entry.ownerKind === "user",
+  );
+  return { list, descriptor };
+}
+
 /**
  * Pages read `target` from the cloud. Nothing mounts with the host source
  * while its descriptor loads, so a team or Personal page never falls through
@@ -115,13 +129,7 @@ export function ConfigurationSourceBoundary(props: {
     (props.section === "permissions" || props.section === "fallback"
       ? physicalOwnership
       : windowOwnership) !== "not-team";
-  const list = useEnvironmentListQuery(true);
-  const descriptor = list.data?.environments.find((entry) =>
-    target.kind === "team"
-      ? entry.environmentId === target.environmentId &&
-        entry.ownerKind === "organization"
-      : entry.ownerKind === "user",
-  );
+  const { list, descriptor } = useConfigurationTarget(target);
   const listFailed = list.isError;
   const source = useMemo<ConfigurationSource>(() => {
     if (descriptor === undefined) return { kind: "host" };
@@ -306,7 +314,7 @@ export function GoneTeamPickUpkeep(props: {
 }): ReactNode {
   const { environmentId } = props;
   const list = useEnvironmentListQuery(true);
-  const descriptor = list.data?.environments.find(
+  const descriptor = environmentReadData(list)?.environments.find(
     (entry) =>
       entry.environmentId === environmentId &&
       entry.ownerKind === "organization",

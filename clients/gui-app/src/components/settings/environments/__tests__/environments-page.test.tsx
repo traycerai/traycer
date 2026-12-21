@@ -25,7 +25,6 @@ import {
   type Mock,
 } from "vitest";
 import type {
-  EnvironmentDescriptorV11,
   EnvironmentHostRecordV13,
   EnvironmentInvitation,
 } from "@traycer/protocol/host/environment/contracts";
@@ -53,7 +52,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { makeRegisteredHostItem } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
-import type { EnvironmentMembersListResult } from "@/hooks/environment/use-environment-members-list";
+import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
   PERSONAL_PICK,
@@ -96,25 +95,12 @@ interface EnvironmentsTestHarnessState {
   hostScope: HostScope;
   pickerModel: EnvironmentPickerStatusModel;
   personalRunning: HostsRunningConfiguration;
-  environments: readonly EnvironmentDescriptorV11[];
+  environments: readonly SettingsEnvironment[];
   environmentsError: boolean;
   environmentsRetry: "cached" | "uncached" | null;
   environmentsRefetch: () => void;
   invitations: readonly EnvironmentInvitation[];
   hostLists: EnvironmentHostLists;
-  membersByEnvId: ReadonlyMap<string, EnvironmentMembersListResult>;
-}
-
-function emptyMembersResult(): EnvironmentMembersListResult {
-  return {
-    members: [],
-    legacyMembers: [],
-    legacyRoleNoticeSeenAt: null,
-    isPending: false,
-    isError: false,
-    error: null,
-    retry: () => {},
-  };
 }
 
 function makeDefaultHostScope(): HostScope {
@@ -189,7 +175,6 @@ function makeInitialState(): EnvironmentsTestHarnessState {
       failedEnvironmentIds: new Set(),
       retryFailed: () => {},
     },
-    membersByEnvId: new Map(),
   };
 }
 
@@ -281,20 +266,6 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
       ),
     };
   },
-}));
-
-vi.mock("@/hooks/environment/use-environment-members-list", () => ({
-  useEnvironmentMembersList: (environmentId: string | null) => {
-    if (environmentId === null) return emptyMembersResult();
-    return (
-      mockState.getState().membersByEnvId.get(environmentId) ??
-      emptyMembersResult()
-    );
-  },
-}));
-
-vi.mock("@/hooks/environment/use-environment-status-lifecycle", () => ({
-  useEnvironmentStatusPlacementLists: () => {},
 }));
 
 vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
@@ -571,9 +542,10 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
   });
 
   it("shows known members beside the host count and keeps the role in the detail", () => {
-    harnessState.membersByEnvId = new Map([
-      ["env-acme", { ...emptyMembersResult(), legacyMembers: ["member-a"] }],
-    ]);
+    harnessState.environments = harnessState.environments.map((row) => ({
+      ...row,
+      memberCount: row.ownerKind === "organization" ? 1 : null,
+    }));
     renderWithProviders(<EnvironmentsPage />);
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("1 member · 4 hosts");
@@ -585,9 +557,6 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
   });
 
   it("omits unresolved member counts without claiming the team is empty", () => {
-    harnessState.membersByEnvId = new Map([
-      ["env-acme", { ...emptyMembersResult(), isPending: true }],
-    ]);
     renderWithProviders(<EnvironmentsPage />);
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("4 hosts");
@@ -1364,6 +1333,13 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     };
     page.rerender(<EnvironmentsPage />);
 
+    expect(screen.queryByTestId("environments-no-matches")).toBeNull();
+    expect(screen.getByText("Searching hosts…")).not.toBeNull();
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([["env-acme", []]]),
+    };
+    page.rerender(<EnvironmentsPage />);
     expect(screen.getByTestId("environments-no-matches")).not.toBeNull();
     expect(screen.queryByTestId("environments-select-result")).toBeNull();
     expect(screen.queryByTestId("environments-open-settings")).toBeNull();
@@ -1371,6 +1347,43 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
+  });
+
+  it("offers Retry for an incomplete search and shows the only match when the team answers", () => {
+    const retryFailed = vi.fn();
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map(),
+      failedEnvironmentIds: new Set(["env-acme"]),
+      retryFailed,
+    };
+    const page = renderWithProviders(<EnvironmentsPage />);
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "Only Runner" },
+    });
+    expect(screen.queryByTestId("environments-no-matches")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retryFailed).toHaveBeenCalledTimes(1);
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map([
+        [
+          "env-acme",
+          [
+            makeTeamHostRecord({
+              hostId: "only",
+              hostName: "Only Runner",
+              online: true,
+            }),
+          ],
+        ],
+      ]),
+      failedEnvironmentIds: new Set(),
+      retryFailed,
+    };
+    page.rerender(<EnvironmentsPage />);
+    expect(
+      screen.getByTestId("environments-search-host-only").textContent,
+    ).toContain("Only Runner");
+    expect(screen.queryByText(/Some hosts could not be searched/)).toBeNull();
   });
 
   it("disambiguates duplicate host names with 4-char short IDs including trailing fallback and opens host in env", () => {

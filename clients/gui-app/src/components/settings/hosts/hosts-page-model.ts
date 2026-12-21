@@ -1,4 +1,4 @@
-import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostOsOfPlatform,
   type HostOs,
@@ -290,7 +290,7 @@ export function summaryByHostIdFromAnswer<TEntry>(
 
 export interface BuildHostsPageRowsInput {
   readonly isTeamEnvironment: boolean;
-  readonly envRecords: readonly EnvironmentHostRecordV13[];
+  readonly envRecords: readonly EnvironmentHostSummary[];
   readonly fallbackMembers: ReadonlyArray<{
     readonly hostId: string;
     readonly name: string;
@@ -383,7 +383,7 @@ function collectFallbackMemberLookup(
 }
 
 function findHighestLatestVersion(
-  records: readonly EnvironmentHostRecordV13[],
+  records: readonly EnvironmentHostSummary[],
 ): string | null {
   let highestLatest: string | null = null;
   for (const record of records) {
@@ -404,7 +404,7 @@ function resolveHostName(input: {
   readonly explicitLocalName: string | null;
   readonly scopeHost: HostScopeOption | undefined;
   readonly sbSummary: SandboxSummary | null;
-  readonly record: EnvironmentHostRecordV13 | undefined;
+  readonly record: EnvironmentHostSummary | undefined;
   readonly fallbackNameById: ReadonlyMap<string, string>;
 }): string {
   if (input.explicitLocalName !== null) return input.explicitLocalName;
@@ -425,7 +425,7 @@ function buildPageShortIds(ctx: {
   readonly scopeHosts: readonly HostScopeOption[];
   readonly scopeById: ReadonlyMap<string, HostScopeOption>;
   readonly sandboxByHostId: ReadonlyMap<string, SandboxSummary>;
-  readonly recordById: ReadonlyMap<string, EnvironmentHostRecordV13>;
+  readonly recordById: ReadonlyMap<string, EnvironmentHostSummary>;
   readonly fallbackNameById: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, ShortHostIdEntry> {
   const nameEntries: Array<{ readonly hostId: string; readonly name: string }> =
@@ -466,7 +466,7 @@ function buildPageShortIds(ctx: {
 function preferredAnsweredDestroy(
   scopeHost: HostScopeOption | undefined,
   sbSummary: SandboxSummary | null,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): HostSandboxState | null {
   const hostId =
     scopeHost?.hostId ?? sbSummary?.hostId ?? record?.hostId ?? null;
@@ -480,7 +480,7 @@ function preferredAnsweredDestroy(
 function resolveSandboxStateAndBucket(
   scopeHost: HostScopeOption | undefined,
   sbSummary: SandboxSummary | null,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): {
   readonly sandboxState: HostSandboxState;
   readonly sandboxBucket: HostSandboxBucket;
@@ -544,7 +544,7 @@ function resolveSandboxDisplayStatus(
 
 function resolveComputerDisplayStatus(
   scopeHost: HostScopeOption | undefined,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
   isThisMac: boolean,
 ): {
   readonly dotTone: "online" | "offline";
@@ -569,7 +569,7 @@ function resolveHostDifferences(input: {
   readonly isStillLocal: boolean;
   readonly hostId: string;
   readonly summaryByHostId: BuildHostsPageRowsInput["summaryByHostId"];
-  readonly record: EnvironmentHostRecordV13 | undefined;
+  readonly record: EnvironmentHostSummary | undefined;
 }): boolean {
   if (input.isStillLocal) return false;
   if (input.summaryByHostId !== null) {
@@ -587,7 +587,7 @@ interface RowBuildContext {
   readonly input: BuildHostsPageRowsInput;
   readonly scopeById: ReadonlyMap<string, HostScopeOption>;
   readonly sandboxByHostId: ReadonlyMap<string, SandboxSummary>;
-  readonly recordById: ReadonlyMap<string, EnvironmentHostRecordV13>;
+  readonly recordById: ReadonlyMap<string, EnvironmentHostSummary>;
   readonly fallbackNameById: ReadonlyMap<string, string>;
   readonly fallbackThisMacIds: ReadonlySet<string>;
   readonly fallbackSandboxIds: ReadonlySet<string>;
@@ -617,7 +617,7 @@ function resolveRowIdentity(input: {
   readonly explicitLocalName: string | null;
   readonly scopeHost: HostScopeOption | undefined;
   readonly sbSummary: SandboxSummary | null;
-  readonly record: EnvironmentHostRecordV13 | undefined;
+  readonly record: EnvironmentHostSummary | undefined;
 }): {
   readonly name: string;
   readonly shortId: string;
@@ -655,7 +655,7 @@ function resolveRowIdentity(input: {
 
 function resolveRowVersions(
   scopeHost: HostScopeOption | undefined,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): {
   readonly currentVersion: string | null;
   readonly desiredVersion: string | null;
@@ -733,7 +733,7 @@ function resolveRowDisplayStatus(input: {
   } | null;
   readonly isAutomationSandbox: boolean;
   readonly scopeHost: HostScopeOption | undefined;
-  readonly record: EnvironmentHostRecordV13 | undefined;
+  readonly record: EnvironmentHostSummary | undefined;
   readonly isThisMac: boolean;
 }): {
   readonly dotTone: "online" | "idle" | "offline";
@@ -764,7 +764,7 @@ function resolveSandboxSummaryForRow(
 
 function resolveRowPlatformLabel(
   scopeHost: HostScopeOption | undefined,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): string | null {
   return formatPlatform(scopeHost?.platform ?? record?.hostPlatform ?? null);
 }

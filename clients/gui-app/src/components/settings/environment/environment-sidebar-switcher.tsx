@@ -1,5 +1,6 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useId, useMemo, useState, type ReactNode } from "react";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -116,12 +117,7 @@ function EnvironmentGroup(
   props: SidebarGroupProps & { readonly section: SettingsSectionId | null },
 ): ReactNode {
   const envList = useEnvironmentListQuery(true);
-  const environments = envList.data?.environments ?? [];
-  // Keep all placement sources mounted, even when only one team is shown.
-  const { hostsByEnvironmentId } = useEnvironmentHostLists(
-    environments.map((entry) => entry.environmentId),
-    true,
-  );
+  const environments = environmentReadData(envList)?.environments ?? [];
   const status = useEnvironmentPickerModel(props.globalScope);
   const running = useHostsRunningPersonal(true);
   const heldDefault = status.moved;
@@ -136,24 +132,11 @@ function EnvironmentGroup(
     (state) => state.clearAfterSwitch,
   );
 
-  const teamRecords =
-    pick.kind === "team"
-      ? hostsByEnvironmentId.get(pick.environmentId)
-      : undefined;
-  const sandboxList = useSandboxList(false).data ?? null;
-  const visibleTeamHostCount = useMemo(() => {
-    if (teamRecords === undefined) return undefined;
-    return buildHostsPageRows({
-      isTeamEnvironment: true,
-      envRecords: teamRecords,
-      fallbackMembers: [],
-      stillLocalRows: [],
-      scopeHosts: props.globalScope.hosts,
-      listedSandboxes:
-        sandboxList === null ? null : listedSandboxRows(sandboxList),
-      summaryByHostId: null,
-    }).envHosts.length;
-  }, [props.globalScope.hosts, sandboxList, teamRecords]);
+  const visibleTeamHostCount = useVisibleTeamHostCount(
+    pick,
+    environments,
+    props.globalScope,
+  );
 
   const thisMac = resolveThisMacEnvironment({
     scope: props.globalScope,
@@ -276,12 +259,44 @@ function EnvironmentGroup(
   );
 }
 
+function useVisibleTeamHostCount(
+  pick: EnvironmentPick,
+  environments: readonly SettingsEnvironment[],
+  scope: HostScope,
+): number | undefined {
+  const selectedTeam =
+    pick.kind === "team" &&
+    environments.some((entry) => entry.environmentId === pick.environmentId);
+  const { hostsByEnvironmentId } = useEnvironmentHostLists(
+    selectedTeam ? [pick.environmentId] : [],
+    selectedTeam,
+  );
+  const teamRecords =
+    pick.kind === "team"
+      ? hostsByEnvironmentId.get(pick.environmentId)
+      : undefined;
+  const sandboxList = useSandboxList(false).data ?? null;
+  return useMemo(() => {
+    if (teamRecords === undefined) return undefined;
+    return buildHostsPageRows({
+      isTeamEnvironment: true,
+      envRecords: teamRecords,
+      fallbackMembers: [],
+      stillLocalRows: [],
+      scopeHosts: scope.hosts,
+      listedSandboxes:
+        sandboxList === null ? null : listedSandboxRows(sandboxList),
+      summaryByHostId: null,
+    }).envHosts.length;
+  }, [scope.hosts, sandboxList, teamRecords]);
+}
+
 function useSwitcherDisplay(input: {
   readonly pick: EnvironmentPick;
   readonly visibleTeamHostCount: number | undefined;
   readonly personalReady: boolean;
   readonly personalHostCount: number;
-  readonly environments: ReadonlyArray<EnvironmentDescriptorV11>;
+  readonly environments: ReadonlyArray<SettingsEnvironment>;
   readonly localRows: ReadonlyArray<{
     readonly hostId: string;
     readonly kind: "local" | "setup";
@@ -334,6 +349,7 @@ function useSwitcherDisplay(input: {
     const count = teamHostCount(
       input.visibleTeamHostCount,
       teamDescriptor?.hostCount ?? null,
+      typeof teamDescriptor?.memberCount === "number",
     );
     const countPart = count === null ? "" : ` · ${formatHostsCountWord(count)}`;
     return {
@@ -427,7 +443,7 @@ function EnvironmentDirectoryAction(props: {
 
 interface SwitchProps {
   readonly pick: EnvironmentPick;
-  readonly environments: readonly EnvironmentDescriptorV11[];
+  readonly environments: readonly SettingsEnvironment[];
   readonly localRows: readonly LocalPickerRow[];
   readonly onPick: (target: ResolvedEnvironmentPick) => void;
   readonly children: ReactNode;

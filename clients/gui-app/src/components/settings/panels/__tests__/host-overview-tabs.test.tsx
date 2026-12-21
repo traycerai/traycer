@@ -118,12 +118,50 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   >()),
   useCloudChatViewerId: () => cloudReads.viewerId,
 }));
-vi.mock(
-  "@/hooks/environment/use-environment-cloud",
-  async (importOriginal) => ({
-    ...(await importOriginal<
+vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
+  const original =
+    await importOriginal<
       typeof import("@/hooks/environment/use-environment-cloud")
-    >()),
+    >();
+  const { useQuery } = await import("@tanstack/react-query");
+  return {
+    ...original,
+    useEnvironmentCloudOwnRead: (call: {
+      readonly params: { readonly environmentId: string };
+      readonly cacheKeyIdentity: readonly string[];
+      readonly enabled: boolean;
+    }) => {
+      const { environmentId } = call.params;
+      return useQuery({
+        queryKey: original.environmentCloudQuery(
+          "environment.host.list",
+          { environmentId },
+          cloudReads.viewerId,
+          call.cacheKeyIdentity,
+        ).queryKey,
+        queryFn: async () => {
+          cloudReads.listRequests.push(environmentId);
+          const { park } = cloudReads;
+          if (park?.environmentId === environmentId) {
+            park.entered.resolve();
+            await park.gate;
+          }
+          const host = cloudReads.environments[environmentId].hosts.find(
+            (row) => row.hostId === call.cacheKeyIdentity[1],
+          );
+          return host === undefined
+            ? null
+            : {
+                ...host,
+                variableNames: host.applied
+                  .filter((item) => item.state === "applied")
+                  .map((item) => item.itemKey.slice("variable:".length)),
+              };
+        },
+        enabled: call.enabled && cloudReads.authorized,
+        gcTime: Infinity,
+      });
+    },
     useEnvironmentCloudOperation:
       () =>
       () =>
@@ -139,36 +177,6 @@ vi.mock(
         const { secrets, removed } = cloudReads.environments[environmentId];
         return Promise.resolve({ secrets, removed });
       },
-  }),
-);
-vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
-  const { useQuery } = await import("@tanstack/react-query");
-  const { environmentCloudQuery } =
-    await import("@/hooks/environment/use-environment-cloud");
-  return {
-    useConfigurationHostListQuery: (call: {
-      readonly environmentId: string;
-      readonly enabled: boolean;
-    }) =>
-      useQuery({
-        queryKey: environmentCloudQuery(
-          "environment.host.list",
-          { environmentId: call.environmentId },
-          cloudReads.viewerId,
-          [],
-        ).queryKey,
-        queryFn: async () => {
-          cloudReads.listRequests.push(call.environmentId);
-          const { park } = cloudReads;
-          if (park?.environmentId === call.environmentId) {
-            park.entered.resolve();
-            await park.gate;
-          }
-          return { hosts: cloudReads.environments[call.environmentId].hosts };
-        },
-        enabled: call.enabled && cloudReads.authorized,
-        gcTime: Infinity,
-      }),
   };
 });
 
@@ -446,7 +454,7 @@ function membershipKey(environmentId: string): readonly unknown[] {
     "environment.host.list",
     { environmentId },
     cloudReads.viewerId,
-    [],
+    ["variables", "host-a"],
   ).queryKey;
 }
 

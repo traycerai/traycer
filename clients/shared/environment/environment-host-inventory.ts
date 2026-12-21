@@ -9,6 +9,7 @@ import {
   sendSettings,
   type EnvironmentCloud,
 } from "./environment-cloud";
+import { compactHostSummariesSchema } from "./configuration-hosts";
 import { throwIfNotReadable } from "./host-overrides";
 
 const inventoryRowSchema = lazySchema(() =>
@@ -26,7 +27,10 @@ const inventoryRowSchema = lazySchema(() =>
 );
 
 const inventorySchema = lazySchema(() =>
-  z.object({ hosts: z.array(inventoryRowSchema) }),
+  z.union([
+    compactHostSummariesSchema,
+    z.object({ hosts: z.array(inventoryRowSchema) }),
+  ]),
 );
 
 /** Null where an authn from before the inventory fields sends none. */
@@ -49,7 +53,7 @@ export async function readEnvironmentHostInventory(
   const answer = await sendSettings(
     cloud,
     "GET",
-    `${environmentPath(environmentId)}/hosts?include=inventory`,
+    `${environmentPath(environmentId)}/hosts?include=inventory&view=summary`,
     null,
   );
   throwIfNotReadable(answer);

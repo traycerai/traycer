@@ -6,7 +6,7 @@ import type {
 export interface ConfigurationListFacts {
   hosts(
     environmentId: string,
-  ): Promise<readonly { readonly purgePending: boolean }[]>;
+  ): Promise<number | readonly { readonly purgePending: boolean }[]>;
   team(environment: EnvironmentDescriptor): Promise<{
     readonly providerHandle: string;
     readonly effectiveRole: "admin" | "editor" | "viewer";
@@ -31,7 +31,10 @@ export function enrichConfigurationList(
       let hostCount = 0;
       try {
         const hosts = await facts.hosts(environment.environmentId);
-        hostCount = hosts.filter((host) => !host.purgePending).length;
+        hostCount =
+          typeof hosts === "number"
+            ? hosts
+            : hosts.filter((host) => !host.purgePending).length;
       } catch (error) {
         facts.rowFailed(environment.environmentId, "hosts", error);
       }

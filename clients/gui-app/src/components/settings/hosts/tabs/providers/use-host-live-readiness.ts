@@ -10,10 +10,8 @@ import {
   hostOsOfPlatform,
   type HostOs,
 } from "@traycer/protocol/host/environment/host-os";
-import type {
-  EnvironmentDescriptorV11,
-  EnvironmentHostRecordV13,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
@@ -243,7 +241,7 @@ function buildStandaloneTabMeta(args: {
   readonly hostOs: HostOs | null;
   readonly envLabel: string | null;
   readonly isPersonalEnvironment: boolean;
-  readonly hosts: readonly EnvironmentHostRecordV13[];
+  readonly hosts: readonly EnvironmentHostSummary[];
   readonly personalMembers: BuildHostsPageRowsInput["fallbackMembers"];
   readonly scopeHosts: readonly HostScopeOption[];
   readonly listedSandboxes: readonly SandboxSummary[] | null;
