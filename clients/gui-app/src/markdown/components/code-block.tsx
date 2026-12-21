@@ -8,6 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   STREAMING_HIGHLIGHT_SETTLE_MS,
   STREAMING_HIGHLIGHT_THROTTLE_MS,
@@ -225,9 +226,11 @@ function subscribeToHighlight(
 ): () => void {
   let frame: number | null = null;
   let frames = 0;
+  let waitingForSelection = false;
 
   function draw(): void {
     frame = null;
+    waitingForSelection = false;
     const plain = fallback.current;
     const selection = document.getSelection();
     // Replacing the selected nodes would silently drop a copy or quote.
@@ -237,10 +240,12 @@ function subscribeToHighlight(
       !selection.isCollapsed &&
       selection.containsNode(plain, true)
     ) {
+      waitingForSelection = true;
       document.addEventListener("selectionchange", draw, { once: true });
       return;
     }
-    notify();
+    // Commit the replacement before another selection can start in the plain text.
+    flushSync(notify);
   }
 
   function afterReveal(): void {
@@ -260,7 +265,7 @@ function subscribeToHighlight(
       notify();
       return;
     }
-    if (frame !== null) return;
+    if (frame !== null || waitingForSelection) return;
     frames = 0;
     frame = requestAnimationFrame(afterReveal);
   }
