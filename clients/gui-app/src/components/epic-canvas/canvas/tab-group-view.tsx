@@ -181,7 +181,10 @@ import {
   TILE_KIND_PR_DIFF,
   TILE_KIND_SIMULATOR,
 } from "@/stores/epics/canvas/tile-kinds";
-import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  TabStrip,
+  type TabStripProps,
+} from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
@@ -209,9 +212,7 @@ function positionFor(
   return leading ? "top" : "bottom";
 }
 
-function panelIdForTabType(
-  tabType: EpicCanvasTileRef["type"] | undefined,
-): RailPanelId {
+function panelIdForTabType(tabType: EpicCanvasTileRef["type"]): RailPanelId {
   // A terminal's row is with the task's terminals, under Open.
   if (tabType === "terminal") {
     return "terminals";
@@ -459,8 +460,7 @@ export const TabGroupView = memo(function TabGroupView(
       leading: boolean,
     ) => {
       const position = positionFor(axis, leading);
-      const tab = tabs.find((t) => t.instanceId === tileTabId);
-      if (tab === undefined) return;
+      if (!pane.tabInstanceIds.includes(tileTabId)) return;
       navigateNested(
         epicId,
         tabId,
@@ -474,48 +474,85 @@ export const TabGroupView = memo(function TabGroupView(
         "user",
       );
     },
-    [epicId, navigateNested, prepareSplitPaneWithTabFocusTarget, tabId, tabs],
+    [
+      epicId,
+      navigateNested,
+      prepareSplitPaneWithTabFocusTarget,
+      tabId,
+      pane.tabInstanceIds,
+    ],
   );
 
   const handleRevealInSidebar = useCallback(
-    (tileTabId: string) => {
-      const tab = tabs.find((t) => t.instanceId === tileTabId);
+    (tab: EpicCanvasTileRef) => {
       // The Chats / Artifacts trees light their active row on their own; the
       // workspace file tree cannot - its rows are lazily covered and the
       // panel may be showing another workspace - so it is TOLD which file to
       // show. Written BEFORE the panel switch so a panel that mounts on the
       // switch reads the request on its first render.
-      if (tab !== undefined && isWorkspaceFileRef(tab)) {
+      if (isWorkspaceFileRef(tab)) {
         requestFileTreeReveal(tabId, {
           hostId: tab.hostId,
           workspacePath: tab.workspacePath,
           filePath: tab.filePath,
         });
       }
-      const chatRow = tab === undefined ? null : revealedPanelRowOf(tab);
+      const chatRow = revealedPanelRowOf(tab);
       if (chatRow !== null) {
         if (epicHandle !== null) {
           revealChatInTaskPanel(epicHandle, tabId, chatRow);
         }
         return;
       }
-      const sidebarNodeId =
-        tab === undefined ? null : sidebarRevealNodeIdForTab(tab);
+      const sidebarNodeId = sidebarRevealNodeIdForTab(tab);
       if (sidebarNodeId !== null) {
         requestSidebarNodeReveal(tabId, sidebarNodeId);
       }
-      setActivePanelIdAndExpand(tabId, panelIdForTabType(tab?.type));
+      setActivePanelIdAndExpand(tabId, panelIdForTabType(tab.type));
     },
-    [epicHandle, tabs, setActivePanelIdAndExpand, tabId],
+    [epicHandle, setActivePanelIdAndExpand, tabId],
   );
 
-  const handleRename = useCallback(
-    (_groupId: string, tileTabId: string, title: string) => {
-      const tab = tabs.find((t) => t.instanceId === tileTabId);
-      if (tab === undefined) return;
-      renameTab(tab, title);
-    },
-    [tabs, renameTab],
+  const menuHandlers = useMemo<TabStripProps["menuHandlers"]>(
+    () => ({
+      onClose: handleCloseTab,
+      onCloseOthers: (gid, tid) =>
+        navigateNested(
+          epicId,
+          tabId,
+          () => prepareCloseOtherCanvasTabsFocusTarget(tabId, gid, tid),
+          "user",
+        ),
+      onCloseRight: (gid, tid) =>
+        navigateNested(
+          epicId,
+          tabId,
+          () => prepareCloseRightCanvasTabsFocusTarget(tabId, gid, tid),
+          "user",
+        ),
+      onCloseAll: (gid) =>
+        navigateNested(
+          epicId,
+          tabId,
+          () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
+          "user",
+        ),
+      onSplit: handleSplitFromMenu,
+      onRevealInSidebar: handleRevealInSidebar,
+      onRename: renameTab,
+    }),
+    [
+      epicId,
+      handleCloseTab,
+      handleRevealInSidebar,
+      handleSplitFromMenu,
+      navigateNested,
+      prepareCloseAllCanvasTabsFocusTarget,
+      prepareCloseOtherCanvasTabsFocusTarget,
+      prepareCloseRightCanvasTabsFocusTarget,
+      renameTab,
+      tabId,
+    ],
   );
 
   const activeTab = useMemo<EpicCanvasTileRef | null>(() => {
@@ -580,43 +617,7 @@ export const TabGroupView = memo(function TabGroupView(
                   onOpenBlankTab={handleOpenBlankTab}
                   canRenameTabs={canRenameTabs}
                   taskPane={taskPane}
-                  menuHandlers={{
-                    onClose: handleCloseTab,
-                    onCloseOthers: (gid, tid) =>
-                      navigateNested(
-                        epicId,
-                        tabId,
-                        () =>
-                          prepareCloseOtherCanvasTabsFocusTarget(
-                            tabId,
-                            gid,
-                            tid,
-                          ),
-                        "user",
-                      ),
-                    onCloseRight: (gid, tid) =>
-                      navigateNested(
-                        epicId,
-                        tabId,
-                        () =>
-                          prepareCloseRightCanvasTabsFocusTarget(
-                            tabId,
-                            gid,
-                            tid,
-                          ),
-                        "user",
-                      ),
-                    onCloseAll: (gid) =>
-                      navigateNested(
-                        epicId,
-                        tabId,
-                        () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
-                        "user",
-                      ),
-                    onSplit: handleSplitFromMenu,
-                    onRevealInSidebar: handleRevealInSidebar,
-                    onRename: handleRename,
-                  }}
+                  menuHandlers={menuHandlers}
                 />
               </div>
             ) : null}
