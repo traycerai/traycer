@@ -404,6 +404,36 @@ describe("the window host's own environment through authn", () => {
     ).toBe(false);
   });
 
+  it("settles an absent Personal row and discovers it on explicit retry", async () => {
+    directory = { environments: [] };
+    const { result } = mount(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+      },
+      ["environment.status"],
+    );
+    expect(result.current.resolved).toBe(false);
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        environmentId: null,
+        resolved: true,
+        failed: false,
+        local: false,
+      }),
+    );
+    directory = personalDirectory;
+    result.current.retry();
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        environmentId: PERSONAL_ID,
+        resolved: true,
+        failed: false,
+        local: false,
+      }),
+    );
+  });
+
   it("keeps Personal unresolved after a cold environment-list failure", async () => {
     route = (url, method) =>
       url.pathname === "/api/environments" && method === "GET"
