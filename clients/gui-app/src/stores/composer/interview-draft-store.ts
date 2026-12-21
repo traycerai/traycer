@@ -372,9 +372,29 @@ function persistedBlockIdsForChat(
   }
 }
 
+// Derived from the phone rows on each hydration. Only the current owner’s
+// unresolved slots are excluded. There is no persisted migration state.
+const withheldAnswers = new Set<string>();
+function answerWithheld(address: ChatDraftAddress, blockId: string) {
+  if (!withheldAnswers.size) return false;
+  const owner = currentDraftOwner();
+  return (
+    owner !== null &&
+    withheldAnswers.has(
+      stampDraftKey(
+        owner,
+        desktopEntryOf(
+          interviewDraftKey(address.epicId, address.chatId, blockId),
+        ),
+      ),
+    )
+  );
+}
+
 // Desktop imports its entries in one durable batch. On a phone the copy
 // and the removal must happen in the same owner grant, before projection.
 function savedAnswers(owner: string) {
+  withheldAnswers.clear();
   const entries = storedDraftEntries(owner);
   if (draftsOnDesktop) return entries;
   const prefix = interviewDraftKeyPrefix();
@@ -400,9 +420,13 @@ function savedAnswers(owner: string) {
   }
   // Without Web Locks a nested, granted rehydrate can finish inline even
   // when this caller did not get the grant. Read what it actually stored.
-  return storedDraftEntries(owner).filter(
-    ([key]) => !movedDraftKey(desktopEntryOf(key), true),
-  );
+  const saved = new Map(storedDraftEntries(owner));
+  for (const { source, target } of moves) {
+    if (!saved.delete(prefix + source)) continue;
+    saved.delete(prefix + target);
+    withheldAnswers.add(stampDraftKey(owner, target));
+  }
+  return saved;
 }
 
 function readAllStoredDraftsUnguarded(
@@ -520,7 +544,7 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
   draftsByAddress: readAllStoredDrafts(),
   saveDraft: (address, blockId, draft) => {
     const addressKey = writableChatDraftKey(address);
-    if (addressKey === null) return;
+    if (addressKey === null || answerWithheld(address, blockId)) return;
     let draftId = "";
     set((state) => {
       const existingChat = ownValue(state.draftsByAddress, addressKey);
@@ -549,6 +573,7 @@ export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
     notifyDraftLocalEdit(draftId);
   },
   clearDraft: (address, blockId) => {
+    if (answerWithheld(address, blockId)) return;
     const addressKey = chatDraftKey(address);
     removeStoredDraft(address, blockId);
     set((state) => {
@@ -771,7 +796,11 @@ function applyInterviewHostDocumentChecked(
   // task or chat would not survive the next load, which skips such keys.
   if (epicId === null || chatId === null || blockId === null) return false;
   const address = { epicId, chatId: cloudChatIdOf(chatId) };
-  if (writableChatDraftKey(address) === null) return false;
+  if (
+    writableChatDraftKey(address) === null ||
+    answerWithheld(address, blockId)
+  )
+    return false;
   useInterviewDraftStore.setState((state) => {
     const current = selectInterviewDraft(
       state.draftsByAddress,

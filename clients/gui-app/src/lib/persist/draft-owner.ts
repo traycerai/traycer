@@ -503,6 +503,7 @@ interface ComposerRecovery {
 }
 
 export interface PhoneDraftStorage extends StateStorage {
+  readonly withheldChat: (key: string) => boolean;
   readonly keepUnsaved: () => boolean;
   readonly projectionOwner: () => string | null;
   readonly hydrated: (
@@ -538,6 +539,7 @@ export function phoneDraftStorage(
   let active: DraftOwnerLifetime | null = null;
   let journal: PhoneDraftJournal | null = null;
   let heldAtRead = false;
+  const withheldChats = new Set<string>();
   let projectionCount = 0;
   let projectionEpoch = ownerTransitionEpoch;
 
@@ -617,6 +619,7 @@ export function phoneDraftStorage(
     owner: string,
     storage: PhoneDraftJournal,
   ) {
+    withheldChats.clear();
     if (recordKey !== COMPOSER_DRAFTS_KEY) return rows;
     const moves = [];
     for (const [id, raw] of rows) {
@@ -635,7 +638,13 @@ export function phoneDraftStorage(
     // A nested claim may have run inline. Project only the durable
     // destination, leaving a refused source untouched for a later read.
     const saved = readRows(owner);
-    for (const { id } of moves) saved.delete(id);
+    // A surviving source can refill a cleared destination. Neither key
+    // participates in this projection until one storage grant resolves it.
+    for (const { id, target } of moves) {
+      if (!saved.delete(id)) continue;
+      withheldChats.add(target);
+      saved.delete(phoneDraftRowKey(recordKey, owner, "drafts", target));
+    }
     return saved;
   }
 
@@ -701,6 +710,10 @@ export function phoneDraftStorage(
       return epoch === ownerTransitionEpoch ? owner : null;
     },
     // An ungranted read must not replace an in-memory edit with older bytes.
+    withheldChat: (key) =>
+      active !== null &&
+      active === readDraftOwnerLifetimeSnapshot() &&
+      withheldChats.has(stampDraftKey(active.owner, key)),
     keepUnsaved: () =>
       heldAtRead && active === readDraftOwnerLifetimeSnapshot(),
     getItem: () => {

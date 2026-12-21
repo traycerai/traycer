@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import {
   bindAccountPreferences,
+  accountPreferenceStorage,
   installedAccountPreferences,
   memberWrittenPreferenceStorage,
   openDesktopPreferences,
@@ -443,6 +444,66 @@ describe("preference storage ordering", () => {
     expect(JSON.stringify(write.mock.calls[0]?.[0].value)).toContain(
       '"__proto__":{"label":"own data"}',
     );
+  });
+
+  it("does not expose a phase pick when account IPC rejects and uses the committed key on retry", async () => {
+    vi.useFakeTimers();
+    const key = "traycer-gui-app:worktree-intent-staging";
+    const name = key + ":alice";
+    const task = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90";
+    const old = "owner:host:" + task + ":chat:" + task + "-phase-conversation";
+    const current =
+      "owner:host:" + task + ":chat:c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const bucket = (slot: string) => ({
+      version: 2,
+      state: {
+        intentByKey: {
+          [slot]: {
+            entries: [
+              {
+                kind: "local",
+                workspacePath: "/repo",
+                repoIdentifier: null,
+                isPrimary: true,
+              },
+            ],
+          },
+        },
+      },
+    });
+    localStorage.setItem(name, JSON.stringify(bucket(old)));
+    try {
+      const bridge = new ScriptedBridge(snapshotFor({}, 1));
+      bridge.admission = () =>
+        Promise.resolve({ admissionId: 1, accountId: "alice" });
+      const load = vi
+        .fn<DesktopPreferenceBridge["loadAccount"]>()
+        .mockRejectedValueOnce(new Error("IPC unavailable"));
+      load.mockImplementation((request) =>
+        Promise.resolve({
+          ...request,
+          kind: "loaded",
+          revision: 2,
+          records: { [key]: record(bucket(current), 2) },
+          retiredKeys: [key],
+          retiredEmailKeys: [],
+        }),
+      );
+      bridge.loadAccount = load;
+      await openDesktopPreferences(bridge);
+      bindAccountPreferences({ accountId: "alice", legacyEmail: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(accountPreferenceStorage.getItem(name)).toBeNull();
+      expect(localStorage.getItem(name)).toContain(old);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(accountPreferenceStorage.getItem(name)).toContain(current);
+      expect(accountPreferenceStorage.getItem(name)).not.toContain(old);
+      expect(localStorage.getItem(name)).toBeNull();
+    } finally {
+      bindAccountPreferences(null);
+      vi.useRealTimers();
+    }
   });
 
   it("retries a rejected account load without a new admission", async () => {

@@ -1,6 +1,10 @@
+import {
+  phoneCanvasAnnotationKeys,
+  boundCanvasKey,
+} from "@/lib/persist/phone-draft-lifetime";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   browserAnnotationRecordSchema,
@@ -110,6 +114,85 @@ afterEach(() => {
 });
 
 describe("canvas annotations in the shared composer drafts", () => {
+  it.each(["unassigned", "collision", "bound", "grant"])(
+    "restores only stored phase cards in this phone session after %s refusal",
+    async (mode) => {
+      const owner = "user-canvas-windows";
+      const { key: slot } = phoneCanvasAnnotationKeys(localStorage);
+      const old = {
+        ...ADDRESS,
+        chatId: "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+      };
+      const target = {
+        ...ADDRESS,
+        chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+      };
+      const key = (address: typeof old) =>
+        stampDraftKey(owner, chatDraftKey(address));
+      const other = stampDraftKey("other-owner", chatDraftKey(old));
+      const winner = { ...CANVAS, annotationId: "winner" };
+      const storage = sessionStorage;
+      const current = chatDraftKey(target);
+      const live = () => useComposerDraftStore.getState().drafts[current];
+      const locks = installFakeWebLocks();
+      let allow = () => {};
+      try {
+        if (mode === "bound") {
+          useComposerDraftStore.getState().setSnapshot(target, TYPED, null);
+          await withAccountStorageLock(() => undefined);
+        }
+        const id = live()?.draftId;
+        const address = (a: typeof old) =>
+          id
+            ? stampDraftKey(owner, boundCanvasKey(chatDraftKey(a), id))
+            : key(a);
+        const from = address(old),
+          to = address(target);
+        const value = id ? [CANVAS] : { unassigned: [CANVAS] };
+        const before = JSON.stringify({
+          [from]: value,
+          [other]: value,
+          ...(mode === "collision" && { [to]: { unassigned: [winner] } }),
+        });
+        storage.setItem(slot, before);
+        if (mode === "grant") allow = locks.refuseRequests();
+        const local = localStorage.setItem.bind(localStorage);
+        const session = sessionStorage.setItem.bind(sessionStorage);
+        const refused = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation(function (this: Storage, k, v) {
+            if (k === slot && mode !== "grant") throw new Error("quota");
+            (this === sessionStorage ? session : local)(k, v);
+          });
+        await useComposerDraftStore.persist.rehydrate();
+        if (mode !== "grant") await withAccountStorageLock(() => undefined);
+        expect(storage.getItem(slot)).toBe(before);
+        expect(live()?.browserAnnotations ?? []).toEqual(
+          mode === "collision" ? [winner] : [],
+        );
+        expect(
+          useComposerDraftStore.getState().drafts[chatDraftKey(old)],
+        ).toBeUndefined();
+        refused.mockRestore();
+        allow();
+        await useComposerDraftStore.persist.rehydrate();
+        await withAccountStorageLock(() => undefined);
+        expect(JSON.parse(storage.getItem(slot) ?? "{}")).toEqual({
+          [other]: value,
+          [to]: mode === "collision" ? { unassigned: [winner] } : value,
+        });
+        expect(live()?.browserAnnotations).toEqual(
+          mode === "collision" ? [winner] : [CANVAS],
+        );
+      } finally {
+        allow();
+        locks.restore();
+        vi.restoreAllMocks();
+        storage.removeItem(slot);
+      }
+    },
+  );
+
   it("keeps a phase annotation bound to its original draft after another window moves the phone row", async () => {
     const old = {
       ...ADDRESS,

@@ -131,6 +131,51 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     }
   });
 
+  it("withholds an answer collision until retirement, then clears the winner without reviving its predecessor", async () => {
+    const locks = installFakeWebLocks();
+    const allow = locks.refuseRequests();
+    const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const address = {
+      epicId: TASK_A,
+      chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+    };
+    const from = stampedInterviewKey(TASK_A, old, BLOCK),
+      to = stampedInterviewKey(TASK_A, address.chatId, BLOCK);
+    localStorage.setItem(from, row({ draftId: "old" }));
+    localStorage.setItem(to, row({ draftId: "winner" }));
+    try {
+      rehydrateInterviewDraftsFromStorage();
+      const store = useInterviewDraftStore.getState();
+      expect(readInterviewDraftSnapshot(address, BLOCK)).toBeNull();
+      store.clearDraft(address, BLOCK);
+      store.saveDraft(address, BLOCK, { pageIndex: 2, answers: [] });
+      expect(readInterviewDraftSnapshot(address, BLOCK)).toBeNull();
+      expect(localStorage.getItem(to)).toBe(row({ draftId: "winner" }));
+      expect(localStorage.getItem(from)).toBe(row({ draftId: "old" }));
+      allow();
+      await withAccountStorageLock(() => undefined);
+      const load = async () => {
+        rehydrateInterviewDraftsFromStorage();
+        await withAccountStorageLock(() => undefined);
+      };
+      await load();
+      expect(readInterviewDraftSnapshot(address, BLOCK)?.draftId).toBe(
+        "winner",
+      );
+      expect(localStorage.getItem(from)).toBeNull();
+      store.clearDraft(address, BLOCK);
+      for (let i = 0; i < 2; i++) {
+        await load();
+        expect(readInterviewDraftSnapshot(address, BLOCK)).toBeNull();
+        expect(localStorage.getItem(to)).toBeNull();
+        expect(localStorage.getItem(from)).toBeNull();
+      }
+    } finally {
+      allow();
+      locks.restore();
+    }
+  });
+
   it("only shows an answer at a stored address and retries a refused copy", async () => {
     const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
     const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";

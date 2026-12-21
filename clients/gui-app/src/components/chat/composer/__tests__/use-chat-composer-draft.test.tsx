@@ -377,6 +377,76 @@ describe("useChatComposerDraft bridge", () => {
     }
   });
 
+  it.each(["grant", "retirement", "copy"])(
+    "does not admit either phase key after %s refusal, then clears the recovered draft",
+    async (mode) => {
+      const old = epic1Chat(PHASE_CHAT_ID),
+        current = epic1Chat(CLOUD_PHASE_CHAT_ID);
+      const stamp = (a: typeof old) => stampDraftKey("user-1", chatDraftKey(a));
+      const row = (a: typeof old) =>
+        phoneDraftRowKey(DRAFT_STORAGE_KEY, "user-1", "drafts", stamp(a));
+      const locks = installFakeWebLocks();
+      const allow = mode === "grant" ? locks.refuseRequests() : () => {};
+      const storage = window.localStorage;
+      const drafts = {
+        [stamp(old)]: savedDraft("loser", "old-draft", 1),
+        ...(mode !== "copy" && {
+          [stamp(current)]: savedDraft("winner", "new-draft", 2),
+        }),
+      };
+      storage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({ version: 1, state: { drafts } }),
+      );
+      const local = localStorage.setItem.bind(localStorage);
+      const session = sessionStorage.setItem.bind(sessionStorage);
+      const refused = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key, value) {
+          if (key === row(old) && value === "null" && mode !== "grant")
+            throw new Error("quota");
+          (this === sessionStorage ? session : local)(key, value);
+        });
+      const store = useComposerDraftStore;
+      const load = async () => {
+        await store.persist.rehydrate();
+        await withAccountStorageLock(() => undefined);
+      };
+      try {
+        await store.persist.rehydrate();
+        if (mode !== "grant") await withAccountStorageLock(() => undefined);
+        expect(store.getState().drafts[chatDraftKey(current)]).toBeUndefined();
+        store.getState().clearDraft(current);
+        store.getState().setSnapshot(current, doc("forbidden"), null);
+        expect(store.getState().drafts[chatDraftKey(current)]).toBeUndefined();
+        expect(storage.getItem(row(old))).toBeNull();
+        expect(storage.getItem(row(current))).toBeNull();
+        expect(storage.getItem(DRAFT_STORAGE_KEY)).toContain("loser");
+        refused.mockRestore();
+        allow();
+        await withAccountStorageLock(() => undefined);
+        await load();
+        expect(readComposerDraftSnapshot(current).content).toEqual(
+          doc(mode === "copy" ? "loser" : "winner"),
+        );
+        expect(storage.getItem(row(old))).toBe("null");
+        store.getState().clearDraft(current);
+        await withAccountStorageLock(() => undefined);
+        for (let n = 0; n < 2; n++) {
+          await load();
+          expect(storage.getItem(row(old))).toBe("null");
+          expect(storage.getItem(row(current)) ?? "").not.toContain("loser");
+          expect(storage.getItem(row(current)) ?? "").not.toContain("winner");
+          expect(readComposerDraftSnapshot(current).content).toEqual(EMPTY_DOC);
+        }
+      } finally {
+        refused.mockRestore();
+        allow();
+        locks.restore();
+      }
+    },
+  );
+
   it("restores an interrupted phone journal write at the stored phase address only", async () => {
     const locks = installFakeWebLocks();
     try {
@@ -398,11 +468,41 @@ describe("useChatComposerDraft bridge", () => {
           drafts: { [source]: savedDraft("after crash", "journal-draft", 1) },
         },
       });
+      const sibling = stamp("other-chat");
+      const done = JSON.stringify({
+        state: {
+          drafts: { [sibling]: savedDraft("already saved", "sibling", 1) },
+        },
+      });
+      storage.setItem(row(sibling), done);
+      const { makeAnnotation } =
+        await import("@/lib/persist/__tests__/per-account-task-drafts-phone.fixture");
+      const { phoneCanvasAnnotationKeys, boundCanvasKey } =
+        await import("@/lib/persist/phone-draft-lifetime");
+      const session = phoneCanvasAnnotationKeys(storage).key;
+      const bound = (chatId: string) =>
+        stampDraftKey(
+          "user-1",
+          boundCanvasKey(chatDraftKey(epic1Chat(chatId)), "journal-draft"),
+        );
+      const card = makeAnnotation("ca11", "journal card");
+      sessionStorage.setItem(
+        session,
+        JSON.stringify({ [bound(PHASE_CHAT_ID)]: [card] }),
+      );
       storage.setItem(
         active,
         JSON.stringify({
           lifetime: "initial",
           changes: [
+            {
+              field: "drafts",
+              key: sibling,
+              value: done,
+              before: null,
+              authored: true,
+              fresh: "sibling-fresh",
+            },
             {
               field: "drafts",
               key: source,
@@ -417,6 +517,15 @@ describe("useChatComposerDraft bridge", () => {
       await useComposerDraftStore.persist.rehydrate();
       await withAccountStorageLock(() => undefined);
       expect(storage.getItem(active)).toBeNull();
+      expect(storage.getItem(row(sibling))).toContain("already saved");
+      expect(JSON.parse(sessionStorage.getItem(session) ?? "{}")).toEqual({
+        [bound(CLOUD_PHASE_CHAT_ID)]: [card],
+      });
+      expect(
+        readComposerDraftSnapshot(epic1Chat(CLOUD_PHASE_CHAT_ID))
+          .browserAnnotations,
+      ).toEqual([card]);
+      sessionStorage.removeItem(session);
       expect(storage.getItem(row(source))).toBeNull();
       expect(storage.getItem(row(target))).toContain("after crash");
       expect(

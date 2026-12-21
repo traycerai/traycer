@@ -1,5 +1,6 @@
 import {
   COMPOSER_KEY,
+  canvasAnnotation,
   ADDRESS,
   OTHER_ADDRESS,
   doc,
@@ -426,6 +427,97 @@ describe("drafts an earlier build left in Local Storage", () => {
     expect(composerText(second, OTHER_ADDRESS)).toEqual(doc("1.5.x other"));
     expect(draftKeysInLocalStorage()).toEqual([]);
   });
+
+  it.each([false, true])(
+    "keeps a phase answer and cards private until the desktop stage commits (collision %s)",
+    async (collision) => {
+      const old = {
+        ...ADDRESS,
+        chatId: "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+      };
+      const current = {
+        ...ADDRESS,
+        chatId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+      };
+      const answer = (a: typeof old) =>
+        "traycer-gui-app:interview-drafts-by-task:" +
+        chatDraftKey(a) +
+        ":block-1";
+      const saved = (draftId: string) =>
+        JSON.stringify({ pageIndex: 0, answers: [ANSWER], draftId });
+      const cardSlot = "traycer-gui-app:composer-canvas-annotations-by-task:w1";
+      window.localStorage.setItem(answer(old), saved("old-answer"));
+      if (collision)
+        window.localStorage.setItem(answer(current), saved("winner"));
+      window.localStorage.setItem(
+        COMPOSER_KEY,
+        JSON.stringify({
+          version: 1,
+          state: {
+            drafts: {
+              [chatDraftKey(old)]: {
+                content: doc("phase"),
+                draftId: "phase-draft",
+                selection: null,
+              },
+            },
+          },
+        }),
+      );
+      window.localStorage.setItem(
+        cardSlot,
+        JSON.stringify({
+          [chatDraftKey(old)]: [canvasAnnotation("phase-card", null)],
+        }),
+      );
+      const { main, held, release } = await launchHoldingWrites(
+        /legacy-drafts[.]staged/u,
+      );
+      const opening = openDraftWindow(main, "w1");
+      try {
+        await held;
+        expect(window.localStorage.getItem(answer(old))).toContain(
+          "old-answer",
+        );
+        expect(window.localStorage.getItem(cardSlot)).toContain(old.chatId);
+        expect(await readdir(main.directory)).not.toContain(
+          "interview-drafts-by-task.json",
+        );
+      } finally {
+        release();
+      }
+      const first = await opening;
+      const verify = (view: typeof first) => {
+        expect(
+          view.interviews.readInterviewDraftSnapshot(old, "block-1"),
+        ).toBeNull();
+        expect(
+          view.interviews.readInterviewDraftSnapshot(current, "block-1")
+            ?.draftId,
+        ).toBe(collision ? "winner" : "old-answer");
+        const drafts = view.composer.useComposerDraftStore.getState().drafts;
+        expect(drafts[chatDraftKey(old)]).toBeUndefined();
+        expect(
+          drafts[chatDraftKey(current)]?.browserAnnotations.map(
+            (v) => v.annotationId,
+          ),
+        ).toEqual(["phase-card"]);
+      };
+      verify(first);
+      const next = await relaunchAfterChromiumLoss(main, "w1");
+      verify(next.window);
+      await next.main.flush();
+      for (const family of ["interview", "composer"]) {
+        const file = await readFile(
+          join(next.main.directory, family + "-drafts-by-task.json"),
+          "utf8",
+        );
+        expect(file).toContain(current.chatId);
+        expect(file).not.toContain(old.chatId);
+        if (collision) expect(file).not.toContain("old-answer");
+      }
+    },
+  );
 
   it("keeps both phase draft sources until desktop IPC accepts the imported keys", async () => {
     const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";

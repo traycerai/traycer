@@ -239,6 +239,10 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     );
     await composerMod.useComposerDraftStore.persist.rehydrate();
     expect(localStorage.getItem(id(old))).toBeNull();
+    expect(
+      composerMod.useComposerDraftStore.getState().drafts[chatDraftKey(current)]
+        ?.content,
+    ).toEqual(typed("saved"));
     expect(localStorage.getItem(id(current))).toContain("saved");
     expect(composerMod.readStoredComposerDraftContent(current)).toEqual(
       typed("saved"),

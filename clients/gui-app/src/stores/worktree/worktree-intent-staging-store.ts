@@ -35,6 +35,7 @@ import {
   serializedStagingKeyHostSegment,
   stagingContentsOfRecordState,
   movedStagingKeys,
+  withoutLosingPicks,
   stagingKeyHostSegment,
   withStagingHostOf,
   WORKTREE_INTENT_STAGING_VERSION,
@@ -1504,11 +1505,16 @@ function readStagingBucket(name: string) {
       return raw;
     const state = movedStagingKeys(bucket.state);
     if (!state) return raw;
-    accountPreferenceStorage.setItem(
-      name,
-      JSON.stringify({ ...bucket, state }),
-    );
-    return accountPreferenceStorage.getItem(name);
+    const next = JSON.stringify({ ...bucket, state });
+    try {
+      accountPreferenceStorage.setItem(name, next);
+      const saved = accountPreferenceStorage.getItem(name);
+      if (saved !== raw) return saved;
+    } catch {
+      // The next successful write will retire both losing fields.
+    }
+    const kept = withoutLosingPicks(bucket.state);
+    return kept ? JSON.stringify({ ...bucket, state: kept }) : raw;
   } catch {
     return raw;
   }

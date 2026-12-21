@@ -70,7 +70,7 @@ import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
-  writableChatDraftKey,
+  writableChatDraftKey as validChatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import {
@@ -604,7 +604,12 @@ function mergeWindowAnnotationsIntoDrafts(
   for (const [location, annotations] of Object.entries(windowAnnotations)) {
     if (annotations === undefined || annotations.length === 0) continue;
     const key = canvasDraftKey(location, drafts);
-    if (key === null || held[key] !== undefined) continue;
+    if (
+      key === null ||
+      held[key] !== undefined ||
+      phoneStorage?.withheldChat(key)
+    )
+      continue;
     if (chatDraftAddressFromKey(key) === null) continue;
     const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
     drafts[key] = {
@@ -676,6 +681,11 @@ function keepPendingPastes(
 }
 
 let phoneStorage: PhoneDraftStorage | null = null;
+
+function writableChatDraftKey(address: ChatDraftAddress) {
+  const key = validChatDraftKey(address);
+  return key !== null && phoneStorage?.withheldChat(key) ? null : key;
+}
 
 function savedComposerRows(
   drafts: ComposerDraftStore["drafts"],

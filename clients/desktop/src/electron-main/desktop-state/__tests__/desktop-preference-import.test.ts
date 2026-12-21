@@ -1154,7 +1154,7 @@ describe("desktop preference import", () => {
     });
   });
 
-  it.each(["held", "refused"])(
+  it.each(["held", "refused", "collision"])(
     "publishes an imported phase pick only after its %s account write commits",
     async (mode) => {
       const fs = new MemoryFs();
@@ -1179,7 +1179,14 @@ describe("desktop preference import", () => {
       const bucket = JSON.stringify({
         version: 2,
         state: {
-          intentByKey: { [old]: pick },
+          intentByKey: {
+            [old]: pick,
+            ...(mode === "collision" && {
+              [target]: {
+                entries: [{ ...pick.entries[0], workspacePath: "/chosen" }],
+              },
+            }),
+          },
           consumeIdBySlot: { [old]: "guard" },
         },
       });
@@ -1199,7 +1206,7 @@ describe("desktop preference import", () => {
         if (change.kind === "record" && change.id.key === STAGING_KEY)
           notices.push(change.record.value);
       });
-      const held = mode === "held" ? fs.holdNextWrite() : null;
+      const held = mode !== "refused" ? fs.holdNextWrite() : null;
       const write = fs.writeFile.bind(fs);
       let refusing = mode === "refused";
       const spy = vi
@@ -1241,8 +1248,13 @@ describe("desktop preference import", () => {
       if (!file) throw new Error("Missing committed staging record");
       const saved = await envelopeBody(fs, join(DIRECTORY, file));
       expect(recordState(saved)).toEqual({
-        intentByKey: { [target]: pick },
-        consumeIdBySlot: { [target]: "guard" },
+        intentByKey: {
+          [target]:
+            mode === "collision"
+              ? { entries: [{ ...pick.entries[0], workspacePath: "/chosen" }] }
+              : pick,
+        },
+        consumeIdBySlot: mode === "collision" ? {} : { [target]: "guard" },
       });
       expect(notices).toEqual([saved]);
       const reopened = createService(fs, new FakeClock());
