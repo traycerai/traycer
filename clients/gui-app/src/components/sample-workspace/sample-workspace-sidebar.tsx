@@ -189,6 +189,7 @@ export function SampleWorkspaceSidebar(): ReactNode {
               })}
               tint={tabAutoTint(SAMPLE_EPIC_ID)}
               tinted
+              unread={false}
             />
           }
           title={SAMPLE_TASK_TITLE}

@@ -7,6 +7,7 @@ import { act } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -41,12 +42,44 @@ export function warmEpic(
   epicId: string,
   chats: ReadonlyArray<ChatProjection>,
 ): void {
-  const handle = openStoreForTest({
+  registerWarmEpic(
+    openStoreForTest({
+      epicId,
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    }),
     epicId,
-    userId: null,
-    factories: silentLaneFactories(),
-    writeCommand: null,
-  });
+    chats,
+  );
+}
+
+/** Registers a warm task at its tab host, keeping chat hosts independent. */
+export function warmEpicAtHost(
+  epicId: string,
+  chats: ReadonlyArray<ChatProjection>,
+  hostId: string,
+): void {
+  registerWarmEpic(
+    openStoreForTestAtHost(
+      {
+        epicId,
+        userId: null,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      },
+      hostId,
+    ),
+    epicId,
+    chats,
+  );
+}
+
+function registerWarmEpic(
+  handle: OpenedStoreForTest,
+  epicId: string,
+  chats: ReadonlyArray<ChatProjection>,
+): void {
   handles.push(handle);
   handle.store.setState({
     chats: {

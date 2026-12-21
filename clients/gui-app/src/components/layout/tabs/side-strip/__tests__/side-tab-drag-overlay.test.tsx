@@ -7,10 +7,17 @@ import { TAB_KINDS } from "@/stores/tabs/registry";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { cloudRow } from "./strip-sections-fixture";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
+import type { TaskCounts } from "../count-ping";
+import { NO_LIVE_AGENTS } from "../side-tab-live-agents";
+import { SideTabRow } from "../side-tab-row";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  useSideTabStripStore.setState({ collapsed: false });
+});
 
 const PAIR: HeaderStripItem = {
   kind: "split",
@@ -73,6 +80,7 @@ describe("SideTabDragOverlay on a lone row", () => {
         ghost={{
           appearance: { colors: ["#12ab34", "#ab3412"] },
           indicatorState: EMPTY_NOTIFICATION_INDICATOR_STATE,
+          tileCounts: null,
         }}
         size={null}
         source={{
@@ -133,6 +141,7 @@ describe("SideTabDragOverlay needs-you reading", () => {
                 ...EMPTY_NOTIFICATION_INDICATOR_STATE,
                 pendingApproval: true,
               },
+              tileCounts: null,
             }}
             size={null}
             source={{
@@ -171,5 +180,98 @@ describe("SideTabDragOverlay needs-you reading", () => {
     expect(screen.getByTestId("side-tab-needs-you-ping")).toBe(ping);
     expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
     expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
+  });
+});
+
+describe("SideTabDragOverlay tile count snapshot", () => {
+  it("keeps both 9+ pings and their spoken counts equal to the source tile", () => {
+    const counts: TaskCounts = {
+      needsYou: { count: 10, counted: true },
+      failed: { count: 10, counted: true },
+    };
+    const tab = TAB_KINDS.epic.build({
+      view: {
+        tabId: "wide-window",
+        epicId: "wide-window",
+        name: "Wide Window",
+      },
+      hostId: null,
+    });
+    const item: HeaderStripItem = { kind: "tab", id: tab.id, tab };
+    useSideTabStripStore.setState({ collapsed: true });
+
+    render(
+      <>
+        <SideTabRow
+          frame={{ "data-testid": "source-wide-window" }}
+          variant="collapsed"
+          shape="row"
+          active={false}
+          session={null}
+          colors={[]}
+          titleIcon={null}
+          tile={{ kind: "monogram", text: "WW" }}
+          badge={null}
+          counts={counts}
+          agents={NO_LIVE_AGENTS}
+          status={null}
+          section={null}
+          unread={false}
+          disclosure={null}
+          title="Wide Window"
+          hoverCardBody={null}
+          hoverCardOnOverflow={false}
+          leaderBadge={null}
+          close={null}
+          dropIndicator={null}
+          pairPreview={null}
+          dragSource={false}
+        />
+        <SideTabDragOverlay
+          item={item}
+          ghost={{
+            appearance: null,
+            indicatorState: EMPTY_NOTIFICATION_INDICATOR_STATE,
+            tileCounts: counts,
+          }}
+          size={null}
+          source={{
+            kind: HEADER_TAB_DND_TYPE,
+            stripItemId: item.id,
+            tabKind: "epic",
+            tabId: tab.id,
+            index: 0,
+          }}
+          isActive
+        />
+      </>,
+    );
+
+    const source = screen.getByTestId("source-wide-window");
+    const dragged = screen.getByTestId("header-tab-drag-overlay");
+    for (const kind of ["needs-you", "failed"] as const) {
+      const testId = `side-tab-tile-${kind}-ping`;
+      const sourcePing = within(source).getByTestId(testId);
+      const draggedPing = within(dragged).getByTestId(testId);
+      expect(draggedPing.dataset["pingCount"]).toBe(
+        sourcePing.dataset["pingCount"],
+      );
+      expect(draggedPing.querySelector("[aria-hidden]")?.textContent).toBe(
+        sourcePing.querySelector("[aria-hidden]")?.textContent,
+      );
+      expect(draggedPing.querySelector(".sr-only")?.textContent).toBe(
+        sourcePing.querySelector(".sr-only")?.textContent,
+      );
+    }
+    expect(
+      within(dragged)
+        .getByTestId("side-tab-tile-needs-you-ping")
+        .querySelector("[aria-hidden]")?.textContent,
+    ).toBe("9+");
+    expect(
+      within(dragged)
+        .getByTestId("side-tab-tile-failed-ping")
+        .querySelector("[aria-hidden]")?.textContent,
+    ).toBe("9+");
   });
 });

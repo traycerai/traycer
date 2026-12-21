@@ -365,6 +365,7 @@ function PanelTaskHeaderRow(props: {
           tile={tile}
           tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
           tinted={tile.kind !== "generating"}
+          unread={false}
         />
       }
       title={displayName}
