@@ -50,11 +50,20 @@ export interface InitialChatHandoffScope {
   readonly epicId: string;
 }
 
+export type OpeningFollowUpDeliveryPolicy = "after_turn" | "after_safe_point";
+
 export interface TaskFollowUp {
   /** Older queues used the opening message's billing choice. */
   readonly accountContext?: AccountContext;
   /** Main holds this draft under the queued message and action ids. */
   readonly desktopDraft?: true;
+  /**
+   * Delivery policy captured when queued (`"after_safe_point"` in Focused
+   * view so the follow-up steers into the opening turn; `"after_turn"` in
+   * Detailed view). Absent on older persisted records, which wait after the
+   * turn.
+   */
+  readonly deliveryPolicy?: OpeningFollowUpDeliveryPolicy;
   readonly text: string;
   readonly messageId: string;
   readonly clientActionId: string;

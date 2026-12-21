@@ -125,6 +125,53 @@ describe("nextHandoffTransition", () => {
         });
       });
 
+      it("consumes without sending once its message is already in messages, even without a matching delivery view", () => {
+        const message: Message = {
+          role: "user",
+          messageId: "message-1",
+          sender: { type: "user", userId: "owner-1" },
+          message: {
+            kind: "user",
+            content: CONTENT,
+            browserAnnotations: [],
+          },
+          timestamp: 1000,
+          sessionAnchor: null,
+        };
+        expect(
+          nextHandoffTransition(
+            named,
+            makeCtx({
+              canAct: false,
+              deliveryMessageId: null,
+              messages: [message],
+            }),
+          ),
+        ).toEqual({
+          kind: "consume",
+          clientActionId: null,
+        });
+        expect(
+          nextHandoffTransition(
+            named,
+            makeCtx({
+              snapshotLoaded: false,
+              messages: [message],
+            }),
+          ),
+        ).toEqual({ kind: "noop" });
+        expect(
+          nextHandoffTransition(
+            makeHandoff({
+              status,
+              messageId: "message-1",
+              importedPending: true,
+            }),
+            makeCtx({ messages: [message] }),
+          ),
+        ).toEqual({ kind: "noop" });
+      });
+
       it("waits when the snapshot is not loaded or the delivery view names another message", () => {
         expect(
           nextHandoffTransition(

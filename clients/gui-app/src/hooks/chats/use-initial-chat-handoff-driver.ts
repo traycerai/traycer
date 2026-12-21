@@ -19,6 +19,7 @@ import { useStore } from "zustand";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatQueueDeliveryPolicy } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   connectionChatAccessVerdict,
   type ChatSessionState,
@@ -213,16 +214,14 @@ export function useInitialChatHandoffDriver(
       ),
       deliveryMessageId: delivery?.messageId ?? null,
     });
-    if (
-      step.kind === "consume" &&
+    const holdOpeningConsume =
       handoff?.opensNewTask === true &&
       !taskReady &&
-      delivery?.state.phase !== "withdrawn"
-    )
-      return;
+      delivery?.state.phase !== "withdrawn";
     applyInitialChatHandoffStep({
       draftAddress,
       handoff,
+      holdOpeningConsume,
       isQueueEditOpen,
       nodeId,
       profileUserId,
@@ -394,6 +393,8 @@ function useSeededSendContent(
 
 interface ApplyInitialChatHandoffStepInput {
   readonly handoff: InitialChatHandoff | null;
+  /** Keep the opening record until the task snapshot loads while still settling queued follow-ups. */
+  readonly holdOpeningConsume: boolean;
   readonly nodeId: string;
   /**
    * The composer's slot, where a returned prompt and follow-ups go back into
@@ -530,6 +531,10 @@ function deliverFollowUps(
       connectionChatAccessVerdict(live).kind !== "allowed"
     )
       return keepUnsentFollowUps(input, handoff, unsent);
+    const deliveryPolicy: ChatQueueDeliveryPolicy =
+      item.deliveryPolicy === "after_safe_point" && live.steerProtocolSupported
+        ? "after_safe_point"
+        : "after_turn";
     const sent = live.sendSeededUserMessage({
       ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
       messageId: item.messageId,
@@ -539,7 +544,7 @@ function deliverFollowUps(
       settings: handoff.settings,
       accountContext: item.accountContext ?? handoff.accountContext,
       worktreeIntent: null,
-      deliveryPolicy: "after_turn",
+      deliveryPolicy,
     });
     if (sent !== null) continue;
     // Kept off the composer while a queue edit is open, as a withdrawn
@@ -644,6 +649,18 @@ function applyInitialChatHandoffStep(
   }
 }
 
+function clearHeldFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  claim: ChatDraftRestoreClaim | null,
+): void {
+  if (handoff.messageId === null) return;
+  const cleared = useInitialChatHandoffStore
+    .getState()
+    .attachFollowUps(input.scope, input.nodeId, handoff.messageId, []);
+  if (cleared && claim !== null) acknowledgeDesktopDraftRestore(claim);
+}
+
 function consumeOpening(
   input: ApplyInitialChatHandoffStepInput,
   actionId: string | null,
@@ -652,21 +669,22 @@ function consumeOpening(
   // A press since this render can have attached a follow-up to this very
   // action. Leave the new record for its own driver pass.
   if (
+    handoff === null ||
     selectInitialChatHandoff(
       useInitialChatHandoffStore.getState(),
       input.scope,
     ) !== handoff
   )
     return;
-  const followUps = handoff?.followUps?.length ? handoff.followUps : null;
-  if (
-    handoff !== null &&
-    followUps !== null &&
-    !settleFollowUps(input, handoff, followUps)
-  )
-    return;
-  useInitialChatHandoffStore.getState().consume(input.scope);
+  const followUps = handoff.followUps?.length ? handoff.followUps : null;
+  if (input.holdOpeningConsume && followUps === null) return;
+  if (followUps !== null && !settleFollowUps(input, handoff, followUps)) return;
   const claim = followUps === null ? null : followUpsClaim(input);
+  if (input.holdOpeningConsume) {
+    clearHeldFollowUps(input, handoff, claim);
+    return;
+  }
+  useInitialChatHandoffStore.getState().consume(input.scope);
   if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   if (actionId !== null) input.state.ackAcceptedAction(actionId);
 }
