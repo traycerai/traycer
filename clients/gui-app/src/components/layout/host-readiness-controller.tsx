@@ -208,13 +208,16 @@ export function HostReadinessControllerProvider(props: {
   const canProvision = admitsLocalPlane(authStatus) && localBootIntent;
   const directory = binding === null ? null : binding.directory;
   const runtimeHostClient = binding === null ? null : binding.hostClient;
+  const recoverPool = useCallback(() => {
+    if (runtimeHostClient !== null) {
+      recoverPoolSession(runtimeHostClient, "user-retry");
+    }
+  }, [runtimeHostClient]);
   // Stable identities: the presentation is memoized on its inputs, and a
   // fresh closure each render would re-run every readiness consumer in the
   // surface tree.
   const refreshDirectory = useCallback(() => {
-    if (runtimeHostClient !== null) {
-      recoverPoolSession(runtimeHostClient, "user-retry");
-    }
+    recoverPool();
     // A FAILED registry read is not an error here - `fetchRemoteOutcome`
     // collapses a throwing fetcher into the `failed` outcome that retains the
     // last-known entries, deliberately, so this button has nothing to report
@@ -226,7 +229,7 @@ export function HostReadinessControllerProvider(props: {
         error: describeLogError(error),
       });
     });
-  }, [directory, runtimeHostClient]);
+  }, [directory, recoverPool]);
   return (
     <HostProvisioningController
       enabled={canProvision}
@@ -257,6 +260,7 @@ export function HostReadinessControllerProvider(props: {
           targetsThisMachine={targetsThisMachine}
           localHostId={localHostId}
           onConfigureShell={props.onConfigureShell}
+          onRecoverPool={recoverPool}
           onRefreshDirectory={refreshDirectory}
           onOpenSettings={props.onOpenSettings}
         >
@@ -297,10 +301,17 @@ function HostReadinessControllerContents(props: {
   /** This machine's own local host id, as the directory knows it. */
   readonly localHostId: string | null;
   readonly onConfigureShell: () => void;
+  readonly onRecoverPool: () => void;
   readonly onRefreshDirectory: () => void;
   readonly onOpenSettings: () => void;
   readonly children: ReactNode;
 }): ReactNode {
+  const { onRecoverPool } = props;
+  const lifecycleRetry = props.lifecycle.provisioning.retry;
+  const retryProvisioning = useCallback(() => {
+    onRecoverPool();
+    lifecycleRetry();
+  }, [onRecoverPool, lifecycleRetry]);
   const defaultHostPresentation = useMemo(
     () =>
       presentationFromLifecycle({
@@ -309,6 +320,7 @@ function HostReadinessControllerContents(props: {
         targetKind: props.targetKind,
         localBootIntent: props.localBootIntent,
         configureShell: props.onConfigureShell,
+        retryProvisioning,
         refreshDirectory: props.onRefreshDirectory,
         openSettings: props.onOpenSettings,
       }),
@@ -318,6 +330,7 @@ function HostReadinessControllerContents(props: {
       props.localBootIntent,
       props.targetKind,
       props.onConfigureShell,
+      retryProvisioning,
       props.onRefreshDirectory,
       props.onOpenSettings,
     ],
@@ -642,6 +655,7 @@ function presentationFromLifecycle(args: {
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
   readonly configureShell: () => void;
+  readonly retryProvisioning: () => void;
   readonly refreshDirectory: () => void;
   readonly openSettings: () => void;
 }): DefaultHostReadinessPresentation {
@@ -660,7 +674,7 @@ function presentationFromLifecycle(args: {
     canManageHost:
       targetPresentsLocalHostLifecycle(args.targetKind, args.localBootIntent) &&
       args.lifecycle.provisioning.canManageHost,
-    retryProvisioning: args.lifecycle.provisioning.retry,
+    retryProvisioning: args.retryProvisioning,
     forceProvisioning: args.lifecycle.provisioning.force,
     reinstall: args.lifecycle.provisioning.reinstall,
     configureShell: args.configureShell,

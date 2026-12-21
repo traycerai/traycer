@@ -1554,6 +1554,128 @@ describe("an offline start", () => {
       }
     },
   );
+
+  it("joins the in-flight verification fleet read when listRegisteredHosts arrives right after authSessionSet and marks adoptedInFleet", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+    await flushIo();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const pendingRead = Promise.withResolvers<HostListFetchResult>();
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock.mockImplementationOnce(
+        () => pendingRead.promise,
+      );
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      await vi.waitFor(() => {
+        expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+          callsBefore + 1,
+        );
+      });
+
+      const rendererListPromise = invokeHandler(
+        RunnerHostInvoke.listRegisteredHosts,
+      )(sender(101), token);
+      const remoteHost = buildHostListItem("team-host");
+      pendingRead.resolve({
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+      });
+
+      await expect(rendererListPromise).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+        adoptedInFleet: true,
+      });
+      // One fetch served both the desktop authority and the renderer invoke.
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("claims a just-completed verification fleet read once with adoptedInFleet, then fetches fresh on the next listRegisteredHosts", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+    await flushIo();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const firstHost = buildHostListItem("team-host");
+      const secondHost = buildHostListItem("team-host-2");
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [firstHost] } })
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: { hosts: [firstHost, secondHost] },
+        });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      // Wait for the verification read to finish and adopt before renderer asks.
+      await vi.waitFor(async () => {
+        expect(await listedHostIds(101)).toContain("team-host");
+      });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+      ).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [firstHost] },
+        adoptedInFleet: true,
+      });
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
+
+      // Next call must perform a fresh read without claiming adoption.
+      await expect(
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+      ).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [firstHost, secondHost] },
+      });
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 2);
+    } finally {
+      bridge.dispose();
+    }
+  });
 });
 
 describe("selection authority IPC binding", () => {

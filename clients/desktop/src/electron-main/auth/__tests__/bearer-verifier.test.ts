@@ -281,12 +281,11 @@ describe("desktop bearer verifier", () => {
       now: () => nowMs,
     });
 
-    verifier.warm();
+    const warming = verifier.warm();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
 
     pendingFetch.resolve(jwksResponse([key.publicJwk]));
-    await pendingFetch.promise;
-    await Promise.resolve();
+    await warming;
 
     expect(await verifier.verify(token, USER_ID)).toBeNull();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -303,12 +302,13 @@ describe("desktop bearer verifier", () => {
       now: () => nowMs,
     });
 
-    verifier.warm();
+    const warming = verifier.warm();
     const verdict = verifier.verify(token, USER_ID);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
 
     pendingFetch.resolve(jwksResponse([key.publicJwk]));
     expect(await verdict).toBeNull();
+    await warming;
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -330,11 +330,10 @@ describe("desktop bearer verifier", () => {
       now: () => nowMs,
     });
 
-    verifier.warm();
+    const warming = verifier.warm();
     failedWarm.reject(new TypeError("boot network not up yet"));
-    await vi.waitFor(() => {
-      expect(log.warn).toHaveBeenCalledTimes(1);
-    });
+    await warming;
+    expect(log.warn).toHaveBeenCalledTimes(1);
 
     // At the exact same timestamp (0 ms elapsed), a real verify() still
     // fetches and succeeds rather than being blocked for 60 s.

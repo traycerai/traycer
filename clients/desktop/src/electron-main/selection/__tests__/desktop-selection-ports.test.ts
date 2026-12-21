@@ -4553,24 +4553,158 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     fleet.onReadFailed((generation) => failedGenerations.push(generation));
 
     // Case 1: bearer rotates in flight, then the retired bearer's read fails.
+    // Initial discovery automatically reissues under token-2 (call 1) without
+    // emitting onReadFailed for the retired bearer's error.
     const rotatedOut = fleet.refresh();
     await registry.started(0);
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
     registry.calls[0]?.resolve({ kind: "unauthorized" });
     await expect(rotatedOut).resolves.toEqual({ kind: "unavailable" });
     expect(failedGenerations).toEqual([]);
+    await registry.started(1);
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
 
     // Case 2: a newer read succeeds before an older read fails.
     const older = fleet.refresh();
-    await registry.started(1);
-    const newer = fleet.refresh();
     await registry.started(2);
-    registry.calls[2]?.resolve({ kind: "ok", response: { hosts: [] } });
+    const newer = fleet.refresh();
+    await registry.started(3);
+    registry.calls[3]?.resolve({ kind: "ok", response: { hosts: [] } });
     await expect(newer).resolves.toEqual({ kind: "published" });
-    registry.calls[1]?.resolve({ kind: "network-error" });
+    registry.calls[2]?.resolve({ kind: "network-error" });
     await expect(older).resolves.toEqual({ kind: "unavailable" });
     expect(failedGenerations).toEqual([]);
 
     fleet.dispose();
+  });
+
+  it("reissues the initial discovery read automatically when a verified bearer rotates mid-flight", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    const engine = openPoolEngine(identity, fleet);
+
+    // Verification starts initial discovery read #0 with token-1.
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    await registry.started(0);
+
+    // Same-user verified rotation arrives before read #0 finishes.
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+    registry.calls[0]?.resolve({ kind: "unauthorized" });
+
+    // Read #0 is discarded and a replacement read #1 starts automatically.
+    await registry.started(1);
+    expect(engine.snapshot().servingPeer).toBeNull();
+
+    const settled = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await settled;
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    engine.dispose();
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("shares the in-flight verification-triggered read with adoptedInFleet=true and returns null once it completes", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const joined = fleet.joinPendingVerificationRead(verifiedSnapshot);
+    expect(joined).not.toBeNull();
+
+    const remoteHost = buildHostListItem("remote-1");
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [remoteHost] },
+    });
+    await expect(joined).resolves.toEqual({
+      result: {
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+      },
+      adoptedInFleet: true,
+    });
+    expect(registry.calls).toHaveLength(1);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("lets one post-verification claim adopt a just-completed verification read within the claim window, then requires a fresh fetch", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const remoteHost = buildHostListItem("remote-fast");
+    const adopted = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [remoteHost] },
+    });
+    await adopted;
+
+    setNow(1_100);
+    const claimed = fleet.joinPendingVerificationRead(verifiedSnapshot);
+    expect(claimed).not.toBeNull();
+    await expect(claimed).resolves.toEqual({
+      result: {
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+      },
+      adoptedInFleet: true,
+    });
+    // One-shot: a subsequent call must fetch fresh rows.
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+    expect(registry.calls).toHaveLength(1);
+
+    fleet.dispose();
+    identity.dispose();
   });
 });

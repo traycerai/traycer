@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useHostClient } from "@/lib/host";
 import {
   clearPoolSessionOpenState,
   openPoolSessionIfNeeded,
   recoverPoolSession,
 } from "@/lib/host/pool-session-opener";
+import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -17,10 +19,11 @@ import {
  * the initial dial immediately on runtime start using the same idempotent
  * opener; this mount handles subsequent context transitions, re-authorization
  * of an in-place rotated context, and recovery if the session closed
- * terminally.
+ * terminally or is parked on reconnect backoff.
  */
 export function PoolSessionMount(): null {
   const hostClient = useHostClient();
+  const runnerHost = useRunnerHostOrNull();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -33,15 +36,31 @@ export function PoolSessionMount(): null {
     useCallback(() => hostClient.getRequestContext(), [hostClient]),
     () => null,
   );
+  // Set when cloud authorization drops so a same-context promotion back to
+  // `signed-in` clears any kept terminal refusal before re-dialing the pool.
+  const needsRecoveryAfterDeauthRef = useRef(false);
   useEffect(() => {
     if (!authorized || userId === null || requestContext === null) {
       clearPoolSessionOpenState(requestContext);
+      if (!authorized) {
+        needsRecoveryAfterDeauthRef.current = true;
+      }
       return;
     }
-    openPoolSessionIfNeeded(hostClient);
+    if (needsRecoveryAfterDeauthRef.current) {
+      needsRecoveryAfterDeauthRef.current = false;
+      recoverPoolSession(hostClient, "auth-reauthorized");
+    } else {
+      openPoolSessionIfNeeded(hostClient);
+    }
+    if (runnerHost !== null) {
+      return subscribeWakeSignals(runnerHost, (reason) => {
+        recoverPoolSession(hostClient, reason);
+      });
+    }
     return onWakeReconnect(() => {
-      recoverPoolSession(hostClient, "wake-reconnect");
+      recoverPoolSession(hostClient, "wake-online");
     });
-  }, [hostClient, authorized, userId, requestContext]);
+  }, [hostClient, runnerHost, authorized, userId, requestContext]);
   return null;
 }

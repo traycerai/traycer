@@ -42,7 +42,7 @@ interface AuthSessionIpcBridge {
 }
 
 export interface RegisteredAuthSessionIpc {
-  readonly warmBearerKeys: () => void;
+  readonly warmBearerKeys: () => Promise<void>;
 }
 
 export function registerAuthSessionIpc(

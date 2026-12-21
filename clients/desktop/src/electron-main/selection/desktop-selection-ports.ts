@@ -238,6 +238,19 @@ export interface DesktopHostFleetSourceOptions {
  * race rule above applies to its ticks unchanged because they arrive through
  * `refresh()` like every other caller.
  */
+export interface VerificationFleetReadResult {
+  readonly result: HostListFetchResult;
+  readonly adoptedInFleet: boolean;
+}
+
+/**
+ * Maximum age for claiming a verification-triggered read that already finished
+ * right before the renderer's post-verification `listRegisteredHosts` arrived.
+ * One-shot and cleared on any newer read or credential change so manual
+ * refreshes never receive stale rows.
+ */
+const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
+
 export class DesktopHostFleetSource implements HostFleetSource {
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
@@ -368,6 +381,17 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private readonly onHostChange: () => void;
   private readonly onCredentialChange: () => void;
   private lastAuthVerified: boolean;
+  private reissuedForSession: VerifiedDesktopAuthSessionSnapshot | null = null;
+  private pendingVerificationRead: {
+    readonly session: VerifiedDesktopAuthSessionSnapshot;
+    readonly promise: Promise<VerificationFleetReadResult>;
+    joined: boolean;
+  } | null = null;
+  private completedVerificationRead: {
+    readonly session: VerifiedDesktopAuthSessionSnapshot;
+    readonly result: VerificationFleetReadResult;
+    readonly adoptedAtMs: number;
+  } | null = null;
   private disposed = false;
 
   constructor(options: DesktopHostFleetSourceOptions) {
@@ -392,6 +416,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.rows.team = [];
       this.completeRegistry = null;
       this.localHostId = null;
+      this.reissuedForSession = null;
       this.lastAuthVerified = this.options.authSession.get().verified;
       this.publish();
       void this.refresh();
@@ -401,6 +426,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     };
     this.onCredentialChange = () => {
       const snapshot = this.options.authSession.get();
+      this.completedVerificationRead = null;
       if (
         this.completeRegistry !== null &&
         this.completeRegistry.session !== snapshot
@@ -412,10 +438,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // identity as `unverified` first, where the identity-change refresh
       // declines the registry read. Re-read as soon as verification lands
       // rather than waiting for the 60s poll.
-      const becameVerified = !this.lastAuthVerified && snapshot.verified;
+      const wasVerified = this.lastAuthVerified;
       this.lastAuthVerified = snapshot.verified;
-      if (becameVerified) {
-        void this.refresh();
+      if (!wasVerified && snapshot.verified) {
+        void this.startVerificationRefresh(snapshot);
       }
     };
     options.authSession.on("change", this.onCredentialChange);
@@ -449,6 +475,97 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   /**
+   * Joins the currently in-flight verification-triggered registry read (or
+   * claims one that just adopted within `VERIFICATION_READ_CLAIM_WINDOW_MS`)
+   * for the exact verified `session` snapshot, returning its pin-admitted
+   * result and whether the fleet already adopted it so the renderer's
+   * post-verification recovery does not issue a duplicate `GET /api/v3/hosts`
+   * or follow-up `refreshHostFleet`. Returns `null` once claimed, superseded,
+   * expired, or when `session` does not match, so later refreshes always fetch
+   * fresh rows.
+   */
+  joinPendingVerificationRead(
+    session: VerifiedDesktopAuthSessionSnapshot,
+  ): Promise<VerificationFleetReadResult> | null {
+    if (this.disposed) return null;
+    if (
+      this.pendingVerificationRead !== null &&
+      this.pendingVerificationRead.session === session
+    ) {
+      this.pendingVerificationRead.joined = true;
+      return this.pendingVerificationRead.promise;
+    }
+    const completed = this.completedVerificationRead;
+    if (completed === null) return null;
+    if (completed.session !== session) return null;
+    this.completedVerificationRead = null;
+    if (
+      this.options.authSession.get() !== session ||
+      this.completeRegistry === null ||
+      this.completeRegistry.session !== session ||
+      this.options.now() - completed.adoptedAtMs >
+        VERIFICATION_READ_CLAIM_WINDOW_MS ||
+      completed.result.result.kind !== "ok" ||
+      !completed.result.result.response.hosts.every((host) =>
+        isHostKeyRowAdmitted(
+          host.hostId,
+          host.publicKey,
+          host.pqPublicKey ?? null,
+        ),
+      )
+    ) {
+      return null;
+    }
+    return Promise.resolve(completed.result);
+  }
+
+  private async startVerificationRefresh(
+    session: VerifiedDesktopAuthSessionSnapshot,
+  ): Promise<void> {
+    if (this.disposed) return;
+    const joined = Promise.withResolvers<VerificationFleetReadResult>();
+    let settled = false;
+    const pending = { session, promise: joined.promise, joined: false };
+    const settle = (outcome: VerificationFleetReadResult): void => {
+      if (settled) return;
+      settled = true;
+      const wasActive = this.pendingVerificationRead === pending;
+      if (wasActive) {
+        this.pendingVerificationRead = null;
+      }
+      if (
+        !pending.joined &&
+        outcome.adoptedInFleet &&
+        outcome.result.kind === "ok" &&
+        !this.disposed &&
+        this.options.authSession.get() === session &&
+        wasActive
+      ) {
+        this.completedVerificationRead = {
+          session,
+          result: outcome,
+          adoptedAtMs: this.options.now(),
+        };
+      }
+      joined.resolve(outcome);
+    };
+    this.completedVerificationRead = null;
+    this.pendingVerificationRead = pending;
+    try {
+      await this.refreshWith(null, settle);
+    } catch (error: unknown) {
+      this.options.log.warn("[selection-fleet] registry refresh threw", {
+        error: String(error),
+      });
+    } finally {
+      if (this.pendingVerificationRead === pending) {
+        this.pendingVerificationRead = null;
+      }
+      settle({ result: { kind: "network-error" }, adoptedInFleet: false });
+    }
+  }
+
+  /**
    * Re-reads this machine's identity and the account's registry rows, then
    * publishes ONE tuple. Safe to call at any time; a failed fetch publishes
    * nothing rather than clobbering known membership with a network error.
@@ -472,7 +589,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   async refresh(): Promise<FleetRefreshOutcome> {
     if (this.disposed) return { kind: "superseded" };
     try {
-      return await this.refreshWith(null);
+      return await this.refreshWith(null, null);
     } catch (error: unknown) {
       // WARN, not debug: this is now the single place a thrown refresh is
       // reported anywhere in the process, so it must not be the quiet level.
@@ -516,7 +633,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   private async adoptRegistryResponse(read: PushedRegistryRead): Promise<void> {
-    await this.refreshWith(read);
+    await this.refreshWith(read, null);
   }
 
   /**
@@ -531,7 +648,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
    */
   private async refreshWith(
     pushed: PushedRegistryRead | null,
+    verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
   ): Promise<FleetRefreshOutcome> {
+    if (pushed === null) {
+      this.completedVerificationRead = null;
+    }
     // Stamped at fetch START (contract: "the generation this snapshot was
     // FETCHED under"), so a completion that lands after an account switch is
     // recognisably stale. The identity KEY is captured in the same read for
@@ -641,6 +762,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
         readAtMs,
         false,
         isAuthorized,
+        null,
+        null,
+        null,
       );
       return this.fleetOutcome(
         generation,
@@ -665,6 +789,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       if (isAuthorized()) {
         this.notifyReadFailed(generation, seq);
+      } else {
+        this.reissueIfInitialDiscoveryPending(generation);
       }
       throw error;
     }
@@ -677,6 +803,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       if (isAuthorized()) {
         this.notifyReadFailed(generation, seq);
+        verificationSink?.({ result, adoptedInFleet: false });
+      } else {
+        this.reissueIfInitialDiscoveryPending(generation);
       }
       return { kind: "unavailable" };
     }
@@ -690,6 +819,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       readAtMs,
       true,
       isAuthorized,
+      authSnapshot,
+      result.response,
+      verificationSink,
     );
     return this.fleetOutcome(
       generation,
@@ -718,13 +850,19 @@ export class DesktopHostFleetSource implements HostFleetSource {
     readAtMs: number,
     bearer: boolean,
     isAuthorized: () => boolean,
+    authSnapshot: VerifiedDesktopAuthSessionSnapshot | null,
+    rawResponse: HostListResponse | null,
+    verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
   ): Promise<void> {
     if (
       this.disposed ||
-      generation !== this.options.identity.current().generation ||
-      !isAuthorized()
+      generation !== this.options.identity.current().generation
     )
       return;
+    if (!isAuthorized()) {
+      if (bearer) this.reissueIfInitialDiscoveryPending(generation);
+      return;
+    }
     const isCurrent = (): boolean =>
       !this.disposed &&
       generation === this.options.identity.current().generation &&
@@ -755,18 +893,34 @@ export class DesktopHostFleetSource implements HostFleetSource {
         : await applyHostKeyPinsGuarded(admitted.personal, () =>
             isScopeCurrent("personal"),
           );
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      if (bearer && !isAuthorized())
+        this.reissueIfInitialDiscoveryPending(generation);
+      return;
+    }
     const team =
       admitted.team === null
         ? null
         : await applyHostKeyPinsGuarded(admitted.team, () =>
             isScopeCurrent("team"),
           );
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      if (bearer && !isAuthorized())
+        this.reissueIfInitialDiscoveryPending(generation);
+      return;
+    }
     if (isScopeCurrent("personal")) personal?.notify();
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      if (bearer && !isAuthorized())
+        this.reissueIfInitialDiscoveryPending(generation);
+      return;
+    }
     if (isScopeCurrent("team")) team?.notify();
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      if (bearer && !isAuthorized())
+        this.reissueIfInitialDiscoveryPending(generation);
+      return;
+    }
     const stillCurrent = isCurrent();
     admitted = {
       personal: this.admitScope(
@@ -815,18 +969,21 @@ export class DesktopHostFleetSource implements HostFleetSource {
           admitted.personal === null ? null : admittedRows(admitted.personal),
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
+      const publishedHosts = stillCurrent
+        ? [
+            ...(admitted.personal ?? this.rows.personal),
+            ...(admitted.team ?? this.rows.team),
+          ]
+        : [...(personal?.hosts ?? []), ...(team?.hosts ?? [])];
       this.options.publishRegistryResponse({
         identityKey: identity.identityKey,
-        response: stillCurrent
-          ? {
-              hosts: [
-                ...(admitted.personal ?? this.rows.personal),
-                ...(admitted.team ?? this.rows.team),
-              ],
-            }
-          : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
+        response: { hosts: publishedHosts },
       });
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        if (bearer && !isAuthorized())
+          this.reissueIfInitialDiscoveryPending(generation);
+        return;
+      }
       this.pruneUntrustedRows(heldKeys);
       admitted = {
         personal:
@@ -844,6 +1001,24 @@ export class DesktopHostFleetSource implements HostFleetSource {
         bearer,
         heldKeys,
       );
+      if (verificationSink !== null && rawResponse !== null) {
+        verificationSink({
+          result: {
+            kind: "ok",
+            response: {
+              ...rawResponse,
+              hosts: [
+                ...(admitted.personal ?? this.rows.personal),
+                ...(admitted.team ?? this.rows.team),
+              ],
+            },
+          },
+          adoptedInFleet:
+            authSnapshot !== null &&
+            this.completeRegistry !== null &&
+            this.completeRegistry.session === authSnapshot,
+        });
+      }
     } finally {
       stopObserving();
     }
@@ -913,11 +1088,38 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
   dispose(): void {
     this.disposed = true;
+    this.pendingVerificationRead = null;
+    this.completedVerificationRead = null;
+    this.reissuedForSession = null;
     this.identitySubscription.dispose();
     this.options.authSession.off("change", this.onCredentialChange);
     this.options.host.off("change", this.onHostChange);
     this.listeners.clear();
     this.readFailedListeners.clear();
+  }
+
+  private hasAdoptedFleetFor(generation: number): boolean {
+    return (
+      this.watermarks.personal.generation === generation &&
+      this.watermarks.team.generation === generation
+    );
+  }
+
+  /**
+   * When a verified bearer rotates mid-flight during initial discovery, the
+   * superseded read is rightly discarded, leaving no second read scheduled
+   * until the 60s poll. Re-issue once for the live verified session while this
+   * generation still has no adopted fleet.
+   */
+  private reissueIfInitialDiscoveryPending(generation: number): void {
+    if (this.disposed) return;
+    if (generation !== this.options.identity.current().generation) return;
+    if (this.hasAdoptedFleetFor(generation)) return;
+    const live = this.options.authSession.get();
+    if (!live.verified || live.token === null) return;
+    if (this.reissuedForSession === live) return;
+    this.reissuedForSession = live;
+    void this.refresh();
   }
 
   private notifyReadFailed(generation: number, seq: number): void {

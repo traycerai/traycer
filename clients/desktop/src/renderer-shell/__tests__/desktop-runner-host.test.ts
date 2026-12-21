@@ -2338,3 +2338,62 @@ describe("DesktopRunnerHost.appIconBadge", () => {
     expect(setAppBadgeCount).toHaveBeenCalledWith(6);
   });
 });
+
+describe("DesktopRunnerHost.fleetHoldsListing", () => {
+  it("acknowledges only an adoptedInFleet listing until auth session or host-key state moves", async () => {
+    let fireAuthChange: () => void = () => undefined;
+    const fake = buildFakeBridge(null);
+    const adoptedResponse = { hosts: [] };
+    const plainResponse = { hosts: [] };
+    const listRegisteredHosts = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: "ok" as const,
+        response: adoptedResponse,
+        adoptedInFleet: true as const,
+      })
+      .mockResolvedValueOnce({
+        kind: "ok" as const,
+        response: plainResponse,
+      });
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts,
+        windows: {
+          ...fake.bridge.windows,
+          authSession: {
+            ...fake.bridge.windows.authSession,
+            onChange: (handler) => {
+              fireAuthChange = () => {
+                handler({
+                  status: "signed-out",
+                  token: null,
+                  profile: null,
+                  credentialVersion: 1,
+                });
+              };
+              return { dispose: () => undefined };
+            },
+          },
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    const first = await host.listRegisteredHosts("token-1");
+    expect(first).toEqual({ kind: "ok", response: adoptedResponse });
+    if (first.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(first.response)).toBe(true);
+    expect(host.fleetHoldsListing(structuredClone(first.response))).toBe(false);
+
+    const second = await host.listRegisteredHosts("token-1");
+    if (second.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(second.response)).toBe(false);
+
+    fireAuthChange();
+    expect(host.fleetHoldsListing(first.response)).toBe(false);
+
+    host.dispose();
+  });
+});

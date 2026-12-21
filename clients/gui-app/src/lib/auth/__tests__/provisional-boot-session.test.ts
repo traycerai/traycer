@@ -804,6 +804,54 @@ describe("AuthService provisional boot session", () => {
       expect(emissions).toBe(2);
     });
 
+    it("C13b: desktop provisional network-error retries validation on backoff and clears displayCachedAvatar once authn answers so main can verify", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+      restoreFetch();
+      restoreFetch = installFetch(() => status(500));
+
+      const snapshots: Array<boolean> = [];
+      service.onSessionSnapshotChange((snapshot) => {
+        snapshots.push(snapshot.profile?.displayCachedAvatar === true);
+      });
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Exhaust initial validation attempts -> network-error arms bounded retry.
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Once authn answers on the bounded retry, displayCachedAvatar clears
+      // and a new session snapshot emits so the desktop bridge hands over the
+      // verified bearer to main.
+      const emissionsBeforeRecovery = snapshots.length;
+      restoreFetch();
+      restoreFetch = installFetch(() => okWithUser("user-1", "PRO"));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+      expect(snapshots.length).toBeGreaterThan(emissionsBeforeRecovery);
+      expect(snapshots.at(-1)).toBe(false);
+    });
+
     // The defect this pins: rotating with the rejected session still installed
     // made a TRANSIENT rotate failure terminal, because the rotate and every
     // recovery tick stand down for a session that is already settled. Cleared

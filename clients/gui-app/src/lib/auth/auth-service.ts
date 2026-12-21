@@ -1363,6 +1363,20 @@ export class AuthService
   // it settles rather than being raced; deferring keeps the wake's intent
   // (re-try now, discard the accumulated backoff) without its concurrency.
   private sessionRecoveryRerunRequested: boolean = false;
+  // Bounded retry for a desktop cached-provisional startup whose initial
+  // `/api/v3/user` check hit `network-error`: while `displayCachedAvatar`
+  // remains set, main stays `unverified` and cannot list hosts for the pool.
+  private provisionalValidationTimer: number | null = null;
+  private provisionalValidationDelayMs: number =
+    SESSION_RECOVERY_INITIAL_DELAY_MS;
+  private provisionalValidationPending: {
+    readonly stored: StoredCredentials;
+    readonly provisional: AuthenticatedUser;
+    readonly startGeneration: number;
+    readonly credentialGeneration: number;
+  } | null = null;
+  private provisionalValidationInFlight: boolean = false;
+  private provisionalValidationRerunRequested: boolean = false;
   // Set when authn issued a TERMINAL verdict on the stored refresh token - a
   // rejection, as opposed to an unreachable authn. `settleSessionRecovery`
   // disarms the loop either way, but disarming is not remembering: the wake
@@ -1502,12 +1516,14 @@ export class AuthService
       onWakeReconnect(() => {
         this.refreshScheduler.notifyResumed();
         this.nudgeSessionRecoveryOnWake();
+        this.nudgeProvisionalValidationOnWake();
       }),
     );
     try {
       const resume = this.runnerHost.onSystemResumed(() => {
         this.refreshScheduler.notifyResumed();
         this.nudgeSessionRecoveryOnWake();
+        this.nudgeProvisionalValidationOnWake();
       });
       this.wakeDisposers.push(() => resume.dispose());
     } catch (error) {
@@ -2255,93 +2271,116 @@ export class AuthService
     startGeneration: number,
   ): Promise<void> {
     const credentialGeneration = this.getCredentialGeneration();
-    const outcome = await this.validateToken(stored.token);
-    if (
-      this.shouldStopStartFlow(startGeneration) ||
-      !this.currentBearerIs(stored.token)
-    ) {
-      return;
-    }
-
-    if (outcome.kind === "valid") {
-      // NOT a second `applySignedIn`. That method re-broadcasts the session to
-      // every other window, restarts the refresh scheduler and rewrites the
-      // auth store with a freshly allocated teams array, so every subscriber
-      // churns for an identity that did not change. This is the same rule
-      // `revalidateLiveSession` already applies to a validated live session:
-      // project the entitlement, and re-sign-in only when the bearer turns out
-      // to name a different user.
-      // The same bearer can still have been demoted while authn answered (a
-      // revocation withdraws the verdict and latches without rotating), and
-      // that newer state outranks this verdict, which then writes nothing.
-      // Every bearer change advances the credential generation, a same-token
-      // demotion included.
-      if (this.getCredentialGeneration() !== credentialGeneration) {
+    this.provisionalValidationInFlight = true;
+    try {
+      const outcome = await this.validateToken(stored.token);
+      if (
+        this.shouldStopStartFlow(startGeneration) ||
+        !this.currentBearerIs(stored.token)
+      ) {
+        this.clearProvisionalValidationRetry();
         return;
       }
-      this.commitSubscriptionStatus(
-        outcome.user.userSubscription.subscriptionStatus,
-      );
-      if (outcome.user.user.id !== provisional.user.id) {
-        this.applySignedIn(stored.token, outcome.user, undefined, null);
+
+      if (outcome.kind === "valid") {
+        // NOT a second `applySignedIn`. That method re-broadcasts the session to
+        // every other window, restarts the refresh scheduler and rewrites the
+        // auth store with a freshly allocated teams array, so every subscriber
+        // churns for an identity that did not change. This is the same rule
+        // `revalidateLiveSession` already applies to a validated live session:
+        // project the entitlement, and re-sign-in only when the bearer turns out
+        // to name a different user.
+        // The same bearer can still have been demoted while authn answered (a
+        // revocation withdraws the verdict and latches without rotating), and
+        // that newer state outranks this verdict, which then writes nothing.
+        // Every bearer change advances the credential generation, a same-token
+        // demotion included.
+        this.clearProvisionalValidationRetry();
+        if (this.getCredentialGeneration() !== credentialGeneration) {
+          return;
+        }
+        this.commitSubscriptionStatus(
+          outcome.user.userSubscription.subscriptionStatus,
+        );
+        if (outcome.user.user.id !== provisional.user.id) {
+          this.applySignedIn(stored.token, outcome.user, undefined, null);
+          return;
+        }
+        // Same user, but not necessarily the same PERSON-FACING identity: the
+        // provisional apply painted the CACHED snapshot, and a name, avatar or
+        // team membership changed since the last launch is only in the verdict.
+        // Without this the header, the mobile drawer, the home hero and the
+        // share picker's team list all stayed one launch behind, and nothing
+        // else on this path ever corrected them - `commitSubscriptionStatus`
+        // above writes the entitlement alone.
+        this.reprojectSameUserIdentity(outcome.user);
+        this.cacheValidatedIdentity(outcome.user);
         return;
       }
-      // Same user, but not necessarily the same PERSON-FACING identity: the
-      // provisional apply painted the CACHED snapshot, and a name, avatar or
-      // team membership changed since the last launch is only in the verdict.
-      // Without this the header, the mobile drawer, the home hero and the
-      // share picker's team list all stayed one launch behind, and nothing
-      // else on this path ever corrected them - `commitSubscriptionStatus`
-      // above writes the entitlement alone.
-      this.reprojectSameUserIdentity(outcome.user);
-      this.cacheValidatedIdentity(outcome.user);
-      return;
-    }
 
-    if (outcome.kind === "network-error") {
-      // No verdict, and deliberately NO `scheduleSessionRecovery` - which the
-      // awaited path calls here and which would be a no-op anyway: the
-      // recovery tick's first act is to stand down for a live bearer
-      // (`already-signed-in`), and the provisional session IS one.
+      if (outcome.kind === "network-error") {
+        // No verdict, and deliberately NO `scheduleSessionRecovery` - which the
+        // awaited path calls here and which would be a no-op anyway: the
+        // recovery tick's first act is to stand down for a live bearer
+        // (`already-signed-in`), and the provisional session IS one.
+        //
+        // On desktop (`displayCachedAvatar === true`), main was handed only
+        // `restoreLocal` so it stays `unverified` and declines host listing
+        // until `/api/v3/user` confirms and clears that mark. Arm bounded
+        // validation retry so a transient startup timeout does not strand a
+        // connected server pool behind unsettled desktop discovery.
+        appLogger.warn(
+          "[auth] provisional session could not be validated at startup",
+          {},
+        );
+        if (
+          this.currentProfile?.displayCachedAvatar === true &&
+          this.getCredentialGeneration() === credentialGeneration
+        ) {
+          this.scheduleProvisionalValidationRetry({
+            stored,
+            provisional,
+            startGeneration,
+            credentialGeneration,
+          });
+        }
+        return;
+      }
+
+      // Rejected. The session on screen is not real, so take it back BEFORE
+      // rotating rather than after.
       //
-      // The session simply stays up, which is the correct outcome rather than
-      // a concession. Authn being unreachable is not evidence that a stored
-      // token is bad, the host validates every bearer itself, and a live
-      // session already owns exactly the machinery this needs: the proactive
-      // refresh scheduler the projection started, and `revalidateLiveSession`
-      // on the first 401. That is the same state any long-running session
-      // enters when the network drops after boot.
-      //
-      // What stays unknown until some later validation is the ENTITLEMENT,
-      // which the provisional apply skipped. `null` is the documented
-      // not-yet-known value on both readers, permissive on both, and the
-      // server enforces the grant authoritatively either way.
-      appLogger.warn(
-        "[auth] provisional session could not be validated at startup",
-        {},
+      // Not only honesty: it restores the invariant the rest of this machinery
+      // is written against. `rotateStoredSession` and every recovery tick stand
+      // down when a live bearer exists, so rotating with the rejected session
+      // still installed would make a TRANSIENT rotate failure terminal - the
+      // loop would settle as `already-signed-in` against the very session that
+      // was just refused, and nothing would ever retry it. Cleared first, this
+      // is byte-for-byte the path a cold boot takes today.
+      this.clearProvisionalValidationRetry();
+      appLogger.warn("[auth] provisional session rejected at startup", {
+        outcome: outcome.kind,
+      });
+      this.clearUiSessionIfSignedIn();
+      await this.rotateStoredSession(
+        stored,
+        () => !this.shouldStopStartFlow(startGeneration),
+        "startup:provisional",
       );
-      return;
+    } finally {
+      this.provisionalValidationInFlight = false;
+      if (this.provisionalValidationRerunRequested) {
+        this.provisionalValidationRerunRequested = false;
+        const pending = this.provisionalValidationPending;
+        if (
+          pending !== null &&
+          !this.disposed &&
+          this.isProvisionalRetryStillRelevant(pending)
+        ) {
+          this.replaceProvisionalValidationRetry(pending);
+        }
+      }
     }
-
-    // Rejected. The session on screen is not real, so take it back BEFORE
-    // rotating rather than after.
-    //
-    // Not only honesty: it restores the invariant the rest of this machinery
-    // is written against. `rotateStoredSession` and every recovery tick stand
-    // down when a live bearer exists, so rotating with the rejected session
-    // still installed would make a TRANSIENT rotate failure terminal - the
-    // loop would settle as `already-signed-in` against the very session that
-    // was just refused, and nothing would ever retry it. Cleared first, this
-    // is byte-for-byte the path a cold boot takes today.
-    appLogger.warn("[auth] provisional session rejected at startup", {
-      outcome: outcome.kind,
-    });
-    this.clearUiSessionIfSignedIn();
-    await this.rotateStoredSession(
-      stored,
-      () => !this.shouldStopStartFlow(startGeneration),
-      "startup:provisional",
-    );
   }
 
   /**
@@ -2836,6 +2875,7 @@ export class AuthService
 
   /** Disarm the loop and reset the backoff - the session state is settled. */
   private settleSessionRecovery(reason: string): void {
+    this.clearProvisionalValidationRetry();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
@@ -2855,6 +2895,99 @@ export class AuthService
    * adopt, spend through the locked rotate, or re-arm. Stands down for a live
    * session, an interactive attempt, or an emptied file.
    */
+  private isProvisionalRetryStillRelevant(pending: {
+    readonly stored: StoredCredentials;
+    readonly startGeneration: number;
+    readonly credentialGeneration: number;
+  }): boolean {
+    return (
+      !this.shouldStopStartFlow(pending.startGeneration) &&
+      this.currentBearerIs(pending.stored.token) &&
+      this.getCredentialGeneration() === pending.credentialGeneration &&
+      this.currentProfile?.displayCachedAvatar === true
+    );
+  }
+
+  private scheduleProvisionalValidationRetry(pending: {
+    readonly stored: StoredCredentials;
+    readonly provisional: AuthenticatedUser;
+    readonly startGeneration: number;
+    readonly credentialGeneration: number;
+  }): void {
+    if (this.disposed || this.provisionalValidationTimer !== null) {
+      return;
+    }
+    this.provisionalValidationPending = pending;
+    const delayMs = this.provisionalValidationDelayMs;
+    this.provisionalValidationDelayMs = Math.min(
+      delayMs * 2,
+      SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS,
+    );
+    this.provisionalValidationTimer = AuthService.scheduleTimeout(() => {
+      this.provisionalValidationTimer = null;
+      const current = this.provisionalValidationPending;
+      if (
+        current === null ||
+        this.disposed ||
+        !this.isProvisionalRetryStillRelevant(current)
+      ) {
+        this.clearProvisionalValidationRetry();
+        return;
+      }
+      void this.settleProvisionalSession(
+        current.stored,
+        current.provisional,
+        current.startGeneration,
+      ).catch((error: unknown) => {
+        appLogger.warn("[auth] provisional session validation retry threw", {
+          error: describeLogError(error),
+        });
+      });
+    }, delayMs);
+  }
+
+  private replaceProvisionalValidationRetry(pending: {
+    readonly stored: StoredCredentials;
+    readonly provisional: AuthenticatedUser;
+    readonly startGeneration: number;
+    readonly credentialGeneration: number;
+  }): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.provisionalValidationTimer !== null) {
+      AuthService.cancelTimeout(this.provisionalValidationTimer);
+      this.provisionalValidationTimer = null;
+    }
+    this.provisionalValidationDelayMs = SESSION_RECOVERY_INITIAL_DELAY_MS;
+    this.scheduleProvisionalValidationRetry(pending);
+  }
+
+  private nudgeProvisionalValidationOnWake(): void {
+    if (this.disposed) {
+      return;
+    }
+    const pending = this.provisionalValidationPending;
+    if (pending === null || !this.isProvisionalRetryStillRelevant(pending)) {
+      return;
+    }
+    if (this.provisionalValidationInFlight) {
+      this.provisionalValidationRerunRequested = true;
+      return;
+    }
+    this.replaceProvisionalValidationRetry(pending);
+  }
+
+  private clearProvisionalValidationRetry(): void {
+    if (this.provisionalValidationTimer !== null) {
+      AuthService.cancelTimeout(this.provisionalValidationTimer);
+      this.provisionalValidationTimer = null;
+    }
+    this.provisionalValidationDelayMs = SESSION_RECOVERY_INITIAL_DELAY_MS;
+    this.provisionalValidationPending = null;
+    this.provisionalValidationRerunRequested = false;
+  }
+
   private async runSessionRecovery(generation: number): Promise<void> {
     if (!this.isIdentityCurrent(generation)) {
       return;
@@ -5462,6 +5595,7 @@ export class AuthService
     }
 
     if (outcome.kind === "valid") {
+      this.clearProvisionalValidationRetry();
       // Subscription entitlement can change without a bearer rotation (for
       // example after a purchase or restore). Project every successful
       // validation so entitlement-gated surfaces react without an app restart.
@@ -6845,6 +6979,7 @@ export class AuthService
     this.disposed = true;
     this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
+    this.clearProvisionalValidationRetry();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;

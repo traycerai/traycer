@@ -72,7 +72,7 @@ export interface DesktopBearerVerifier {
    * `verify` does not pay a cold JWKS round trip. A failed pre-warm does not
    * arm the refetch cooldown.
    */
-  warm(): void;
+  warm(): Promise<void>;
 }
 
 const jwkSchema = z.object({
@@ -233,18 +233,17 @@ export function createDesktopBearerVerifier(
     }
   }
 
-  function warm(): void {
+  function warm(): Promise<void> {
     const nowMs = config.now();
-    if (
-      keys !== null ||
-      inFlight !== null ||
-      nowMs - lastAttemptAtMs < JWKS_REFETCH_COOLDOWN_MS
-    ) {
-      return;
+    if (keys !== null || nowMs - lastAttemptAtMs < JWKS_REFETCH_COOLDOWN_MS) {
+      return Promise.resolve();
+    }
+    if (inFlight !== null) {
+      return inFlight;
     }
     const pending = attemptFetch(nowMs, true);
     inFlight = pending;
-    void pending.finally(() => {
+    return pending.finally(() => {
       if (inFlight === pending) {
         inFlight = null;
       }

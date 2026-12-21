@@ -67,6 +67,22 @@ export type DesktopTrayIndicatorState = "idle" | "active" | "attention";
 export type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 
 /**
+ * Desktop IPC return shape for `RunnerHostInvoke.listRegisteredHosts`.
+ * Extends `HostListFetchResult` with an internal `adoptedInFleet` flag set
+ * only when main joined a verification-triggered read that its selection fleet
+ * already adopted, so `DesktopRunnerHost.fleetHoldsListing` can acknowledge
+ * that exact response without issuing a duplicate `refreshHostFleet`.
+ */
+export type DesktopHostListFetchResult =
+  | {
+      readonly kind: "ok";
+      readonly response: HostListResponse;
+      readonly adoptedInFleet?: true;
+    }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
+  | { readonly kind: "network-error" };
+
+/**
  * One registry read, fanned out to every window (redesign P4.1/F22, §1b).
  *
  * Main owns the poll cadence, so N windows produce ONE `GET /api/v3/hosts`
