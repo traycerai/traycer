@@ -107,6 +107,15 @@ export function checkStreamMethodCompatibility(
   selfRole: CompatibilityRole,
   method: string,
 ): StreamCompatibilityResult {
+  const host = selfRole === "host" ? myManifest : theirManifest;
+  if (readManifestVersion(host, method) === null) {
+    const client = selfRole === "client" ? myManifest : theirManifest;
+    const version = readManifestVersion(client, method);
+    if (version !== null) {
+      const details = unavailableRoomStreamError(method, version);
+      if (details !== null) return { ok: false, details };
+    }
+  }
   return checkStreamCompatibilityForMethods(
     registry,
     myManifest,
@@ -149,19 +158,6 @@ function checkStreamCompatibilityForMethods(
 
   if (incompatibleMethods.length === 0) {
     return { ok: true };
-  }
-
-  const missing = incompatibleMethods[0];
-  if (
-    incompatibleMethods.length === 1 &&
-    missing.blocking === "host-missing-method" &&
-    missing.clientCanonical !== null
-  ) {
-    const details = unavailableRoomStreamError(
-      missing.method,
-      missing.clientCanonical,
-    );
-    if (details !== null) return { ok: false, details };
   }
 
   return {
