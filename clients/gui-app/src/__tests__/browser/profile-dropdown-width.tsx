@@ -70,6 +70,7 @@ createRoot(root).render(
         unresolvedTriggerProfile={null}
         onSelectProfile={() => undefined}
         onManageProfiles={() => undefined}
+        onSignInProfile={null}
         onCreateProfile={() => undefined}
         createProfileDisabled={false}
         createProfileDisabledReason={undefined}
