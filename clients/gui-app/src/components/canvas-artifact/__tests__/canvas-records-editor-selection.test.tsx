@@ -311,4 +311,53 @@ describe("the Records canvas editor across a held reconnect", () => {
     ]);
     expect(sessions).toHaveLength(1);
   });
+
+  it("does not clear a collaborator's text when an untouched note resumes after reset", () => {
+    const { client, sessions } = createCanvasStreamClient();
+    render(
+      <TooltipProvider>
+        <LiveEditor client={client} />
+      </TooltipProvider>,
+    );
+    const session = sessions[0];
+    const emitNote = (text: string | undefined) => {
+      const frame = canvasSnapshot("Project flow", false);
+      if (frame.kind !== "snapshot")
+        throw new Error("Expected canvas snapshot");
+      if (text === undefined) delete frame.snapshot.notes.n1.text;
+      else frame.snapshot.notes.n1.text = text;
+      session.emit(frame);
+    };
+    const edit = () => {
+      fireEvent.doubleClick(
+        screen.getByRole("button", { name: "Edit sticky note" }),
+      );
+      return screen.getByRole("textbox", { name: "Sticky note text" });
+    };
+
+    act(() => emitNote(undefined));
+    const untouched = edit();
+    expect(untouched).toHaveProperty("value", "");
+    expect(document.activeElement).toBe(untouched);
+    act(() => session.setHostAttached(false));
+    expect(session.sent).toEqual([]);
+
+    act(() => {
+      session.transition("reconnecting", null, null);
+      session.setHostAttached(true);
+      session.transition("open", null, null);
+    });
+    expect(mountedStore().getSnapshot().readOnly).toBe(true);
+    act(() => emitNote("Ready"));
+    expect(session.sent).toEqual([]);
+    expect(screen.getByText("Ready")).toBeTruthy();
+
+    const editor = edit();
+    expect(editor).toHaveProperty("value", "Ready");
+    fireEvent.change(editor, { target: { value: "" } });
+    fireEvent.blur(editor);
+    expect(session.sent).toMatchObject([
+      { kind: "updateNote", noteId: "n1", patch: { text: "" }, auto: false },
+    ]);
+  });
 });

@@ -115,7 +115,7 @@ function CanvasTextNote({
   readonly viewOnly: boolean | undefined;
   readonly editing: boolean | undefined;
   readonly onEdit: (() => void) | undefined;
-  readonly onCommit: (text: string) => void;
+  readonly onCommit: (text: string | null) => void;
   readonly onGrow: ((height: number) => void) | undefined;
 }) {
   const title = note.type === "title";
@@ -268,13 +268,16 @@ function CanvasTextNoteEditor({
   onGrow,
 }: {
   readonly note: CanvasNote;
-  readonly onCommit: (text: string) => void;
+  readonly onCommit: (text: string | null) => void;
   readonly onGrow: ((height: number) => void) | undefined;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
+  const initialText = useRef("");
   useLayoutEffect(() => {
     const element = input.current;
     if (element === null) return;
+    // Compare with what the person saw, including an absent note shown as "".
+    initialText.current = element.value;
     element.focus({ preventScroll: true });
     element.setSelectionRange(element.value.length, element.value.length);
   }, []);
@@ -308,7 +311,10 @@ function CanvasTextNoteEditor({
           onGrow?.(event.currentTarget.scrollHeight);
         }
       }}
-      onBlur={(event) => onCommit(event.currentTarget.value)}
+      onBlur={(event) => {
+        const text = event.currentTarget.value;
+        onCommit(text === initialText.current ? null : text);
+      }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (
@@ -339,7 +345,7 @@ export function CanvasNoteContent({
   readonly onEdit?: () => void;
   readonly onGrow?: (height: number) => void;
   readonly imageSource: SandboxSource | null;
-  readonly onCommit: (text: string) => void;
+  readonly onCommit: (text: string | null) => void;
 }) {
   if (note.type === "image")
     return (
