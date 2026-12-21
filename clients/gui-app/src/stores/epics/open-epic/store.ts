@@ -82,7 +82,7 @@ import type {
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   createScopedChatRecordApplication,
-  invalidateScopedChatListStamp,
+  invalidateScopedChatListForChange,
   type ScopedChatRecordApplication,
 } from "./scoped-chat-records";
 import { refreshOmittedChats } from "@/lib/chats/ensure-chats-held";
@@ -6768,7 +6768,7 @@ export function createOpenEpicStore(
             });
           },
           applyChatRecordDelta: (delta) => {
-            invalidateScopedChatListStamp(api);
+            invalidateScopedChatListForChange(api, delta);
             // The head plane's push half. An `upsert` folds its stamp in on
             // `publishedAt`, INDEPENDENTLY of the record table's revision
             // guard below - which is the whole point: a turn published with
