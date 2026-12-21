@@ -2,12 +2,9 @@
  * {@link MainThreadBodyDocs} that actually owns the documents — owed #3, the
  * hot half of the hot/cold split.
  *
- * `tier-body-docs.ts` is the other implementation and it is scaffolding with a
- * known expiry, which its own header says: in-process it round-trips through
- * ONE object, so bytes leave the tier through `encodeColdState` and come back
- * into the same tier through `install`. That exercises the LIFECYCLE and not
- * the split, because in-process there is no split. This is the destination:
- * the tier becomes cold-only and these docs are the only live copies.
+ * Holds the main-thread live `Y.Doc` and `Awareness` copies for leased
+ * `artifact.subscribe` bodies while the worker tier manages cold bytes and
+ * stream coverage.
  *
  * Everything here is deliberately keyed by `docKey` and knows nothing about
  * leases, generations or demote state - the lease bridge owns all of that and
@@ -124,10 +121,9 @@ interface LiveBody {
    * The identity this document's history descends from, or `null` when none
    * was stated.
    *
-   * `null` is the `@1` arm's truth, not an absence this side may fill in:
-   * `artifact-room-tier.ts:325` forbids fabricating one because "a fabricated
-   * guid would be indistinguishable from a stated one, and the replace rule
-   * below would then be deciding on a value this client invented".
+   * `null` means no identity was stated, never an absence this side may fill
+   * in: `artifact-body-tier.ts` forbids fabricating one because a fabricated
+   * guid would be indistinguishable from an authority-stated one.
    */
   docGuid: string | null;
   /**

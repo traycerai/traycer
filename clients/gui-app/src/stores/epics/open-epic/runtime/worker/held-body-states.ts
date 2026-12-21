@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
+import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 /** Each block element's content key, by Yjs identity, or null if unreadable. */
 export type ReadBlockKeys = (doc: Y.Doc) => ReadonlyMap<string, string> | null;

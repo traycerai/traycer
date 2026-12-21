@@ -160,7 +160,7 @@ import {
   type ArtifactBodyRetention,
 } from "./runtime/worker/artifact-body-lease-bridge";
 import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment";
-import { ARTIFACT_ROOM_LEASE_POLICY } from "./runtime/artifact-room-tier";
+import { ARTIFACT_BODY_LEASE_POLICY } from "./runtime/artifact-body-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
@@ -2271,7 +2271,7 @@ export function createOpenEpicStore(
    *
    * Keyed on AVAILABILITY rather than on `bindingEpoch`, which was the obvious
    * signal and the wrong one: the epoch advances on every room SEED
-   * (`epic-rooms-replica.ts:281`), so acting on it dropped every live body
+   * (`epic-bodies-replica.ts:281`), so acting on it dropped every live body
    * each time any room was seeded. A ready room's own GUID identifies a
    * replacement without disturbing the siblings that still match.
    *
@@ -5767,8 +5767,8 @@ export function createOpenEpicStore(
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
-    lingerMs: ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
-    maxHotDocs: ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+    lingerMs: ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
+    maxHotDocs: ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     positionsCoverEarlierAcks: hostId === POOL_HOST_ID,
     readProof: (key) => {
       const rooms = storeApi?.getState().artifactRooms;
@@ -5981,10 +5981,10 @@ export function createOpenEpicStore(
     // UX property this preserves is "a tab switch must not pay to
     // re-materialize", and a second number beside the first is how one
     // silently becomes the other.
-    lingerMs: ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
+    lingerMs: ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
     // Same source as the linger, and the same reason: the hot docs are here
     // now, so the ceiling on how many of them exist is here too.
-    maxHotDocs: ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized,
+    maxHotDocs: ARTIFACT_BODY_LEASE_POLICY.maxMaterialized,
     // The availability map says this body's room is ready and the runtime
     // still has no bytes for it. The retry stays armed - the next projection
     // push tries again - but the disagreement is reported, because the symptom
@@ -7089,7 +7089,7 @@ export function createOpenEpicStore(
           getArtifactBodyAvailability: (artifactId) =>
             // Zero new payload: the runtime's own implementation was already a
             // projection read - `sink.read().artifactRooms.stateByArtifactId[id]
-            // ?? "unavailable"` (`epic-rooms-replica.ts:411`). This is the same
+            // ?? "unavailable"` (`epic-bodies-replica.ts:411`). This is the same
             // expression against the same slice, one layer up, so the value and
             // its default are identical rather than merely equivalent. A retired
             // room is ready there, and is not this document.

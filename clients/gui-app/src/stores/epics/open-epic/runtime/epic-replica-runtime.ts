@@ -1,6 +1,7 @@
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyCarryManifest,
+  ArtifactBodyReplaySource,
   ArtifactPublishedSeqDemand,
   BodyCutCoverage,
   BodyOffered,
@@ -94,13 +95,12 @@ import type {
 import { readEpicWriteAdoptionPrefix } from "./epic-write-adoption-prefix";
 import { deliverInto } from "./projection-delivery";
 import {
-  createArtifactRoomTier,
-  type ArtifactBodyReplaySource,
-  type ArtifactRoomColdSettlement,
-  type ArtifactRoomColdState,
-} from "./artifact-room-tier";
+  createArtifactBodyTier,
+  type ArtifactBodyColdSettlement,
+  type ArtifactBodyColdState,
+} from "./artifact-body-tier";
 import { createEpicRecordsReplica } from "./epic-records-replica";
-import { createEpicRoomsReplica } from "./epic-rooms-replica";
+import { createEpicBodiesReplica } from "./epic-bodies-replica";
 import { createEpicControlReplica } from "./epic-control-replica";
 import type {
   ArtifactStreamClientFactory,
@@ -355,24 +355,7 @@ export interface EpicReplicaRuntime {
    * The runtime's face on the tier's own arithmetic. `null` is NOT empty
    * bytes: a zero-length update applies cleanly and yields an empty document.
    */
-  encodeArtifactBodyColdState(docKey: string): ArtifactRoomColdState | null;
-  /**
-   * The live body doc's bytes for a room that states NO identity.
-   *
-   * The `@1` arm's rooms are exactly that: its adapter sets `docGuid: null` by
-   * design, so `encodeArtifactBodyColdState` refuses them - "bytes whose
-   * document cannot be identified cannot be safely settled back" - and before
-   * the relocation nothing needed them, because `getArtifactFragment` returned
-   * the tier's live doc BY REFERENCE.
-   *
-   * After the relocation the main thread must build its own doc, so the bytes
-   * have to cross. This is that read, and it claims nothing: no guid is
-   * invented (`artifact-room-tier.ts:325` forbids it), and the caller marks
-   * the result forward-only so it is never settled back.
-   *
-   * `null` when the room is not materialized - there is no live doc to encode.
-   */
-  encodeArtifactBodyForwardOnly(docKey: string): Uint8Array | null;
+  encodeArtifactBodyColdState(docKey: string): ArtifactBodyColdState | null;
   /**
    * Observe a materialized body doc; returns the detach.
    *
@@ -425,13 +408,13 @@ export interface EpicReplicaRuntime {
   ): () => void;
   /**
    * Take a body doc's encoded state back. Refuses a moved identity rather than
-   * splicing two histories - see `ArtifactRoomColdSettlement`.
+   * splicing two histories - see `ArtifactBodyColdSettlement`.
    */
   settleArtifactBodyColdState(
     docKey: string,
     update: Uint8Array,
     expectedDocGuid: string,
-  ): ArtifactRoomColdSettlement;
+  ): ArtifactBodyColdSettlement;
   /** A local body edit on its way to the lane. The lane's own verdict. */
   sendArtifactBodyUpdate(
     input: RuntimeWorkerCallRequest<"body/update">,
@@ -650,7 +633,7 @@ export function createEpicReplicaRuntime(
     }
   }
 
-  const tier = createArtifactRoomTier({
+  const tier = createArtifactBodyTier({
     environment,
     session: control.facts,
     send: (request) => sendOutbound(request),
@@ -667,7 +650,7 @@ export function createEpicReplicaRuntime(
     budget: budgetSink,
   });
 
-  const rooms = createEpicRoomsReplica({
+  const rooms = createEpicBodiesReplica({
     environment,
     retainBodySyncOnSeed: onPool,
     session: control.facts,
@@ -675,8 +658,6 @@ export function createEpicReplicaRuntime(
     sink: roomsSink,
     publishDivergence: () => records.publishDivergence(),
     isDisposed,
-    // Keep the availability entry even if its artifact row has yet to arrive.
-    artifactIdsForRoom: (artifactId) => [artifactId],
   });
 
   const records = createEpicRecordsReplica({
@@ -2118,10 +2099,7 @@ export function createEpicReplicaRuntime(
      */
     getArtifactFragment(artifactId): Y.XmlFragment | null {
       if (rooms.availabilityOfArtifact(artifactId) !== "ready") return null;
-      // The ROOM is still how the `@1` arm finds the bytes - a room id is a
-      // legacy-arm-private fact now, and this is one of the two places it is
-      // still read. The lane arm replaces this lookup rather than translating
-      // it: `artifact.subscribe` serves a body addressed by artifact id.
+      // `artifact.subscribe` serves each body addressed by its artifact id.
       const docKey = artifactBodyDocKey(artifactId);
       if (docKey === null) return null;
       const entry = tier.peek(docKey);
@@ -2144,9 +2122,7 @@ export function createEpicReplicaRuntime(
       return rooms.availabilityOfArtifact(artifactId);
     },
 
-    // On the `@1` arm the body doc is the artifact's ROOM. The lane arm keys the
-    // tier by artifact id instead, because `artifact.subscribe` serves one body
-    // per doc - that arm returns the artifact id here unchanged.
+    // `artifact.subscribe` serves one body per doc keyed by artifact id.
     getArtifactBodyDocKey: (artifactId) => artifactBodyDocKey(artifactId),
     getArtifactBodyAttachment: (docKey) => tier.statedAttachment(docKey),
     noteOfferedArtifactBodyAttachment: (docKey, attachment) =>
@@ -2215,16 +2191,6 @@ export function createEpicReplicaRuntime(
     },
     observeArtifactBodyAwareness: (docKey, onFrame) =>
       tier.observeAwareness(docKey, onFrame),
-    encodeArtifactBodyForwardOnly: (docKey) => {
-      // IDENTITY-ABSENT only, checked explicitly rather than inferred from a
-      // cold refusal. `encodeColdState` refuses for two reasons, and only one
-      // of them belongs here: a room that STATED an identity and merely has no
-      // replica must answer not-held, because serving it forward-only would
-      // retire its settle path without anything saying so.
-      if (tier.statedDocGuid(docKey) !== null) return null;
-      const entry = tier.peek(docKey);
-      return entry === null ? null : Y.encodeStateAsUpdate(entry.doc);
-    },
     settleArtifactBodyColdState: (docKey, update, expectedDocGuid) =>
       tier.settleColdState(docKey, update, expectedDocGuid),
     pauseArtifactBodySending: (paused) =>

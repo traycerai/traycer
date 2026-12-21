@@ -25,9 +25,9 @@ import type {
 import type { EpicOutboundRequest } from "../epic-runtime-events";
 import type { EpicSessionFacts } from "../session-facts";
 import {
-  createArtifactRoomTier,
-  type ArtifactRoomTier,
-} from "../artifact-room-tier";
+  createArtifactBodyTier,
+  type ArtifactBodyTier,
+} from "../artifact-body-tier";
 import { encodeDocStateVectorBase64 } from "../dirty-watermark";
 import { buildArtifactExtensions } from "@/editor-core/extensions/build-artifact-extensions";
 
@@ -91,7 +91,7 @@ function createSession(): EpicSessionFacts {
 }
 
 interface IdleWindow {
-  readonly tier: ArtifactRoomTier;
+  readonly tier: ArtifactBodyTier;
   readonly environment: FakeEnvironment;
   /** Awareness frames this window sent to the computer. */
   readonly outbound: Uint8Array[];
@@ -103,7 +103,7 @@ const disposers: (() => void)[] = [];
 function openIdleWindow(): IdleWindow {
   const environment = createFakeEnvironment();
   const outbound: Uint8Array[] = [];
-  const tier = createArtifactRoomTier({
+  const tier = createArtifactBodyTier({
     environment,
     session: createSession(),
     send: (request: EpicOutboundRequest) => {

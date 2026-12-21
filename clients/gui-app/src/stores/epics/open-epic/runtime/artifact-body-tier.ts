@@ -124,7 +124,7 @@ interface BodyCarryAdmission {
  * availability slice and binding epoch for reactivity instead, and callers reach
  * the live fragment through the runtime's escape hatches.
  */
-export interface ArtifactRoomReplicaEntry {
+export interface ArtifactBodyReplicaEntry {
   doc: Y.Doc;
   awareness: Awareness;
   /**
@@ -133,7 +133,7 @@ export interface ArtifactRoomReplicaEntry {
    *
    * After the worker relocation the editor binds to a main-thread `Awareness`
    * with its own `clientID`, and its frames reach this room through
-   * {@link ArtifactRoomTier.relayLocalAwareness}. That makes this room's local
+   * {@link ArtifactBodyTier.relayLocalAwareness}. That makes this room's local
    * presence arrive under an id that is NOT `awareness.clientID` - so every
    * predicate that means "someone other than us" has to know it, or it reads
    * this client as a stranger.
@@ -305,7 +305,7 @@ interface PendingBodyReplay {
 interface ArchivedBody {
   readonly cutId: CutId;
   readonly docGuid: string;
-  readonly entry: ArtifactRoomReplicaEntry;
+  readonly entry: ArtifactBodyReplicaEntry;
   readonly throughLocalSequence: number;
 }
 
@@ -317,8 +317,6 @@ function hasReplayCoverage(
     ? snapshotContainsBodyUpdate(snapshot, coverage.update)
     : snapshotContainsSnapshot(snapshot, coverage.snapshot);
 }
-
-export type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 export interface ArtifactBodyReplaySettlement {
   readonly sourceDocGuid: string;
@@ -407,7 +405,7 @@ const COLD_ROOM_COLLAPSE_ENTRIES = 32;
  * evicted, so the cap can still be exceeded by editors genuinely in use. Treat a
  * lower value here as a regression, not a tightening.
  */
-export const ARTIFACT_ROOM_LEASE_POLICY: LeasePolicy = {
+export const ARTIFACT_BODY_LEASE_POLICY: LeasePolicy = {
   cooldownMs: 60_000,
   maxMaterialized: HOT_DOCS_MAX_MATERIALIZED,
 };
@@ -430,7 +428,7 @@ export const ARTIFACT_ROOM_LEASE_POLICY: LeasePolicy = {
  *   materialised doc is a new fragment identity, so anything bound by reference
  *   has to rebind even though availability did not move.
  */
-export type RoomSnapshotOutcome = "filed-cold" | "merged" | "seeded";
+export type BodySnapshotOutcome = "filed-cold" | "merged" | "seeded";
 
 /**
  * This client's position on one body, in the shape `artifact.subscribe`'s open
@@ -439,7 +437,7 @@ export type RoomSnapshotOutcome = "filed-cold" | "merged" | "seeded";
  * Both fields are non-empty by the wire's schema, which is why this is `null`
  * rather than a record with empty strings when there is nothing to offer.
  */
-export interface ArtifactRoomDocSeed {
+interface ArtifactBodyDocSeed {
   /**
    * Taken off the snapshot that seeded the replica, never derived from the
    * artifact id - an id cannot answer "is my replica the same document as
@@ -453,7 +451,7 @@ export interface ArtifactRoomDocSeed {
 /**
  * A body's cold state, encoded for transfer.
  *
- * NOT `ArtifactRoomDocSeed`. A seed offer is a state VECTOR - what this client
+ * NOT `ArtifactBodyDocSeed`. A seed offer is a state VECTOR - what this client
  * already has, offered so the host can answer with a delta. This is the
  * encoded DOCUMENT. Reusing the seed here would hand a negotiation artefact to
  * a consumer that needs bytes it can rebuild a doc from.
@@ -463,7 +461,7 @@ export interface ArtifactRoomDocSeed {
  * with a new guid and a history sharing no ancestor, and merging the two is
  * unrecoverable rather than lossy.
  */
-export interface ArtifactRoomColdState {
+export interface ArtifactBodyColdState {
   readonly update: Uint8Array;
   readonly seedMode: ArtifactBodySeedMode;
   readonly hostStateVector: string | null;
@@ -478,7 +476,7 @@ export interface ArtifactRoomColdState {
  * document, and a throw at that seam either drops bytes nothing stored or
  * strands a doc forever.
  */
-export type ArtifactRoomColdSettlement =
+export type ArtifactBodyColdSettlement =
   | { readonly accepted: true; readonly settledBytes: number }
   | {
       readonly accepted: false;
@@ -493,7 +491,7 @@ export type ArtifactRoomColdSettlement =
  * nothing. `artifact.subscribe` states both halves, and this is the shape that
  * carries them, so the decision moves to the authority that owns it.
  */
-export interface ArtifactRoomSnapshotInput {
+interface ArtifactBodySnapshotInput {
   readonly artifactRoomId: string;
   readonly snapshotBytes: Uint8Array;
   /**
@@ -513,36 +511,29 @@ export interface ArtifactRoomSnapshotInput {
    */
   readonly seed: DocSeedMode;
   /**
-   * The authority's identity for this doc instance, or `null` on an arm that
-   * states none.
+   * The authority's identity for this doc instance, or `null` when no identity
+   * was stated.
    *
-   * `null` rather than a synthesized id for the `@1` arm on purpose. A
-   * fabricated guid would be indistinguishable from a stated one, and the
-   * replace rule below would then be deciding on a value this client invented;
-   * `null` says "no identity was stated", which is the truth, and reduces the
-   * rule to "never replace" on that arm by construction rather than by a
-   * stability argument about the value chosen.
+   * `null` rather than a synthesized id: a fabricated guid would be
+   * indistinguishable from a stated one, and the replace rule below would then
+   * decide on a value this client invented. `null` says "no identity was
+   * stated" and reduces the rule to "never replace" by construction.
    */
   readonly docGuid: string | null;
   /** The chain position these bytes state, if any. */
   readonly publishedSeq?: number;
 }
 
-export interface ArtifactRoomTierSources {
+export interface ArtifactBodyTierSources {
   readonly environment: RuntimeEnvironment;
   readonly session: EpicSessionFacts;
   /**
    * The outbound half. Returns what the transport did with the frame.
    *
-   * The outcome is READ, not diagnostic - this signature said `void` while its
-   * own comment claimed otherwise, and the gap was load-bearing. `@1` made the
-   * claim true: one epic stream, so `canSendBodyWrites()` fully determined
-   * whether a body frame would be accepted and the queueing decision could sit
-   * entirely above this call. The lane arm broke that. A body lane refuses
-   * independently of any epic-level fact - no adapter, or no `docGuid` because
-   * no snapshot has seeded it yet - and `SendOutcome`'s own docstring says what
-   * discarding that costs: "treating that as `sent` is how a reconnect silently
-   * discards user edits".
+   * The outcome is READ, not diagnostic: a body lane can refuse independently
+   * of epic-level `canSendBodyWrites()` (no adapter yet, or no `docGuid`
+   * because no snapshot has seeded it yet), and treating a refused send as
+   * `sent` would silently discard user edits during reconnect.
    */
   readonly send: (request: EpicOutboundRequest) => SendOutcome;
   /**
@@ -561,26 +552,26 @@ export interface ArtifactRoomTierSources {
   readonly budget: HotDocBudgetSink | null;
 }
 
-export interface ArtifactRoomTier {
+export interface ArtifactBodyTier {
   /**
    * Take demand on a room, materialising it if there is anything to
    * materialise. The contract's shape; awaits nothing today.
    */
   acquire(
     artifactRoomId: string,
-  ): Promise<LeaseGrant<ArtifactRoomReplicaEntry>>;
+  ): Promise<LeaseGrant<ArtifactBodyReplicaEntry>>;
   /**
    * {@link acquire}, synchronously. The only caller is the store action that
    * has not been made async yet; see the module doc.
    */
-  acquireSync(artifactRoomId: string): LeaseGrant<ArtifactRoomReplicaEntry>;
+  acquireSync(artifactRoomId: string): LeaseGrant<ArtifactBodyReplicaEntry>;
   /**
    * Read an ALREADY materialised room without taking a lease or affecting
    * recency. `null` covers both "cold" and "unknown" and callers must not
    * distinguish them - a reader that materialised on peek is how a passive
    * projection ends up pinning the whole working set.
    */
-  peek(artifactRoomId: string): ArtifactRoomReplicaEntry | null;
+  peek(artifactRoomId: string): ArtifactBodyReplicaEntry | null;
   /**
    * The identity this room's snapshots STATED, or `null` when none did.
    *
@@ -638,7 +629,7 @@ export interface ArtifactRoomTier {
    * What this client can offer the authority for one body, or `null` when it
    * can offer nothing.
    *
-   * This is the other half of {@link ArtifactRoomSnapshotInput.seed}: the body
+   * This is the other half of {@link ArtifactBodySnapshotInput.seed}: the body
    * lane's `readDocSeed` is wired here, so "the tier holds a replica" and "the
    * host may answer with a delta" are the SAME fact rather than two that have
    * to be kept in step. A room that has cooled answers `null` - its update
@@ -672,7 +663,7 @@ export interface ArtifactRoomTier {
     update: Uint8Array,
     binding: WriteBinding | undefined,
   ): BodyOwnership;
-  readDocSeedOffer(artifactRoomId: string): ArtifactRoomDocSeed | null;
+  readDocSeedOffer(artifactRoomId: string): ArtifactBodyDocSeed | null;
   /**
    * The whole encoded document for a held body, or `null` when the tier does
    * not hold it.
@@ -682,7 +673,7 @@ export interface ArtifactRoomTier {
    * document, so a caller that treated not-held as empty would silently
    * replace a body with nothing.
    */
-  encodeColdState(artifactRoomId: string): ArtifactRoomColdState | null;
+  encodeColdState(artifactRoomId: string): ArtifactBodyColdState | null;
   /**
    * Take an encoded document back and store it.
    *
@@ -693,8 +684,8 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     update: Uint8Array,
     expectedDocGuid: string,
-  ): ArtifactRoomColdSettlement;
-  applySnapshot(input: ArtifactRoomSnapshotInput): RoomSnapshotOutcome;
+  ): ArtifactBodyColdSettlement;
+  applySnapshot(input: ArtifactBodySnapshotInput): BodySnapshotOutcome;
   /**
    * Remote bytes for one body.
    *
@@ -758,7 +749,7 @@ export interface ArtifactRoomTier {
    * whichever thread the editor lives on.
    *
    * `localClientId` is the main-side `Awareness.clientID` the frame speaks for;
-   * see {@link ArtifactRoomReplicaEntry.relayedLocalClientId} for why this room
+   * see {@link ArtifactBodyReplicaEntry.relayedLocalClientId} for why this room
    * has to know it. A no-op when the room is not materialized - there is no
    * `Awareness` to apply to, and a cold room drops inbound frames for the same
    * reason.
@@ -771,18 +762,14 @@ export interface ArtifactRoomTier {
   /**
    * A local body EDIT from the main-thread editor, on its way out.
    *
-   * The doc twin of {@link relayLocalAwareness}, and it exists for the same
-   * reason: on the `@1` arm the body rides the ROOM, so there is no body lane
-   * to send to and the outbound frame is produced by this room's own update
-   * handler. Applying the edit here with a non-stream origin is what makes
-   * that handler treat it as local and emit `room-apply-update`.
+   * The doc twin of {@link relayLocalAwareness}: applying the edit here with a
+   * non-stream origin makes the replica's update handler treat it as local and
+   * emit the outbound body update.
    *
    * Not {@link applyUpdate}: that is the INBOUND path and stamps
-   * `BIN_STREAM_ORIGIN`, which is precisely the origin the handler skips - the
-   * same names-vs-operations trap as `applyAwareness`, one plane over.
+   * `BIN_STREAM_ORIGIN`, which the outbound handler skips.
    *
-   * `false` when the room is not materialized: the caller's edit went nowhere
-   * and the reason is what makes that legible rather than a silent no-op.
+   * `false` when the body is not materialized.
    */
   relayLocalUpdate(
     artifactRoomId: string,
@@ -797,9 +784,8 @@ export interface ArtifactRoomTier {
    * path excludes it: the caller asking is the one giving its lease up, and a
    * predicate that counted the lease still held would answer "pinned" always.
    *
-   * Exposed so the forward-only RELEASE path can consult the same predicate
-   * the demote path reaches through its refusal. `@1` bodies have no settle to
-   * be refused, so without this the pins simply would not reach main there.
+   * Exposed so the release path can consult the same predicate the demote path
+   * reaches through its refusal.
    */
   isRoomPinnedByTierState(artifactRoomId: string): boolean;
   /**
@@ -896,9 +882,9 @@ function readsTheSame(
   }
 }
 
-export function createArtifactRoomTier(
-  sources: ArtifactRoomTierSources,
-): ArtifactRoomTier {
+export function createArtifactBodyTier(
+  sources: ArtifactBodyTierSources,
+): ArtifactBodyTier {
   const {
     environment,
     session,
@@ -908,7 +894,7 @@ export function createArtifactRoomTier(
     budget,
   } = sources;
 
-  const replicas = new Map<string, ArtifactRoomReplicaEntry>();
+  const replicas = new Map<string, ArtifactBodyReplicaEntry>();
   const directEditBasis = new WeakMap<Y.Transaction, RendererBodyBasis>();
   const cold = new Map<string, ColdArtifactRoomEntry>();
   /** Outstanding materialization leases per room id. A room with a live lease
@@ -961,7 +947,7 @@ export function createArtifactRoomTier(
     if (budget !== null) budget.release(artifactRoomId);
   }
 
-  function measureReplicaBytes(entry: ArtifactRoomReplicaEntry): number {
+  function measureReplicaBytes(entry: ArtifactBodyReplicaEntry): number {
     const bodyBytes = Y.encodeStateAsUpdate(entry.doc).byteLength;
     const coveredBytes =
       entry.coveredDoc === null
@@ -1075,7 +1061,7 @@ export function createArtifactRoomTier(
    * replaced only when the rebuilt body reads the same, so a rebuild that
    * dropped words still gets them back from the reconcile.
    */
-  function fullSeedNeedsPlacement(input: ArtifactRoomSnapshotInput): boolean {
+  function fullSeedNeedsPlacement(input: ArtifactBodySnapshotInput): boolean {
     if (input.seed !== "full" || input.docGuid === null) return false;
     const entry = replicas.get(input.artifactRoomId);
     if (entry === undefined) return false;
@@ -1124,15 +1110,15 @@ export function createArtifactRoomTier(
     return seedReplacesHeldDoc(artifactRoomId, incomingGuid);
   }
 
-  function clearPendingRoomUpdates(entry: ArtifactRoomReplicaEntry): void {
+  function clearPendingRoomUpdates(entry: ArtifactBodyReplicaEntry): void {
     entry.pendingUpdates.length = 0;
     entry.pendingBytes = 0;
     entry.pendingBytesSinceCollapse = 0;
   }
 
   function coverEditsFromSnapshot(
-    entry: ArtifactRoomReplicaEntry,
-    input: ArtifactRoomSnapshotInput,
+    entry: ArtifactBodyReplicaEntry,
+    input: ArtifactBodySnapshotInput,
   ): void {
     const {
       artifactRoomId,
@@ -1165,7 +1151,7 @@ export function createArtifactRoomTier(
    */
   function applyAuthorityUpdate(
     artifactRoomId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     update: Uint8Array,
     mode: "full" | "incremental",
   ): void {
@@ -1190,13 +1176,13 @@ export function createArtifactRoomTier(
     Y.applyUpdate(entry.doc, update, BIN_STREAM_ORIGIN);
   }
 
-  function cancelCarryWaiters(entry: ArtifactRoomReplicaEntry): void {
+  function cancelCarryWaiters(entry: ArtifactBodyReplicaEntry): void {
     finishPendingCarrySeed(entry, false);
     for (const resolve of entry.carryWaiters.keys()) resolve(false);
     entry.carryWaiters.clear();
   }
 
-  function holdsUnansweredOffer(entry: ArtifactRoomReplicaEntry): boolean {
+  function holdsUnansweredOffer(entry: ArtifactBodyReplicaEntry): boolean {
     return entry.inFlightUpdate !== null || entry.offeredUpdate !== null;
   }
 
@@ -1219,7 +1205,7 @@ export function createArtifactRoomTier(
   }
 
   function retireCoveredOffer(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     coveredDoc: Y.Doc,
   ): void {
     if (
@@ -1238,7 +1224,7 @@ export function createArtifactRoomTier(
    * no longer holds the content of text deleted here since.
    */
   function coverOfferedBatches(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     seedUpdate: Uint8Array,
     deltaSeedHostVector: string | null,
   ): void {
@@ -1280,7 +1266,7 @@ export function createArtifactRoomTier(
     retireCoveredOffer(entry, coveredDoc);
   }
 
-  function coverAcknowledgedCarries(entry: ArtifactRoomReplicaEntry): void {
+  function coverAcknowledgedCarries(entry: ArtifactBodyReplicaEntry): void {
     if (entry.carryWaiters.size === 0 || entry.coveredDoc === null) return;
     const coverage = Y.snapshot(entry.coveredDoc);
     for (const [resolve, update] of entry.carryWaiters) {
@@ -1290,19 +1276,19 @@ export function createArtifactRoomTier(
     }
   }
 
-  function rememberOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+  function rememberOutgoingBasis(entry: ArtifactBodyReplicaEntry): void {
     if (entry.coveredDoc !== null) entry.outgoingBasis = entry.coveredDoc;
   }
 
   function freezeOutgoingBasis(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): Y.Snapshot | null {
     if (entry.outgoingBasis instanceof Y.Doc)
       entry.outgoingBasis = Y.snapshot(entry.outgoingBasis);
     return entry.outgoingBasis;
   }
 
-  function forgetSettledOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+  function forgetSettledOutgoingBasis(entry: ArtifactBodyReplicaEntry): void {
     if (
       !hasLocalWork(entry) &&
       !entry.needsReadOnlyEditBasis &&
@@ -1312,7 +1298,7 @@ export function createArtifactRoomTier(
   }
 
   function recordCarryPlacement(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     update: Uint8Array,
   ): void {
     if (entry.coveredDoc === null) return;
@@ -1330,7 +1316,7 @@ export function createArtifactRoomTier(
   function writableReplayTarget(
     artifactRoomId: string,
     docGuid: string,
-  ): ArtifactRoomReplicaEntry | undefined {
+  ): ArtifactBodyReplicaEntry | undefined {
     if (
       docGuidByRoom.get(artifactRoomId) !== docGuid ||
       !isWritablePermissionRole(session.permissionRole())
@@ -1344,12 +1330,12 @@ export function createArtifactRoomTier(
     artifactId: string,
     request: AcceptCarryRequest & BodyCarryAdmission,
   ):
-    | { entry: ArtifactRoomReplicaEntry; admission: BodyCarryAdmission }
+    | { entry: ArtifactBodyReplicaEntry; admission: BodyCarryAdmission }
     | undefined {
     function take(
-      entry: ArtifactRoomReplicaEntry | undefined,
+      entry: ArtifactBodyReplicaEntry | undefined,
     ):
-      | { entry: ArtifactRoomReplicaEntry; admission: BodyCarryAdmission }
+      | { entry: ArtifactBodyReplicaEntry; admission: BodyCarryAdmission }
       | undefined {
       const admission = entry?.carryAdmission;
       if (
@@ -1396,7 +1382,7 @@ export function createArtifactRoomTier(
   }
 
   function coveredSeedMatches(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     seedSnapshot: Uint8Array,
   ): boolean {
     const covered = entry.coveredDoc ?? entry.doc;
@@ -1428,7 +1414,7 @@ export function createArtifactRoomTier(
 
   function settleCarryUpdate(
     artifactId: string,
-    target: ArtifactRoomReplicaEntry,
+    target: ArtifactBodyReplicaEntry,
     update: Uint8Array,
     { admission, seedSnapshot }: AcceptCarryRequest,
   ): Promise<boolean> {
@@ -1478,7 +1464,7 @@ export function createArtifactRoomTier(
   }
 
   function reserveCarryAdmission(
-    target: ArtifactRoomReplicaEntry,
+    target: ArtifactBodyReplicaEntry,
     input: RuntimeWorkerCallRequest<"body/accept-carry"> & BodyCarryAdmission,
     frozenSeed: Y.Snapshot | undefined,
   ): boolean {
@@ -1503,7 +1489,7 @@ export function createArtifactRoomTier(
   }
 
   function finishPendingCarrySeed(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     covered: boolean,
   ): void {
     const pending = entry.pendingCarrySeed;
@@ -1513,7 +1499,7 @@ export function createArtifactRoomTier(
   }
 
   function authorityCoversFrozenCarrySeed(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     frozenSeed: Y.Snapshot,
   ): boolean {
     return (
@@ -1523,7 +1509,7 @@ export function createArtifactRoomTier(
   }
 
   function reconsiderPendingCarrySeed(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     acknowledgedBatch: Uint8Array | undefined,
   ): void {
     const pending = entry.pendingCarrySeed;
@@ -1553,7 +1539,7 @@ export function createArtifactRoomTier(
   }
 
   function coveringCarryBatch(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     frozenSeed: Y.Snapshot,
     matches: (offered: Y.Snapshot, frozen: Y.Snapshot) => boolean,
   ): Uint8Array | null {
@@ -1576,7 +1562,7 @@ export function createArtifactRoomTier(
   }
 
   function waitForCoveredCarrySeed(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     request: AcceptCarryRequest,
     isCurrent: () => boolean,
   ): Promise<boolean> {
@@ -1600,7 +1586,7 @@ export function createArtifactRoomTier(
 
   function settleCarryAdmission(
     input: AcceptCarryRequest & BodyCarryAdmission,
-    target: ArtifactRoomReplicaEntry | undefined,
+    target: ArtifactBodyReplicaEntry | undefined,
     isCurrent: () => boolean,
   ): boolean | undefined {
     const { artifactId, admission, update } = input;
@@ -1646,7 +1632,7 @@ export function createArtifactRoomTier(
 
   function findArchivedCarryTarget(
     artifactId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): ArchivedBody | undefined {
     return Array.from(replacedBodies.get(artifactId)?.values() ?? []).find(
       (archive) => archive.entry === entry,
@@ -1655,7 +1641,7 @@ export function createArtifactRoomTier(
 
   function releaseEmptyCarryTarget(
     artifactId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): void {
     const archived = findArchivedCarryTarget(artifactId, entry);
     if (
@@ -1670,7 +1656,7 @@ export function createArtifactRoomTier(
 
   function retainAdmittedCarry(
     artifactId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     update: Uint8Array,
   ): void {
     if (Y.snapshotContainsUpdate(Y.snapshot(entry.doc), update)) return;
@@ -1695,7 +1681,7 @@ export function createArtifactRoomTier(
   }
 
   function sendRoomUpdate(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     artifactRoomId: string,
     update: Uint8Array,
   ): SendOutcome {
@@ -1734,7 +1720,7 @@ export function createArtifactRoomTier(
    * the send below pushed it over.
    */
   function reconcileAfterSnapshot(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     artifactRoomId: string,
     hostStateVectorBase64: string | null,
     fullAuthority: Y.Doc | null,
@@ -1801,7 +1787,7 @@ export function createArtifactRoomTier(
   }
 
   function takePendingRoomUpdates(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): Uint8Array[] {
     const pending = entry.pendingUpdates.slice();
     clearPendingRoomUpdates(entry);
@@ -1817,7 +1803,7 @@ export function createArtifactRoomTier(
    * the window.
    */
   function pushPendingRoomUpdate(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     update: Uint8Array,
   ): void {
     entry.pendingUpdates.push(update);
@@ -1856,14 +1842,14 @@ export function createArtifactRoomTier(
    * There are two after the worker relocation, and both must answer true: this
    * tier's own `Awareness`, and the main-thread editor's, whose frames are
    * relayed in under a different `clientID`
-   * (see {@link ArtifactRoomReplicaEntry.relayedLocalClientId}).
+   * (see {@link ArtifactBodyReplicaEntry.relayedLocalClientId}).
    *
    * One predicate rather than the test written twice, because the two callers
    * are a materialisation PIN and a demote replay - they fail in different
    * directions and would drift apart silently.
    */
   function isOwnAwarenessClient(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     clientId: number,
   ): boolean {
     return (
@@ -1885,7 +1871,7 @@ export function createArtifactRoomTier(
    * read-only window sends none (see the outbound awareness handler), so it
    * never keeps another window's copy loaded.
    */
-  function hasRemoteEditor(entry: ArtifactRoomReplicaEntry): boolean {
+  function hasRemoteEditor(entry: ArtifactBodyReplicaEntry): boolean {
     for (const [clientId, state] of entry.awareness.getStates()) {
       if (isOwnAwarenessClient(entry, clientId)) continue;
       const user: unknown = state["user"];
@@ -1908,7 +1894,7 @@ export function createArtifactRoomTier(
    * every demote, and nothing ever settles again. The lease arm belongs to the
    * caller's own bookkeeping; these two are the tier's.
    */
-  function hasLocalWork(entry: ArtifactRoomReplicaEntry): boolean {
+  function hasLocalWork(entry: ArtifactBodyReplicaEntry): boolean {
     return (
       entry.dirtyWatermarkStateVectorBase64 !== null ||
       entry.inFlightUpdate !== null ||
@@ -1973,7 +1959,7 @@ export function createArtifactRoomTier(
     return false;
   }
 
-  function isPinnedByTierState(entry: ArtifactRoomReplicaEntry): boolean {
+  function isPinnedByTierState(entry: ArtifactBodyReplicaEntry): boolean {
     return (
       hasRemoteEditor(entry) ||
       hasLocalWork(entry) ||
@@ -2012,7 +1998,7 @@ export function createArtifactRoomTier(
 
   function fenceRevokedReceipt(
     artifactRoomId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): void {
     if (entry.inFlightUpdate !== null && docGuidByRoom.has(artifactRoomId)) {
       sources.onSentBatchRevoked?.(artifactRoomId);
@@ -2021,7 +2007,7 @@ export function createArtifactRoomTier(
 
   function clearRoomWrites(
     artifactRoomId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): void {
     cancelCarryWaiters(entry);
     releaseCarryBaseline(entry);
@@ -2040,7 +2026,7 @@ export function createArtifactRoomTier(
 
   function restoreCoveredBody(
     artifactRoomId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     covered: Y.Doc,
   ): void {
     const update = Y.encodeStateAsUpdate(covered);
@@ -2065,7 +2051,7 @@ export function createArtifactRoomTier(
 
   function getOrCreateReplica(
     artifactRoomId: string,
-  ): ArtifactRoomReplicaEntry {
+  ): ArtifactBodyReplicaEntry {
     const existing = replicas.get(artifactRoomId);
     if (existing !== undefined) return existing;
     const entry = createReplica(artifactRoomId);
@@ -2073,7 +2059,7 @@ export function createArtifactRoomTier(
     return entry;
   }
 
-  function createReplica(artifactRoomId: string): ArtifactRoomReplicaEntry {
+  function createReplica(artifactRoomId: string): ArtifactBodyReplicaEntry {
     const replicaDoc = new Y.Doc();
     const replicaAwareness = new Awareness(replicaDoc);
     // y-protocols starts every `Awareness` at `{}` and renews it every 15 s.
@@ -2093,7 +2079,7 @@ export function createArtifactRoomTier(
         directEditBasis.set(transaction, workerEditBasis(entry));
     };
     const recordDirectEdit = (
-      replica: ArtifactRoomReplicaEntry,
+      replica: ArtifactBodyReplicaEntry,
       transaction: Y.Transaction,
       update: Uint8Array,
     ): void => {
@@ -2266,7 +2252,7 @@ export function createArtifactRoomTier(
     };
   }
 
-  function detachReplicaObservers(entry: ArtifactRoomReplicaEntry): void {
+  function detachReplicaObservers(entry: ArtifactBodyReplicaEntry): void {
     entry.doc.off("beforeTransaction", entry.beforeDocTransaction);
     entry.doc.off("update", entry.docUpdateHandler);
     entry.awareness.off("update", entry.awarenessUpdateHandler);
@@ -2276,7 +2262,7 @@ export function createArtifactRoomTier(
   function archiveReplica(
     artifactRoomId: string,
     docGuid: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     encodedBytes: number | undefined,
   ): void {
     const cuts =
@@ -2368,7 +2354,7 @@ export function createArtifactRoomTier(
     rendererSequences,
     workerCuts,
   }: BodyOwnerCoverage): void {
-    function settle(entry: ArtifactRoomReplicaEntry): boolean {
+    function settle(entry: ArtifactBodyReplicaEntry): boolean {
       const before = entry.rendererCutCoverage.size;
       for (const sequence of rendererSequences) {
         const cut = entry.rendererCutCoverage.get(sequence);
@@ -2440,7 +2426,7 @@ export function createArtifactRoomTier(
     );
   }
 
-  function liveCutId(entry: ArtifactRoomReplicaEntry): CutId {
+  function liveCutId(entry: ArtifactBodyReplicaEntry): CutId {
     return `${entry.lineageId}:${entry.localWriteRevision}:${entry.lastLocalSequence}`;
   }
 
@@ -2556,12 +2542,12 @@ export function createArtifactRoomTier(
     };
   }
 
-  function releaseCarryBaseline(entry: ArtifactRoomReplicaEntry): void {
+  function releaseCarryBaseline(entry: ArtifactBodyReplicaEntry): void {
     entry.carryBaseline?.destroy();
     entry.carryBaseline = null;
   }
 
-  function disposeReplaySource(entry: ArtifactRoomReplicaEntry): void {
+  function disposeReplaySource(entry: ArtifactBodyReplicaEntry): void {
     entry.doc.destroy();
     entry.coveredDoc?.destroy();
     entry.coveredDoc = null;
@@ -2649,7 +2635,7 @@ export function createArtifactRoomTier(
 
   function coverAcknowledgedReplays(
     artifactRoomId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): void {
     if (
       entry.coveredDoc === null ||
@@ -2684,7 +2670,7 @@ export function createArtifactRoomTier(
    */
   function coverRendererCuts(
     docKey: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     authorityUpdate: Uint8Array,
     {
       deltaSeedHostVector,
@@ -2751,7 +2737,7 @@ export function createArtifactRoomTier(
    */
   function publishCoveredRendererCuts(
     docKey: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     isCovered: (cut: RendererCutCoverage, sequence: number) => boolean,
     acknowledgement: BodyCutAcknowledgement | null,
   ): void {
@@ -2803,7 +2789,7 @@ export function createArtifactRoomTier(
   }
 
   function trackRendererCuts(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     binding: WriteBinding | undefined,
     sequences: readonly number[],
     proof: RendererCutProof,
@@ -2819,7 +2805,7 @@ export function createArtifactRoomTier(
   // Applying the admission can send synchronously, before its cut proof is
   // registered. Finish that same write's receipt once its owner is known.
   function finishBatchAdmission(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     previous: SentBodyBatch | null,
     sequences: readonly number[],
   ): void {
@@ -2831,7 +2817,7 @@ export function createArtifactRoomTier(
     }
   }
 
-  function workerEditBasis(entry: ArtifactRoomReplicaEntry): RendererBodyBasis {
+  function workerEditBasis(entry: ArtifactBodyReplicaEntry): RendererBodyBasis {
     const previous = entry.rendererCutCoverage.get(
       entry.lastLocalSequence,
     )?.workerSource;
@@ -2845,14 +2831,14 @@ export function createArtifactRoomTier(
   }
 
   function workerEditId(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     sequence: number,
   ): CutId {
     return `${entry.lineageId}:worker:${sequence}`;
   }
 
   function retainWorkerEdit(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     edit: {
       docGuid: string;
       sequence: number;
@@ -2886,7 +2872,7 @@ export function createArtifactRoomTier(
 
   function includedReplayCuts(
     room: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): ReadonlySet<CutId> {
     const ids = new Set<CutId>();
     for (const replay of pendingByRoom.get(room)?.values() ?? []) {
@@ -2938,7 +2924,7 @@ export function createArtifactRoomTier(
 
   function validReplayCutUses(
     artifactRoomId: string,
-    target: ArtifactRoomReplicaEntry,
+    target: ArtifactBodyReplicaEntry,
     uses: readonly CutUse[],
   ): boolean {
     if (uses.length === 0) return true;
@@ -2957,7 +2943,7 @@ export function createArtifactRoomTier(
   }
 
   function applyNamedLocalUpdate(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     update: Uint8Array,
   ): BodyOwnership {
     if (!canApplyCompleteBodyUpdate(entry.doc, update)) return "refused";
@@ -3007,7 +2993,7 @@ export function createArtifactRoomTier(
   }
 
   function admissionForReplayCoverage(
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
     coverage: ReplayCoverage,
   ): BodyOwnership {
     if (
@@ -3034,7 +3020,7 @@ export function createArtifactRoomTier(
    * exact fight this exclusion exists to avoid, just under the id the editor
    * now uses.
    */
-  function encodePeerAwareness(entry: ArtifactRoomReplicaEntry): Uint8Array[] {
+  function encodePeerAwareness(entry: ArtifactBodyReplicaEntry): Uint8Array[] {
     const remote = Array.from(entry.awareness.getStates().keys()).filter(
       (clientId) => !isOwnAwarenessClient(entry, clientId),
     );
@@ -3194,7 +3180,7 @@ export function createArtifactRoomTier(
     if (!replicas.has(artifactRoomId)) return;
     if (cooldownTimers.has(artifactRoomId)) return;
     const timer = environment.scheduler.schedule(
-      ARTIFACT_ROOM_LEASE_POLICY.cooldownMs,
+      ARTIFACT_BODY_LEASE_POLICY.cooldownMs,
       () => {
         cooldownTimers.delete(artifactRoomId);
         if (isDisposed() || tierDisposed) return;
@@ -3205,7 +3191,7 @@ export function createArtifactRoomTier(
   }
 
   function enforceHotCap(): void {
-    while (replicas.size > ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized) {
+    while (replicas.size > ARTIFACT_BODY_LEASE_POLICY.maxMaterialized) {
       let victim: string | null = null;
       let victimSeq = Number.POSITIVE_INFINITY;
       for (const id of replicas.keys()) {
@@ -3253,7 +3239,7 @@ export function createArtifactRoomTier(
    */
   function materialize(
     artifactRoomId: string,
-  ): ArtifactRoomReplicaEntry | null {
+  ): ArtifactBodyReplicaEntry | null {
     touch(artifactRoomId);
     cancelCooldown(artifactRoomId);
     const hot = replicas.get(artifactRoomId);
@@ -3331,7 +3317,7 @@ export function createArtifactRoomTier(
 
   function acquireSync(
     artifactRoomId: string,
-  ): LeaseGrant<ArtifactRoomReplicaEntry> {
+  ): LeaseGrant<ArtifactBodyReplicaEntry> {
     if (tierDisposed || isDisposed()) {
       // The only arm with no lease, because it is the only one that registered
       // no demand.
@@ -3357,7 +3343,7 @@ export function createArtifactRoomTier(
   // distinguish their acknowledgements.
   function flushNamedRoomUpdates(
     artifactRoomId: string,
-    entry: ArtifactRoomReplicaEntry,
+    entry: ArtifactBodyReplicaEntry,
   ): void {
     if (entry.inFlightUpdate !== null) return;
     const reconcile = entry.pendingReconcileUpdate;
@@ -3457,7 +3443,7 @@ export function createArtifactRoomTier(
   return {
     acquire(
       artifactRoomId: string,
-    ): Promise<LeaseGrant<ArtifactRoomReplicaEntry>> {
+    ): Promise<LeaseGrant<ArtifactBodyReplicaEntry>> {
       return Promise.resolve(acquireSync(artifactRoomId));
     },
 
@@ -3745,7 +3731,7 @@ export function createArtifactRoomTier(
       const admissions = new Map<string, Map<string, Set<number>>>();
       function collect(
         artifactId: string,
-        entry: ArtifactRoomReplicaEntry,
+        entry: ArtifactBodyReplicaEntry,
       ): void {
         if (
           requestedArtifactId !== undefined &&
@@ -4132,10 +4118,9 @@ export function createArtifactRoomTier(
       // durable when the host has never seen them.
       if (namesASupersededDoc(artifactRoomId, docGuid)) return;
       // The authority stating how much of what THIS client pushed it now has.
-      // On `@1` the same fact rides every `room-update`'s post-apply vector;
-      // the body lane separates them, because an update is other people's
-      // bytes and coverage is an answer about ours. Both retire the same
-      // watermark, which is why this is not a second notion of divergence.
+      // The body lane separates remote `doc-update` bytes from `doc-coverage`
+      // acknowledgements about our own writes; coverage retires the dirty
+      // watermark once the authority vector covers our pushed edits.
       const entry = replicas.get(artifactRoomId);
       if (entry === undefined) return;
       const receipt = docGuid === null ? null : entry.inFlightUpdate;
@@ -4473,7 +4458,7 @@ export function createArtifactRoomTier(
      * because a disposed registry reporting demand is what a memory accountant
      * and a worker lifecycle would both read as a live holder.
      *
-     * Deliberately unlike {@link ArtifactRoomTier.destroyAll}, which leaves
+     * Deliberately unlike {@link ArtifactBodyTier.destroyAll}, which leaves
      * leases alone on purpose: that one runs on a replica swap, where mounted
      * editors survive and re-materialise from the next snapshot. This one is
      * the end of the registry.

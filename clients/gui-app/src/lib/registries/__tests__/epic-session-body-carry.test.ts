@@ -1,6 +1,9 @@
 import type { EpicStateStreamClientFactory } from "@traycer-clients/shared/epic-lanes";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyCarryManifest,
+  ArtifactBodyReplaySource,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
   EpicStateSnapshotFrame,
@@ -25,7 +28,6 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
-import type { ArtifactBodyReplaySource } from "@/stores/epics/open-epic/runtime/artifact-room-tier";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";

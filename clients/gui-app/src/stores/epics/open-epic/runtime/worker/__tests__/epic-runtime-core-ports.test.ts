@@ -54,7 +54,6 @@ function createSource(
     acquireBodyLease: () => () => {},
     bodyDocKey: () => null,
     encodeColdState: () => null,
-    encodeForwardOnly: () => null,
     observeBodyDoc: () => () => {},
     applyBodyAwareness: () => {},
     observeBodyAwareness: () => () => {},
@@ -999,63 +998,49 @@ describe("bodies.materialize — the lease it stands on", () => {
   });
 });
 
-describe("bodies.materialize — forward-only vs not-held", () => {
-  /**
-   * The discrimination that matters, both directions.
-   *
-   * `encodeColdState` refuses for two reasons and only one of them may become
-   * a forward-only install. Giving an identity-STATED room the forward-only
-   * treatment would retire its settle path silently - the demote invariant
-   * dying for that room with nothing to say so.
-   */
-  function coldRefusingSource(
-    forwardOnly: Uint8Array | null,
-  ): EpicRuntimeCorePortSource {
-    return createSource({
-      acquireBodyLease: () => () => {},
-      bodyDocKey: (artifactId) => `room-${artifactId}`,
-      encodeColdState: () => null,
-      encodeForwardOnly: () => forwardOnly,
-    });
-  }
-
-  it("serves an identity-ABSENT room forward-only, with a null guid", async () => {
-    // The `@1` arm: its adapter states no identity by design, so cold state
-    // refuses and the live bytes are the only way across. Refusing here takes
-    // the whole arm dark.
-    const ports = buildPorts(coldRefusingSource(new Uint8Array([7])));
+describe("bodies.materialize — cold state vs awaiting seed", () => {
+  it("serves an identity-stated body from cold state", async () => {
+    const ports = buildPorts(
+      createSource({
+        acquireBodyLease: () => () => {},
+        bodyDocKey: (artifactId) => artifactId,
+        encodeColdState: () => ({
+          update: new Uint8Array([7]),
+          seedMode: "full",
+          hostStateVector: "sv-1",
+          docGuid: "guid-1",
+        }),
+      }),
+    );
 
     const materialized = await ports.bodies.materialize({
       artifactId: "art-1",
       sourceDocGuid: null,
     });
 
-    expect(materialized).not.toBeNull();
-    expect(materialized?.docGuid).toBeNull();
-    expect(materialized?.update).toEqual(new Uint8Array([7]));
+    expect(materialized).toMatchObject({
+      docKey: "art-1",
+      docGuid: "guid-1",
+      seedMode: "full",
+      hostStateVector: "sv-1",
+      update: new Uint8Array([7]),
+    });
   });
 
-  it("answers AWAITING when the source offers no forward-only bytes either", async () => {
-    // PLUMBING ONLY, and named that way deliberately. This drives
-    // `encodeForwardOnly` at the SOURCE, so it pins the ports' both-directions
-    // wiring and NOT the discrimination that decides which rooms get here.
-    //
-    // That discrimination - identity-absent serves forward-only, identity-
-    // STATED answers not-held - lives in `encodeArtifactBodyForwardOnly`
-    // (`epic-replica-runtime.ts`), which reads `tier.statedDocGuid`. Ablating
-    // that check leaves THIS suite green, which is how the gap was found. Its
-    // pin is owed at the runtime level, against a real tier.
-    //
-    // NEITHER path has bytes, and that is AWAITING rather than not-held: the
-    // artifact HAS a doc key, so this is a body whose seed has not arrived, not
-    // a body that does not exist. Only a `null` doc key is not-held now, and
-    // the pin above (`bodyDocKey: () => null`) is the one that covers it.
-    const ports = buildPorts(coldRefusingSource(null));
+  it("answers awaiting-seed with null update and null docGuid before the body lane seeds", async () => {
+    const ports = buildPorts(
+      createSource({
+        acquireBodyLease: () => () => {},
+        bodyDocKey: (artifactId) => artifactId,
+        encodeColdState: () => null,
+      }),
+    );
 
     await expect(
       ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
     ).resolves.toMatchObject({
-      docKey: "room-art-1",
+      docKey: "art-1",
+      docGuid: null,
       update: null,
     });
   });

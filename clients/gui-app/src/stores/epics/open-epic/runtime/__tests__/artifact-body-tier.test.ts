@@ -1,15 +1,15 @@
 /**
- * Behavioural coverage for `createArtifactRoomTier` — the hot/cold artifact
+ * Behavioural coverage for `createArtifactBodyTier` — the hot/cold artifact
  * room lease registry.
  *
  * Pins, per the module doc and the invariants written down beside each
- * closure in `artifact-room-tier.ts`:
+ * closure in `artifact-body-tier.ts`:
  *
  *  1. `isPinned`'s three independent arms (lease / local divergence / remote
  *     awareness peers), each verified via `demoteIdle()` against an otherwise
  *     identical unpinned control room that DOES demote.
  *  2. The cooldown timer demotes an unpinned room after
- *     `ARTIFACT_ROOM_LEASE_POLICY.cooldownMs`, driven by the injected
+ *     `ARTIFACT_BODY_LEASE_POLICY.cooldownMs`, driven by the injected
  *     `RuntimeEnvironment` scheduler rather than vitest fake timers, and
  *     releasing a lease re-arms it.
  *  3. `applySnapshot`'s three outcomes: `"filed-cold"` / `"seeded"` /
@@ -42,11 +42,11 @@ import type {
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
-  ARTIFACT_ROOM_LEASE_POLICY,
-  createArtifactRoomTier,
-  type ArtifactRoomReplicaEntry,
-  type ArtifactRoomTier,
-} from "../artifact-room-tier";
+  ARTIFACT_BODY_LEASE_POLICY,
+  createArtifactBodyTier,
+  type ArtifactBodyReplicaEntry,
+  type ArtifactBodyTier,
+} from "../artifact-body-tier";
 import { HOT_DOCS_MAX_MATERIALIZED } from "@/stores/replica-memory/budget-limits";
 import type { HotDocBudgetSink } from "@/stores/replica-memory/hot-doc-budget";
 import type { EpicSessionFacts } from "../session-facts";
@@ -143,7 +143,7 @@ function createFakeSession(): EpicSessionFacts & {
 }
 
 interface TestHarness {
-  readonly tier: ArtifactRoomTier;
+  readonly tier: ArtifactBodyTier;
   readonly environment: RuntimeEnvironment & {
     advanceClock(ms: number): void;
   };
@@ -182,7 +182,7 @@ function createHarness(): TestHarness {
   const transport: {
     answer: (request: EpicOutboundRequest) => SendOutcome;
   } = { answer: () => ({ kind: "sent" }) };
-  const tier = createArtifactRoomTier({
+  const tier = createArtifactBodyTier({
     environment,
     session,
     send: (request) => {
@@ -226,9 +226,9 @@ function makeSnapshotBytes(text: string): {
 /** Fails loudly instead of silently narrowing — `peek()`'s null covers both
  * "cold" and "unknown", so a test that expects hot must say so explicitly. */
 function requireHotEntry(
-  tier: ArtifactRoomTier,
+  tier: ArtifactBodyTier,
   roomId: string,
-): ArtifactRoomReplicaEntry {
+): ArtifactBodyReplicaEntry {
   const entry = tier.peek(roomId);
   if (entry === null) {
     throw new Error(`expected artifact room "${roomId}" to be materialized`);
@@ -261,7 +261,7 @@ afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
 });
 
-function trackTierDisposal(tier: ArtifactRoomTier): void {
+function trackTierDisposal(tier: ArtifactBodyTier): void {
   disposers.push(() => tier.dispose());
 }
 
@@ -277,7 +277,7 @@ function trackTierDisposal(tier: ArtifactRoomTier): void {
  * demand for a room it should have, which is precisely the defect the
  * `"awaiting-seed"` arm exists to prevent.
  */
-function leaseOf(grant: LeaseGrant<ArtifactRoomReplicaEntry>): LeaseHandle {
+function leaseOf(grant: LeaseGrant<ArtifactBodyReplicaEntry>): LeaseHandle {
   if (grant.kind === "unavailable") {
     throw new Error(
       `expected a lease-bearing grant, got "unavailable": ${grant.reason}`,
@@ -286,9 +286,9 @@ function leaseOf(grant: LeaseGrant<ArtifactRoomReplicaEntry>): LeaseHandle {
   return grant.lease;
 }
 
-describe("ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized", () => {
+describe("ARTIFACT_BODY_LEASE_POLICY.maxMaterialized", () => {
   it("is the budget-limits constant, not a second copy of 32", () => {
-    expect(ARTIFACT_ROOM_LEASE_POLICY.maxMaterialized).toBe(
+    expect(ARTIFACT_BODY_LEASE_POLICY.maxMaterialized).toBe(
       HOT_DOCS_MAX_MATERIALIZED,
     );
   });
@@ -553,12 +553,12 @@ describe("cooldown timer", () => {
 
     // While leased, no cooldown is armed at all — advancing past cooldownMs
     // must not demote a pinned room.
-    environment.advanceClock(ARTIFACT_ROOM_LEASE_POLICY.cooldownMs);
+    environment.advanceClock(ARTIFACT_BODY_LEASE_POLICY.cooldownMs);
     expect(tier.peek("room-cooldown")).not.toBeNull();
 
     // Releasing the lease re-arms the linger timer.
     leaseOf(leaseGrant).release();
-    environment.advanceClock(ARTIFACT_ROOM_LEASE_POLICY.cooldownMs - 1);
+    environment.advanceClock(ARTIFACT_BODY_LEASE_POLICY.cooldownMs - 1);
     expect(tier.peek("room-cooldown")).not.toBeNull(); // not yet — one ms short
 
     environment.advanceClock(1);
@@ -570,7 +570,7 @@ describe("cooldown timer", () => {
     requireHotEntry(tier, "room-cooldown");
     leaseOf(secondLeaseGrant).release();
 
-    environment.advanceClock(ARTIFACT_ROOM_LEASE_POLICY.cooldownMs);
+    environment.advanceClock(ARTIFACT_BODY_LEASE_POLICY.cooldownMs);
     expect(tier.peek("room-cooldown")).toBeNull();
   });
 });
@@ -1035,16 +1035,15 @@ describe("incremental frames naming a superseded doc identity", () => {
     );
     expect(entry.doc.getText("body").toJSON()).toContain("MATCHING");
 
-    // `null` is what `@1` states, on every frame, forever. An unstated
-    // identity cannot be found to have changed - the same rule
-    // `seedReplacesHeldDoc` already applies to snapshots.
+    // An unstated identity (`null`) cannot be found to have changed - the same
+    // rule `seedReplacesHeldDoc` applies to snapshots.
     tier.applyUpdate(
       "room-fence-ok",
-      makeSnapshotBytes("LEGACY ARM").bytes,
+      makeSnapshotBytes("UNSTATED GUID").bytes,
       null,
       null,
     );
-    expect(entry.doc.getText("body").toJSON()).toContain("LEGACY ARM");
+    expect(entry.doc.getText("body").toJSON()).toContain("UNSTATED GUID");
 
     leaseOf(leaseGrant).release();
   });
@@ -1682,7 +1681,7 @@ describe("settleColdState refuses a pinned room", () => {
   const GUID = "guid-settle";
 
   function seedRoomWithIdentity(
-    tier: ArtifactRoomTier,
+    tier: ArtifactBodyTier,
     artifactRoomId: string,
   ): void {
     const { bytes, hostStateVectorBase64 } = makeSnapshotBytes("hello");
@@ -1798,7 +1797,7 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
   function readyRoom(
     harness: TestHarness,
     artifactRoomId: string,
-  ): ArtifactRoomReplicaEntry {
+  ): ArtifactBodyReplicaEntry {
     const { bytes, hostStateVectorBase64 } = makeSnapshotBytes("hello");
     harness.tier.applySnapshot({
       artifactRoomId,
@@ -2079,7 +2078,7 @@ describe("atomic named body admission", () => {
     "requires current seed evidence to cover a reflected %s",
     (kind) => {
       const covered = vi.fn();
-      const tier = createArtifactRoomTier({
+      const tier = createArtifactBodyTier({
         environment: createFakeEnvironment(),
         session: createFakeSession(),
         send: () => ({ kind: "sent" }),
@@ -2509,8 +2508,8 @@ describe("settleColdState's no-op shadow stays stable", () => {
   const GUID = "guid-no-op-settle";
   const ROOM = "room-no-op-settle";
 
-  function seedRoom(tier: ArtifactRoomTier): {
-    entry: ArtifactRoomReplicaEntry;
+  function seedRoom(tier: ArtifactBodyTier): {
+    entry: ArtifactBodyReplicaEntry;
     release: () => void;
   } {
     const seed = makeSnapshotBytes("cache survives settle");
@@ -2647,7 +2646,7 @@ describe("hot-growth accounting survives a transport that TRANSFERS the update",
       },
     };
     let ownedItsWholeBuffer = false;
-    const tier = createArtifactRoomTier({
+    const tier = createArtifactBodyTier({
       environment: createFakeEnvironment(),
       session: createFakeSession(),
       send: (request) => {
@@ -2701,7 +2700,7 @@ describe("hot-growth accounting survives a transport that TRANSFERS the update",
     let transferred = false;
     let transferredUpdate: Uint8Array | null = null;
     let laterObserverUpdate: Uint8Array | null = null;
-    const tier = createArtifactRoomTier({
+    const tier = createArtifactBodyTier({
       environment: createFakeEnvironment(),
       session: createFakeSession(),
       send: (request) => {
