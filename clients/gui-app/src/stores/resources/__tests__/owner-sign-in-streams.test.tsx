@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
@@ -84,17 +85,20 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
     }, []);
     return null;
   }
+  const queryClient = new QueryClient();
   const view = render(
-    <StreamRuntimeContext.Provider
-      value={{
-        wsStreamClient: client,
-        hostId: mockLocalHostEntry.hostId,
-        retain: null,
-      }}
-    >
-      <Resource />
-      <ChatRecordsStreamMount />
-    </StreamRuntimeContext.Provider>,
+    <QueryClientProvider client={queryClient}>
+      <StreamRuntimeContext.Provider
+        value={{
+          wsStreamClient: client,
+          hostId: mockLocalHostEntry.hostId,
+          retain: null,
+        }}
+      >
+        <Resource />
+        <ChatRecordsStreamMount />
+      </StreamRuntimeContext.Provider>
+    </QueryClientProvider>,
   );
   try {
     await act(async () => {
@@ -189,6 +193,7 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
     expect(sockets).toHaveLength(6);
   } finally {
     view.unmount();
+    queryClient.clear();
     client.close("test finished");
   }
 });

@@ -127,7 +127,7 @@ import type { IndicatorRunningKind } from "@/components/notifications/notificati
 export interface SidebarChatSharingValue {
   readonly visibilitySupport: CloudChatVisibilitySupport;
   readonly ownCloudChatByLocalId: ReadonlyMap<string, CloudChatSummaryV16>;
-  /** The same rows by their cloud chat id, which `threadOf` and `parentChatId` name. */
+  /** The same rows keyed by cloud chat id so ancestry links resolve to the right publication. */
   readonly ownCloudChatByCloudId: ReadonlyMap<string, CloudChatSummaryV16>;
   /**
    * Whether privacy runs down a bot's chats on this task: the session's host
