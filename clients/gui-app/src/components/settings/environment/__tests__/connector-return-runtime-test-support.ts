@@ -203,7 +203,7 @@ export interface ConnectorReturnWireOptions {
   readonly prepare: ((call: WireCall) => MaybeAnswer) | null;
   /** Answers a start; null opens the provider's own authorization page. */
   readonly start: ((call: WireCall) => MaybeAnswer) | null;
-  /** Answers a status read, cancel, redeem or choose; null reports waiting, or cancelled. */
+  /** Answers a status read, preview, cancel, redeem or choose; null reports waiting, or cancelled. */
   readonly attempt: ((call: WireCall, operation: string) => MaybeAnswer) | null;
   /** Whether the system browser opens the launcher or the open is rejected. */
   readonly launch: "opens" | "rejects";
@@ -375,14 +375,20 @@ export interface ConnectorReturnWire {
   readonly capabilityReads: () => number;
   readonly prepares: () => readonly WireCall[];
   readonly starts: () => readonly WireCall[];
-  /** Status reads, cancels, redeems and chooses of an attempt, in order. */
+  /** Status reads, previews, cancels, redeems and chooses of an attempt, in order. */
   readonly attemptCalls: () => ReadonlyArray<{
     readonly operation: string;
     readonly body: Record<string, unknown>;
   }>;
 }
 
-const ATTEMPT_OPERATIONS = ["status", "cancel", "redeem", "choose"] as const;
+const ATTEMPT_OPERATIONS = [
+  "status",
+  "preview",
+  "cancel",
+  "redeem",
+  "choose",
+] as const;
 
 /**
  * Serves the authenticated connect-return wire from the harness's cloud: the

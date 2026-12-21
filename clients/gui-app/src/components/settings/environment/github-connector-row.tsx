@@ -24,8 +24,11 @@ export function GithubFeedback({
   relink,
 }: {
   readonly connection: GithubConnection;
-  /** Whether this surface may offer the relink recovery. */
-  readonly relink: boolean;
+  /**
+   * Marks the relink press as this surface's person press, or null where the
+   * surface may not offer the relink recovery.
+   */
+  readonly relink: (() => void) | null;
 }) {
   const controls = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -46,7 +49,7 @@ export function GithubFeedback({
   const github = connection.row?.github;
   // A connected row already offers Link my account.
   const offerLink =
-    relink &&
+    relink !== null &&
     connection.install?.relink === true &&
     github !== undefined &&
     !github.personLinked &&
@@ -64,9 +67,13 @@ export function GithubFeedback({
           variant="outline"
           size="sm"
           className="self-start"
-          disabled={connection.busy}
+          // The failed Connect refreshes the services read; a person link
+          // admitted against the read it replaces would be refused.
+          disabled={connection.busy || connection.isFetching}
           onClick={() => {
-            if (!connection.busy) connection.link();
+            if (connection.busy || connection.isFetching) return;
+            relink();
+            connection.link();
           }}
         >
           {COPY.link}
@@ -371,7 +378,7 @@ export function GithubConnectorRow({
         ) : null}
         <GithubFeedback
           connection={connection}
-          relink={canEdit ? !focused : false}
+          relink={canEdit && !focused ? () => setPressed("person") : null}
         />
         {children}
       </div>

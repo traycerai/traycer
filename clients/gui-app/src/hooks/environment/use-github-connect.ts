@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ConnectorRevisionConflictError,
   disconnectConfigurationGithubAccount,
@@ -13,6 +13,7 @@ import {
 import {
   dismissFailedReturn,
   type ReturnView,
+  withdrawGithubRelink,
 } from "@/components/settings/environment/connector-return-broker";
 import { runConnectorOperation } from "@/components/settings/environment/connector-return-operation";
 import { connectFromSettings } from "@/components/settings/environment/unified-connector-connect";
@@ -127,6 +128,12 @@ export function useGithubConnect(
     "github",
     null,
   );
+  // On Settings, losing the right to edit ends a failed Connect's relink
+  // offer for good, so regaining it later shows none.
+  useEffect(() => {
+    if (scope === "settings" && !canEdit && environmentId !== null)
+      withdrawGithubRelink(environmentId);
+  }, [scope, canEdit, environmentId]);
   const person = useGithubPersonReturn(
     scope === "settings" ? environmentId : null,
   );

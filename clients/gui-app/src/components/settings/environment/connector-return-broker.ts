@@ -303,6 +303,10 @@ export function dismissFailedReturn(view: ReturnView): void {
   if (view.state.kind === "failed" && owner?.view === view && owner.live())
     owner.remove();
 }
+/** Ends the relink offer of `environmentId`'s failed GitHub install, if any. */
+export function withdrawGithubRelink(environmentId: string): void {
+  owners.get(connectorKey(environmentId, "github", null))?.withdrawRelink();
+}
 export function ownedAttempts(): string[] {
   return Array.from(owners.values()).flatMap((owner) =>
     owner.live() && owner.attempt ? [owner.attempt.attemptId] : [],
@@ -380,7 +384,13 @@ const purposeByPart: Record<
   tools: "tools",
 };
 
-type ReturnSource = "start" | "status" | "claim" | "cancel" | CopyRequest;
+type ReturnSource =
+  | "start"
+  | "status"
+  | "preview"
+  | "claim"
+  | "cancel"
+  | CopyRequest;
 
 function requireCurrentOffer(
   row: EnvironmentConnectorSummary,
@@ -631,6 +641,15 @@ class Connection {
       void runConnectorOperation(client, async () => {
         await store.remove(scope, attempt.attemptId).catch(() => undefined);
       });
+    }
+  }
+  /** Ends this failed install's relink offer for good. */
+  withdrawRelink(): void {
+    if (!this.relink) return;
+    this.relink = false;
+    if (this.view.relink) {
+      this.view = { ...this.view, relink: false };
+      publish();
     }
   }
   remove(): void {
@@ -1116,13 +1135,12 @@ class Connection {
         await this.connected(attempt, result);
         return;
       case "refused":
-        // Only a claim keeps the typed refusal whole: status and cancel
-        // answers drop the linked login, so its absence there proves nothing.
+        // Only a redeem or choose answer keeps the typed refusal whole. Start,
+        // status, preview, relaunch and cancel answers drop the linked login,
+        // so its absence there proves nothing.
         this.relink =
           this.github !== null &&
-          source !== "start" &&
-          source !== "status" &&
-          source !== "cancel" &&
+          source === "claim" &&
           purposeByPart[attempt.selection.part] === "install" &&
           result.code === "github_identity_mismatch" &&
           result.linkedLogin === undefined;
@@ -1315,7 +1333,7 @@ class Connection {
         if (answer.result.kind === "preview") {
           report({ kind: "verified", label: answer.result.workspaceLabel });
         } else {
-          await this.accept(attempt, answer, "claim");
+          await this.accept(attempt, answer, "preview");
         }
       } catch (error) {
         if (!live()) return;

@@ -44,6 +44,7 @@ import {
   ownedAttempts,
   retireSignedOutConnections,
   returnView,
+  type ConnectorPreview,
   type ConnectorPress,
   type ConnectorRuntime,
   type ReturnView,
@@ -138,6 +139,8 @@ interface HarnessOptions {
   readonly cancelFails: boolean;
   /** What a cancel answers; null cancels the attempt. */
   readonly cancelResult: unknown;
+  /** What a manual-code preview answers; null verifies the workspace. */
+  readonly previewResult: unknown;
   readonly redemptionGate: Promise<void>;
   readonly mcpServerName: string;
   readonly createdServerId: string;
@@ -419,7 +422,10 @@ async function previewAnswer(state: WireState): Promise<WireAnswer> {
     };
   return envelope(
     state,
-    { kind: "preview", workspaceLabel: "Northstar" },
+    state.options.previewResult ?? {
+      kind: "preview",
+      workspaceLabel: "Northstar",
+    },
     statusPhaseId ?? state.phaseId,
   );
 }
@@ -2029,14 +2035,26 @@ describe("GitHub through the unified return broker", () => {
     const RECEIPT = "E".repeat(43);
     const GENERIC_LINE = "Couldn't connect";
 
-    /** The view of `ownerKey` once its attempt has failed. */
-    async function failedView(ownerKey: string): Promise<ReturnView> {
-      await vi.waitFor(() =>
-        expect(returnView(ownerKey)?.state.kind).toBe("failed"),
-      );
-      const view = returnView(ownerKey);
-      if (view === null) throw new Error("The press owns no view.");
-      return view;
+    /** A press that hands the test the exact view `fail()` publishes. */
+    interface FailingPress {
+      readonly press: ConnectorPress;
+      readonly failed: Promise<ReturnView>;
+    }
+
+    function failingPress(
+      test: Harness,
+      purpose: "install" | "person-link",
+    ): FailingPress {
+      const { promise, resolve } = Promise.withResolvers<ReturnView>();
+      return {
+        press: {
+          ...githubPress(test, purpose, vi.fn()),
+          refused: (_code, _serverId, failed) => {
+            if (failed !== null) resolve(failed);
+          },
+        },
+        failed: promise,
+      };
     }
 
     /** Hands the browser's receipt to the one attempt the press owns. */
@@ -2049,11 +2067,12 @@ describe("GitHub through the unified return broker", () => {
 
     it("offers it after a claim refused as an identity mismatch without a linked login, and starts nothing else", async () => {
       const test = githubHarness({ redeemResult: MISMATCH });
-      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+      const press = failingPress(test, "install");
+      await beginConnector(press.press, test.runtime);
 
       claim();
 
-      const view = await failedView(INSTALL_KEY);
+      const view = await press.failed;
       expect(view.relink).toBe(true);
       expect(view.line).toBe(GENERIC_LINE);
       expect(posts(test, "/prepare")).toHaveLength(1);
@@ -2099,29 +2118,54 @@ describe("GitHub through the unified return broker", () => {
       "does not offer it when $source answers the same mismatch",
       async ({ options, reach }) => {
         const test = githubHarness(options);
-        await beginConnector(
-          githubPress(test, "install", vi.fn()),
-          test.runtime,
-        );
+        const press = failingPress(test, "install");
+        await beginConnector(press.press, test.runtime);
 
         reach();
 
-        const view = await failedView(INSTALL_KEY);
+        const view = await press.failed;
         expect(view.line).toBe(GENERIC_LINE);
         expect(view.relink).toBe(false);
       },
     );
 
+    it("does not offer it when a manual-code preview answers the mismatch, though the wire carries the linked login, and does when redeem answers it", async () => {
+      const test = githubHarness({
+        previewResult: { ...MISMATCH, linkedLogin: "octo-1" },
+        redeemResult: MISMATCH,
+      });
+      const previewed = failingPress(test, "install");
+      await beginConnector(previewed.press, test.runtime);
+      const waiting = returnView(INSTALL_KEY);
+      if (waiting === null) throw new Error("The press owns no view.");
+      const report = vi.fn<(result: ConnectorPreview) => void>();
+
+      expect(
+        returnActions(waiting).preview("ABCDEFGH", () => true, report),
+      ).not.toBeNull();
+
+      const refused = await previewed.failed;
+      expect(posts(test, "/preview")).toHaveLength(1);
+      expect(report).not.toHaveBeenCalled();
+      expect(refused.line).toBe(GENERIC_LINE);
+      expect(refused.relink).toBe(false);
+      dismissFailedReturn(refused);
+
+      const claimed = failingPress(test, "install");
+      await beginConnector(claimed.press, test.runtime);
+      claim();
+
+      expect((await claimed.failed).relink).toBe(true);
+    });
+
     it("does not offer it for a person link refused the same way", async () => {
       const test = githubHarness({ redeemResult: MISMATCH });
-      await beginConnector(
-        githubPress(test, "person-link", vi.fn()),
-        test.runtime,
-      );
+      const press = failingPress(test, "person-link");
+      await beginConnector(press.press, test.runtime);
 
       claim();
 
-      const view = await failedView(PERSON_KEY);
+      const view = await press.failed;
       expect(view.line).toBe(GENERIC_LINE);
       expect(view.relink).toBe(false);
     });
@@ -2130,11 +2174,12 @@ describe("GitHub through the unified return broker", () => {
       const test = githubHarness({
         redeemResult: { ...MISMATCH, linkedLogin: "octo-1" },
       });
-      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+      const press = failingPress(test, "install");
+      await beginConnector(press.press, test.runtime);
 
       claim();
 
-      const view = await failedView(INSTALL_KEY);
+      const view = await press.failed;
       expect(view.line).toBe(
         "You're signed in to GitHub as a different user. Sign in as octo-1 and press Connect again.",
       );
@@ -2149,12 +2194,10 @@ describe("GitHub through the unified return broker", () => {
           reason: null,
         },
       });
-      await beginConnector(
-        githubPress(owner, "install", vi.fn()),
-        owner.runtime,
-      );
+      const ownerPress = failingPress(owner, "install");
+      await beginConnector(ownerPress.press, owner.runtime);
       claim();
-      const ownerView = await failedView(INSTALL_KEY);
+      const ownerView = await ownerPress.failed;
       expect(ownerView.line).toBe(
         "Only an owner of this account on GitHub can connect it here.",
       );
@@ -2171,11 +2214,9 @@ describe("GitHub through the unified return broker", () => {
           },
         },
       });
-      await beginConnector(
-        githubPress(prepare, "install", vi.fn()),
-        prepare.runtime,
-      );
-      const prepareView = await failedView(INSTALL_KEY);
+      const preparePress = failingPress(prepare, "install");
+      await beginConnector(preparePress.press, prepare.runtime);
+      const prepareView = await preparePress.failed;
       expect(posts(prepare, "/start")).toEqual([]);
       expect(prepareView.line).toBe(GENERIC_LINE);
       expect(prepareView.relink).toBe(false);
@@ -2183,12 +2224,13 @@ describe("GitHub through the unified return broker", () => {
 
     it("starts a new press without it, and drops it with the view when it is dismissed", async () => {
       const test = githubHarness({ redeemResult: MISMATCH });
-      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+      const first = failingPress(test, "install");
+      await beginConnector(first.press, test.runtime);
       claim();
-      const failed = await failedView(INSTALL_KEY);
-      expect(failed.relink).toBe(true);
+      expect((await first.failed).relink).toBe(true);
+      const second = failingPress(test, "install");
 
-      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+      await beginConnector(second.press, test.runtime);
 
       expect(posts(test, "/prepare")).toHaveLength(2);
       expect(returnView(INSTALL_KEY)).toMatchObject({
@@ -2196,9 +2238,8 @@ describe("GitHub through the unified return broker", () => {
         relink: false,
       });
       claim();
-      expect((await failedView(INSTALL_KEY)).relink).toBe(true);
-      const again = returnView(INSTALL_KEY);
-      if (again === null) throw new Error("The press owns no view.");
+      const again = await second.failed;
+      expect(again.relink).toBe(true);
 
       dismissFailedReturn(again);
 

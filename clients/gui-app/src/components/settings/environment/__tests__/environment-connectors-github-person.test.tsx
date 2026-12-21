@@ -110,56 +110,67 @@ describe("the person control on the GitHub row", () => {
         expect(buttonsNamed(github, UNLINK)).toEqual([]);
       },
     );
-
-    it.each([
-      {
-        state: "a connected account",
-        accounts: [githubAccount(1, {})],
-        linksAfterUnlink: 1,
-      },
-      { state: "no account", accounts: [], linksAfterUnlink: 0 },
-    ])(
-      "offers Unlink, never Link my account, to a linked viewer beside $state, unlinks only after the confirmation, and then shows $linksAfterUnlink Link my account",
-      async ({ accounts, linksAfterUnlink }) => {
-        const world = newWorld([...accounts]);
-        world.personLinked = true;
-        const harness = mountGithub(world, role, [], []);
-        harness.cloudResponses.set(`POST ${GITHUB_PATHS.unlink}`, () => {
-          world.personLinked = false;
-          return json(200, { status: "unlinked" });
-        });
-        const github = await loadedGithub(harness);
-        expect(buttonsNamed(github, LINK)).toEqual([]);
-
-        fireEvent.click(within(github).getByRole("button", { name: UNLINK }));
-
-        const dialog = await screen.findByRole("dialog");
-        expect(within(dialog).getByText("Unlink GitHub?")).toBeTruthy();
-        expect(
-          within(dialog).getByText(
-            "Unlinks it in every environment. Bots and sandboxes lose access through it.",
-          ),
-        ).toBeTruthy();
-        expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(0);
-        fireEvent.click(within(dialog).getByRole("button", { name: UNLINK }));
-
-        await waitFor(() =>
-          expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(1),
-        );
-        expect(posts(harness, GITHUB_PATHS.unlink)[0].body).toEqual({
-          selectionVersion: GITHUB_SELECTION_VERSION,
-        });
-        // The row shows what the fresh read says: Link only beside a connected account.
-        const refreshed = await githubItem();
-        await waitFor(() =>
-          expect(buttonsNamed(refreshed, UNLINK)).toEqual([]),
-        );
-        await waitFor(() =>
-          expect(buttonsNamed(refreshed, LINK)).toHaveLength(linksAfterUnlink),
-        );
-      },
-    );
   });
+
+  // The editor's Unlink beside a connected account is the actions file's case.
+  it.each([
+    {
+      role: "viewer",
+      state: "a connected account",
+      accounts: [githubAccount(1, {})],
+      linksAfterUnlink: 1,
+    },
+    {
+      role: "viewer",
+      state: "no account",
+      accounts: [],
+      linksAfterUnlink: 0,
+    },
+    {
+      role: "editor",
+      state: "no account",
+      accounts: [],
+      linksAfterUnlink: 0,
+    },
+  ] as const)(
+    "offers Unlink, never Link my account, to a linked $role beside $state, unlinks only after the confirmation, and then shows $linksAfterUnlink Link my account",
+    async ({ role, accounts, linksAfterUnlink }) => {
+      const world = newWorld([...accounts]);
+      world.personLinked = true;
+      const harness = mountGithub(world, role, [], []);
+      harness.cloudResponses.set(`POST ${GITHUB_PATHS.unlink}`, () => {
+        world.personLinked = false;
+        return json(200, { status: "unlinked" });
+      });
+      const github = await loadedGithub(harness);
+      expect(buttonsNamed(github, LINK)).toEqual([]);
+
+      fireEvent.click(within(github).getByRole("button", { name: UNLINK }));
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Unlink GitHub?")).toBeTruthy();
+      expect(
+        within(dialog).getByText(
+          "Unlinks it in every environment. Bots and sandboxes lose access through it.",
+        ),
+      ).toBeTruthy();
+      expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(0);
+      fireEvent.click(within(dialog).getByRole("button", { name: UNLINK }));
+
+      await waitFor(() =>
+        expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(1),
+      );
+      expect(posts(harness, GITHUB_PATHS.unlink)[0].body).toEqual({
+        selectionVersion: GITHUB_SELECTION_VERSION,
+      });
+      // The row shows what the fresh read says: Link only beside a connected account.
+      const refreshed = await githubItem();
+      await waitFor(() => expect(buttonsNamed(refreshed, UNLINK)).toEqual([]));
+      await waitFor(() =>
+        expect(buttonsNamed(refreshed, LINK)).toHaveLength(linksAfterUnlink),
+      );
+    },
+  );
 
   describe("on a focused Connect visit", () => {
     it.each([
