@@ -120,10 +120,13 @@ See `protocol/README.md`.
 
 1. `hostId` is canonical; "device" is UI copy — no parallel `deviceId` field.
 2. A tile reads its host from `<TabHostProvider>` → `useTabHostId()`, resolved
-   once in `renderTile`. Never use `useAddressableHostId()` inside a tab. Chat,
-   terminal and machine-content tiles (workspace files, diffs, browsers, pull
-   requests) bind the host stamped at open for life: cross-host =
-   **clone-not-migrate**, and reachability is checked at tab-open only.
+   once in `renderTile`. Never use `useAddressableHostId()` inside a tab.
+   Chat, terminal and machine-content tiles (workspace files, diffs, browsers,
+   pull requests) keep the host stamped at open for life. Check reachability
+   at tab-open only. Clone a terminal or machine-content tile to change hosts.
+   For chats, Continue Here (`chat.continueHere`) can transfer authority through
+   a server-authorized Give or Take. Keep the chat ID and open a fresh tile
+   on the confirmed owner host. The existing tile never changes hosts.
    Task-record tiles (artifacts and Deleted artifacts) follow the server that
    holds the task, a computer or Traycer cloud.
 
