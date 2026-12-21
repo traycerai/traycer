@@ -3422,9 +3422,8 @@ async function pickSignedOutLocalCodexAccount(): Promise<void> {
     key: "Enter",
   });
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: /^Needs sign-in/ }),
+    await screen.findByRole("menuitem", { name: /^Local sign-in/ }),
   );
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Local sign-in/ }));
   expect(
     await screen.findByRole("button", {
       name: / profile: Local sign-in/,
