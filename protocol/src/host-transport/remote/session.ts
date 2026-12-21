@@ -105,7 +105,9 @@ import {
 } from "./rpc-codec";
 import {
   prepareStreamSubscribeRequest,
+  selectStateSubscribeLine,
   selectStreamSubscribeVersion,
+  STATE_STREAM_VERSION_UNAVAILABLE,
   type ParamsOf,
   type StreamParamsProvider,
 } from "./stream-codec";
@@ -5878,29 +5880,45 @@ export class RemoteSession<
       hostManifest.stream,
     );
     const requiredVersion = stream.requiredSchemaVersion;
-    const clientCanonical = selectedClientManifest[stream.method];
-    const hostCanonical = hostManifest.stream[stream.method];
-    const pinnedVersionSupported =
-      requiredVersion === null ||
-      (hostCanonical !== undefined &&
-        hostCanonical.major === requiredVersion.major &&
-        hostCanonical.minor >= requiredVersion.minor);
-    const compat = pinnedVersionSupported
-      ? checkStreamMethodCompatibility(
+    const explicitState =
+      stream.method === "epic.state.subscribe" && requiredVersion !== null;
+    const hostOffer = hostManifest.stream[stream.method];
+    const stateLine = explicitState
+      ? selectStateSubscribeLine(
           this.options.streamRegistry,
-          selectedClientManifest,
-          hostManifest.stream,
-          "client",
-          stream.method,
+          this.clientManifests.stream[stream.method],
+          hostOffer,
+          requiredVersion,
         )
-      : {
-          ok: false as const,
-          details: incompatibleStreamDetails(
-            stream.method,
-            clientCanonical,
-            hostCanonical,
-          ),
-        };
+      : null;
+    const clientCanonical =
+      stateLine?.client ?? selectedClientManifest[stream.method];
+    const hostCanonical = stateLine?.host ?? hostOffer;
+    const pinnedVersionSupported = explicitState
+      ? stateLine !== null
+      : requiredVersion === null ||
+        (hostCanonical !== undefined &&
+          hostCanonical.major === requiredVersion.major &&
+          hostCanonical.minor >= requiredVersion.minor);
+    const compat =
+      stateLine !== null
+        ? { ok: true as const }
+        : pinnedVersionSupported
+          ? checkStreamMethodCompatibility(
+              this.options.streamRegistry,
+              selectedClientManifest,
+              hostManifest.stream,
+              "client",
+              stream.method,
+            )
+          : {
+              ok: false as const,
+              details: incompatibleStreamDetails(
+                stream.method,
+                clientCanonical,
+                hostCanonical,
+              ),
+            };
     if (
       !compat.ok ||
       clientCanonical === undefined ||
@@ -5918,7 +5936,15 @@ export class RemoteSession<
             hostCanonical,
           )
         : compat.details;
-      stream.goFatal(details);
+      stream.goFatal(
+        explicitState
+          ? {
+              ...details,
+              code: STATE_STREAM_VERSION_UNAVAILABLE,
+              reason: `Stream method '${stream.method}' cannot declare requested schema @${requiredVersion.major}.${requiredVersion.minor}`,
+            }
+          : details,
+      );
       this.traffic?.end(stream.streamId, true);
       this.subscriptions.delete(stream.streamId);
       this.clearStreamReopen(stream.streamId);

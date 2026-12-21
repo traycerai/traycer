@@ -25,11 +25,18 @@ import {
 } from "../../../framework/index";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
+import { hostStreamRpcRegistry } from "../../../host/registry";
+import type {
+  ConnectionManifest,
+  ManifestMethodEntry,
+} from "../../../framework/ws-protocol";
+import { STATE_STREAM_VERSION_UNAVAILABLE } from "../stream-codec";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
   defineVersionedStreamRpcRegistry,
+  type SchemaVersion,
   type VersionedStreamRpcRegistry,
 } from "../../../framework/versioned-stream-rpc";
 import {
@@ -139,8 +146,11 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
   },
 );
 
+const STATE_METHOD = "epic.state.subscribe";
+
 const streamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({
+    [STATE_METHOD]: hostStreamRpcRegistry[STATE_METHOD],
     "loopbackTunnel.openForSession": {
       1: {
         latestMinor: 0,
@@ -308,6 +318,15 @@ class FakeHost {
     readonly seq: number;
   }[] = [];
   readonly subscribedStreams: number[] = [];
+  /** Method, declared version and params of every SUBSCRIBE read, in order. */
+  readonly subscribes: {
+    readonly streamId: number;
+    readonly method: unknown;
+    readonly schemaVersion: unknown;
+    readonly params: unknown;
+  }[] = [];
+  /** The stream half of the OPEN_ACK manifest; `null` offers every installed major. */
+  streamManifest: ConnectionManifest | null = null;
   /** Method of every REQUEST read, in order. */
   readonly requestMethods: string[] = [];
   /** streamId of every REQUEST read, in order. */
@@ -426,6 +445,25 @@ class FakeHost {
           reason: "the host refused this session",
           incompatibleMethods: null,
           upgradeGuidance: null,
+        },
+      },
+      binary: null,
+    });
+  }
+
+  /** A host-sent retryable FATAL ending one stream; the host tombstones that id. */
+  async sendRetryableStreamFatal(streamId: number): Promise<void> {
+    await this.sendMux(this.live(), {
+      type: MuxFrameType.FATAL,
+      streamId,
+      qos: QosClass.INTERACTIVE,
+      json: {
+        details: {
+          code: "RESOLVER_INIT_FAILED",
+          reason: "the resolver failed to open; ask again",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
         },
       },
       binary: null,
@@ -713,10 +751,9 @@ class FakeHost {
           manifest: {
             rpc: { [STATUS_METHOD]: { major: 1, minor: 0 } },
             optionalRpc: {},
-            stream: buildStreamManifest(
-              streamRegistry,
-              SERVES_EVERY_INSTALLED_MAJOR,
-            ),
+            stream:
+              this.streamManifest ??
+              buildStreamManifest(streamRegistry, SERVES_EVERY_INSTALLED_MAJOR),
           },
           capabilities: [
             ...(this.advertiseResume ? [SESSION_CAPABILITY_RESUME] : []),
@@ -754,6 +791,12 @@ class FakeHost {
       }
       connection.streamIds.push(message.streamId);
       this.subscribedStreams.push(message.streamId);
+      this.subscribes.push({
+        streamId: message.streamId,
+        method: json.method,
+        schemaVersion: json.schemaVersion,
+        params: json.params,
+      });
       for (const resolve of this.subscriptionWaiters) resolve();
       if (
         this.autoTick &&
@@ -907,6 +950,8 @@ interface FixtureConfig {
   readonly issueResumeKey: boolean;
   readonly autoTick: boolean;
   readonly livenessProbe: SessionLivenessProbe | null;
+  readonly servedStreamMajors?: Readonly<Record<string, readonly number[]>>;
+  readonly hostStreamManifest?: ConnectionManifest;
 }
 
 const LIVE: FixtureConfig = {
@@ -1008,6 +1053,7 @@ async function openFixture(
   host.advertiseIdempotencyKey = config.advertiseIdempotencyKey;
   host.issueResumeKey = config.issueResumeKey;
   host.autoTick = config.autoTick;
+  host.streamManifest = config.hostStreamManifest ?? null;
   const spies = buildEvidence();
   const grants = vi.fn<AttachGrantProvider>(() =>
     Promise.resolve({
@@ -1041,7 +1087,7 @@ async function openFixture(
         publishedStreamVersions.set(method, version);
       }
     },
-    servedStreamMajors: {},
+    servedStreamMajors: config.servedStreamMajors ?? {},
     unaryResponseMs: 30_000,
     clientIdentity: {
       kind: "desktop",
@@ -3675,6 +3721,368 @@ describe("RemoteSession host-leg resume", () => {
       expect(host.handshakes).toBe(1);
       expect(host.credentialUpdates).toHaveLength(total);
       expect(host.credentialUpdates[total - 1]?.bearer).toBe(SHORT);
+    });
+  });
+
+  describe("epic.state.subscribe on one connection serving two lines", () => {
+    const STATE_LATEST_V1 = hostStreamRpcRegistry[STATE_METHOD][1].latestMinor;
+    const DUAL_OFFER: ManifestMethodEntry = buildStreamManifest(
+      streamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    )[STATE_METHOD];
+
+    function hostOffering(
+      entry: ManifestMethodEntry | undefined,
+    ): ConnectionManifest {
+      const manifest: Record<string, ManifestMethodEntry> = {
+        ...buildStreamManifest(streamRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+      };
+      if (entry === undefined) delete manifest[STATE_METHOD];
+      else manifest[STATE_METHOD] = entry;
+      return manifest;
+    }
+
+    function stateFixture(
+      hostEntry: ManifestMethodEntry | undefined,
+      servedStreamMajors: Readonly<Record<string, readonly number[]>>,
+    ): Promise<Fixture> {
+      return readyFixture({
+        ...LIVE,
+        autoTick: false,
+        servedStreamMajors,
+        hostStreamManifest: hostOffering(hostEntry),
+      });
+    }
+
+    /** SUBSCRIBEs for the state method only; the fixture's starter stream is another method. */
+    function stateSubscribes(
+      fixture: Fixture,
+    ): (typeof fixture.host.subscribes)[number][] {
+      return fixture.host.subscribes.filter(
+        (entry) => entry.method === STATE_METHOD,
+      );
+    }
+
+    interface StateOpen {
+      readonly stream: IStreamSession;
+      readonly provided: (SchemaVersion | null)[];
+      readonly fatalCode: () => string | null;
+      /** The v1 resume cursor the provider reads at every declare. */
+      readonly resume: {
+        value: { authorityEpoch: string; position: number } | null;
+      };
+    }
+
+    function openState(
+      fixture: Fixture,
+      epicId: string,
+      minimum: SchemaVersion,
+    ): StateOpen {
+      const provided: (SchemaVersion | null)[] = [];
+      const resume: StateOpen["resume"] = { value: null };
+      const stream = fixture.session.subscribeWithParamsProviderAtVersion(
+        STATE_METHOD,
+        minimum,
+        (version) => {
+          provided.push(version);
+          return { epicId, resume: resume.value };
+        },
+      );
+      const fatal: { code: string | null } = { code: null };
+      stream.onStatusChange((status, reason) => {
+        if (status === "closed" && reason?.kind === "fatalError") {
+          fatal.code = reason.details.code;
+        }
+      });
+      return { stream, provided, fatalCode: () => fatal.code, resume };
+    }
+
+    it("declares each task's open at the line its own minimum asks for, with that line's params and version given to the provider", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      expect(DUAL_OFFER.supportedMajors).toEqual([1, 2]);
+      expect(DUAL_OFFER.nonCanonicalVersions).toEqual([
+        { major: 1, minor: STATE_LATEST_V1 },
+      ]);
+      const one = openState(fixture, "task-a", { major: 1, minor: 0 });
+      const two = openState(fixture, "task-b", { major: 2, minor: 0 });
+      await until(() => stateSubscribes(fixture).length === 2);
+
+      expect(stateSubscribes(fixture)).toEqual([
+        {
+          streamId: expect.any(Number),
+          method: STATE_METHOD,
+          schemaVersion: { major: 1, minor: STATE_LATEST_V1 },
+          params: { epicId: "task-a", resume: null },
+        },
+        {
+          streamId: expect.any(Number),
+          method: STATE_METHOD,
+          schemaVersion: { major: 2, minor: 0 },
+          params: { epicId: "task-b", resume: null },
+        },
+      ]);
+      expect(one.provided).toEqual([{ major: 1, minor: STATE_LATEST_V1 }]);
+      expect(two.provided).toEqual([{ major: 2, minor: 0 }]);
+
+      // Frames the peers emit reach each session under its own negotiated
+      // version, read inside the frame callback.
+      const seenByFrame: (SchemaVersion | null)[][] = [[], []];
+      one.stream.onServerFrame(() => {
+        seenByFrame[0].push(one.stream.getNegotiatedSchemaVersion());
+      });
+      two.stream.onServerFrame(() => {
+        seenByFrame[1].push(two.stream.getNegotiatedSchemaVersion());
+      });
+      for (const { streamId } of stateSubscribes(fixture)) {
+        await fixture.host.sendServerStreamFrame(streamId, {
+          kind: "pong",
+          hasBinaryPayload: false,
+        });
+      }
+      await until(
+        () => seenByFrame[0].length === 1 && seenByFrame[1].length === 1,
+      );
+      expect(seenByFrame).toEqual([
+        [{ major: 1, minor: STATE_LATEST_V1 }],
+        [{ major: 2, minor: 0 }],
+      ]);
+      expect(fixture.host.handshakes).toBe(1);
+      expect(fixture.host.opens).toBe(1);
+      expect(fixture.host.connections).toHaveLength(1);
+    });
+
+    it("declares the lesser of the two maxima on the lower line", async () => {
+      const fixture = await stateFixture(
+        { ...DUAL_OFFER, nonCanonicalVersions: [{ major: 1, minor: 3 }] },
+        {},
+      );
+      const open = openState(fixture, "task-a", { major: 1, minor: 2 });
+      await until(() => stateSubscribes(fixture).length === 1);
+
+      expect(stateSubscribes(fixture)[0]?.schemaVersion).toEqual({
+        major: 1,
+        minor: 3,
+      });
+      expect(open.provided).toEqual([{ major: 1, minor: 3 }]);
+    });
+
+    it("re-declares one task on a retryable stream FATAL: its provider is asked again on a fresh id and the sibling keeps its id with no extra SUBSCRIBE", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      const sibling = openState(fixture, "task-b", { major: 2, minor: 0 });
+      const redeclared = openState(fixture, "task-a", { major: 1, minor: 0 });
+      await until(() => stateSubscribes(fixture).length === 2);
+      const siblingId = stateSubscribes(fixture)[0]?.streamId;
+      const redeclaredId = stateSubscribes(fixture)[1]?.streamId;
+      if (siblingId === undefined || redeclaredId === undefined) {
+        throw new Error("expected both subscribes");
+      }
+      const siblingFrames: (SchemaVersion | null)[] = [];
+      sibling.stream.onServerFrame(() => {
+        siblingFrames.push(sibling.stream.getNegotiatedSchemaVersion());
+      });
+
+      redeclared.resume.value = { authorityEpoch: "epoch-1", position: 42 };
+      await fixture.host.sendRetryableStreamFatal(redeclaredId);
+      await advanceUntil(() => stateSubscribes(fixture).length === 3, 30_000);
+
+      const reopened = stateSubscribes(fixture)[2];
+      expect(reopened).toMatchObject({
+        method: STATE_METHOD,
+        schemaVersion: { major: 1, minor: STATE_LATEST_V1 },
+        params: {
+          epicId: "task-a",
+          resume: { authorityEpoch: "epoch-1", position: 42 },
+        },
+      });
+      expect(reopened?.streamId).not.toBe(redeclaredId);
+      expect(reopened?.streamId).not.toBe(siblingId);
+      expect(redeclared.provided).toEqual([
+        { major: 1, minor: STATE_LATEST_V1 },
+        { major: 1, minor: STATE_LATEST_V1 },
+      ]);
+      expect(redeclared.fatalCode()).toBeNull();
+      const redeclaredFrames: (SchemaVersion | null)[] = [];
+      redeclared.stream.onServerFrame(() => {
+        redeclaredFrames.push(redeclared.stream.getNegotiatedSchemaVersion());
+      });
+      await fixture.host.sendServerStreamFrame(reopened?.streamId ?? -1, {
+        kind: "pong",
+        hasBinaryPayload: false,
+      });
+      await until(() => redeclaredFrames.length === 1);
+      expect(redeclaredFrames).toEqual([{ major: 1, minor: STATE_LATEST_V1 }]);
+
+      expect(
+        stateSubscribes(fixture).filter(
+          (entry) => entry.streamId === siblingId,
+        ),
+      ).toHaveLength(1);
+      expect(sibling.provided).toEqual([{ major: 2, minor: 0 }]);
+      await fixture.host.sendServerStreamFrame(siblingId, {
+        kind: "pong",
+        hasBinaryPayload: false,
+      });
+      await until(() => siblingFrames.length === 1);
+      expect(siblingFrames).toEqual([{ major: 2, minor: 0 }]);
+      expect(sibling.fatalCode()).toBeNull();
+      expect(fixture.host.handshakes).toBe(1);
+    });
+
+    it("does not re-declare a stream the connection merely held and continued: the original id keeps receiving frames at the same version", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      const open = openState(fixture, "task-a", { major: 1, minor: 0 });
+      await until(() => stateSubscribes(fixture).length === 1);
+      const streamId = stateSubscribes(fixture)[0]?.streamId ?? -1;
+      const version = { major: 1, minor: STATE_LATEST_V1 };
+      const seen: (SchemaVersion | null)[] = [];
+      const statuses: StatusEvent[] = [];
+      open.stream.onServerFrame(() => {
+        seen.push(open.stream.getNegotiatedSchemaVersion());
+      });
+      open.stream.onStatusChange((status, _reason, _retryCause, continuity) => {
+        statuses.push({ status, continuity });
+      });
+      const pong = { kind: "pong", hasBinaryPayload: false };
+      await fixture.host.sendServerStreamFrame(streamId, pong);
+      await until(() => seen.length === 1);
+      statuses.length = 0;
+
+      fixture.host.detach();
+      await step(RESUME_MASK_MS);
+      expect(statuses).toEqual([HELD]);
+      fixture.host.attach();
+      await until(() => fixture.session.isReady());
+      await fixture.host.sendServerStreamFrame(streamId, pong);
+      await until(() => seen.length === 2);
+
+      expect(statuses).toEqual([HELD, CONTINUED]);
+      expect(seen).toEqual([version, version]);
+      expect(stateSubscribes(fixture)).toHaveLength(1);
+      expect(open.provided).toEqual([version]);
+      expect(fixture.host.handshakes).toBe(1);
+    });
+
+    const refusals: readonly {
+      readonly name: string;
+      readonly host: ManifestMethodEntry | undefined;
+      readonly served: Readonly<Record<string, readonly number[]>>;
+      readonly minimum: SchemaVersion;
+    }[] = [
+      {
+        name: "the host's lower line has no minor evidence",
+        host: { ...DUAL_OFFER, nonCanonicalVersions: undefined },
+        served: {},
+        minimum: { major: 1, minor: 0 },
+      },
+      {
+        name: "the host's evidence names the canonical major again",
+        host: {
+          ...DUAL_OFFER,
+          nonCanonicalVersions: [{ major: 2, minor: 0 }],
+        },
+        served: {},
+        minimum: { major: 1, minor: 0 },
+      },
+      {
+        name: "the host's evidence is two lines",
+        host: {
+          ...DUAL_OFFER,
+          nonCanonicalVersions: [
+            { major: 1, minor: 1 },
+            { major: 3, minor: 0 },
+          ],
+        },
+        served: {},
+        minimum: { major: 1, minor: 0 },
+      },
+      {
+        name: "the host's maximum on the line is below the minimum asked",
+        host: {
+          ...DUAL_OFFER,
+          nonCanonicalVersions: [{ major: 1, minor: 2 }],
+        },
+        served: {},
+        minimum: { major: 1, minor: 3 },
+      },
+      {
+        name: "the line is absent from the host's offer",
+        host: { major: 2, minor: 0, supportedMajors: [2] },
+        served: {},
+        minimum: { major: 1, minor: 0 },
+      },
+      {
+        name: "the line is absent from the client's offer",
+        host: DUAL_OFFER,
+        served: { [STATE_METHOD]: [2] },
+        minimum: { major: 1, minor: 0 },
+      },
+      {
+        name: "the host does not offer the method",
+        host: undefined,
+        served: {},
+        minimum: { major: 1, minor: 0 },
+      },
+    ];
+
+    it.each(refusals)(
+      "refuses with no SUBSCRIBE when $name",
+      async ({ host, served, minimum }) => {
+        const fixture = await stateFixture(host, served);
+        const open = openState(fixture, "task-a", minimum);
+        await step(0);
+
+        expect(open.fatalCode()).toBe(STATE_STREAM_VERSION_UNAVAILABLE);
+        expect(stateSubscribes(fixture)).toHaveLength(0);
+        expect(open.provided).toEqual([]);
+        expect(fixture.session.isReady()).toBe(true);
+      },
+    );
+
+    it("refuses a lower-line task whose evidence is malformed at parse time while a canonical sibling opens and receives a frame on the same handshake", async () => {
+      const fixture = await stateFixture(
+        { ...DUAL_OFFER, nonCanonicalVersions: [{ major: 1, minor: -1 }] },
+        {},
+      );
+      const lower = openState(fixture, "task-a", { major: 1, minor: 0 });
+      const canonical = openState(fixture, "task-b", { major: 2, minor: 0 });
+      await until(() => stateSubscribes(fixture).length === 1);
+
+      expect(lower.fatalCode()).toBe(STATE_STREAM_VERSION_UNAVAILABLE);
+      expect(lower.provided).toEqual([]);
+      expect(stateSubscribes(fixture)[0]).toMatchObject({
+        schemaVersion: { major: 2, minor: 0 },
+        params: { epicId: "task-b", resume: null },
+      });
+      const seen: (SchemaVersion | null)[] = [];
+      canonical.stream.onServerFrame(() => {
+        seen.push(canonical.stream.getNegotiatedSchemaVersion());
+      });
+      await fixture.host.sendServerStreamFrame(
+        stateSubscribes(fixture)[0]?.streamId ?? -1,
+        { kind: "pong", hasBinaryPayload: false },
+      );
+      await until(() => seen.length === 1);
+      expect(seen).toEqual([{ major: 2, minor: 0 }]);
+      expect(canonical.fatalCode()).toBeNull();
+      expect(fixture.host.handshakes).toBe(1);
+      expect(fixture.host.opens).toBe(1);
+    });
+
+    it("keeps a sibling at a satisfiable minimum open when another task is refused", async () => {
+      const fixture = await stateFixture(DUAL_OFFER, {});
+      const refused = openState(fixture, "task-a", {
+        major: 1,
+        minor: STATE_LATEST_V1 + 1,
+      });
+      const served = openState(fixture, "task-b", { major: 2, minor: 0 });
+      await until(() => stateSubscribes(fixture).length === 1);
+
+      expect(refused.fatalCode()).toBe(STATE_STREAM_VERSION_UNAVAILABLE);
+      expect(stateSubscribes(fixture)[0]?.params).toEqual({
+        epicId: "task-b",
+        resume: null,
+      });
+      expect(served.fatalCode()).toBeNull();
     });
   });
 });
