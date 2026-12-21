@@ -66,6 +66,7 @@ import type {
   HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toast } from "sonner";
@@ -822,6 +823,7 @@ function resetPopoverFilters(): void {
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
     originUnavailable: false,
     originUnavailableHostLabel: null,
@@ -2370,7 +2372,7 @@ describe("NotificationsPopover", () => {
     expect(within(row).getAllByRole("button")).toHaveLength(1);
   });
 
-  it("filters Recent through the menu while leaving Attention unchanged", async () => {
+  it("filters both Attention and Recent through the Kind menu while keeping Mark all read enabled", async () => {
     applyHostSnapshot(
       [
         hostPrompt("prompt", 100, null),
@@ -2416,6 +2418,31 @@ describe("NotificationsPopover", () => {
     fireEvent.pointerDown(screen.getByTestId("notifications-filter-trigger"), {
       button: 0,
     });
+    expect(await screen.findByText("Kind")).not.toBeNull();
+    expect(
+      screen.getByTestId("notifications-filter-kind-needs_action").textContent,
+    ).toBe("Needs action");
+    expect(
+      screen.getByTestId("notifications-filter-kind-failure").textContent,
+    ).toBe("Failure");
+    expect(
+      screen.getByTestId("notifications-filter-kind-done").textContent,
+    ).toBe("Done");
+    expect(
+      screen.getByTestId("notifications-filter-kind-info").textContent,
+    ).toBe("Info");
+    expect(screen.getByText("Categories")).not.toBeNull();
+    expect(
+      screen.getByTestId("notifications-filter-category-task").textContent,
+    ).toBe("Task activity");
+    expect(
+      screen.getByTestId("notifications-filter-category-collaboration")
+        .textContent,
+    ).toBe("Collaboration");
+    expect(
+      screen.getByTestId("notifications-filter-category-system").textContent,
+    ).toBe("System issues");
+
     fireEvent.click(
       await screen.findByTestId("notifications-filter-unread-only"),
     );
@@ -2426,7 +2453,7 @@ describe("NotificationsPopover", () => {
     });
 
     fireEvent.click(
-      await screen.findByTestId("notifications-filter-category-task"),
+      await screen.findByTestId("notifications-filter-kind-done"),
     );
 
     await waitFor(() => {
@@ -2434,6 +2461,21 @@ describe("NotificationsPopover", () => {
       expect(ids).toEqual(["host:prompt", "global:collab"]);
     });
     expect(screen.getByText("Needs attention")).not.toBeNull();
+
+    // Unchecking Needs action hides the prompt from Needs attention as well,
+    // without disabling Mark all read (which still acts on the whole feed).
+    fireEvent.click(
+      await screen.findByTestId("notifications-filter-kind-needs_action"),
+    );
+
+    await waitFor(() => {
+      const ids = notificationIds(screen.getAllByTestId("notification-entry"));
+      expect(ids).toEqual(["global:collab"]);
+    });
+    expect(screen.queryByText("Needs attention")).toBeNull();
+    expect(screen.getByTestId("notifications-mark-all-read").disabled).toBe(
+      false,
+    );
   });
 
   it("restores Recent rows from the filtered-empty Reset filters control", async () => {
@@ -3126,6 +3168,9 @@ describe("NotificationsPopover", () => {
       await screen.findByTestId("notifications-filter-unread-only"),
     );
     fireEvent.click(
+      await screen.findByTestId("notifications-filter-kind-done"),
+    );
+    fireEvent.click(
       await screen.findByTestId("notifications-filter-category-task"),
     );
 
@@ -3137,6 +3182,10 @@ describe("NotificationsPopover", () => {
         [
           AnalyticsEvent.NotificationFilterChanged,
           { filter: "unread_only", enabled: true },
+        ],
+        [
+          AnalyticsEvent.NotificationFilterChanged,
+          { filter: "done", enabled: false },
         ],
         [
           AnalyticsEvent.NotificationFilterChanged,
