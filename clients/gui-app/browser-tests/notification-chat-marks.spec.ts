@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -134,6 +140,29 @@ async function shoot(
     .screenshot({ path: testInfo.outputPath(name) });
 }
 
+async function expectInnerDot(
+  dot: Locator,
+  tokenClass: "bg-warning" | "bg-destructive",
+): Promise<void> {
+  const inner = dot.locator("span");
+  await expect(inner).toBeVisible();
+  const box = await inner.boundingBox();
+  expect(box?.width).toBe(6);
+  expect(box?.height).toBe(6);
+  const colors = await inner.evaluate((element, className) => {
+    const probe = document.createElement("span");
+    probe.className = className;
+    document.body.append(probe);
+    const expected = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {
+      actual: getComputedStyle(element).backgroundColor,
+      expected,
+    };
+  }, tokenClass);
+  expect(colors.actual).toBe(colors.expected);
+}
+
 test.describe("notification chat marks", () => {
   for (const width of WIDTHS) {
     test.describe(`width ${width}`, () => {
@@ -182,6 +211,17 @@ test.describe("notification chat marks", () => {
           expect(reading.dot.height, id).toBe(12);
           expect(inside(reading.dot, reading.entry), id).toBe(true);
           expect(overlaps(reading.dot, reading.title), id).toBe(false);
+          if (width === 390) {
+            const tone = id === "n-bot" ? "needs-you" : "failed";
+            const tokenClass = id === "n-bot" ? "bg-warning" : "bg-destructive";
+            const dot = page
+              .locator(
+                `[data-testid="notification-entry"][data-notification-id="host:${id}"]`,
+              )
+              .getByTestId("notification-mark-dot");
+            await expect(dot).toHaveAttribute("data-tone", tone);
+            await expectInnerDot(dot, tokenClass);
+          }
         }
         const thread = await readRow(page, "n-thread");
         if (thread.mark === null) throw new Error("n-thread has no mark");
@@ -212,6 +252,12 @@ test.describe("notification chat marks", () => {
           "data-tone",
           "needs-you",
         );
+        if (width === 390) {
+          await expectInnerDot(
+            item.getByTestId("notification-mark-dot"),
+            "bg-warning",
+          );
+        }
         await shoot(
           page,
           testInfo,

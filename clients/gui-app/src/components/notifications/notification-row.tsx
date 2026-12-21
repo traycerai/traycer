@@ -27,10 +27,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  APPROVAL_TONE,
   FAILURE_TONE,
-  INTERVIEW_TONE,
-  type IndicatorTone,
   NOTIFICATION_STATUS_TONES,
   notificationFeedTone,
   TERMINAL_FAILURE_TONE,
@@ -63,6 +60,7 @@ import {
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
 import {
   type NotificationEvent,
@@ -337,7 +335,7 @@ export const NotificationRow = memo(function NotificationRow(
   const originUnavailable = originUnavailability !== null;
   const glyph = notificationRowGlyph(row);
   const Icon = glyph.icon;
-  const markDot = notificationMarkDotTone(row, glyph);
+  const markDot = notificationMarkDotTone(row);
   const motionProps = rowMotionProps({
     feedId: row.feedId,
     shouldReduceMotion,
@@ -785,26 +783,22 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
   return hostKindGlyph(row.hostKind);
 }
 
-/** The prompts that wait on the person while they are open. */
-const NEEDS_YOU_TONES: ReadonlySet<IndicatorTone> = new Set([
-  INTERVIEW_TONE,
-  APPROVAL_TONE,
-  NOTIFICATION_STATUS_TONES.browser,
-]);
-
 /**
  * The dot a notification's chat mark wears, as the sidebar marks a task:
- * red for a failure, amber for a prompt still waiting on the person, and
- * none for anything else, a finished turn or an answered prompt included.
+ * red for a failure (a stalled agent included), amber for a pending prompt
+ * still waiting on the person, and none for anything else, a finished turn
+ * or an answered prompt included.
  */
 function notificationMarkDotTone(
   row: MergedNotificationRow,
-  glyph: RowGlyph,
 ): NotificationMarkDotTone | null {
-  if (glyph.colorClassName === FAILURE_COLOR) return "failed";
-  if (row.resolvedAt !== null) return null;
-  const tone = notificationFeedTone(row);
-  return tone !== null && NEEDS_YOU_TONES.has(tone) ? "needs-you" : null;
+  if (row.severity === "failure" || row.hostKind === "agent.stalled") {
+    return "failed";
+  }
+  if (row.resolvedAt !== null || row.hostKind === null) return null;
+  return HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(row.hostKind)
+    ? "needs-you"
+    : null;
 }
 
 const NEUTRAL_BELL: RowGlyph = { icon: Bell, colorClassName: NEUTRAL_COLOR };

@@ -142,6 +142,34 @@ describe("<NotificationRow /> chat mark", () => {
     expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
   });
 
+  it("shows a needs-you dot for an open feedback draft and omits it when resolved", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const row = buildRow({
+      hostKind: "feedback.drafted",
+      payload: {
+        kind: "feedbackDraft",
+        epicId: EPIC_ID,
+        chatId: "bot",
+        blockId: "block-1",
+      },
+      severity: "needs_action",
+      resolvedAt: null,
+    });
+    const openEntry = renderRow(row);
+
+    expect(
+      within(openEntry)
+        .getByTestId("notification-mark-dot")
+        .getAttribute("data-tone"),
+    ).toBe("needs-you");
+
+    cleanup();
+    const resolvedEntry = renderRow({ ...row, resolvedAt: 2_000 });
+    expect(
+      within(resolvedEntry).queryByTestId("notification-mark-dot"),
+    ).toBeNull();
+  });
+
   it("omits the dot for a resolved browser request about a chat", () => {
     warmEpic(EPIC_ID, CHATS);
     const entry = renderRow(
@@ -170,7 +198,11 @@ describe("<NotificationRow /> chat mark", () => {
   it("omits the dot for a done row", () => {
     warmEpic(EPIC_ID, CHATS);
     const entry = renderRow(
-      buildRow({ severity: "done", outcome: "completed" }),
+      buildRow({
+        hostKind: "agent.stopped",
+        severity: "done",
+        outcome: "completed",
+      }),
     );
 
     expect(within(entry).queryByTestId("notification-mark-dot")).toBeNull();
