@@ -9,9 +9,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useThreadPlacement } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  useThreadPlacement,
+  useThreadPlacementSupported,
+} from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+function placementSource(
+  chats: Readonly<Record<string, ChatProjection>>,
+  chatId: string,
+) {
+  const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  return chat?.chatKind === "thread" ? chat : null;
+}
 
 function destinations(
   source: ChatProjection,
@@ -60,10 +71,11 @@ export function ThreadPlacementDialog({
   readonly close: () => void;
 }) {
   const chats = useEpicStore((state) => state.chats.byId);
-  const source = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  const source = placementSource(chats, chatId);
   const [selected, select] = useState("");
   const mutation = useThreadPlacement();
-  if (!source || source.chatKind !== "thread") return null;
+  const supported = useThreadPlacementSupported(source?.hostId ?? null);
+  if (!supported || !source) return null;
   const promote = action === "promote";
   const choices = promote ? [] : destinations(source, chats);
   const ready = promote || choices.some((row) => row.id === selected);

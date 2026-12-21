@@ -1,3 +1,4 @@
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
@@ -893,6 +894,11 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
       },
     },
   });
+}
+
+export function useThreadPlacementSupported(hostId: string | null) {
+  const version = useHostMethodSchemaVersion(hostId, "epic.reparentChat");
+  return version?.major === 1 && version.minor >= 1;
 }
 
 export function useThreadPlacement() {
