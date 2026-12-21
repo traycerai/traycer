@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { useTopLevelStripPairPreview } from "@/components/epic-canvas/dnd/dnd-store";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
@@ -40,6 +40,8 @@ import { SideTabHoverCardBody } from "./side-tab-hover-card";
 import { joinedAttribute, type SheetJoin } from "./side-tab-join";
 import { sideTabTileOf, sideTabTitleIconOf } from "../tab-identity";
 import { useTaskNeedsYouReading } from "./task-needs-you-reading";
+import type { TaskCounts } from "./count-ping";
+import { useMobileStripForm } from "../mobile-strip-form-context";
 import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
 import { TaskFailedRead } from "./task-summary-bots";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
@@ -72,6 +74,10 @@ export function SideStripTabRow(props: {
   const pairPreview = useTopLevelStripPairPreview(tab.kind, tab.id);
   const agents = useSideTabLiveAgents(epicId);
   const needsYou = useTaskNeedsYouReading(epicId, item.indicatorState);
+  // The phone's rows draw the amber flag; the desktop list draws only a
+  // counted number, so the desktop rail's tile does too.
+  const phone = useMobileStripForm() !== null;
+  const tileNeedsYou = phone || needsYou?.counted === true ? needsYou : null;
   // The Activity view shows a task's agents and state in the strip itself, so
   // its card is only the full title of a name the row cuts short.
   const titleOnlyCard = useLiveAgentsInStrip();
@@ -114,6 +120,11 @@ export function SideStripTabRow(props: {
   const rowFor = (failed: TaskFailures | null): ReactNode => (
     <StripTabContextMenu item={item} input={input}>
       <div className="contents">
+        <TileCountsCapture
+          publish={item.publishTileCounts}
+          needsYou={tileNeedsYou}
+          failed={failed}
+        />
         <SideTabRow
           frame={{
             ...item.dragListeners,
@@ -146,7 +157,7 @@ export function SideStripTabRow(props: {
                 })
           }
           badge={badge}
-          counts={{ needsYou, failed }}
+          counts={{ needsYou: tileNeedsYou, failed }}
           agents={agents}
           status={statusFor(failed)}
           section={section}
@@ -275,4 +286,20 @@ function fullCardOf(input: {
       agents={input.agents}
     />
   );
+}
+
+/**
+ * Hands the strip item the counts its tile draws, so the dragged copy, drawn
+ * outside the strip's per-chat scopes, shows the same.
+ */
+function TileCountsCapture(props: {
+  readonly publish: (counts: TaskCounts) => void;
+  readonly needsYou: TaskCounts["needsYou"];
+  readonly failed: TaskCounts["failed"];
+}): null {
+  const { publish, needsYou, failed } = props;
+  useLayoutEffect(() => {
+    publish({ needsYou, failed });
+  }, [publish, needsYou, failed]);
+  return null;
 }

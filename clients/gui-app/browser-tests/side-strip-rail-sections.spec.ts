@@ -16,8 +16,13 @@ test.use({ viewport: { width: 900, height: 900 } });
 
 const RAIL = `${fixture("side-tab-strip")}?edge=left&scene=sections&rail=1`;
 const RAIL_OF_TWENTY = `${RAIL}&tasks=20`;
-const MARKS_RAIL = `${fixture("side-tab-strip")}?edge=left&tasks=marks&rail=1`;
+const marksRail = (edge: "left" | "right", theme: "light" | "dark"): string =>
+  `${fixture("side-tab-strip")}?edge=${edge}&tasks=marks&rail=1&theme=${theme}`;
 const PHONE_LIST = `${fixture("side-tab-strip")}?edge=left&scene=sections&form=expanded`;
+
+interface SideTabStripProbe {
+  readonly setCompletionUnread: (epicId: string, unread: boolean) => void;
+}
 
 async function openRail(page: Page, url: string): Promise<void> {
   await page.goto(url);
@@ -45,10 +50,17 @@ async function expectPaintedTilePing(
   await expect(pill).toBeVisible();
   const painted = await pill.evaluate((element) => {
     const rect = element.getBoundingClientRect();
+    const pingLayer = element.closest<HTMLElement>(
+      '[class~="absolute"][class~="-top-1"][class~="-right-2"]',
+    );
     return {
       width: rect.width,
       height: rect.height,
       backgroundColor: getComputedStyle(element).backgroundColor,
+      pingZIndex:
+        pingLayer === null
+          ? Number.NaN
+          : Number(getComputedStyle(pingLayer).zIndex),
     };
   });
   expect(painted.width).toBeGreaterThanOrEqual(16);
@@ -63,6 +75,64 @@ async function expectPaintedTilePing(
     return color;
   }, tokenClass);
   expect(painted.backgroundColor).toBe(tokenColor);
+  const bridgeZIndex = await page
+    .locator("[data-sheet-join-bridge][data-join-active]")
+    .evaluate((bridge) => Number(getComputedStyle(bridge).zIndex));
+  expect(painted.pingZIndex).toBeGreaterThan(bridgeZIndex);
+  if ((await task.getAttribute("data-active")) === "true") {
+    const accentRingZIndex = await task
+      .getByTestId("side-tab-accent")
+      .evaluate((accent) => Number(getComputedStyle(accent).zIndex));
+    expect(painted.pingZIndex).toBeGreaterThan(accentRingZIndex);
+  }
+
+  const hitChecks = await pill.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const diagonal = 6 / Math.sqrt(2);
+    const previousPointerEvents = element.style.pointerEvents;
+    const bridge = document.querySelector<HTMLElement>(
+      "[data-sheet-join-bridge][data-join-active]",
+    );
+    const previousBridgePointerEvents = bridge?.style.pointerEvents ?? "";
+    element.style.pointerEvents = "auto";
+    if (bridge !== null) bridge.style.pointerEvents = "auto";
+    const points = [
+      [0, 0],
+      [-diagonal, -diagonal],
+      [diagonal, -diagonal],
+      [-diagonal, diagonal],
+      [diagonal, diagonal],
+    ];
+    const edgeDiagonal = 7 / Math.sqrt(2);
+    points.push(
+      [0, -7],
+      [edgeDiagonal, -edgeDiagonal],
+      [7, 0],
+      [edgeDiagonal, edgeDiagonal],
+      [0, 7],
+      [-edgeDiagonal, edgeDiagonal],
+      [-7, 0],
+      [-edgeDiagonal, -edgeDiagonal],
+    );
+    try {
+      return points.map(([offsetX, offsetY]) => {
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2 + offsetX,
+          rect.top + rect.height / 2 + offsetY,
+        );
+        return hit === element || (hit !== null && element.contains(hit));
+      });
+    } finally {
+      element.style.pointerEvents = previousPointerEvents;
+      if (bridge !== null) {
+        bridge.style.pointerEvents = previousBridgePointerEvents;
+      }
+    }
+  });
+  expect(
+    hitChecks,
+    `${kind} ping receives hits at sampled points inside its circle`,
+  ).toEqual(Array.from({ length: hitChecks.length }, () => true));
 
   const monogramText = task
     .getByTestId("side-tab-monogram-chip")
@@ -340,25 +410,69 @@ test("keeps the tile under the pointer in its section until the pointer leaves",
   await expect.poll(() => laneOf(watcher)).toBe("to-review");
 });
 
-test("stacks both painted count pings above the monogram on the rail tile", async ({
+for (const edge of ["left", "right"] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`stacks both painted count pings above the monogram on the ${edge} rail in ${theme} theme`, async ({
+      page,
+    }) => {
+      await openRail(page, marksRail(edge, theme));
+      const everything = tile(page, "everything");
+      const needsYou = everything.getByTestId("side-tab-tile-needs-you-ping");
+      const failed = everything.getByTestId("side-tab-tile-failed-ping");
+      await expect(everything).toHaveAttribute("data-active", "true");
+      await expect(everything).toHaveAttribute("data-sheet-joined", edge);
+      await everything
+        .getByTestId("side-tab-accent")
+        .evaluate((accent) =>
+          accent.style.setProperty("--side-tab-accent", "#2468d8"),
+        );
+
+      await expectPaintedTilePing(page, everything, "needs-you");
+      await expectPaintedTilePing(page, everything, "failed");
+      const [needsYouBox, failedBox] = await Promise.all([
+        needsYou.boundingBox(),
+        failed.boundingBox(),
+      ]);
+      if (needsYouBox === null || failedBox === null) {
+        throw new Error("the tile's count pings have no layout boxes");
+      }
+      expect(failedBox.y).toBeGreaterThanOrEqual(
+        needsYouBox.y + needsYouBox.height,
+      );
+
+      const needsTask = tile(page, "needs");
+      await expect(needsTask).not.toHaveAttribute("data-active", "true");
+      await expectPaintedTilePing(page, needsTask, "needs-you");
+    });
+  }
+}
+
+test("names a collapsed tile with its task, unread state and ping words", async ({
   page,
 }) => {
-  await openRail(page, MARKS_RAIL);
-  const everything = tile(page, "everything");
-  const needsYou = everything.getByTestId("side-tab-tile-needs-you-ping");
-  const failed = everything.getByTestId("side-tab-tile-failed-ping");
+  await openRail(
+    page,
+    `${fixture("side-tab-strip")}?edge=left&tasks=marks&names=1&unread=1&rail=1`,
+  );
+  const renamed = tile(page, "renamed");
+  await expect(renamed).toHaveAccessibleName(
+    /Renamed long task name here\s*,?\s*unread.*1 needs you/,
+  );
 
-  await expectPaintedTilePing(page, everything, "needs-you");
-  await expectPaintedTilePing(page, everything, "failed");
-  const [needsYouBox, failedBox] = await Promise.all([
-    needsYou.boundingBox(),
-    failed.boundingBox(),
-  ]);
-  if (needsYouBox === null || failedBox === null) {
-    throw new Error("the tile's count pings have no layout boxes");
-  }
-  expect(failedBox.y).toBeGreaterThanOrEqual(
-    needsYouBox.y + needsYouBox.height,
+  await page.evaluate(() => {
+    const probe = (
+      window as Window & { __sideTabStripProbe?: SideTabStripProbe }
+    ).__sideTabStripProbe;
+    if (probe === undefined) throw new Error("the strip probe is missing");
+    probe.setCompletionUnread("fixture-renamed", false);
+  });
+  await expect(renamed).toHaveAccessibleName(
+    /Renamed long task name here.*1 needs you/,
+  );
+  await expect(renamed).not.toHaveAccessibleName(/unread/);
+
+  await expect(tile(page, "everything")).toHaveAccessibleName(
+    /Everything at once.*1 needs you.*Failed/,
   );
 });
 

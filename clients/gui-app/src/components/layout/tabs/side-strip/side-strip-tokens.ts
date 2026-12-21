@@ -4,7 +4,8 @@ import {
   type ReadingPlacement,
 } from "@/lib/layout/reading-density";
 import { cn } from "@/lib/utils";
-import type { SideTabRowProps, SideTabRowVariant } from "./side-tab-row";
+import type { TaskCounts } from "./count-ping";
+import type { SideTabRowVariant } from "./side-tab-row";
 
 /**
  * The vertical tab strip's visual constants, and their only home.
@@ -295,18 +296,22 @@ export const STRIP_AGENT_TRAILING_CLASS = "shrink-0 tabular-nums";
 /** Nested rows fade in over 120ms with no height slide; reduced motion drops it. */
 export const STRIP_AGENT_FADE_IN_CLASS =
   "animate-in fade-in-0 duration-120 ease-out motion-reduce:animate-none";
-/**
- * The rail tile's count pings: a column at its top-right, 4px above it and
- * reaching 8px past its right edge, so a second ping sits beside the
- * monogram rather than over it.
- */
 /** The counts of a row that is not a task's: none. */
-export const NO_TILE_COUNTS: SideTabRowProps["counts"] = {
+export const NO_TILE_COUNTS: TaskCounts = {
   needsYou: null,
   failed: null,
 };
+/**
+ * The rail tile's count pings: a column at its top-right, 4px above it and
+ * reaching 8px past its right edge, so a second ping sits beside the
+ * monogram rather than over it. `z-23`, above both the active tile's
+ * sheet-join bridge (`z-index: 21` in `index.css`), which they reach into
+ * past the tile's edge, and the tab colour's ring (`z-22`,
+ * {@link SIDE_TAB_TILE_ACCENT_RING_CLASS}), either of which would otherwise
+ * paint over them.
+ */
 export const SIDE_TAB_TILE_PINGS_POSITION_CLASS =
-  "absolute -top-1 -right-2 flex flex-col items-end gap-0.5";
+  "absolute -top-1 -right-2 z-23 flex flex-col items-end gap-0.5";
 /**
  * The meter: a tile's 3px pips under the monogram, a row's 6px dots 3px
  * apart. A row's pips are round: two tall ones read as a pause icon.

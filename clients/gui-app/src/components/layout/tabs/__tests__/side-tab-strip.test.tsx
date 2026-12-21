@@ -52,6 +52,7 @@ import {
   coolAllEpics,
   titleWarmEpic,
   warmEpic,
+  warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   MobileExpandedStripFitsContext,
@@ -1257,7 +1258,9 @@ describe("<SideTabStrip />", () => {
       await renderStrip("/elsewhere", LEFT_STRIP);
 
       const tile = screen.getByTestId("tab-epic-e-fix-login");
-      expect(tile.textContent).toBe("FL");
+      expect(
+        within(tile).getByTestId("side-tab-monogram-chip").textContent,
+      ).toBe("FL");
       expect(within(tile).getByTestId("side-tab-accent").dataset.accent).toBe(
         "false",
       );
@@ -6382,6 +6385,107 @@ describe("<SideTabStrip />", () => {
         chats: {},
       };
     }
+
+    function tilePingReading(
+      row: HTMLElement,
+      testId: string,
+    ): { readonly count: number; readonly words: string } | null {
+      const ping = within(row).queryByTestId(testId);
+      if (ping === null) return null;
+      const count = ping.dataset["pingCount"];
+      if (count === undefined) throw new Error(`${testId} has no count`);
+      return {
+        count: Number(count),
+        words: ping.querySelector(".sr-only")?.textContent ?? "",
+      };
+    }
+
+    function expectTilePingReadings(
+      row: HTMLElement,
+      needsYou: { readonly count: number; readonly words: string } | null,
+      failed: { readonly count: number; readonly words: string } | null,
+    ): void {
+      expect(tilePingReading(row, "side-tab-tile-needs-you-ping")).toEqual(
+        needsYou,
+      );
+      expect(tilePingReading(row, "side-tab-tile-failed-ping")).toEqual(failed);
+    }
+
+    it.each(["host-a", "host-b"] as const)(
+      "updates desktop and phone rail counts when tab host is %s and chats are on host-a",
+      async (tabHostId) => {
+        setSideStripView("activity");
+        useSideTabStripStore.setState({ collapsed: true });
+        openEpicTabs(["Alpha"]);
+        warmEpicAtHost("e-alpha", [BOT, OTHER_BOT], tabHostId);
+        indicatorState.value = {
+          epics: {
+            "e-alpha": {
+              ...NO_FLAGS,
+              pendingApproval: true,
+              unreadFailure: true,
+            },
+          },
+          chats: {},
+        };
+        hostsAnswered.state.pending.add("host-a");
+        hostsAnswered.changed();
+
+        await renderStrip("/elsewhere", LEFT_STRIP);
+        const desktopTile = screen.getByTestId("tab-epic-e-alpha");
+        await waitFor(() => {
+          expectTilePingReadings(desktopTile, null, {
+            count: 1,
+            words: "Failed",
+          });
+        });
+
+        settleChats("e-alpha", [BOT.id, OTHER_BOT.id]);
+        await waitFor(() => {
+          expectTilePingReadings(desktopTile, null, {
+            count: 2,
+            words: "2 failed",
+          });
+        });
+
+        settleChats("e-alpha", []);
+        await waitFor(() => {
+          expectTilePingReadings(desktopTile, null, null);
+        });
+
+        cleanup();
+        hostsAnswered.state.pending.add("host-a");
+        hostsAnswered.state.answers.delete("host-a");
+        hostsAnswered.changed();
+        await renderStrip("/elsewhere", PHONE_RAIL_STRIP);
+        const phoneTile = screen.getByTestId("tab-epic-e-alpha");
+        await waitFor(() => {
+          expectTilePingReadings(
+            phoneTile,
+            { count: 1, words: "Needs you" },
+            { count: 1, words: "Failed" },
+          );
+        });
+
+        settleChats("e-alpha", [BOT.id, OTHER_BOT.id]);
+        await waitFor(() => {
+          expectTilePingReadings(
+            phoneTile,
+            { count: 1, words: "Needs you" },
+            { count: 2, words: "2 failed" },
+          );
+        });
+
+        settleChats("e-alpha", []);
+        await waitFor(() => {
+          expectTilePingReadings(
+            phoneTile,
+            { count: 1, words: "Needs you" },
+            null,
+          );
+        });
+      },
+    );
 
     it("shows the Failed ping while a task without a session has an unread failure, and not once it is read", async () => {
       openEpicTabs(["Alpha"]);

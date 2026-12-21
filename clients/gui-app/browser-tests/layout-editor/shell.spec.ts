@@ -1328,7 +1328,7 @@ function rhythmProblems(read: StripTopRead): string[] {
   return problems;
 }
 
-/** Count pings sit at the tile's upper-right edge and stack without overlap. */
+/** Count pings anchor above the tile, share its right edge and keep their gap. */
 function tilePingProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   for (const tile of read.tiles) {
@@ -1337,20 +1337,26 @@ function tilePingProblems(read: StripTopRead): string[] {
       ? { ...tile.rect, x: tile.chip.x + tile.chip.width / 2 - 20, width: 40 }
       : tile.rect;
     for (const ping of tile.pings) {
-      if (
-        Math.abs(ping.x + ping.width - (t.x + t.width + 8)) > 2 ||
-        Math.abs(ping.y - (t.y - 4)) > 2
-      ) {
+      if (Math.abs(ping.x + ping.width - (t.x + t.width + 8)) > 2) {
         problems.push(
           `the ${tile.text} ping ${boxText(ping)} is not at the upper-right of its tile ${boxText(t)}`,
         );
       }
     }
+    const first = tile.pings[0];
+    if (tile.pings.length > 0 && Math.abs(first.y - (t.y - 4)) > 2) {
+      problems.push(
+        `the ${tile.text} first ping ${boxText(first)} does not start 4px above its tile ${boxText(t)}`,
+      );
+    }
     for (let index = 1; index < tile.pings.length; index += 1) {
       const previous = tile.pings[index - 1];
       const current = tile.pings[index];
-      if (current.y < previous.y + previous.height) {
-        problems.push(`the ${tile.text} tile's count pings overlap`);
+      const gap = current.y - (previous.y + previous.height);
+      if (Math.abs(gap - 2) > 0.5) {
+        problems.push(
+          `the ${tile.text} tile's count pings have a ${gap.toFixed(1)}px gap, not 2px`,
+        );
       }
     }
   }

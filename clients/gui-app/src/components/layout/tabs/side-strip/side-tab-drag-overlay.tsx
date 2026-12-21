@@ -318,7 +318,8 @@ function OverlayTabRow(props: {
         fallback: leading,
       })}
       badge={railBadgeOf(indicatorState)}
-      counts={{ needsYou, failed }}
+      // The tile's own counts as the drag began, else this copy's reads.
+      counts={ghost?.tileCounts ?? { needsYou, failed }}
       agents={agents}
       status={taskStatusOf({
         row,

@@ -21,9 +21,7 @@ import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import { MonogramChip } from "../monogram-chip";
 import type { SideTabTile } from "../tab-identity";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
-import { TaskCountPings } from "./count-ping";
-import type { TaskFailures } from "./task-failures";
-import type { NeedsYouReading } from "./task-needs-you-counts";
+import { TaskCountPings, type TaskCounts } from "./count-ping";
 import type { RailBadgeKind } from "./rail-badge-kind";
 import {
   SIDE_TAB_ACCENT_BAR_CLASS,
@@ -145,10 +143,7 @@ export interface SideTabRowProps {
    * The task's amber and red counts, drawn on the collapsed tile's corner as
    * the expanded row draws them after its title.
    */
-  readonly counts: {
-    readonly needsYou: NeedsYouReading | null;
-    readonly failed: TaskFailures | null;
-  };
+  readonly counts: TaskCounts;
   /** The task's live agents, drawn by the collapsed tile's meter. */
   readonly agents: SideTabLiveAgents;
   /** Expanded: the one trailing status, or `null` for a row with none. */
@@ -319,18 +314,7 @@ export function SideTabRow(props: SideTabRowProps) {
           <SideTabAccent variant={props.variant} colors={accent} />
         ) : null}
         {collapsed ? (
-          <>
-            <MonogramChip
-              tile={props.tile}
-              tint={null}
-              tinted={false}
-              unread={props.unread === true}
-            />
-            {/* The corner pings say what the task needs; the meter under it
-                counts agents only, so the tile says it once. */}
-            <SideTabMeter agents={props.agents} attention={null} size="tile" />
-            <CornerPings counts={props.counts} />
-          </>
+          <CollapsedTileContent {...props} />
         ) : (
           (props.pairPreview ?? (
             <ExpandedContent {...props} titleRef={titleRef} />
@@ -545,6 +529,35 @@ function AccentPiece(props: { readonly color: string | undefined }) {
       className={SIDE_TAB_ACCENT_PIECE_CLASS}
       style={{ "--side-tab-accent": props.color } as CSSProperties}
     />
+  );
+}
+
+/**
+ * The collapsed tile: its monogram, named for a screen reader as a task's
+ * tile, the agents' meter under it and the counts on its corner.
+ */
+function CollapsedTileContent(props: SideTabRowProps) {
+  return (
+    <>
+      <MonogramChip
+        tile={props.tile}
+        tint={null}
+        tinted={false}
+        unread={props.unread === true}
+      />
+      {/* The letters are hidden from a screen reader: a task's tile
+          says its name, and its unread reply, in words. */}
+      {props.unread !== null && typeof props.title === "string" ? (
+        <span className="sr-only">
+          {props.title}
+          {props.unread ? <UnreadWord /> : null}
+        </span>
+      ) : null}
+      {/* The corner pings say what the task needs; the meter under it
+          counts agents only, so the tile says it once. */}
+      <SideTabMeter agents={props.agents} attention={null} size="tile" />
+      <CornerPings counts={props.counts} />
+    </>
   );
 }
 
