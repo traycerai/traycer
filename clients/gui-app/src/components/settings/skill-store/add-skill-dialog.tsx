@@ -309,7 +309,7 @@ export function AddSkillDialog(props: {
           onImportSkills={handleImportSkills}
           onCancel={props.onClose}
         />
-        <GithubFeedback connection={github} />
+        <GithubFeedback connection={github} relink={null} />
       </DialogContent>
     </Dialog>
   );

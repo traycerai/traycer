@@ -133,6 +133,12 @@ export interface ReturnView {
   readonly exhausted: boolean;
   readonly copyLimit: boolean;
   readonly line: string | null;
+  /**
+   * GitHub refused this Connect's claim because the person's own sign-in,
+   * no longer linked, is another GitHub user. Only an explicit Link my
+   * account can replace it.
+   */
+  readonly relink: boolean;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -297,6 +303,10 @@ export function dismissFailedReturn(view: ReturnView): void {
   if (view.state.kind === "failed" && owner?.view === view && owner.live())
     owner.remove();
 }
+/** Ends the relink offer of `environmentId`'s GitHub install, if any, for good. */
+export function withdrawGithubRelink(environmentId: string): void {
+  owners.get(connectorKey(environmentId, "github", null))?.withdrawRelink();
+}
 export function ownedAttempts(): string[] {
   return Array.from(owners.values()).flatMap((owner) =>
     owner.live() && owner.attempt ? [owner.attempt.attemptId] : [],
@@ -374,7 +384,13 @@ const purposeByPart: Record<
   tools: "tools",
 };
 
-type ReturnSource = "start" | "status" | "claim" | "cancel" | CopyRequest;
+type ReturnSource =
+  | "start"
+  | "status"
+  | "preview"
+  | "claim"
+  | "cancel"
+  | CopyRequest;
 
 function requireCurrentOffer(
   row: EnvironmentConnectorSummary,
@@ -560,6 +576,8 @@ class Connection {
   private checking: number | null = null;
   private restored = false;
   private previewing: number | null = null;
+  private relink = false;
+  private relinkWithdrawn = false;
   private readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
 
@@ -581,6 +599,7 @@ class Connection {
       state: { kind: "starting" },
       busy: true,
       line: null,
+      relink: false,
     };
   }
   live(): boolean {
@@ -597,6 +616,7 @@ class Connection {
       state,
       busy,
       line,
+      relink: state.kind === "failed" && this.relink,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
     publish();
@@ -622,6 +642,16 @@ class Connection {
       void runConnectorOperation(client, async () => {
         await store.remove(scope, attempt.attemptId).catch(() => undefined);
       });
+    }
+  }
+  /** Ends this install's relink offer for good, one its claim has yet to answer included. */
+  withdrawRelink(): void {
+    this.relinkWithdrawn = true;
+    if (!this.relink) return;
+    this.relink = false;
+    if (this.view.relink) {
+      this.view = { ...this.view, relink: false };
+      publish();
     }
   }
   remove(): void {
@@ -1107,6 +1137,16 @@ class Connection {
         await this.connected(attempt, result);
         return;
       case "refused":
+        // Only a redeem or choose answer keeps the typed refusal whole. Start,
+        // status, preview, relaunch and cancel answers drop the linked login,
+        // so its absence there proves nothing.
+        this.relink =
+          !this.relinkWithdrawn &&
+          this.github !== null &&
+          source === "claim" &&
+          purposeByPart[attempt.selection.part] === "install" &&
+          result.code === "github_identity_mismatch" &&
+          result.linkedLogin === undefined;
         this.fail(result, attempt.selection.serverId);
         return;
       case "cancelled":
@@ -1296,7 +1336,7 @@ class Connection {
         if (answer.result.kind === "preview") {
           report({ kind: "verified", label: answer.result.workspaceLabel });
         } else {
-          await this.accept(attempt, answer, "claim");
+          await this.accept(attempt, answer, "preview");
         }
       } catch (error) {
         if (!live()) return;
