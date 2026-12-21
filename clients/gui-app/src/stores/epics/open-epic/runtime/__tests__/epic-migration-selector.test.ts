@@ -91,6 +91,50 @@ describe("selectEpicMigrationState", () => {
     ).toBe(migration);
   });
 
+  it.each([
+    { phase: "upload", chunksDone: 2, chunksTotal: 5 },
+    { phase: "finalize", chunksDone: 0, chunksTotal: 1 },
+  ] as const)(
+    "keeps $phase and its counts while the host connection is reconnecting, and marks the wait",
+    (progress) => {
+      const reconnecting = state({
+        migration: { status: "running", ...progress },
+      });
+      expect(selectEpicMigrationState(reconnecting)).toEqual({
+        status: "running",
+        ...progress,
+        waitingForConnection: true,
+      });
+      expect(reconnecting.migration.waitingForConnection).toBeUndefined();
+      expect(
+        selectEpicMigrationState({
+          ...reconnecting,
+          controlTransportStatus: "open",
+        }),
+      ).toBe(reconnecting.migration);
+    },
+  );
+
+  it("keeps the local Prepare wait for a running Prepare and leaves a failure as it is", () => {
+    const prepare = {
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+    } as const;
+    expect(selectEpicMigrationState(state({ migration: prepare }))).toEqual({
+      ...prepare,
+      waitingForConnection: true,
+    });
+    const failed = {
+      status: "error" as const,
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+    };
+    expect(selectEpicMigrationState(state({ migration: failed }))).toBe(failed);
+  });
+
   it("does not replace an access loss or terminal open error with a connection wait", () => {
     expect(selectEpicMigrationState(state({ accessLost: true }))).toBe(
       IDLE_MIGRATION_SLICE,

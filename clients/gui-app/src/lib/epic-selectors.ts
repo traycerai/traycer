@@ -1000,7 +1000,9 @@ export function selectEpicMigrationState(
         migration.phase === "prepare" &&
         cloudSyncStatus === "reconnecting"))
   )
-    return WAITING_FOR_MIGRATION_CONNECTION;
+    return migration.status === "running" && migration.phase !== null
+      ? { ...migration, waitingForConnection: true }
+      : WAITING_FOR_MIGRATION_CONNECTION;
   return migration;
 }
 
@@ -1011,7 +1013,7 @@ export function selectEpicMigrationState(
  * leave the slice unchanged.
  */
 export function useEpicMigrationState(): EpicMigrationSlice {
-  return useEpicStore(selectEpicMigrationState);
+  return useEpicStore(useShallow(selectEpicMigrationState));
 }
 
 /**
