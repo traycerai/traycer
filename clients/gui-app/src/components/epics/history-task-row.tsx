@@ -14,7 +14,12 @@ import {
 import { Pin } from "lucide-react";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
-import { HistoryRowLeadingIcon } from "@/components/epics/epics-list-shared";
+import {
+  HistoryRowLeadingIcon,
+  HistoryRowMarks,
+} from "@/components/epics/epics-list-shared";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import { historyRowDeletingAttributes } from "@/components/epics/history-row-deleting-attributes";
 import {
@@ -98,7 +103,9 @@ export interface HistoryTaskRowProps {
 export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
   const statusDescriptionId = useId();
   const importedDescriptionId = useId();
-  const rowDescribedBy = `${statusDescriptionId} ${importedDescriptionId}`;
+  const unreadDescriptionId = useId();
+  const marksDescriptionId = useId();
+  const rowDescribedBy = `${statusDescriptionId} ${unreadDescriptionId} ${marksDescriptionId} ${importedDescriptionId}`;
   const pointerPressRef = useRef(false);
   const focusSessionRef = useRef(0);
   const [rowFocusSession, setRowFocusSession] = useState<number | null>(null);
@@ -142,6 +149,10 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
   }, []);
   const isDeleting = props.isDeleting;
   const displayTitle = historyItemDisplayTitle(props.item);
+  const unread = useSurfaceNotificationIndicatorState(
+    { epicId: props.item.epicId },
+    null,
+  ).unreadDone;
   const rowCard = (
     <div
       data-testid="epics-list-row-card"
@@ -167,9 +178,27 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
           </HistoryRowStatusSlot>
           {props.renameEditor ?? (
             <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <span className="truncate font-medium text-foreground">
+              <span
+                className={cn(
+                  "truncate text-foreground",
+                  unread && UNREAD_NAME_CLASS,
+                )}
+              >
                 {displayTitle}
               </span>
+              {unread ? (
+                <span id={unreadDescriptionId} hidden>
+                  Unread
+                </span>
+              ) : null}
+              <HistoryRowStatusSlot
+                id={marksDescriptionId}
+                rowFocusSession={null}
+              >
+                {props.item.taskType === "epic" ? (
+                  <HistoryRowMarks epicId={props.item.epicId} />
+                ) : null}
+              </HistoryRowStatusSlot>
               <HistoryRowStatusSlot
                 id={importedDescriptionId}
                 rowFocusSession={null}

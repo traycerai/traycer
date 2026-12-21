@@ -20,7 +20,13 @@ import {
   canEditHistoryItemTitle,
   type HistoryItem,
 } from "@/components/home/data/home-page.data";
-import { HistoryRowLeadingIcon } from "@/components/epics/epics-list-shared";
+import {
+  HistoryRowLeadingIcon,
+  HistoryRowMarks,
+} from "@/components/epics/epics-list-shared";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
+import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import {
   historyRowProvenance,
   historyRowProvenanceLabel,
@@ -317,7 +323,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
           />
           {/* Text stays inert so row activation has one path. Organization
               controls sit above that overlay and receive their own taps. */}
-          <span className="pointer-events-none flex shrink-0 items-center">
+          <span className="pointer-events-none flex shrink-0 items-center empty:hidden">
             <HistoryRowLeadingIcon item={item} />
           </span>
           <RowTitleBlock
@@ -424,6 +430,10 @@ function RowTitleBlock(props: {
   readonly isRenaming: boolean;
   readonly renameInputProps: InlineRenameInputProps;
 }): ReactNode {
+  const unread = useSurfaceNotificationIndicatorState(
+    { epicId: props.item.epicId },
+    null,
+  ).unreadDone;
   if (props.isRenaming) {
     return (
       <input
@@ -448,9 +458,18 @@ function RowTitleBlock(props: {
             aria-label="Pinned"
           />
         ) : null}
-        <span className="truncate font-medium text-foreground">
+        <span
+          className={cn(
+            "truncate text-foreground",
+            unread && UNREAD_NAME_CLASS,
+          )}
+        >
           {props.displayTitle}
+          {unread ? <UnreadWord /> : null}
         </span>
+        {props.item.taskType === "epic" ? (
+          <HistoryRowMarks epicId={props.item.epicId} />
+        ) : null}
       </span>
       {/* The timestamp is the part that may truncate; the provenance label
           is the part that must not, so it is a non-shrinking sibling rather

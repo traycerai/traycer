@@ -2,7 +2,6 @@ import "./stub-sweep-dialog-host-hooks";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
-import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import {
   findFactoryBadge,
@@ -76,6 +75,10 @@ import type {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -158,7 +161,6 @@ const testState = vi.hoisted(() => ({
   /** Epics an agent is working on right now, per the agent-activity store. */
   workingEpicIds: new Set<string>() as ReadonlySet<string>,
   /** Live agent activity status per epic id for leading-icon tests. */
-  activityByEpicId: new Map<string, EpicActivityStatus>(),
   /** Notification indicator state per epic id for leading-icon tests. */
   notificationIndicatorsByEpicId: {} as SurfaceNotificationIndicators["epics"],
   /** Rows `epic.getTaskContexts` can answer, keyed by epic id. */
@@ -299,13 +301,6 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
     mutate: testState.setPinnedMutate,
   }),
   usePendingSetPinnedEpicIds: () => new Set<string>(),
-}));
-
-vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
-  useEpicActivityStatus: (epicId: string | null): EpicActivityStatus =>
-    epicId === null
-      ? "idle"
-      : (testState.activityByEpicId.get(epicId) ?? "idle"),
 }));
 
 // The panel binds a delete to the account it was chosen under, read by the
@@ -599,6 +594,7 @@ function fireTouchCancel(target: Element): void {
 
 describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", () => {
   beforeEach(() => {
+    __resetAgentActivityStoreForTests();
     setViewportWidth(MOBILE_VIEWPORT_WIDTH);
     window.localStorage.clear();
     testState.items = [historyItem({})];
@@ -611,7 +607,6 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     testState.refetch.mockReset();
     testState.refetch.mockResolvedValue(undefined);
     testState.workingEpicIds = new Set<string>();
-    testState.activityByEpicId.clear();
     testState.notificationIndicatorsByEpicId = {};
     testState.backfillTasks = new Map<string, ListTaskLight>();
     testState.backfillIdCalls = [];
@@ -2097,7 +2092,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(unsetRow.querySelector('[role="status"]')).toBeNull();
     });
 
-    it("renders status indicator and FactoryBadge together before the title on active factories", async () => {
+    it("keeps the FactoryBadge before the title and puts active marks after it", async () => {
       testState.items = [
         historyItem({
           id: "history-factory-running",
@@ -2114,7 +2109,11 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           badgeColor: "blue",
         }),
       ];
-      testState.activityByEpicId.set("factory-running", "turn");
+      __setAgentActivityStateForTests(
+        { "factory-running": { working: ["agent"], turn: ["agent"] } },
+        "local",
+        "connected",
+      );
       testState.notificationIndicatorsByEpicId = {
         "factory-failed": {
           unreadFailure: true,
@@ -2129,40 +2128,38 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
       const runningTitle = await screen.findByText("Running Bot");
       const runningRow = rowForTitle("Running Bot");
-      const runningStatus = within(runningRow).getByTestId(
-        "epics-list-row-activity-factory-running",
-      );
+      const runningStatus = within(runningRow).getByTestId("side-tab-meter");
       const runningBadge = requireFactoryBadge(runningRow);
       expect(runningBadge.fill).toBe("#e0873f");
       expect(runningRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(
-        runningStatus.compareDocumentPosition(runningBadge.svg) &
+        runningBadge.svg.compareDocumentPosition(runningTitle) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(
-        runningBadge.svg.compareDocumentPosition(runningTitle) &
+        runningTitle.compareDocumentPosition(runningStatus) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
 
       const failedTitle = screen.getByText("Failed Bot");
       const failedRow = rowForTitle("Failed Bot");
       const failedStatus = within(failedRow).getByTestId(
-        "epics-list-row-failure-factory-failed",
+        "epics-list-row-failed-ping",
       );
       const failedBadge = requireFactoryBadge(failedRow);
       expect(failedBadge.fill).toBe("#3f82e0");
       expect(failedRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(
-        failedStatus.compareDocumentPosition(failedBadge.svg) &
+        failedBadge.svg.compareDocumentPosition(failedTitle) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(
-        failedBadge.svg.compareDocumentPosition(failedTitle) &
+        failedTitle.compareDocumentPosition(failedStatus) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     });
 
-    it("keeps ordinary tasks unchanged on mobile History", async () => {
+    it("keeps ordinary tasks free of Layers and leading activity glyphs on mobile History", async () => {
       testState.items = [
         historyItem({
           id: "history-idle-task",
@@ -2179,21 +2176,44 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
           badgeColor: null,
         }),
       ];
-      testState.activityByEpicId.set("busy-task", "turn");
+      __setAgentActivityStateForTests(
+        { "busy-task": { working: ["agent"], turn: ["agent"] } },
+        "local",
+        "connected",
+      );
       renderPanel("page", "/");
 
       await screen.findByText("Plain idle");
       const idleRow = rowForTitle("Plain idle");
       const busyRow = rowForTitle("Plain busy");
 
-      expect(idleRow.querySelector("svg.lucide-layers")).not.toBeNull();
+      expect(idleRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(findFactoryBadge(idleRow)).toBeNull();
+      expect(within(idleRow).queryByTestId("epics-list-row-marks")).toBeNull();
 
-      expect(
-        within(busyRow).getByTestId("epics-list-row-activity-busy-task"),
-      ).toBeTruthy();
+      expect(within(busyRow).getByTestId("side-tab-meter")).not.toBeNull();
       expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
       expect(findFactoryBadge(busyRow)).toBeNull();
+    });
+
+    it("marks an unread task title and exposes the unread word to assistive technology", async () => {
+      testState.notificationIndicatorsByEpicId = {
+        "epic-from-history": {
+          unreadFailure: false,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: true,
+          unreadCount: 1,
+        },
+      };
+      renderPanel("page", "/");
+
+      const title = await screen.findByText("Open from landing");
+      expect(title.className).toContain("font-bold");
+      expect(
+        within(rowForTitle("Open from landing")).getByText(", unread"),
+      ).not.toBeNull();
     });
   });
 });
