@@ -118,6 +118,7 @@ function fatalClose(
   code: string,
   guidance: IncompatibilityUpgradeGuidance | null,
   signInVerdict: { readonly signIn: string } | null,
+  doorReason: string | undefined,
 ): StreamCloseReason {
   return {
     kind: "fatalError",
@@ -126,6 +127,7 @@ function fatalClose(
       reason: "The canvas stream was refused.",
       incompatibleMethods: null,
       upgradeGuidance: guidance,
+      doorReason,
     },
     signInVerdict,
   };
@@ -262,6 +264,7 @@ describe("CanvasArtifactSurface task stream", () => {
         "INCOMPATIBLE",
         { hostShouldUpgrade: true, clientShouldUpgrade: false },
         null,
+        undefined,
       ),
       expected: "Host update needed",
       replay: true,
@@ -272,26 +275,20 @@ describe("CanvasArtifactSurface task stream", () => {
         "INCOMPATIBLE",
         { hostShouldUpgrade: false, clientShouldUpgrade: true },
         null,
+        undefined,
       ),
       expected: "Your app is too old",
       replay: false,
     },
     {
       label: "sign in",
-      reason: fatalClose("UNAUTHORIZED", null, { signIn: "sign-in-1" }),
+      reason: fatalClose(
+        "UNAUTHORIZED",
+        null,
+        { signIn: "sign-in-1" },
+        undefined,
+      ),
       expected: "Sign in again to open this canvas.",
-      replay: false,
-    },
-    {
-      label: "task permission",
-      reason: fatalClose("UNAUTHORIZED", null, null),
-      expected: "You don’t have access to this canvas.",
-      replay: false,
-    },
-    {
-      label: "access",
-      reason: fatalClose("FORBIDDEN", null, null),
-      expected: "You don’t have access to this canvas.",
       replay: false,
     },
   ])(
@@ -310,6 +307,54 @@ describe("CanvasArtifactSurface task stream", () => {
     },
   );
 
+  it.each([
+    {
+      label: "ambiguous unauthorized",
+      reason: fatalClose("UNAUTHORIZED", null, null, undefined),
+      expected:
+        "Couldn’t verify access to this canvas. Check your sign-in and try again.",
+      retry: true,
+    },
+    {
+      label: "expired credential",
+      reason: fatalClose("UNAUTHORIZED", null, null, "token_expired"),
+      expected: "Sign in again to open this canvas.",
+      retry: false,
+    },
+    {
+      label: "revoked session",
+      reason: fatalClose("UNAUTHORIZED", null, null, "session_revoked"),
+      expected: "Sign in again to open this canvas.",
+      retry: false,
+    },
+    {
+      label: "removed member",
+      reason: fatalClose("UNAUTHORIZED", null, null, "membership_removed"),
+      expected: "You don’t have access to this canvas.",
+      retry: false,
+    },
+    {
+      label: "explicit forbidden",
+      reason: fatalClose("FORBIDDEN", null, null, undefined),
+      expected: "You don’t have access to this canvas.",
+      retry: false,
+    },
+  ])(
+    "shows $label guidance for a remote stream refusal",
+    ({ reason, expected, retry }) => {
+      const { client, sessions } = createCanvasStreamClient();
+      mockState.streamClient = client;
+
+      mountSurface("host-task");
+      act(() => sessions[0].transition("closed", null, reason));
+
+      expect(screen.getByRole("alert").textContent).toBe(expected);
+      expect(screen.queryByRole("button", { name: "Retry" }) !== null).toBe(
+        retry,
+      );
+    },
+  );
+
   it("keeps Retry for a recoverable stream close reason", () => {
     const { client, sessions } = createCanvasStreamClient();
     mockState.streamClient = client;
@@ -319,7 +364,7 @@ describe("CanvasArtifactSurface task stream", () => {
       sessions[0].transition(
         "closed",
         null,
-        fatalClose("RPC_ERROR", null, null),
+        fatalClose("RPC_ERROR", null, null, undefined),
       ),
     );
 

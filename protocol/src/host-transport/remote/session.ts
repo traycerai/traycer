@@ -70,6 +70,7 @@ import type { IStreamWebSocketFactory } from "../stream-websocket";
 import type {
   IStreamSession,
   StreamCloseReason,
+  StreamSignInVerdict,
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "../stream-session";
@@ -2944,6 +2945,11 @@ export class RemoteSession<
       requiredSchemaVersion,
       qos: qosForStreamMethod(method),
       port: this,
+      hostAttachment: {
+        isHostAttached: () => this.isHostAttached(),
+        subscribeHostAttached: (listener) =>
+          this.subscribeHostAttached(listener),
+      },
     });
     this.subscriptions.set(streamId, stream);
     this.traffic?.register(streamId, method, "stream", null);
@@ -3545,7 +3551,7 @@ export class RemoteSession<
         this.dialAttemptId(generation),
         "indeterminate",
       );
-      this.goTerminalFatal(provision.fatal);
+      this.goTerminalFatal(provision.fatal, null);
       return;
     }
     // No grant (signed out / revoked / transient CS failure): stay in backoff.
@@ -5174,7 +5180,7 @@ export class RemoteSession<
       "client",
     );
     if (!compat.ok) {
-      this.goTerminalFatal(compat.details);
+      this.goTerminalFatal(compat.details, null);
       return;
     }
     // Set with the manifest, before either capability publish below: a tunnel
@@ -6926,12 +6932,15 @@ export class RemoteSession<
       return;
     }
     if (reason === "revoked") {
-      this.goTerminalFatal({
-        code: "UNAUTHORIZED",
-        reason: "Host access was revoked",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      });
+      this.goTerminalFatal(
+        {
+          code: "UNAUTHORIZED",
+          reason: "Host access was revoked",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        null,
+      );
       return;
     }
     if (reason === "suspended") {
@@ -7535,7 +7544,7 @@ export class RemoteSession<
       this.handleUnauthorizedSessionFatal(generation, details, auth);
       return;
     }
-    this.goTerminalFatal(details);
+    this.goTerminalFatal(details, null);
   }
 
   /**
@@ -7626,11 +7635,15 @@ export class RemoteSession<
       // revalidation was in flight.
       return;
     }
+    if (typeof outcome === "object") {
+      this.goTerminalFatal(details, { signIn: outcome.signIn });
+      return;
+    }
     if (
       outcome === "rejected" ||
       (outcome === "local-plane-retained" && this.dial.kind !== "local")
     ) {
-      this.goTerminalFatal(details);
+      this.goTerminalFatal(details, null);
       return;
     }
     if (outcome === "local-plane-retained") {
@@ -7642,7 +7655,7 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
       const retryInMs = this.scheduleReconnectForFailedGeneration(
@@ -7710,7 +7723,7 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
     } else {
@@ -7902,7 +7915,10 @@ export class RemoteSession<
     }
   }
 
-  private goTerminalFatal(details: FatalErrorDetails): void {
+  private goTerminalFatal(
+    details: FatalErrorDetails,
+    signInVerdict: StreamSignInVerdict | null,
+  ): void {
     if (this.phase === "closed") {
       return;
     }
@@ -7924,7 +7940,13 @@ export class RemoteSession<
     this.teardownConnection("session-fatal", false);
     for (const stream of this.subscriptions.values()) {
       this.traffic?.end(stream.streamId, true);
-      stream.goFatal(details);
+      if (signInVerdict === null) stream.goFatal(details);
+      else
+        stream.notifyStatus(
+          "closed",
+          { kind: "fatalError", details, signInVerdict },
+          null,
+        );
     }
     this.subscriptions.clear();
     this.rejectAllPendingUnary(

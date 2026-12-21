@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { LogicalStream } from "@traycer/protocol/host-transport/remote/logical-stream";
+import { QosClass } from "@traycer/protocol/host-transport/mux";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -501,6 +503,70 @@ describe("RecordsCanvasLayoutStore", () => {
 
     store.dispose();
   });
+
+  it.each([
+    { outcome: "continued", rebuild: false, readOnly: false },
+    { outcome: "continued as read-only", rebuild: false, readOnly: true },
+    { outcome: "rebuilt", rebuild: true, readOnly: false },
+  ])(
+    "blocks a late first snapshot until the host returns ($outcome)",
+    ({ rebuild, readOnly }) => {
+      let hostAttached = true;
+      const attachedListeners = new Set<() => void>();
+      const sendStreamFrame = vi.fn();
+      const stream = new LogicalStream({
+        streamId: 1,
+        method: CANVAS_SUBSCRIBE_METHOD,
+        paramsProvider: () => ({ epicId: "epic-1", artifactId: "art-1" }),
+        schemaVersion: { major: 1, minor: 0 },
+        requiredSchemaVersion: null,
+        qos: QosClass.INTERACTIVE,
+        port: {
+          sendStreamFrame,
+          closeStream: vi.fn(),
+          requestSessionReconnect: vi.fn(),
+          streamOutboundDebtBytes: () => 0,
+        },
+        hostAttachment: {
+          isHostAttached: () => hostAttached,
+          subscribeHostAttached: (listener) => {
+            attachedListeners.add(listener);
+            return () => {
+              attachedListeners.delete(listener);
+            };
+          },
+        },
+      });
+      const client: CanvasStreamClient = {
+        subscribe: () => stream,
+      };
+      const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+
+      hostAttached = false;
+      stream.notifyHeld();
+      stream.deliverServerFrame(reconnectSnapshot(readOnly), null);
+      expect(store.isReady()).toBe(true);
+      expect(store.getSnapshot().readOnly).toBe(true);
+      store.renameBoard("a.html", "blocked while detached");
+      expect(sendStreamFrame).not.toHaveBeenCalled();
+
+      if (rebuild) stream.notifyStatus("reconnecting", null, null);
+      hostAttached = true;
+      if (!rebuild) stream.notifyContinued();
+      for (const listener of attachedListeners) listener();
+      if (rebuild) {
+        expect(store.getSnapshot().readOnly).toBe(true);
+        store.renameBoard("a.html", "blocked until a fresh snapshot");
+        expect(sendStreamFrame).not.toHaveBeenCalled();
+        stream.deliverServerFrame(reconnectSnapshot(false), null);
+      }
+      expect(store.getSnapshot().readOnly).toBe(readOnly);
+      store.renameBoard("a.html", "after the host returns");
+      expect(sendStreamFrame).toHaveBeenCalledTimes(readOnly ? 0 : 1);
+      store.dispose();
+      expect(attachedListeners.size).toBe(0);
+    },
+  );
 
   it("keeps a writable straggler read-only through a held reconnect and accepts edits after continued open", () => {
     const { client, sessions } = createFakeStreamClient();

@@ -58,6 +58,7 @@ const EMPTY_PRESENCE: CanvasPresenceSnapshot = {
  */
 export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private readonly session: IStreamSession;
+  private readonly unsubscribeAttached: (() => void) | undefined;
   private readonly sessionId: string = crypto.randomUUID();
   private readonly listeners = new Set<() => void>();
   private readonly presenceListeners = new Set<() => void>();
@@ -174,6 +175,10 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       artifactId,
     });
 
+    this.unsubscribeAttached =
+      this.session.hostAttachment?.subscribeHostAttached(() => {
+        if (!this.disposed) this.updateReadOnly();
+      });
     this.session.onServerFrame((envelope) => {
       if (this.disposed || this.streamStatus === "closed") return;
       const parsed = canvasSubscribeServerFrameSchemaV10.safeParse(envelope);
@@ -252,7 +257,8 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private get streamWritable(): boolean {
     return (
       (this.streamStatus === null || this.streamStatus === "open") &&
-      !this.awaitingFreshSnapshot
+      !this.awaitingFreshSnapshot &&
+      this.session.hostAttachment?.isHostAttached() !== false
     );
   }
 
@@ -285,6 +291,10 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       this.clearRemotePresence();
     }
 
+    this.updateReadOnly();
+  }
+
+  private updateReadOnly(): void {
     const readOnly = this.hostReadOnly || !this.streamWritable;
     if (readOnly !== this.state.readOnly) {
       this.state = { ...this.state, readOnly };
@@ -600,6 +610,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       });
     }
     this.disposed = true;
+    this.unsubscribeAttached?.();
     this.session.close();
     this.listeners.clear();
     this.presenceListeners.clear();

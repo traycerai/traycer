@@ -4,6 +4,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { deriveCollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { Button } from "@/components/ui/button";
+import { readDoorReason } from "@traycer/protocol/framework/door-reason";
 import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
 import {
   allowsHostUpdateGuidance,
@@ -195,11 +196,22 @@ function canvasOpenError(reason: StreamCloseReason | null, hostId: string) {
       return { message: skew.title, retry: false };
     }
     if (code === "FORBIDDEN" || code === "UNAUTHORIZED") {
+      const door = readDoorReason(reason.details.doorReason);
+      if (
+        reason.signInVerdict ||
+        door === "token_expired" ||
+        door === "session_revoked"
+      )
+        return { message: "Sign in again to open this canvas.", retry: false };
+      if (code === "FORBIDDEN" || door === "membership_removed")
+        return {
+          message: "You don’t have access to this canvas.",
+          retry: false,
+        };
       return {
-        message: reason.signInVerdict
-          ? "Sign in again to open this canvas."
-          : "You don’t have access to this canvas.",
-        retry: false,
+        message:
+          "Couldn’t verify access to this canvas. Check your sign-in and try again.",
+        retry: true,
       };
     }
   }
