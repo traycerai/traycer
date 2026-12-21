@@ -562,6 +562,16 @@ it("excludes descendants and moves to a thread of another bot", async () => {
   );
 });
 
+it("dismisses promotion when edit permission is lost", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  await screen.findByRole("dialog");
+  setRole(null);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
 it("requires confirmation before promoting a thread on its own host", async () => {
   renderTab("bots", false);
   await openMore(LIVE);

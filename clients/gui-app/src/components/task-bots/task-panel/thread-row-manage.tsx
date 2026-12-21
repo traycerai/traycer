@@ -98,6 +98,7 @@ export function ManagedThreadRow(props: {
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
   const [action, setAction] = useState<"move" | "promote" | null>(null);
+  if (!canMutate && action !== null) setAction(null);
   useOverlayAnchorHold(
     action !== null || isRenaming || deletion.open || deletion.pending,
   );

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -74,16 +75,7 @@ export function ThreadPlacementDialog({
       }}
     >
       <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {promote ? `Make “${title}” a bot?` : `Move “${title}”`}
-          </DialogTitle>
-          <DialogDescription>
-            {promote
-              ? "This thread will become an independent bot. Its nested threads will stay with it. You can’t turn it back into a thread."
-              : "Nested threads move with this thread. They’ll use the destination bot’s instructions and skills."}
-          </DialogDescription>
-        </DialogHeader>
+        <PlacementHeader promote={promote} title={title} />
         {!promote && (
           <div className="flex max-h-[45vh] flex-col gap-1 overflow-y-auto">
             {choices.length === 0 && (
@@ -136,10 +128,38 @@ export function ThreadPlacementDialog({
               )
             }
           >
+            {mutation.isPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
             {promote ? "Make bot" : "Move thread"}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function PlacementHeader({
+  promote,
+  title,
+}: {
+  readonly promote: boolean;
+  readonly title: string;
+}) {
+  return (
+    <DialogHeader>
+      <DialogTitle>
+        {promote ? `Make “${title}” a bot?` : `Move “${title}”`}
+      </DialogTitle>
+      <DialogDescription>
+        {promote
+          ? "This thread will become an independent bot. Its nested threads will stay with it. You can’t turn it back into a thread."
+          : "Nested threads move with this thread. They’ll use the destination bot’s instructions and skills."}
+      </DialogDescription>
+    </DialogHeader>
   );
 }
