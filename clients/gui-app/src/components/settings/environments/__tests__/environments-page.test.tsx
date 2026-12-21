@@ -223,6 +223,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
         s.environmentsError && s.environmentsRetry !== "cached"
           ? undefined
           : { environments: [...s.environments] },
+      isSuccess: !pending && !s.environmentsError,
       isPending: pending,
       isError: s.environmentsError && !pending,
       isFetching: s.environmentsRetry !== null,
@@ -561,6 +562,43 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("4 hosts");
     expect(team.textContent).not.toMatch(/member|Admin/);
+  });
+
+  it("loads the active team's hosts when the previewed team disappears", () => {
+    const [personal, active] = harnessState.environments;
+    setPickDirectly({ kind: "team", environmentId: active.environmentId });
+    harnessState.environments = [
+      personal,
+      active,
+      {
+        ...active,
+        environmentId: "preview",
+        ownerId: "org-preview",
+        label: "Preview",
+      },
+    ];
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([
+        [
+          active.environmentId,
+          [
+            makeTeamHostRecord({
+              hostId: "active-box",
+              hostName: "Build computer",
+              online: true,
+            }),
+          ],
+        ],
+      ]),
+    };
+    const page = renderWithProviders(<EnvironmentsPage />);
+    fireEvent.click(screen.getByTestId("environments-row-team-preview"));
+    const pane = within(screen.getByTestId("environments-detail-pane"));
+    expect(pane.queryByText("Build computer")).toBeNull();
+    harnessState.environments = [personal, active];
+    page.rerender(<EnvironmentsPage />);
+    expect(pane.getByText("Build computer")).toBeTruthy();
   });
 
   it("keeps pending, failed, and answered-empty team host lists distinct", () => {

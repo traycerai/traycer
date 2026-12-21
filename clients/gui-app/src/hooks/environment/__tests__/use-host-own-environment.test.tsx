@@ -157,17 +157,6 @@ afterEach(() => {
 describe("the window host's own environment through authn", () => {
   it("names the listed Personal environment for a Personal host", async () => {
     directory = personalDirectory;
-    route = (url, method) => {
-      if (
-        url.pathname === "/api/v3/environments/env-personal/hosts" &&
-        method === "GET"
-      ) {
-        return jsonResponse(200, {
-          hosts: [authnHostRecord],
-        });
-      }
-      return undefined;
-    };
     const { result } = mount(
       {
         "environment.status": () =>
@@ -182,12 +171,10 @@ describe("the window host's own environment through authn", () => {
         resolved: true,
       }),
     );
-    expect(
-      transport.requests.some(
-        (request) =>
-          request.url.pathname === "/api/v3/environments/env-personal/hosts",
-      ),
-    ).toBe(true);
+    const environmentReads = transport.requests
+      .map((request) => request.url.pathname)
+      .filter((path) => path.includes("/environments"));
+    expect(environmentReads).toEqual(["/api/environments"]);
   });
 
   it("names the team environment whose authn host list contains this host", async () => {

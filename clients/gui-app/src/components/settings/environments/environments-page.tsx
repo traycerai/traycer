@@ -572,13 +572,15 @@ export function EnvironmentsPage(): ReactNode {
     searching: searchQuery.trim().length > 0,
   });
 
-  // A Local computer returning to the inventory needs a fresh preview click.
+  // A removed preview must not keep the active team's inventory from loading.
   useEffect(() => {
-    if (
-      selectedEnv?.kind !== "local" ||
-      fleet.localById.has(selectedEnv.hostId)
-    )
-      return;
+    const localGone =
+      selectedEnv?.kind === "local" && !fleet.localById.has(selectedEnv.hostId);
+    const teamGone =
+      selectedEnv?.kind === "team" &&
+      envListQuery.isSuccess &&
+      !fleet.teamLabelById.has(selectedEnv.environmentId);
+    if (!localGone && !teamGone) return;
     if (useEnvironmentsPageStore.getState().selectedEnv !== selectedEnv) return;
     useEnvironmentsPageStore.setState({
       selectedEnv: null,
@@ -586,7 +588,12 @@ export function EnvironmentsPage(): ReactNode {
       searchOrigin: null,
       mobileDetailOpen: false,
     });
-  }, [fleet.localById, selectedEnv]);
+  }, [
+    fleet.localById,
+    fleet.teamLabelById,
+    envListQuery.isSuccess,
+    selectedEnv,
+  ]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const matchingCloudHosts = useMemo(() => {

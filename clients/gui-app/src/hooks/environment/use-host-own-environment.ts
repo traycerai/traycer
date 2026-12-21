@@ -1,7 +1,7 @@
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import {
   useEnvironmentHostLists,
@@ -9,10 +9,7 @@ import {
 } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
-import {
-  usePersonalEnvironment,
-  type AddressedEnvironment,
-} from "@/hooks/environment/use-addressed-environment";
+import type { AddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -57,13 +54,13 @@ export function useHostOwnEnvironment(
   });
   const principal = status.data?.principal;
   const onPersonal = asking && principal?.kind === "personal";
-  const personal = usePersonalEnvironment(onPersonal);
   const onTeam = asking && principal?.kind === "team";
-  // Personal's id is read from the same list, so its failure is seen here too.
   const listAsked = onTeam || onPersonal;
-  const environments = useEnvironmentListQuery(listAsked);
+  const environments = useEnvironmentListQuery(
+    onPersonal ? "personal" : onTeam,
+  );
   const listed = environmentReadData(environments);
-  const teamIds = teamEnvironmentIds(listed);
+  const teamIds = teamEnvironmentIds(listed?.environments);
   const hostLists = useEnvironmentHostLists(teamIds, onTeam);
   const { isError: statusFailed, refetch: refetchStatus } = status;
   const { isError: listFailed, refetch: refetchList } = environments;
@@ -78,7 +75,9 @@ export function useHostOwnEnvironment(
     statusSupported,
     statusFailed: status.isError,
     principal,
-    personal,
+    personalId:
+      listed?.environments.find((row) => row.ownerKind === "user")
+        ?.environmentId ?? null,
     listed: listed !== undefined,
     listFailed: environments.isError,
     team: teamEnvironmentHolding(
@@ -134,7 +133,7 @@ function ownEnvironmentFrom(facts: {
   readonly statusSupported: boolean | null;
   readonly statusFailed: boolean;
   readonly principal: EnvironmentStatusResponse["principal"] | undefined;
-  readonly personal: AddressedEnvironment;
+  readonly personalId: string | null;
   readonly listed: boolean;
   readonly listFailed: boolean;
   readonly team: AddressedEnvironment;
@@ -145,9 +144,8 @@ function ownEnvironmentFrom(facts: {
   if (facts.principal === null) return NONE;
   if (facts.principal.kind === "personal") {
     return {
-      environmentId: facts.personal.environmentId,
-      resolved:
-        facts.personal.resolved && facts.personal.environmentId !== null,
+      environmentId: facts.personalId,
+      resolved: facts.personalId !== null,
     };
   }
   if (!facts.listed) return facts.listFailed ? NONE : PENDING;
@@ -155,10 +153,10 @@ function ownEnvironmentFrom(facts: {
 }
 
 function teamEnvironmentIds(
-  listed: EnvironmentListResponseV11 | undefined,
+  listed: readonly EnvironmentDescriptor[] | undefined,
 ): readonly string[] {
   if (listed === undefined) return [];
-  return listed.environments
+  return listed
     .filter((environment) => environment.ownerKind === "organization")
     .map((environment) => environment.environmentId);
 }

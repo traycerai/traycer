@@ -149,14 +149,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
           const host = cloudReads.environments[environmentId].hosts.find(
             (row) => row.hostId === call.cacheKeyIdentity[1],
           );
-          return host === undefined
-            ? null
-            : {
-                ...host,
-                variableNames: host.applied
-                  .filter((item) => item.state === "applied")
-                  .map((item) => item.itemKey.slice("variable:".length)),
-              };
+          return host === undefined ? null : selectedVariables(host);
         },
         enabled: call.enabled && cloudReads.authorized,
         gcTime: Infinity,
@@ -206,6 +199,7 @@ import type {
   EnvironmentSecretsListResponseV12,
   EnvironmentSecretV12,
 } from "@traycer/protocol/host/environment-schemas";
+import type { HostVariables } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
@@ -446,6 +440,20 @@ function renderPanelPersistent(): PersistentPanel {
     bindingSuccesses: () => successes,
     afterBindingSuccess: (after) =>
       successes > after ? Promise.resolve() : nextSuccess.promise,
+  };
+}
+
+function selectedVariables(host: EnvironmentHostRecordV12): HostVariables {
+  return {
+    hostId: host.hostId,
+    kind: host.kind,
+    hasLocalRow: host.hasLocalRow,
+    variableNames: host.applied
+      .filter(
+        (item) =>
+          item.state === "applied" && item.itemKey.startsWith("variable:"),
+      )
+      .map((item) => item.itemKey.slice("variable:".length)),
   };
 }
 
@@ -1795,13 +1803,9 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     it("withholds the names at once when another team is picked while its membership is pending", async () => {
       const { bound, view, body, seen } = await visitTeam();
       const key = membershipKey(TRANSFERRED.environmentId);
-      const destination = Promise.withResolvers<{
-        hosts: EnvironmentHostRecordV12[];
-      }>();
-      const cached = {
-        hosts: cloudReads.environments[TRANSFERRED.environmentId].hosts,
-      };
-      view.queryClient.setQueryData(key, cached);
+      const destination = Promise.withResolvers<HostVariables | null>();
+      const [cached] = cloudReads.environments[TRANSFERRED.environmentId].hosts;
+      view.queryClient.setQueryData(key, selectedVariables(cached));
       const pending = view.queryClient.fetchQuery({
         queryKey: key,
         queryFn: () => destination.promise,
@@ -1826,7 +1830,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       view.rerender();
       expect(view.queryClient.getQueryState(key)?.fetchStatus).toBe("fetching");
       expectOldNamesWithheld(body, seen);
-      destination.resolve({ hosts: [] });
+      destination.resolve(null);
       await pending;
     });
 
@@ -2032,7 +2036,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         ...named("LIVE_KEY", variable),
         hosts: [row],
       };
-      view.queryClient.setQueryData(key, { hosts: [row] });
+      view.queryClient.setQueryData(key, selectedVariables(row));
     };
     report("OLD_VAR", 1);
     await waitForBinding(view, 0);

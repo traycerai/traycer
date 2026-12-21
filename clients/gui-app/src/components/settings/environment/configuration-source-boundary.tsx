@@ -151,7 +151,7 @@ export function ConfigurationSourceBoundary(props: {
       ),
     };
   }, [descriptor, listFailed, onTeamComputer]);
-  useConfigurationRevision(descriptor?.environmentId ?? null);
+  useConfigurationRevision(descriptor?.environmentId ?? null, target.kind);
   const gone = useGoneConfiguration({
     target,
     listed:

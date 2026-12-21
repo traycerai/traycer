@@ -1,7 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  ENVIRONMENT_CLOUD_QUERY_SCOPE,
+  useEnvironmentCloudQuery,
+} from "@/hooks/environment/use-environment-cloud";
 import {
   REVISION_MOVED_READS,
   confirmInitialConfiguration,
@@ -16,7 +20,10 @@ import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
  * deleting the newest/final item must still move this position. Receipt and
  * room state have independent readers.
  */
-export function useConfigurationRevision(environmentId: string | null): void {
+export function useConfigurationRevision(
+  environmentId: string | null,
+  kind: "personal" | "team",
+): void {
   const viewerId = useCloudChatViewerId();
   const queries = useQueryClient();
   const revision = useEnvironmentCloudQuery({
@@ -38,6 +45,15 @@ export function useConfigurationRevision(environmentId: string | null): void {
     // The first position closes a read that raced this mount’s first item read.
     if (first) {
       confirmInitialConfiguration(queries, environmentId);
+      // Recheck the cached role on team entry without refetching the raw directory.
+      if (kind === "team") {
+        void queries.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            ENVIRONMENT_CLOUD_QUERY_SCOPE,
+            "environment.list",
+          ),
+        });
+      }
     } else {
       invalidateConfigurationReads(
         queries,
@@ -49,5 +65,5 @@ export function useConfigurationRevision(environmentId: string | null): void {
     void queries.invalidateQueries({
       queryKey: hostOverrideQueryKeys.summaries(environmentId),
     });
-  }, [environmentId, position, queries, viewerId]);
+  }, [environmentId, kind, position, queries, viewerId]);
 }
