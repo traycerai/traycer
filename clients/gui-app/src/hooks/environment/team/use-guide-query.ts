@@ -36,7 +36,17 @@ export function useConfigurationGuideQuery(target: GuideTarget) {
   });
 }
 
-export function useConfigurationGuideMutations(target: GuideTarget) {
+type GuideSubmission = {
+  readonly text: string;
+  outcome: "unknown" | "confirmed" | "refused";
+};
+
+export function useConfigurationGuideMutations(
+  target: GuideTarget,
+  entryHash: string,
+  onSubmitted: (text: string, confirmed: boolean) => void,
+  onReset: () => void,
+) {
   const queries = useQueryClient();
   const mayEdit = useCanEditConfigurationNow();
   const mounted = useLiveFlag(true);
@@ -63,13 +73,31 @@ export function useConfigurationGuideMutations(target: GuideTarget) {
     invalidateConfigurationReads(queries, target.environmentId, [
       "environment.configuration.guide.get",
     ]);
+  const refreshSave = async (submission: GuideSubmission): Promise<void> => {
+    if (submission.outcome !== "refused") {
+      // Finish cancelling any pre-write poll before the next successful GET
+      // can settle this submission, including when the Set reply was lost.
+      await queries.getQueryCache().get(entryHash)?.cancel({ revert: true });
+      onSubmitted(submission.text, submission.outcome === "confirmed");
+    }
+    reread();
+  };
   const set = useHostScopedMutationForClient(target.client, {
     method: "environment.configuration.guide.set",
     mutationKey: environmentMutationKeys.configurationGuideSet(),
     errorMessage: () => (mounted() ? "Couldn't save the guide." : null),
     invalidateMethods: [],
     admitDispatch: admit("environment.configuration.guide.set"),
-    onSettled: reread,
+    captureContext: ({ text }): GuideSubmission => ({
+      text,
+      outcome: "unknown",
+    }),
+    onSuccess: (result, _variables, _host, submission) => {
+      submission.outcome = result.outcome === "set" ? "confirmed" : "refused";
+    },
+    onSettled: (_host, submission) => {
+      void refreshSave(submission);
+    },
   });
   const reset = useHostScopedMutationForClient(target.client, {
     method: "environment.configuration.guide.reset",
@@ -77,6 +105,11 @@ export function useConfigurationGuideMutations(target: GuideTarget) {
     errorMessage: () => (mounted() ? "Couldn't reset the guide." : null),
     invalidateMethods: [],
     admitDispatch: admit("environment.configuration.guide.reset"),
+    // Losing permission unmounts the editor even after a Reset was sent.
+    captureContext: () => onReset,
+    onSuccess: (result, _variables, _host, clearDraft) => {
+      if (result.outcome === "reset") clearDraft();
+    },
     onSettled: reread,
   });
   return { set, reset };

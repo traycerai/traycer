@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { AgentSelectionGuideEditorSurface } from "@/components/agent-selection-guide-editor-surface";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
@@ -6,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
@@ -35,6 +37,7 @@ import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import { ConfigurationReadFailed } from "./team-read-failed";
 
 export function TeamGuide(): ReactNode {
+  const edits = useGuideEdits();
   const scope = useTeamViewingHost();
   const viewerId = useCloudChatViewerId();
   const environmentId = useConfigurationEnvironmentId();
@@ -67,6 +70,7 @@ export function TeamGuide(): ReactNode {
         <GuideOnHost
           key={JSON.stringify([viewerId, environmentId, hostId])}
           target={{ client: scope.client, environmentId, viewerId }}
+          edits={edits}
           needsHost={needsHost}
         />
       )}
@@ -82,8 +86,10 @@ type GuideVersion = {
 type GuideDraft = {
   readonly base: GuideVersion;
   readonly value: string;
-  // Set confirms the text but only Get supplies its opaque revision.
-  readonly saved: string | null;
+  readonly submitted: {
+    readonly text: string;
+    readonly confirmed: boolean;
+  } | null;
 };
 
 function guideVersion(
@@ -94,52 +100,93 @@ function guideVersion(
   return null;
 }
 
-function useGuideDraft(current: GuideVersion | null) {
-  const [draft, setDraft] = useState<GuideDraft | null>(null);
-  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
-  const [resetCount, setResetCount] = useState(0);
+type GuideEdit = {
+  readonly draft: GuideDraft | null;
+  readonly issue: ConfigurationWriteIssue;
+  readonly resetCount: number;
+};
 
-  // A poll leaves a dirty editor and its compare-and-set intact. After Save,
-  // advance new typing only onto the revision of the text we actually sent.
-  if (draft !== null && draft.saved !== null && current !== null) {
-    if (current.text === draft.saved) {
-      setDraft(
-        draft.value === draft.saved
-          ? null
-          : {
-              base: current,
-              value: draft.value,
-              saved: null,
-            },
-      );
-    } else if (current.revision !== draft.base.revision) {
-      // Another save won before our readback. Keep any newer typing recoverable.
-      if (draft.value === draft.saved) setDraft(null);
-      else {
-        setDraft({ ...draft, saved: null });
-        setIssue({ kind: "conflict", changedBy: null });
-      }
-    }
-  }
+type ChangeEdit = (edit: GuideEdit) => GuideEdit;
+type GuideEdits = {
+  readonly get: (key: string) => GuideEdit;
+  readonly update: (key: string, change: ChangeEdit) => void;
+};
+
+const emptyEdit: GuideEdit = { draft: null, issue: null, resetCount: 0 };
+
+function reconcileGuide(edit: GuideEdit, current: GuideVersion): GuideEdit {
+  const { draft } = edit;
+  if (draft === null || draft.submitted === null) return edit;
+  const { text, confirmed } = draft.submitted;
+  const matched = current.text === text;
+  // A lost reply proves nothing by itself. Only the submitted text's own
+  // revision can advance typing that happened during readback.
+  if ((matched || confirmed) && draft.value === text)
+    return { ...edit, draft: null };
+  const base = matched ? current : draft.base;
+  const conflict = !matched && current.revision !== draft.base.revision;
   return {
-    draft,
-    setDraft,
-    issue,
-    setIssue,
-    resetCount,
-    reset: () => {
-      setDraft(null);
-      setResetCount((count) => count + 1);
-    },
+    ...edit,
+    draft:
+      draft.value === base.text
+        ? null
+        : { base, value: draft.value, submitted: null },
+    issue: conflict ? { kind: "conflict", changedBy: null } : null,
   };
+}
+
+// An inventory poll can remove the editor or temporarily pick another computer.
+// Keep each edit on the open page under its viewer/environment/host query hash.
+function useGuideEdits(): GuideEdits {
+  const [entries, setEntries] = useState<ReadonlyMap<string, GuideEdit>>(
+    () => new Map(),
+  );
+  const cache = useQueryClient().getQueryCache();
+  const update = useCallback((key: string, change: ChangeEdit) => {
+    setEntries((previous) => {
+      const original = previous.get(key) ?? emptyEdit;
+      const next = change(original);
+      return next === original ? previous : new Map(previous).set(key, next);
+    });
+  }, []);
+  useEffect(
+    () =>
+      cache.subscribe((event) => {
+        // An equal answer after a peer Reset is still a completed network read.
+        if (
+          event.type !== "updated" ||
+          event.action.type !== "success" ||
+          event.action.manual === true
+        )
+          return;
+        const key = event.query.queryHash;
+        const query =
+          cache.get<EnvironmentConfigurationGuideGetResponseV11>(key);
+        if (
+          query === undefined ||
+          !hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "environment.configuration.guide.get",
+          )
+        )
+          return;
+        const current = guideVersion(query.state.data);
+        if (current !== null)
+          update(key, (edit) => reconcileGuide(edit, current));
+      }),
+    [cache, update],
+  );
+  return { get: (key) => entries.get(key) ?? emptyEdit, update };
 }
 
 function GuideOnHost({
   target,
   needsHost,
+  edits,
 }: {
   readonly target: GuideTarget;
   readonly needsHost: ReactNode;
+  readonly edits: GuideEdits;
 }): ReactNode {
   const query = useConfigurationGuideQuery(target);
   const read = useBoundedRead(query);
@@ -150,7 +197,11 @@ function GuideOnHost({
   );
   const data = environmentReadData(query);
   const current = guideVersion(data);
-  const edit = useGuideDraft(current);
+  const key = query.entryHash;
+  const edit = edits.get(key);
+  const change = (update: ChangeEdit): void => edits.update(key, update);
+  const setDraft = (draft: GuideDraft | null): void =>
+    change((previous) => ({ ...previous, draft }));
   if (data?.outcome === "not_served") return needsHost;
   const failure = read.failed ? (
     <ConfigurationReadFailed page="selection guide" onRetry={read.retry} />
@@ -167,10 +218,10 @@ function GuideOnHost({
         onWrite={
           editable
             ? () =>
-                edit.setDraft({
+                setDraft({
                   base: current,
                   value: "",
-                  saved: null,
+                  submitted: null,
                 })
             : null
         }
@@ -188,9 +239,29 @@ function GuideOnHost({
           edit.draft !== null &&
           edit.draft.base.revision !== current.revision
         }
-        onDraft={edit.setDraft}
-        onIssue={edit.setIssue}
-        onReset={edit.reset}
+        entryHash={key}
+        onDraft={setDraft}
+        onIssue={(issue) => change((previous) => ({ ...previous, issue }))}
+        onSubmitted={(text, confirmed) =>
+          change((previous) => {
+            if (
+              previous.draft === null ||
+              previous.draft.base !== edit.draft?.base
+            )
+              return previous;
+            return {
+              ...previous,
+              draft: { ...previous.draft, submitted: { text, confirmed } },
+            };
+          })
+        }
+        onReset={() =>
+          change((previous) =>
+            previous.draft === edit.draft
+              ? { ...emptyEdit, resetCount: previous.resetCount + 1 }
+              : previous,
+          )
+        }
       />
     );
   } else {
@@ -247,7 +318,7 @@ function canSaveGuide(draft: GuideDraft | null, showWinner: boolean): boolean {
   return (
     !showWinner &&
     draft !== null &&
-    draft.saved === null &&
+    draft.submitted === null &&
     draft.value !== draft.base.text
   );
 }
@@ -258,6 +329,8 @@ function TeamGuideEditor(props: {
   readonly draft: GuideDraft | null;
   readonly showWinner: boolean;
   readonly onDraft: (draft: GuideDraft | null) => void;
+  readonly entryHash: string;
+  readonly onSubmitted: (text: string, confirmed: boolean) => void;
   readonly onReset: () => void;
   /** A save's or a reset's answer: a lost compare-and-set, or not saved. */
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
@@ -265,7 +338,12 @@ function TeamGuideEditor(props: {
   const { target, version, draft, showWinner } = props;
   const personal = useConfigurationIsPersonal();
   const teamName = useConfigurationName();
-  const { set, reset } = useConfigurationGuideMutations(target);
+  const { set, reset } = useConfigurationGuideMutations(
+    target,
+    props.entryHash,
+    props.onSubmitted,
+    props.onReset,
+  );
   const canReset = useHostSupportsMethod(
     target.client.getActiveHostId(),
     "environment.configuration.guide.reset",
@@ -275,12 +353,12 @@ function TeamGuideEditor(props: {
   const busy = set.isPending || reset.isPending;
   const setValue = (text: string): void => {
     props.onDraft(
-      text === base.text && draft?.saved === null
+      text === base.text && draft?.submitted === null
         ? null
         : {
             base,
             value: text,
-            saved: draft?.saved ?? null,
+            submitted: draft?.submitted ?? null,
           },
     );
   };
@@ -295,9 +373,6 @@ function TeamGuideEditor(props: {
       },
       {
         onSuccess: (result) => {
-          if (result.outcome === "set") {
-            props.onDraft({ base, value, saved: value });
-          }
           props.onIssue(typedWriteIssue(result, "Couldn't save the guide."));
         },
       },
@@ -376,7 +451,6 @@ function TeamGuideEditor(props: {
               {
                 onSuccess: (result) => {
                   setConfirm(false);
-                  if (result.outcome === "reset") props.onReset();
                   props.onIssue(
                     typedWriteIssue(result, "Couldn't reset the guide."),
                   );
