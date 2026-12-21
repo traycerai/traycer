@@ -24,6 +24,7 @@ export interface TaskDragProbe {
   readonly chips: () => ReadonlyArray<ChipSummary>;
   /** The chips in one chat's own draft. */
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
+  readonly storedDraft: (chatId: string) => Promise<string | null>;
   /** The text of the editor a tab's record holds, live or restored. */
   readonly editorText: (tileInstanceId: string) => string;
   /** How many images and files a chat's saved draft holds. */
