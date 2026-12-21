@@ -66,6 +66,7 @@ function CommentAuthor(props: {
       artifactType="spec"
       artifactId="spec-1"
       thread={threadBy(props.userId)}
+      pinNumber={null}
       currentUserId={VIEWER_USER_ID}
       canModerate={false}
       isExpanded

@@ -95,6 +95,42 @@ export function useEpicLaneCommentThreads(
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+const dropTrackerByHandle = new WeakMap<
+  OpenEpicStoreHandle,
+  { droppedAt: number | null }
+>();
+
+function syncHandleDroppedAt(
+  tracker: { droppedAt: number | null },
+  isOpen: boolean,
+): number | null {
+  if (isOpen) {
+    tracker.droppedAt = null;
+  } else if (tracker.droppedAt === null) {
+    tracker.droppedAt = Date.now();
+  }
+  return tracker.droppedAt;
+}
+
+function readHandleDroppedAt(handle: OpenEpicStoreHandle): number | null {
+  const isOpen = handle.store.getState().recordsTransportStatus === "open";
+  let tracker = dropTrackerByHandle.get(handle);
+  if (tracker === undefined) {
+    tracker = { droppedAt: isOpen ? null : Date.now() };
+    dropTrackerByHandle.set(handle, tracker);
+    const tracked = tracker;
+    // Track transitions once per epic session handle so a later-mounted
+    // surface (e.g. opening the comments sidebar during a records-lane outage)
+    // shares the same drop instant as already-mounted surfaces (e.g. canvas
+    // pins) and resolves the exact same thread snapshot.
+    handle.store.subscribe((state) => {
+      syncHandleDroppedAt(tracked, state.recordsTransportStatus === "open");
+    });
+    return tracker.droppedAt;
+  }
+  return syncHandleDroppedAt(tracker, isOpen);
+}
+
 /**
  * WHEN this surface's state lane stopped pushing, for
  * {@link resolveArtifactCommentThreads}'s `laneDroppedAt`. `null` means it is
@@ -131,61 +167,16 @@ export function useEpicLaneCommentThreadsDroppedAt(): number | null {
       handle === null ? () => {} : handle.store.subscribe(onStoreChange),
     [handle],
   );
-  // The store holds a STATUS, not its history, so the instant is derived here.
-  // It lives in a ref rather than in state because `useSyncExternalStore`'s
-  // contract is the one that wants it: `getSnapshot` must return the SAME
-  // value while nothing has changed, and a fresh `Date.now()` per call would
-  // loop the render forever. Caching into the ref is what makes it stable, and
-  // it is the same shape React's own docs use to keep a derived snapshot's
-  // identity - not a way to sneak a write into render, since every call
-  // computes the same answer from the store's own state.
-  //
-  // The alternative, a transition effect, is what this replaced: the lint
-  // forbids a synchronous `setState` in an effect body, and it is right to -
-  // that shape also renders twice per drop for a value the snapshot already
-  // knows.
-  //
-  // Stamped on the FIRST snapshot when the lane is not already pushing, not
-  // only on a transition observed while mounted. A remount over a session
-  // whose lane closed earlier finds a `closed` status beside a lane slice that
-  // still holds rows; treating that as "never dropped" would put those rows
-  // back in front of every poll, which is the same bug one layer up.
-  //
-  // `recordsTransportStatus`, NOT the blended `hostTransportStatus`. The
-  // blended slot is written by every lane that reports a transition - correct
-  // for the close policy, wrong here - so a records lane that is reconnecting
-  // under a still-open status lane read `open`, and retained stale lane rows
-  // went on outranking a poll that had already refreshed. The rows this
-  // predicate orders come from the records lane, so its liveness is the one
-  // that decides.
-  const droppedAtRef = useRef<number | null>(null);
-  // The handle the instant above was stamped FOR. Without it the ref outlives
-  // the `useCallback` and carries one session's instant into the next.
-  //
-  // That used to be argued harmless - "the new store's lane slice has said
-  // nothing about the artifact yet, so the resolver takes the poll on its
-  // 'nothing to outrank' arm regardless". The premise is what fails:
-  // `EpicSessionProvider` can adopt an already-WARM handle, whose store
-  // arrives holding retained lane rows, so the new slice HAS spoken. The
-  // carried instant then sits between the old handle's drop and the new one's,
-  // and a poll that answered in that window is ordered as older than rows it
-  // is actually newer than - which is how a thread deleted in the replacement
-  // session comes back.
-  const stampedForRef = useRef<OpenEpicStoreHandle | null>(null);
+  // Outside an epic session (`handle === null`) there is no handle to key on,
+  // so stamp once at mount and keep it stable for `useSyncExternalStore`.
+  const nullHandleDroppedAtRef = useRef<number | null>(null);
   const getSnapshot = useCallback((): number | null => {
-    if (stampedForRef.current !== handle) {
-      stampedForRef.current = handle;
-      // Re-derived below from THIS handle's status, on this same call, so the
-      // snapshot stays stable for the reader - the reset is never observable
-      // as an intermediate value.
-      droppedAtRef.current = null;
+    if (handle !== null) {
+      nullHandleDroppedAtRef.current = null;
+      return readHandleDroppedAt(handle);
     }
-    const live =
-      handle !== null &&
-      handle.store.getState().recordsTransportStatus === "open";
-    if (live) droppedAtRef.current = null;
-    else droppedAtRef.current ??= Date.now();
-    return droppedAtRef.current;
+    nullHandleDroppedAtRef.current ??= Date.now();
+    return nullHandleDroppedAtRef.current;
   }, [handle]);
   return useSyncExternalStore(subscribe, getSnapshot);
 }
