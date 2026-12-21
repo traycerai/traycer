@@ -385,6 +385,7 @@ function SampleAgentsBody(): ReactNode {
                   mutedClassName="text-muted-foreground/70"
                   testId="sample-sidebar-agent-icon"
                   defaultIcon={undefined}
+                  presentation="glyph"
                 />
               }
               nodeName={agent.title}

@@ -49,7 +49,12 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
-import type { ChatProgressRollup } from "@/components/chat/chat-progress-icon";
+import {
+  ChatProgressIcon,
+  type ChatProgressRollup,
+} from "@/components/chat/chat-progress-icon";
+import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
+import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import { useThreadTabStatus } from "@/components/task-bots/use-bot-tab-live-chat";
 import {
   TaskChatMark,
@@ -546,9 +551,9 @@ function shortenedTitleClass(
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot with its state on the corner, a live thread its status over the
- * thread mark, an agent the worker mark over its status; anything else the tab
- * kind's icon.
+ * mascot, a thread the thread mark, an agent the worker mark, each at rest
+ * (its state is {@link TabItemStateDot}, after the title); anything else the
+ * tab kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -572,22 +577,23 @@ export function TabItemIcon(props: {
       tab={chat}
       thread={
         props.tab.type === "chat" ? (
-          <ThreadTabIcon
+          <ChatTabRestingIcon
             epicId={props.epicId}
             tab={props.tab}
             titleGenerationPending={props.titleGenerationPending}
+            mark={<ThreadMark className="size-3.5" />}
           />
         ) : null
       }
       worker={
-        <WorkerTabIcon
+        <ChatTabRestingIcon
           epicId={props.epicId}
           tab={props.tab}
           titleGenerationPending={props.titleGenerationPending}
+          mark={<WorkerMark className="size-3.5" />}
         />
       }
       fallback={icon}
-      botStateTile={props.tab.type === "chat" ? props.tab : null}
     />
   );
 }
@@ -1243,6 +1249,16 @@ function TabItemBody(
               tabInstanceId={tab.instanceId}
               tabIndex={index}
             />
+            {/* After the title, with the close button's room on its right,
+                so the close never covers it. */}
+            <span
+              className={cn(
+                "flex shrink-0 empty:hidden me-3",
+                taskPane && "-ms-4",
+              )}
+            >
+              <TabItemStateDot epicId={epicId} tab={tab} />
+            </span>
           </div>
         </ContextMenuTrigger>
       </TabItemMotionFrame>
@@ -1683,30 +1699,117 @@ export function TabIcon(props: {
 }
 
 /**
- * A thread's chat tab icon: the thread's live status (including rolled-up
- * child worker status from the canvas scope) as {@link TabIcon} draws it, with
- * the thread mark in place of the chat glyph while it is at rest. Withholds
- * live status when the live-chat ownership, powers, session-access,
- * remote-deletion, or reachability guards fail.
+ * A thread's or an agent's tab icon in the canvas strip: its mark, or what
+ * replaces it at rest ({@link TabIcon}'s read-only lock, title spinner or
+ * unreachable-host lock), never its live status, which the strip draws as
+ * {@link TabItemStateDot}.
  */
-function ThreadTabIcon(props: {
+function ChatTabRestingIcon(props: {
   readonly epicId: string;
-  readonly tab: EpicArtifactRef;
+  readonly tab: EpicCanvasTileRef;
   readonly titleGenerationPending: boolean;
+  readonly mark: ReactNode;
 }): ReactNode {
-  const { showsLiveStatus, rollup } = useThreadTabStatus(
-    props.epicId,
-    props.tab,
-  );
   return (
     <TabIconBody
       epicId={props.epicId}
       tab={props.tab}
       titleGenerationPending={props.titleGenerationPending}
       browserPresentation={null}
-      chatRestingIcon={<ThreadMark className="size-3.5" />}
-      chatRollup={rollup}
-      chatLiveStatusAllowed={showsLiveStatus}
+      chatRestingIcon={props.mark}
+      chatRollup={null}
+      chatLiveStatusAllowed={false}
+    />
+  );
+}
+
+/**
+ * A chat tab's state as a dot after its title, as the sidebar marks a task:
+ * a bot's from its row's marks and its unread reply ({@link BotTabStateDot});
+ * a thread's and an agent's from the chat's live status, a thread's with its
+ * workers rolled in. Nothing for a tab no mark decides, or at rest.
+ */
+export function TabItemStateDot(props: {
+  readonly epicId: string;
+  readonly tab: EpicCanvasTileRef;
+}): ReactNode {
+  if (props.tab.type !== "chat") return null;
+  return <ChatTabStateDot epicId={props.epicId} tab={props.tab} />;
+}
+
+function ChatTabStateDot(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+}): ReactNode {
+  const handle = useMaybeOpenEpicHandle();
+  const mark = useResolvedTaskChatMark(handle, {
+    chatId: props.tab.id,
+    ownerUserId: null,
+    hostId: props.tab.hostId,
+  });
+  switch (mark?.kind) {
+    case "bot":
+      return <BotTabStateDot tile={props.tab} />;
+    case "thread":
+      return <ThreadTabStateDot epicId={props.epicId} tab={props.tab} />;
+    case "agent":
+      return (
+        <LiveChatStateDot
+          epicId={props.epicId}
+          tab={props.tab}
+          rollup={null}
+          liveStatusAllowed
+        />
+      );
+    case undefined:
+      return null;
+  }
+}
+
+/**
+ * A thread's dot, with its child workers rolled in, withheld when the
+ * live-chat ownership, powers, session-access, remote-deletion or
+ * reachability guards fail.
+ */
+function ThreadTabStateDot(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+}): ReactNode {
+  const { showsLiveStatus, rollup } = useThreadTabStatus(
+    props.epicId,
+    props.tab,
+  );
+  return (
+    <LiveChatStateDot
+      epicId={props.epicId}
+      tab={props.tab}
+      rollup={rollup}
+      liveStatusAllowed={showsLiveStatus}
+    />
+  );
+}
+
+/** A live chat's status as a dot; none while its bound host is out of reach. */
+function LiveChatStateDot(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+  readonly rollup: ChatProgressRollup | null;
+  readonly liveStatusAllowed: boolean;
+}): ReactNode {
+  const reachability = useHostReachability(props.tab.hostId);
+  if (reachability.status === "unreachable") return null;
+  return (
+    <ChatProgressIcon
+      epicId={props.epicId}
+      chatId={props.tab.id}
+      hostId={props.tab.hostId}
+      className={undefined}
+      mutedClassName="text-muted-foreground"
+      testId="chat-tab-state"
+      defaultIcon={null}
+      rollup={props.rollup}
+      liveStatusAllowed={props.liveStatusAllowed}
+      presentation="dot"
     />
   );
 }

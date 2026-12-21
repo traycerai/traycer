@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -14,7 +14,6 @@ declare global {
 }
 
 const SHOTS_DIR = process.env.BOT_TAB_STATE_MARKS_SHOTS_DIR;
-const LIMIT = 0.01;
 test.use({ viewport: { width: 900, height: 120 } });
 
 async function saveStrip(page: Page, filename: string): Promise<void> {
@@ -56,100 +55,184 @@ async function moveOutsideStrip(page: Page): Promise<void> {
   await settleAnimations(page);
 }
 
-test("the five bot tabs carry the seeded state marks", async ({ page }) => {
+async function tokenValue(
+  page: Page,
+  className: string,
+  property: "backgroundColor" | "boxShadow",
+): Promise<string> {
+  return page.evaluate(
+    ({ className: tokenClass, property: styleProperty }) => {
+      const probe = document.createElement("span");
+      probe.className = tokenClass;
+      document.body.append(probe);
+      const value = getComputedStyle(probe)[styleProperty];
+      probe.remove();
+      return value;
+    },
+    { className, property },
+  );
+}
+
+async function assertDotPaint(
+  page: Page,
+  tabLocator: Locator,
+  status: string,
+  tokenClass: string,
+): Promise<void> {
+  const dot = tabLocator.locator("[data-status-dot]");
+  await expect(dot).toBeVisible();
+  await expect(dot).toHaveAttribute("data-status-dot", status);
+  const paint = await dot.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return {
+      width: bounds.width,
+      height: bounds.height,
+      backgroundColor: style.backgroundColor,
+      boxShadow: style.boxShadow,
+    };
+  });
+  expect(paint.width).toBe(8);
+  expect(paint.height).toBe(8);
+  if (status === "background") {
+    expect(paint.boxShadow).toBe(
+      await tokenValue(page, tokenClass, "boxShadow"),
+    );
+  } else {
+    expect(paint.backgroundColor).toBe(
+      await tokenValue(page, tokenClass, "backgroundColor"),
+    );
+  }
+}
+
+async function assertDotPlacement(
+  tabLocator: Locator,
+  title: string,
+  iconTestId: string,
+  active: boolean,
+): Promise<void> {
+  const titleBounds = await tabLocator
+    .getByText(title, { exact: true })
+    .first()
+    .boundingBox();
+  const iconBounds = await tabLocator.getByTestId(iconTestId).boundingBox();
+  const dotBounds = await tabLocator.locator("[data-status-dot]").boundingBox();
+  if (titleBounds === null || iconBounds === null || dotBounds === null) {
+    throw new Error("tab title, icon or state dot did not lay out");
+  }
+  expect(dotBounds.x).toBeGreaterThanOrEqual(titleBounds.x + titleBounds.width);
+  expect(dotBounds.x).toBeGreaterThanOrEqual(iconBounds.x + iconBounds.width);
+  if (active) {
+    const close = tabLocator.locator("button[data-testid^='tab-close-']");
+    await expect(close).toBeVisible();
+    const closeBounds = await close.boundingBox();
+    if (closeBounds === null)
+      throw new Error("active tab close did not lay out");
+    expect(dotBounds.x + dotBounds.width).toBeLessThanOrEqual(closeBounds.x);
+  }
+}
+
+test("bot, thread and worker tabs keep their marks and show painted status dots", async ({
+  page,
+}) => {
   const strip = await visit(page, "light");
-  for (const [title, mark] of [
-    ["Working bot", "working"],
-    ["Reply bot", "reply"],
-    ["Approval bot", "approval"],
-    ["Failed bot", "failed"],
+  for (const [title, chatId, status, label, tokenClass] of [
+    ["Working bot", "bot-working", "running", "Running", "bg-muted-foreground"],
+    ["Reply bot", "bot-reply", "interview", "Needs you", "bg-warning"],
+    ["Approval bot", "bot-approval", "approval", "Needs you", "bg-warning"],
+    ["Failed bot", "bot-failed", "failure", "Failed", "bg-destructive"],
+    ["Unread bot", "bot-unread", "done", "Unread", "bg-primary"],
   ] as const) {
-    await expect(
-      tab(strip, title).getByTestId("bot-tab-state-mark"),
-    ).toHaveAttribute("data-mark", mark);
+    const botTab = tab(strip, title);
+    await expect(botTab.getByTestId(`bot-mascot-${chatId}`)).toBeVisible();
+    await expect(botTab.getByRole("status", { name: label })).toBeVisible();
+    await assertDotPaint(page, botTab, status, tokenClass);
+    await assertDotPlacement(botTab, title, `bot-mascot-${chatId}`, false);
   }
   await expect(
-    tab(strip, "Idle bot").getByTestId("bot-tab-state-mark"),
+    tab(strip, "Idle bot").getByTestId("bot-mascot-bot-idle"),
+  ).toBeVisible();
+  await expect(
+    tab(strip, "Idle bot").getByTestId("bot-tab-state-dot"),
   ).toHaveCount(0);
+  const threadTab = tab(strip, "Thread tab");
+  await expect(threadTab.getByTestId("thread-mark")).toBeVisible();
+  await expect(
+    threadTab.getByRole("status", { name: "Background activity — agent idle" }),
+  ).toBeVisible();
+  await assertDotPaint(
+    page,
+    threadTab,
+    "background",
+    "size-2 ring-1 ring-inset ring-muted-foreground",
+  );
+  await assertDotPlacement(threadTab, "Thread tab", "thread-mark", false);
+  const workerTab = tab(strip, "Worker tab");
+  await expect(workerTab.getByTestId("worker-mark")).toBeVisible();
+  await expect(
+    workerTab.getByRole("status", { name: "Needs you" }),
+  ).toBeVisible();
+  await assertDotPaint(page, workerTab, "approval", "bg-warning");
+  await assertDotPlacement(workerTab, "Worker tab", "worker-mark", false);
 });
 
-test("the mark keeps the tab width and title offset", async ({ page }) => {
+test("the state dot follows the title while the mascot stays in the icon slot", async ({
+  page,
+}) => {
   const strip = await visit(page, "light");
   const marked = tab(strip, "Reply bot");
-  await expect(marked.getByTestId("bot-tab-state-mark")).toHaveAttribute(
-    "data-mark",
-    "reply",
+  await expect(marked.getByTestId("bot-tab-state-dot")).toHaveAttribute(
+    "data-status-dot",
+    "interview",
   );
+  await expect(marked.getByTestId("bot-mascot-bot-reply")).toBeVisible();
   const title = marked.getByText("Reply bot", { exact: true }).first();
-  const beforeTab = await marked.boundingBox();
+  const dot = await marked.getByTestId("bot-tab-state-dot").boundingBox();
   const beforeTitle = await title.boundingBox();
-  if (beforeTab === null || beforeTitle === null)
+  if (dot === null || beforeTitle === null)
     throw new Error("tab did not lay out");
+  expect(dot.x).toBeGreaterThanOrEqual(beforeTitle.x + beforeTitle.width);
   await page.evaluate(() => window.__setBotTabMark("bot-reply", null));
-  await expect(marked.getByTestId("bot-tab-state-mark")).toHaveCount(0);
-  await nextFrames(page, 2);
-  const afterTab = await marked.boundingBox();
-  const afterTitle = await title.boundingBox();
-  if (afterTab === null || afterTitle === null)
-    throw new Error("tab did not lay out after update");
-  expect(Math.abs(beforeTab.width - afterTab.width)).toBeLessThan(LIMIT);
-  expect(
-    Math.abs(beforeTitle.x - beforeTab.x - (afterTitle.x - afterTab.x)),
-  ).toBeLessThan(LIMIT);
+  await expect(marked.getByTestId("bot-tab-state-dot")).toHaveCount(0);
+  await expect(marked.getByTestId("bot-mascot-bot-reply")).toBeVisible();
 });
 
 for (const theme of ["light", "dark"] as const) {
   test.describe(`${theme} theme`, () => {
     test.use({ colorScheme: theme });
 
-    test("the disc and overlay match the tab ground at rest, hover, and active", async ({
+    test("the status dot stays 8px and keeps its tone at rest, hover, and active", async ({
       page,
     }) => {
       const strip = await visit(page, theme);
       const replyTab = tab(strip, "Reply bot");
       const failedTab = tab(strip, "Failed bot");
 
-      async function readColors(tabLocator: Locator): Promise<{
-        readonly disc: string;
-        readonly strip: string;
-        readonly overlay: string;
-        readonly tab: string;
+      async function readDot(tabLocator: Locator): Promise<{
+        readonly background: string;
+        readonly width: number;
+        readonly height: number;
       }> {
-        const mark = tabLocator.getByTestId("bot-tab-state-mark");
-        await expect(mark).toBeVisible();
-        return mark.evaluate((disc) => {
-          const stripElement = disc.closest("[data-testid='tab-strip']");
-          const tabElement = disc.closest("[role='tab']");
-          const overlay = disc.querySelector(
-            ":scope > span[aria-hidden='true']",
-          );
-          if (
-            !(stripElement instanceof HTMLElement) ||
-            !(tabElement instanceof HTMLElement) ||
-            !(overlay instanceof HTMLElement)
-          ) {
-            throw new Error("mark, overlay, tab, or strip is missing");
-          }
+        const dot = tabLocator.getByTestId("bot-tab-state-dot");
+        await expect(dot).toBeVisible();
+        return dot.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
           return {
-            disc: getComputedStyle(disc).backgroundColor,
-            strip: getComputedStyle(stripElement).backgroundColor,
-            overlay: getComputedStyle(overlay).backgroundColor,
-            tab: getComputedStyle(tabElement).backgroundColor,
+            background: getComputedStyle(element).backgroundColor,
+            width: bounds.width,
+            height: bounds.height,
           };
         });
       }
 
       await moveOutsideStrip(page);
-      const rest = await readColors(replyTab);
-      expect(rest.disc).toBe(rest.strip);
-      expect(rest.overlay).toBe(rest.tab);
+      const rest = await readDot(replyTab);
+      expect(rest.width).toBe(8);
+      expect(rest.height).toBe(8);
 
       await replyTab.hover();
       await settleAnimations(page);
-      const hover = await readColors(replyTab);
-      expect(hover.disc).toBe(hover.strip);
-      expect(hover.overlay).toBe(hover.tab);
-      expect(hover.overlay).not.toBe(rest.overlay);
+      expect(await readDot(replyTab)).toEqual(rest);
 
       await page.mouse.move(
         1,
@@ -159,10 +242,17 @@ for (const theme of ["light", "dark"] as const) {
       await page.evaluate(() => window.__activateBotTab("bot-failed-tile"));
       await settleAnimations(page);
       await expect(failedTab).toHaveAttribute("aria-selected", "true");
-      const active = await readColors(failedTab);
-      expect(active.disc).toBe(active.strip);
-      expect(active.overlay).toBe(active.tab);
-      expect(active.overlay).not.toBe(rest.overlay);
+      await assertDotPaint(page, failedTab, "failure", "bg-destructive");
+      await assertDotPlacement(
+        failedTab,
+        "Failed bot",
+        "bot-mascot-bot-failed",
+        true,
+      );
+      const active = await readDot(failedTab);
+      expect(active.width).toBe(8);
+      expect(active.height).toBe(8);
+      expect(active.background).not.toBe(rest.background);
     });
 
     test("captures resting, hovered, and marked active strip views", async ({
@@ -187,9 +277,9 @@ for (const theme of ["light", "dark"] as const) {
       await page.evaluate(() => window.__activateBotTab("bot-failed-tile"));
       await settleAnimations(page);
       await expect(failedTab).toHaveAttribute("aria-selected", "true");
-      await expect(failedTab.getByTestId("bot-tab-state-mark")).toHaveAttribute(
-        "data-mark",
-        "failed",
+      await expect(failedTab.getByTestId("bot-tab-state-dot")).toHaveAttribute(
+        "data-status-dot",
+        "failure",
       );
       await saveStrip(page, `${theme}-active.png`);
     });
@@ -213,8 +303,8 @@ for (const theme of ["light", "dark"] as const) {
         await settleAnimations(page);
         await expect(failedTab).toHaveAttribute("aria-selected", "true");
         await expect(
-          failedTab.getByTestId("bot-tab-state-mark"),
-        ).toHaveAttribute("data-mark", "failed");
+          failedTab.getByTestId("bot-tab-state-dot"),
+        ).toHaveAttribute("data-status-dot", "failure");
         await saveStrip(page, `${theme}-active-zoom-3x.png`);
       });
     });

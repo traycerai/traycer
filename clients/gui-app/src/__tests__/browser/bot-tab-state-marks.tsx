@@ -22,6 +22,10 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import {
   BotTabStatesContext,
@@ -99,6 +103,15 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot-approval", "Approval bot", { chatKind: "bot" }),
   chat("bot-failed", "Failed bot", { chatKind: "bot" }),
   chat("bot-idle", "Idle bot", { chatKind: "bot" }),
+  chat("bot-unread", "Unread bot", { chatKind: "bot" }),
+  chat("thread-tab", "Thread tab", {
+    chatKind: "thread",
+    threadOf: "bot-reply",
+  }),
+  chat("worker-tab", "Worker tab", {
+    chatKind: "agent",
+    parentId: "thread-tab",
+  }),
 ];
 
 const TILES: ReadonlyArray<EpicCanvasTileRef> = CHATS.map((entry) => ({
@@ -165,7 +178,12 @@ useAuthStore.setState({
 // The chat icon reads the task's activity through the registry.
 __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epicHandle);
 __setAgentActivityStateForTests(
-  { [EPIC_ID]: { working: ["bot-working"], turn: ["bot-working"] } },
+  {
+    [EPIC_ID]: {
+      working: ["bot-working", "thread-tab"],
+      turn: ["bot-working"],
+    },
+  },
   "local",
   "connected",
 );
@@ -203,6 +221,31 @@ botTabStates.setState(
   ]),
   true,
 );
+const fixtureChatIndicators = {
+  "bot-unread": {
+    pendingFork: false,
+    pendingApproval: false,
+    pendingInterview: false,
+    unreadFailure: false,
+    unreadDone: true,
+    unreadCount: 1,
+  },
+  "worker-tab": {
+    pendingFork: false,
+    pendingApproval: true,
+    pendingInterview: false,
+    unreadFailure: false,
+    unreadDone: false,
+    unreadCount: 0,
+  },
+};
+const notificationIndicators = createNotificationIndicatorsStore({
+  epics: {},
+  chats: fixtureChatIndicators,
+  byOriginHostId: {
+    [FIXTURE_HOST_ID]: { epics: {}, chats: fixtureChatIndicators },
+  },
+});
 
 declare global {
   interface Window {
@@ -286,13 +329,15 @@ createRoot(container).render(
         >
           <TooltipProvider>
             <NotificationConsumptionContext.Provider value={() => undefined}>
-              <EpicSessionContext.Provider value={epicHandle}>
-                <BotTabStatesContext value={botTabStates}>
-                  <DndContext>
-                    <FixtureTabStrip />
-                  </DndContext>
-                </BotTabStatesContext>
-              </EpicSessionContext.Provider>
+              <NotificationIndicatorsContext value={notificationIndicators}>
+                <EpicSessionContext.Provider value={epicHandle}>
+                  <BotTabStatesContext value={botTabStates}>
+                    <DndContext>
+                      <FixtureTabStrip />
+                    </DndContext>
+                  </BotTabStatesContext>
+                </EpicSessionContext.Provider>
+              </NotificationIndicatorsContext>
             </NotificationConsumptionContext.Provider>
           </TooltipProvider>
         </HostRuntimeProvider>

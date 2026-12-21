@@ -5,6 +5,7 @@ import {
   attentionTone,
   DONE_TONE,
   terminalFailureTone,
+  TONE_DOT_LABEL,
   type AgentNotificationSurface,
   type IndicatorTone,
 } from "@/components/notifications/notification-indicator-tones";
@@ -15,6 +16,7 @@ import {
   StatusGlyph,
   type StatusGlyphStatus,
 } from "@/components/notifications/status-glyph";
+import { StatusDot } from "@/components/notifications/status-dot";
 import { cn } from "@/lib/utils";
 
 export const BACKGROUND_ACTIVITY_TITLE = "Background activity — agent idle";
@@ -78,6 +80,12 @@ interface NotificationIndicatorIconProps {
   /** Agent surface whose identity owns the failure glyph. "Terminal" in the
    * indicator state means a latest outcome, not necessarily a TUI agent. */
   readonly agentSurface: AgentNotificationSurface;
+  /**
+   * `glyph` draws each state as its status glyph in the icon's slot; `dot`
+   * draws it as a status dot after a title, named "Failed", "Needs you" or
+   * "Unread", and while it runs `runningTitle` or the background title.
+   */
+  readonly presentation: "glyph" | "dot";
 }
 
 /**
@@ -148,7 +156,11 @@ function IndicatorToneStatus(props: {
   return (
     <GlyphStatus
       status={props.tone}
-      tooltip={props.tone.title}
+      tooltip={
+        props.indicatorProps.presentation === "dot"
+          ? TONE_DOT_LABEL[props.tone.testId]
+          : props.tone.title
+      }
       testId={`${props.indicatorProps.testIdPrefix}-${props.tone.testId}-${props.indicatorProps.subjectId}`}
       indicatorProps={props.indicatorProps}
     />
@@ -166,12 +178,16 @@ function GlyphStatus(props: {
       indicatorProps={props.indicatorProps}
       tooltip={props.tooltip}
     >
-      <StatusGlyph
-        status={props.status}
-        className="size-3.5"
-        testId={props.testId}
-        label={null}
-      />
+      {props.indicatorProps.presentation === "dot" ? (
+        <StatusDot status={props.status} testId={props.testId} />
+      ) : (
+        <StatusGlyph
+          status={props.status}
+          className="size-3.5"
+          testId={props.testId}
+          label={null}
+        />
+      )}
     </IndicatorSpan>
   );
 }

@@ -2418,6 +2418,7 @@ describe("<SideTabStrip />", () => {
             runningTitle="Running"
             defaultIcon={null}
             agentSurface="gui"
+            presentation="glyph"
           />
         </TooltipProvider>,
       );
