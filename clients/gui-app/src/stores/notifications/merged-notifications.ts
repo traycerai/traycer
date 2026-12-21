@@ -111,7 +111,6 @@ import { useNotificationsStore } from "@/stores/notifications/notifications-stor
 import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
 import {
   EVERY_SEVERITY_COUNTED,
-  notificationCountsTowardUnread,
   type CountedNotificationSeverities,
 } from "@/lib/notifications/notification-count-gate";
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
@@ -1009,11 +1008,7 @@ export interface ListedNotificationUnreadCounts {
 }
 
 /**
- * The unread rows the merged list shows, by source: what Mark all can act
- * on. Not a count - it takes every listed unread row, invitations and
- * app-local rows included, which the count gate leaves out
- * (`notificationCountsTowardUnread`), so Mark all stays enabled beside any
- * unread row.
+ * Mark all also acts on app-local rows, which the unread total omits.
  */
 export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCounts {
   return useMergedNotificationSelector(listedCounts);
@@ -1072,28 +1067,21 @@ function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
   return HOST_NOTIFICATION_SEVERITIES.some((severity) => !counted[severity]);
 }
 
-/** How many of the Notifications room's unread entries the count gate admits
- * among the kinds `counted` admits. Only an invitation is attention-grade, and
- * the gate never admits one, so the room lights a quiet dot at most. */
-const countedRoomUnread = weakMapMemoize(
+const roomContribution = weakMapMemoize(
   (
     entries: readonly NotificationEntry[],
     counted: CountedNotificationSeverities,
-  ): number => {
+  ): NotificationContribution => {
     let unread = 0;
+    let attention = 0;
     for (const entry of entries) {
       if (entry.readAt !== null) continue;
-      if (
-        !notificationCountsTowardUnread(
-          { plane: "room", event: entry.event },
-          counted,
-        )
-      ) {
-        continue;
-      }
+      const severity = severityForGlobalEvent(entry.event);
+      if (!counted[severity]) continue;
       unread += 1;
+      if (severity === "needs_action") attention += 1;
     }
-    return unread;
+    return { unread, attention };
   },
 );
 
@@ -1280,11 +1268,9 @@ export type NotificationBellState =
  * contribution never gets promoted into a composite number, per the "never
  * present a stale/understated count as exact" invariant.
  *
- * Attention is the count of what needs the person: the serving feed's
- * summary (in cloud mode, the cloud copy and the host plane as one row set,
- * `cloudModeContribution`). Invitations and app-local rows are listed but not
- * counted (`notificationCountsTowardUnread`). Every other collaboration row is
- * unread activity, the quiet dot.
+ * Unread invitations add to the serving feed's attention count. Other
+ * collaboration rows contribute only to the quiet dot. App-local rows
+ * never count.
  *
  * `unknown` RENDERS DISTINGUISHABLY from `clear` - `s5-parity-gaps` gap 3,
  * and `s5-status-truthfulness`'s class rule.
@@ -1322,13 +1308,13 @@ export function useNotificationBellState(): NotificationBellState {
         ? getCloudModeContribution(counted)
         : getHostSummary(counted);
     if (summary === null) return { kind: "unknown" };
-    if (summary.attention > 0)
-      return { kind: "attention", count: summary.attention };
-    const roomUnread = countedRoomUnread(
+    const room = roomContribution(
       useNotificationsStore.getState().entries,
       counted,
     );
-    return summary.unread + roomUnread > 0
+    const attention = summary.attention + room.attention;
+    if (attention > 0) return { kind: "attention", count: attention };
+    return summary.unread + room.unread > 0
       ? { kind: "quietDot" }
       : { kind: "clear" };
   });

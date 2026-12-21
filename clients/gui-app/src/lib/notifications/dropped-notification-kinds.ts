@@ -3,6 +3,7 @@ import {
   isBotConversationAttention,
   isBotThreadVerdictNotification,
   type HostNotificationKind,
+  type HostNotificationsCloudFeedRowV112,
   type HostNotificationSeverity,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -11,7 +12,7 @@ import {
   HOST_OPERATION_BOT_THREAD_VERDICT,
 } from "@traycer/protocol/host/notifications/payloads";
 import {
-  notificationCountsTowardUnread,
+  EVERY_SEVERITY_COUNTED,
   type CountedNotificationSeverities,
 } from "@/lib/notifications/notification-count-gate";
 
@@ -69,9 +70,6 @@ export function isLiveAnnouncedNotification(
   );
 }
 
-/** What a held row adds to a feed summary: the summaries' own predicates,
- * behind the one count gate (`notificationCountsTowardUnread`), among the
- * kinds `counted` admits. */
 export function notificationSummaryContribution(
   entry: {
     readonly kind: HostNotificationKind;
@@ -81,13 +79,7 @@ export function notificationSummaryContribution(
   },
   counted: CountedNotificationSeverities,
 ): { readonly unread: number; readonly attention: number } {
-  if (entry.readAt !== null) return { unread: 0, attention: 0 };
-  if (
-    !notificationCountsTowardUnread(
-      { plane: "feed", kind: entry.kind, severity: entry.severity },
-      counted,
-    )
-  ) {
+  if (entry.readAt !== null || !counted[entry.severity]) {
     return { unread: 0, attention: 0 };
   }
   const attention =
@@ -96,4 +88,27 @@ export function notificationSummaryContribution(
     isBotThreadVerdictNotification(entry) ||
     isBotConversationAttention(entry);
   return { unread: 1, attention: attention ? 1 : 0 };
+}
+
+export function visibleSummaryCounts(
+  rows: Iterable<HostNotificationsCloudFeedRowV112 | undefined>,
+): {
+  readonly total: number;
+  readonly unread: number;
+  readonly attention: number;
+} {
+  let total = 0;
+  let unread = 0;
+  let attention = 0;
+  for (const row of rows) {
+    if (row === undefined) continue;
+    total += 1;
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
+    unread += counted.unread;
+    attention += counted.attention;
+  }
+  return { total, unread, attention };
 }

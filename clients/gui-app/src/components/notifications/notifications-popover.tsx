@@ -191,9 +191,7 @@ function isAttentionSectionVisible(input: {
 }
 
 /**
- * Mark all acts on what is listed, not on what is counted: the counted
- * `unreadCount` leaves invitations and app-local rows out
- * (`notificationCountsTowardUnread`), and a control disabled beside an
+ * The unread total omits app-local rows. A control disabled beside an
  * unread row would be broken. So every leg reads the listed unread rows
  * (`useListedNotificationUnreadCounts`); `unreadCount` adds the cloud's
  * unread rows this client lists none of (kinds it cannot render), and

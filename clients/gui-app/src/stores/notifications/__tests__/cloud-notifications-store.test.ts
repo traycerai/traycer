@@ -40,6 +40,7 @@ import {
 } from "@/stores/notifications/cloud-notifications-store";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { collabInviteRow } from "./collab-invite-row-fixture";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -1999,34 +2000,18 @@ describe("cloud notifications store", () => {
       });
     });
 
-    const collabInviteRow = (): HostNotificationsCloudFeedRowV111 => ({
-      entryId: "entry-invite",
-      originHostId: "00000000-0000-0000-0000-000000000000",
-      coalesceKey: "collab:access:epic-1",
-      entry: {
-        id: "entry-invite",
-        updatedAt: 20,
-        readAt: null,
-        kind: "collab.invited",
-        sourceRef: null,
-        severity: "needs_action",
-        outcome: "completed",
-        epicId: "epic-1",
-        chatId: null,
-        payload: {
-          kind: "collab_invited",
-          epicId: "epic-1",
-          actorName: "Alice",
-        },
-      },
-      presentation: { epicTitle: "Roadmap", chatTitle: null },
-    });
-
-    it("does not decrement unreadCount or attentionCount when markReadLocally marks an unread collab.invited row read", () => {
+    it("decrements unreadCount and attentionCount when markReadLocally marks an unread collab.invited row read", () => {
       const store = useCloudNotificationsStore.getState();
       store.applySnapshot({
-        rows: [cloudFailureRow("entry-failure", 10), collabInviteRow()],
-        summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
+        rows: [
+          cloudFailureRow("entry-failure", 10),
+          collabInviteRow({
+            entryId: "entry-invite",
+            epicId: "epic-1",
+            readAt: null,
+          }),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
         version: 10,
       });
 
@@ -2048,11 +2033,18 @@ describe("cloud notifications store", () => {
       });
     });
 
-    it("does not decrement unreadCount or attentionCount when beginEntityRead marks an unread collab.invited row read", () => {
+    it("decrements unreadCount and attentionCount when beginEntityRead marks an unread collab.invited row read", () => {
       const store = useCloudNotificationsStore.getState();
       store.applySnapshot({
-        rows: [cloudFailureRow("entry-failure", 10), collabInviteRow()],
-        summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
+        rows: [
+          cloudFailureRow("entry-failure", 10),
+          collabInviteRow({
+            entryId: "entry-invite",
+            epicId: "epic-1",
+            readAt: null,
+          }),
+        ],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
         version: 10,
       });
 
