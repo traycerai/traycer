@@ -106,6 +106,7 @@ import {
   useConfigurationMcpServerMutations,
   useConfigurationMcpServerSave,
   useConfigurationMcpServersQuery,
+  useConnectorSecrets,
   useConnectorAction,
   type EnvironmentMcpServer,
   type GuardedConnectorFence,
@@ -138,6 +139,7 @@ import {
   typedWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
+import { connectorCredential } from "./mcp-server-form";
 import { McpServerDialog } from "./mcp-server-dialog";
 import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
@@ -375,10 +377,8 @@ function SettingsReturnCancellations({
 }
 
 function connectorServicesGate(props: {
-  readonly showGithub: boolean;
-  readonly visit: ConnectorVisit | undefined;
-  readonly queryPending: boolean;
   readonly queryError: HostRpcError | null;
+  readonly githubRow: ReactNode;
   readonly canEdit: boolean;
   readonly isViewAllowed: () => boolean;
   readonly name: string;
@@ -389,76 +389,45 @@ function connectorServicesGate(props: {
   readonly accessRefused: boolean;
   readonly onRetryServices: () => void;
 }): ReactNode {
-  const loading =
-    props.showGithub || props.visit !== undefined ? (
-      <MutedAgentSpinner />
-    ) : (
-      <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
-    );
-  if (props.queryPending) return <McpPage>{loading}</McpPage>;
   const refusal = connectRefusalFeedback(props.refusal);
   if (props.queryError) {
     return (
-      <McpPage>
-        {refusal}
-        <TeamReadFailed
-          message={mcpReadFailed(props.name)}
-          onRetry={props.onRetryQuery}
-        />
-        {props.environmentId !== null &&
-        props.canEdit &&
-        props.viewAllowed &&
-        !props.accessRefused &&
-        transientServerRead(props.queryError) ? (
-          <SettingsReturnCancellations
-            environmentId={props.environmentId}
-            isViewAllowed={props.isViewAllowed}
+      <>
+        <McpPage>
+          {refusal}
+          <TeamReadFailed
+            message={mcpReadFailed(props.name)}
+            onRetry={props.onRetryQuery}
           />
-        ) : null}
-      </McpPage>
-    );
-  }
-  if (props.environmentId !== null && !props.viewAllowed) {
-    return (
-      <McpPage>
-        {props.accessRefused ? (
-          <>
-            {refusal}
-            <TeamReadFailed
-              message={mcpReadFailed(props.name)}
-              onRetry={props.onRetryServices}
+          {props.environmentId !== null &&
+          props.canEdit &&
+          props.viewAllowed &&
+          !props.accessRefused &&
+          transientServerRead(props.queryError) ? (
+            <SettingsReturnCancellations
+              environmentId={props.environmentId}
+              isViewAllowed={props.isViewAllowed}
             />
-          </>
-        ) : (
-          loading
-        )}
-      </McpPage>
+          ) : null}
+        </McpPage>
+        {/* A failed tools read still leaves the authorized accounts usable. */}
+        {props.viewAllowed && !props.accessRefused ? props.githubRow : null}
+      </>
     );
   }
   return (
-    <McpPage
-      headerAction={
-        <SetForOneHostButton
-          tab="providers"
-          providerId={null}
-          segment="connectors"
-          focusKey={null}
-          returnTo={{
-            section: "mcp-servers",
-            label: "Connectors",
-          }}
-          scope={{
-            kinds: ["mcp_server_toggle", "host_mcp_server"],
-            exactKey: null,
-            keyPrefix: null,
-            keys: null,
-            envOs: null,
-          }}
-          hostFilterLabel="Connectors"
-        />
-      }
-    >
-      {loading}
+    <McpPage>
+      {props.accessRefused ? (
+        <>
+          {refusal}
+          <TeamReadFailed
+            message={mcpReadFailed(props.name)}
+            onRetry={props.onRetryServices}
+          />
+        </>
+      ) : (
+        <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
+      )}
     </McpPage>
   );
 }
@@ -934,8 +903,12 @@ function resolveConnectorUsageEnvironmentId(
 function isServiceGateClosed(
   environmentId: string | null,
   viewAllowed: boolean,
+  services: ConnectorServicesResult,
 ): boolean {
-  return environmentId !== null && !viewAllowed;
+  return (
+    environmentId !== null &&
+    (!viewAllowed || services.isPending || services.accessRefused)
+  );
 }
 
 function githubServerRows(
@@ -1162,13 +1135,11 @@ function EnvironmentMcpServers({
   if (
     query.isPending ||
     query.isError ||
-    isServiceGateClosed(environmentId, viewAllowed)
+    isServiceGateClosed(environmentId, viewAllowed, services)
   ) {
-    const showGithub = canShowGithubDuringGate(visit, viewAllowed, github);
-    const gate = connectorServicesGate({
-      showGithub,
-      visit,
-      queryPending: query.isPending,
+    return connectorServicesGate({
+      githubRow:
+        visit === undefined && github.row !== undefined ? githubRow : null,
       queryError: query.error,
       canEdit,
       isViewAllowed: serviceViewAllowed,
@@ -1176,18 +1147,10 @@ function EnvironmentMcpServers({
       refusal,
       onRetryQuery: () => void query.refetch(),
       environmentId,
-      viewAllowed: serviceViewAllowed(),
+      viewAllowed,
       accessRefused: services.accessRefused,
       onRetryServices: () => void refetchConnectorServices(),
     });
-    return showGithub ? (
-      <>
-        {gate}
-        {githubRow}
-      </>
-    ) : (
-      gate
-    );
   }
   const { combinedUnavailable, loadingServices, servicesNotice } =
     connectorServicesReadState(environmentId, services, name);
@@ -1805,13 +1768,11 @@ function connectorServicesReadState(
       servicesNotice: null,
     };
   }
-  const servicesNotice = services.isError ? (
+  const servicesNotice = (
     <TeamReadFailed
       message={mcpReadFailed(name)}
       onRetry={() => void services.refetch()}
     />
-  ) : (
-    <MutedAgentSpinner />
   );
   return {
     combinedUnavailable: true,
@@ -2091,41 +2052,42 @@ function McpServerRow(props: {
           ) : null}
         </div>
       </div>
-      <RemoveServerDialog
-        server={server}
-        displayName={props.displayName}
-        open={removeOpen}
-        pending={remove.isPending || fencedRemove.isPending}
-        onOpenChange={setConfirming}
-        onConfirm={() => {
-          if (source.kind !== "pool" || !props.canEdit) return;
-          const settled = {
-            onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
-              props.onIssue(
-                typedWriteIssue(result, "Couldn't remove this server."),
-              ),
-            onSettled: () => setConfirming(false),
-          };
-          if (props.fence === null) {
-            remove.mutate(
+      {removeOpen ? (
+        <RemoveServerDialog
+          server={server}
+          displayName={props.displayName}
+          pending={pending}
+          onOpenChange={setConfirming}
+          onConfirm={() => {
+            if (source.kind !== "pool" || !props.canEdit) return;
+            const settled = {
+              onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
+                props.onIssue(
+                  typedWriteIssue(result, "Couldn't remove this server."),
+                ),
+              onSettled: () => setConfirming(false),
+            };
+            if (props.fence === null) {
+              remove.mutate(
+                {
+                  environmentId: source.environmentId,
+                  serverId: server.serverId,
+                },
+                settled,
+              );
+              return;
+            }
+            fencedRemove.mutate(
               {
                 environmentId: source.environmentId,
                 serverId: server.serverId,
+                fence: props.fence,
               },
               settled,
             );
-            return;
-          }
-          fencedRemove.mutate(
-            {
-              environmentId: source.environmentId,
-              serverId: server.serverId,
-              fence: props.fence,
-            },
-            settled,
-          );
-        }}
-      />
+          }}
+        />
+      ) : null}
       {open && !legacyGithub ? (
         <McpServerCardBody
           server={server}
@@ -2180,26 +2142,35 @@ function collapsedServerStatus(
 function RemoveServerDialog(props: {
   readonly server: EnvironmentMcpServer;
   readonly displayName: string;
-  readonly open: boolean;
   readonly pending: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onConfirm: () => void;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
-  const { credential } = props.server;
+  const { secretId } = props.server.credential;
+  const preview = useConnectorSecrets(secretId !== null, secretId);
+  const credential = connectorCredential(props.server, preview.data ?? []);
+  const waiting = secretId !== null && !preview.isSuccess;
   return (
     <ConfirmDestructiveDialog
-      open={props.open}
+      open
       onOpenChange={props.onOpenChange}
       title={removeTitle(props.displayName)}
       description={removeReach(personal, name, props.displayName)}
       cascadeSummary={null}
       actionLabel={REMOVE_SERVER_LABEL}
       isPending={props.pending}
-      blockedReason={null}
+      blockedReason={waiting ? "" : null}
       onConfirm={props.onConfirm}
     >
+      {waiting && preview.isError ? (
+        <TeamReadFailed
+          message="Couldn't check this connector's credential."
+          onRetry={() => void preview.refetch()}
+        />
+      ) : null}
+      {waiting && preview.isPending ? <MutedAgentSpinner /> : null}
       {credential.kind === "secret" && credential.secretName !== null ? (
         <p className="px-5 pb-5 text-ui-sm text-muted-foreground">
           {removeSecretLine(credential.secretName, credential.owned)}
@@ -3300,14 +3271,6 @@ function ConnectorVisitStep(props: {
       ) : null}
     </div>
   );
-}
-
-function canShowGithubDuringGate(
-  visit: ConnectorVisit | undefined,
-  allowed: boolean,
-  github: GithubConnection,
-) {
-  return visit === undefined && allowed && github.row !== undefined;
 }
 
 function isGithubConnected(

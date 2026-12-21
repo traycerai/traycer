@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   deleteConfigurationItem,
   listConfigurationMcpServers,
+  readConnectorSecrets,
   putConfigurationItem,
   setConfigurationMcpServerEnabled,
   type RenderedMcpServerFence,
@@ -96,7 +97,7 @@ describe("GitHub managed server reads and writes", () => {
       MANAGED_GITHUB_SERVER.managedGithub,
       undefined,
     ]);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(2);
     expect(
       requests.find((request) => new URL(request.url).pathname === SERVERS_PATH)
         ?.headers["x-traycer-host-capabilities"],
@@ -106,6 +107,56 @@ describe("GitHub managed server reads and writes", () => {
         new URL(request.url).pathname.endsWith("/connector-services"),
       ),
     ).toBe(false);
+  });
+
+  it("lists a server with a saved key without reading Secrets", async () => {
+    const requests: EnvironmentTransportRequest[] = [];
+    const server = MCP_SERVER_BODY.server;
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("bearer"),
+      transport: serverListTransport(requests, [
+        {
+          ...server,
+          credentials: {
+            ...server.credentials,
+            pat: { present: true, secretId: "s1" },
+          },
+        },
+      ]),
+    };
+    const result = await listConfigurationMcpServers(cloud, ENVIRONMENT_ID);
+    expect(result.servers[0]?.credential.secretId).toBe("s1");
+    expect(
+      requests.map((request) => new URL(request.url).pathname).sort(),
+    ).toEqual([ITEMS_PATH, SERVERS_PATH]);
+  });
+
+  it("retains just the requested preview when older servers return the full list", async () => {
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("bearer"),
+      transport: async (request) => {
+        const url = new URL(request.url);
+        expect(url.searchParams.get("view")).toBe("connector");
+        expect(url.searchParams.get("secretId")).toBe("s1");
+        return {
+          status: 200,
+          text: JSON.stringify({
+            secrets: ["s1", "s2"].map((id) => ({
+              id,
+              name: "KEY",
+              kind: "api_key",
+              hosts: [],
+              heldBy: [],
+              protocol: "https",
+              currentVersionId: "v",
+              updatedAt: 1,
+            })),
+          }),
+        };
+      },
+    };
+    const preview = await readConnectorSecrets(cloud, ENVIRONMENT_ID, "s1");
+    expect(preview.map((row) => row.secretId)).toEqual(["s1"]);
   });
 
   it("projects host MCP server names from the capability-qualified server list", async () => {
