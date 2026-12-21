@@ -389,6 +389,7 @@ it("keeps the cached answer when only the registry last-seen time changes", asyn
 });
 
 it("refreshes a changed placement delivered by the cloud when the Environments page opens", async () => {
+  personalCatalog = true;
   item = { ...item, owner: PERSON };
   mount();
   await deliver();
@@ -431,6 +432,7 @@ it("refreshes a changed placement delivered by the cloud when the Environments p
 });
 
 it("refreshes a changed placement when a host-list answer is delivered while open", async () => {
+  personalCatalog = true;
   item = { ...item, owner: PERSON };
   mount();
   await deliver();

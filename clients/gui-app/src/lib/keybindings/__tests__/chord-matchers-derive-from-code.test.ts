@@ -315,9 +315,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // key, not a keyboard key.
   "gui-app/src/markdown/shiki-highlight-cache.ts": 3,
   "gui-app/src/providers/keybinding-provider.tsx": 2,
-  // `${item.kind}:${item.key}` builds a row key for an environment
-  // configuration item; the `.key` there is a field, not a keyboard key.
-  "shared/environment/configuration-hosts.ts": 1,
+  // Both item.key reads name configuration data. One builds the item id,
+  // the other lists applied variable names from legacy host reports.
+  "shared/environment/configuration-hosts.ts": 2,
   // The mac/non-mac history-modifier check, kept separate from every
   // registered chord matcher above: it reads the character so it can
   // recognise the SAME convention (Cmd/Ctrl+Z, Ctrl+Y) regardless of which

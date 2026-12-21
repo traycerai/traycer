@@ -42,7 +42,7 @@ const METHOD = "environment.list";
 // Stable params identity so the key stays referentially constant across renders.
 const EMPTY_PARAMS = {};
 
-type Directory = { environments: readonly EnvironmentDescriptor[] };
+type Directory = readonly EnvironmentDescriptor[];
 type SettingsList = { environments: SettingsEnvironment[] };
 type PlacementList = {
   environments: Omit<EnvironmentDescriptorV11, "hostCount">[];
@@ -59,7 +59,7 @@ function requireCurrentViewer(operation: EnvironmentCloud): void {
 
 function onlyPersonal(directory: Directory): PlacementList {
   return {
-    environments: directory.environments
+    environments: directory
       .filter((row) => row.ownerKind === "user")
       .map((row) => ({
         ...row,
@@ -100,10 +100,6 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
     cloud !== null &&
     viewerId.length > 0 &&
     authorized;
-  const meta = {
-    ...stampHostRpcMethod(undefined, METHOD),
-    ...signInReadMeta(viewerId, null),
-  };
   // The viewer and team identities partition both reads. Auth service objects
   // may be recreated without a change to the signed-in account.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -117,7 +113,10 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
       viewerId,
       teamsRead,
     ],
-    meta,
+    meta: {
+      ...stampHostRpcMethod(undefined, METHOD),
+      ...signInReadMeta(viewerId, null),
+    },
     queryFn: () =>
       beginEnvironmentCloudRead(cloud, METHOD, async (operation) => {
         if (auth === null) throw hostClientUnavailableError(METHOD);
@@ -125,13 +124,16 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
           await auth.listEnvironments(),
         );
         requireCurrentViewer(operation);
-        return { environments };
+        return environments;
       }),
     refetchOnWindowFocus: false,
   });
+  // Disabled queries can still rerender their observers. Subscribe only to
+  // the requested view, keeping false as a passive reader of the full list.
   const personal = useQuery({
     ...directoryOptions,
     enabled: active && enabled === "personal",
+    subscribed: enabled === "personal",
     select: onlyPersonal,
   });
   const list = useQuery(
@@ -147,14 +149,14 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
         viewerId,
         teamsRead,
       ],
-      meta,
+      meta: directoryOptions.meta,
       queryFn: () =>
         beginEnvironmentCloudRead(cloud, METHOD, async (operation) => {
           const directory = await client.fetchQuery(directoryOptions);
           requireCurrentViewer(operation);
           const environments = await readSettingsEnvironmentList(
             operation,
-            directory.environments,
+            directory,
             teams.map((team) => ({ id: team.teamId, slug: team.slug })),
             (_environmentId, facts, error) =>
               appLogger.warn("[environment-list] row facts unread", {
@@ -166,6 +168,7 @@ export function useEnvironmentListQuery(enabled: boolean | "personal") {
           return { environments };
         }),
       enabled: active && enabled === true,
+      subscribed: enabled !== "personal",
       refetchOnWindowFocus: false,
     }),
   );
