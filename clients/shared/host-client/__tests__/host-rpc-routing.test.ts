@@ -208,9 +208,6 @@ describe("stream-owned family negotiation", () => {
 const CONFIGURATION_ACCOUNT_WIDE = [
   "environment.configuration.a2aScreeningPolicy.get",
   "environment.configuration.a2aScreeningPolicy.put",
-  "environment.configuration.guide.get",
-  "environment.configuration.guide.reset",
-  "environment.configuration.guide.set",
   "environment.configuration.items",
   "environment.configuration.items.delete",
   "environment.configuration.items.put",
@@ -341,7 +338,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(50);
+    ).toHaveLength(47);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -393,14 +390,14 @@ describe("decideHostRpcDispatch", () => {
       current,
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
-    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 21]);
-    expect(accountWideMethods).toHaveLength(50);
+    expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
+    expect(accountWideMethods).toHaveLength(47);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([6, 42, 13]);
+    ).toEqual([6, 39, 10]);
     expect(
       fixtures.map((fixture) =>
         [...fixture].filter(
@@ -410,15 +407,22 @@ describe("decideHostRpcDispatch", () => {
             hostRpcRouteOf(method) !== "account-wide-stream",
         ),
       ),
-    ).toEqual([[], EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS, []]);
+    ).toEqual([
+      [],
+      [
+        "environment.configuration.guide.get",
+        "environment.configuration.guide.reset",
+        "environment.configuration.guide.set",
+        ...EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS,
+      ],
+      [],
+    ]);
 
     for (const method of accountWideMethods) {
       const route =
         HOST_UNARY_RPC_ROUTES[method as keyof typeof HOST_UNARY_RPC_ROUTES];
       if (route === undefined) continue;
-      const teamScoped =
-        method.startsWith("environment.configuration.guide.") ||
-        method.startsWith("environment.configuration.skills.");
+      const teamScoped = method.startsWith("environment.configuration.skills.");
       for (const manifest of fixtures) {
         const servingOwn = {
           servingPeer: personalRemoteEntry,

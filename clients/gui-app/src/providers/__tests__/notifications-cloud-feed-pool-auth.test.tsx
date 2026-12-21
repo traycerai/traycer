@@ -452,8 +452,8 @@ function recordRemoteCloudFeedManifest(): void {
 
 function recordTeamComputerManifest(): void {
   const current = accountWideManifestFixtures().current;
-  if (current.size !== 21) {
-    throw new Error("the current team computer manifest must have 21 methods");
+  if (current.size !== 18) {
+    throw new Error("the current team computer manifest must have 18 methods");
   }
   const manifest: Record<string, { major: number; minor: number }> = {};
   for (const method of current) {
@@ -1093,7 +1093,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
       id: "team-1",
       name: "Team",
     });
-    expect(accountWideManifestFixtures().current.size).toBe(21);
+    expect(accountWideManifestFixtures().current.size).toBe(18);
     expect(
       pool.subscribes.filter(
         ({ method }) => method === "host.notifications.cloudFeed.subscribe",

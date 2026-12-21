@@ -84,9 +84,6 @@ export const RELEASED_154_ACCOUNT_WIDE_METHODS = [
 ] as const;
 
 export const CURRENT_TEAM_COMPUTER_METHODS = new Set([
-  "environment.configuration.guide.get",
-  "environment.configuration.guide.reset",
-  "environment.configuration.guide.set",
   "environment.configuration.skills.upload",
 ]);
 
@@ -108,9 +105,6 @@ export const CURRENT_ACCOUNT_WIDE_METHODS = [
   "organization.refresh",
   "organization.subscribe",
   "epic.getChatTitle",
-  "environment.configuration.guide.get",
-  "environment.configuration.guide.reset",
-  "environment.configuration.guide.set",
   "environment.configuration.skills.upload",
 ] as const;
 
