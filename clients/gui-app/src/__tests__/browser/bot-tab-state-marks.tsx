@@ -52,6 +52,12 @@ const GROUP_ID = "bot-tab-state-marks-group";
 const FIXTURE_HOST_ID = "fixture-host";
 const FIXTURE_OWNER_ID = "fixture-owner";
 const NOW = Date.now();
+const WIDTH_TITLES = {
+  short: "X",
+  ordinary: "Ordinary worker",
+  capped:
+    "A capped worker title long enough to reach the maximum canvas tab width",
+} as const;
 const THEME = new URLSearchParams(window.location.search).get("theme");
 const TASK_PANE =
   new URLSearchParams(window.location.search).get("taskPane") === "1";
@@ -122,7 +128,20 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     chatKind: "agent",
     parentId: "thread-tab",
   }),
+  ...Object.entries(WIDTH_TITLES).flatMap(([length, title]) => [
+    chat(`worker-width-${length}`, title, {
+      chatKind: "agent",
+      parentId: "thread-tab",
+    }),
+    chat(`plain-width-${length}`, title, {}),
+  ]),
 ];
+
+// The plain chats' tabs have no row in the task, so no mark decides them:
+// they wear the ordinary chat icon and hold no state slot.
+const PLACED_CHATS = CHATS.filter(
+  (entry) => !entry.id.startsWith("plain-width-"),
+);
 
 const TILES: ReadonlyArray<EpicCanvasTileRef> = CHATS.map((entry) => ({
   id: entry.id,
@@ -173,8 +192,8 @@ const epicHandle = openStoreForTest({
 });
 epicHandle.store.setState({
   chats: {
-    allIds: CHATS.map((entry) => entry.id),
-    byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
+    allIds: PLACED_CHATS.map((entry) => entry.id),
+    byId: Object.fromEntries(PLACED_CHATS.map((entry) => [entry.id, entry])),
   },
 });
 // An unmounted, untagged tab shows the state of a row its viewer owns.
@@ -263,6 +282,7 @@ declare global {
       chatId: string,
       mark: "failed" | "reply" | "approval" | "working" | null,
     ): void;
+    __setWorkerFailure(chatId: string, failed: boolean): void;
     __activateBotTab(tileInstanceId: string): void;
   }
 }
@@ -278,6 +298,33 @@ window.__setBotTabMark = (chatId, mark) => {
       });
     return next;
   }, true);
+};
+window.__setWorkerFailure = (chatId, failed) => {
+  const indicator = {
+    pendingFork: false,
+    pendingApproval: false,
+    pendingInterview: false,
+    unreadFailure: failed,
+    unreadDone: false,
+    unreadCount: failed ? 1 : 0,
+  };
+  notificationIndicators.setState((previous) => {
+    const origin = previous.byOriginHostId?.[FIXTURE_HOST_ID] ?? {
+      epics: {},
+      chats: {},
+    };
+    return {
+      ...previous,
+      chats: { ...previous.chats, [chatId]: indicator },
+      byOriginHostId: {
+        ...previous.byOriginHostId,
+        [FIXTURE_HOST_ID]: {
+          ...origin,
+          chats: { ...origin.chats, [chatId]: indicator },
+        },
+      },
+    };
+  });
 };
 window.__activateBotTab = (tileInstanceId) => {
   useEpicCanvasStore

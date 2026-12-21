@@ -543,13 +543,26 @@ function shortenedTitleClass(
   leaderBadge: CanvasLeaderBadge | null,
   stateSlot: boolean,
 ): string {
-  // A state slot keeps the close button's room after the title.
-  const closeRoom = stateSlot ? "right-0" : "right-5";
-  if (pinClose) return `${closeRoom} flex`;
+  // A state slot's padding already keeps the dot's and the close's room.
+  if (stateSlot) {
+    if (pinClose || leaderBadge !== null) return "right-[26px] flex";
+    return "right-[26px] hidden group-focus-within:flex group-hover:flex";
+  }
+  if (pinClose) return "right-5 flex";
   if (leaderBadge === null) {
-    return `${closeRoom} hidden group-focus-within:flex group-hover:flex`;
+    return "right-5 hidden group-focus-within:flex group-hover:flex";
   }
   return "right-0";
+}
+
+/** The title box's limits and padding, with or without a state slot. */
+function stateSlotTitleClass(stateSlot: boolean, taskPane: boolean): string {
+  if (stateSlot) {
+    return taskPane
+      ? STATE_SLOT_TITLE_CLASS.taskPane
+      : STATE_SLOT_TITLE_CLASS.other;
+  }
+  return taskPane ? "min-w-[7ch] max-w-60 pr-5" : "min-w-[7ch] max-w-40";
 }
 
 /**
@@ -1253,18 +1266,12 @@ function TabItemBody(
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
-              stateSlot={stateMark !== null}
+              stateDot={
+                stateMark === null || tab.type !== "chat" ? null : (
+                  <TabItemStateDot epicId={epicId} tab={tab} kind={stateMark} />
+                )
+              }
             />
-            {stateMark === null || tab.type !== "chat" ? null : (
-              // Held at rest too, so a state coming or going never moves the
-              // strip; the close button's room is on its right.
-              <span
-                data-testid={`tab-state-slot-${tab.instanceId}`}
-                className="flex w-2 shrink-0 items-center me-3"
-              >
-                <TabItemStateDot epicId={epicId} tab={tab} kind={stateMark} />
-              </span>
-            )}
           </div>
         </ContextMenuTrigger>
       </TabItemMotionFrame>
@@ -1313,11 +1320,25 @@ interface TabItemLabelSlotProps {
   readonly tabInstanceId: string;
   readonly tabIndex: number;
   /**
-   * The tab holds a state slot after its title, which keeps the close
-   * button's room, so the title keeps none of its own.
+   * A bot's, thread's or agent's state dot, drawn in a slot the title keeps
+   * at rest too, so a state coming or going never moves the strip; `null`
+   * for a tab that holds none.
    */
-  readonly stateSlot: boolean;
+  readonly stateDot: ReactNode | null;
 }
+
+/**
+ * The title's box with a state slot, its padding the slot: 6px of gap, the
+ * 8px dot, then the close button's 12px. Its limits are the plain title's
+ * own (`min-w-[7ch]`, then `max-w-60` with `pr-5` in a task pane, else
+ * `max-w-40` with no padding) plus the width the padding adds, so a tab with
+ * a slot is one fixed width wider than without, whatever its title's length:
+ * 6px in a task pane, 26px in any other.
+ */
+const STATE_SLOT_TITLE_CLASS = {
+  taskPane: "pr-[26px] min-w-[calc(7ch+6px)] max-w-[calc(15rem+6px)]",
+  other: "pr-[26px] min-w-[calc(7ch+26px)] max-w-[calc(10rem+26px)]",
+} as const;
 
 function TabItemLabelSlot(props: TabItemLabelSlotProps) {
   const {
@@ -1334,17 +1355,29 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     onClose,
     tabInstanceId,
     tabIndex,
-    stateSlot,
+    stateDot,
   } = props;
+  const stateSlot = stateDot !== null;
 
   if (isEditing) {
     return (
-      <input
-        {...inputProps}
-        aria-label="Edit tab title"
-        data-testid={`tab-title-input-${tabInstanceId}`}
-        className="h-6 min-w-[7ch] max-w-40 rounded-sm border border-border bg-background px-1 text-ui-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      />
+      <>
+        <input
+          {...inputProps}
+          aria-label="Edit tab title"
+          data-testid={`tab-title-input-${tabInstanceId}`}
+          className="h-6 min-w-[7ch] max-w-40 rounded-sm border border-border bg-background px-1 text-ui-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        />
+        {stateSlot ? (
+          // After the field, with the close button's room on its right.
+          <span
+            data-testid={`tab-state-slot-${tabInstanceId}`}
+            className="flex w-2 shrink-0 items-center me-3"
+          >
+            {stateDot}
+          </span>
+        ) : null}
+      </>
     );
   }
 
@@ -1353,11 +1386,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
       {/* The title keeps the tab width stable; hints share its overlay.
           On release, restore the title and close control together without an exit fade. */}
       <span
-        className={cn(
-          "relative min-w-[7ch]",
-          taskPane ? "max-w-60" : "max-w-40",
-          taskPane && !stateSlot && "pr-5",
-        )}
+        className={cn("relative", stateSlotTitleClass(stateSlot, taskPane))}
       >
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1407,6 +1436,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             </span>
           ) : null}
         </span>
+        {stateSlot ? (
+          <span
+            data-testid={`tab-state-slot-${tabInstanceId}`}
+            className="absolute top-1/2 right-3 flex w-2 -translate-y-1/2 items-center"
+          >
+            {stateDot}
+          </span>
+        ) : null}
       </span>
       {leaderBadge === null ? (
         <button

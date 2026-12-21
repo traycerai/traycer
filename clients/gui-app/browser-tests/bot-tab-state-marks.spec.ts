@@ -10,6 +10,7 @@ declare global {
       chatId: string,
       mark: "failed" | "reply" | "approval" | "working" | null,
     ): void;
+    __setWorkerFailure(chatId: string, failed: boolean): void;
     __activateBotTab(tileInstanceId: string): void;
   }
 }
@@ -352,6 +353,76 @@ test("the painted-dot assertion rejects a hidden dot", async ({ page }) => {
 });
 
 for (const taskPane of [false, true] as const) {
+  test(`worker tabs add the fixed state width over plain chats (task pane: ${String(taskPane)})`, async ({
+    page,
+  }) => {
+    await visit(page, "light", { taskPane });
+    const expectedDifference = taskPane ? 6 : 26;
+    const titles = {
+      short: "X",
+      ordinary: "Ordinary worker",
+      capped:
+        "A capped worker title long enough to reach the maximum canvas tab width",
+    } as const;
+    for (const length of ["short", "ordinary", "capped"] as const) {
+      const chatId = `worker-width-${length}`;
+      const worker = page.getByTestId(`tab-item-${chatId}-tile`);
+      const plain = page.getByTestId(`tab-item-plain-width-${length}-tile`);
+      await worker.scrollIntoViewIfNeeded();
+      const workerWidth = await worker.evaluate(
+        (element) => element.getBoundingClientRect().width,
+      );
+      const plainWidth = await plain.evaluate(
+        (element) => element.getBoundingClientRect().width,
+      );
+      const [workerIconWidth, plainIconWidth] = await Promise.all([
+        worker
+          .locator("svg")
+          .first()
+          .evaluate((element) => element.getBoundingClientRect().width),
+        plain
+          .locator("svg")
+          .first()
+          .evaluate((element) => element.getBoundingClientRect().width),
+      ]);
+      expect(workerIconWidth).toBe(14);
+      expect(plainIconWidth).toBe(14);
+      const difference = workerWidth - plainWidth;
+      expect(Math.abs(difference - expectedDifference)).toBeLessThanOrEqual(
+        0.5,
+      );
+
+      await expect(
+        worker.getByTestId(`tab-state-slot-${chatId}-tile`),
+      ).toHaveCount(1);
+      await worker.click();
+      await page.evaluate(
+        (id) => window.__activateBotTab(id),
+        `${chatId}-tile`,
+      );
+      const before = await worker.evaluate(
+        (element) => element.getBoundingClientRect().width,
+      );
+      await page.evaluate((id) => window.__setWorkerFailure(id, true), chatId);
+      await expect(worker.locator("[data-status-dot]")).toBeVisible();
+      if (length === "capped") {
+        await assertDotPlacement(worker, titles.capped, "worker-mark", true);
+      }
+      expect(
+        await worker.evaluate(
+          (element) => element.getBoundingClientRect().width,
+        ),
+      ).toBe(before);
+      await page.evaluate((id) => window.__setWorkerFailure(id, false), chatId);
+      await expect(worker.locator("[data-status-dot]")).toHaveCount(0);
+      expect(
+        await worker.evaluate(
+          (element) => element.getBoundingClientRect().width,
+        ),
+      ).toBe(before);
+    }
+  });
+
   test(`an idle tab keeps its width and controls through state changes (task pane: ${String(taskPane)})`, async ({
     page,
   }) => {
