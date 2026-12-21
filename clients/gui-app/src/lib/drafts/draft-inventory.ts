@@ -194,9 +194,7 @@ function poolChatRow(
 ): DraftInventoryRow | null {
   if (draft.kind !== "chat-composer" && draft.kind !== "new-chat") return null;
   const { draftId, ownerHostId, lastTouchedAt, target, portable } = draft;
-  // The address used for titles and open tiles follows the migrated chat.
-  // Preserve the pool document as received for the next revisioned save.
-  const { epicId } = target;
+  const { epicId, chatId } = target;
   if (epicId === null || isEmptyLandingDraftContent(portable.content))
     return null;
   const fields = {
@@ -223,8 +221,7 @@ function poolChatRow(
         EPIC_TITLE_FALLBACK,
     };
   }
-  if (target.chatId === null) return null;
-  const chatId = cloudChatIdOf(target.chatId);
+  if (chatId === null) return null;
   const key = chatDraftKey({ epicId, chatId });
   const local = input.composer[key];
   const titles = local?.draftId === draftId ? local : null;
@@ -233,7 +230,10 @@ function poolChatRow(
     ...fields,
     kind: "chat",
     ...commonFields(draftId, portable.content, lastTouchedAt, chatTitle),
-    open: input.openChatDraftKeys.has(key),
+    // The tile follows the migrated chat. Titles and deletes use the stored draft address.
+    open: input.openChatDraftKeys.has(
+      chatDraftKey({ epicId, chatId: cloudChatIdOf(chatId) }),
+    ),
     chatId,
     chatTitle,
     epicTitle: titles?.epicTitle ?? EPIC_TITLE_FALLBACK,

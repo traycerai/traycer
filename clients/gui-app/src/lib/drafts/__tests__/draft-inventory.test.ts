@@ -640,7 +640,7 @@ describe("pool rows", () => {
     ]);
   });
 
-  it("projects a pool chat onto its canonical open address and keeps the wire target", () => {
+  it("matches the migrated tile but looks up the pool title at the original chat address", () => {
     const wireChatId =
       "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
     const canonicalChatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
@@ -652,6 +652,12 @@ describe("pool rows", () => {
     const [row] = list({
       scope: LANDING_SCOPE,
       filter: "all",
+      composer: {
+        [chatDraftKey(epic1Chat(wireChatId))]: chatDraft({
+          draftId: wireDraft.draftId,
+          ownerHostId: wireDraft.ownerHostId,
+        }),
+      },
       poolDrafts: [wireDraft],
       poolScopeId: "scope-a",
       openChatDraftKeys: new Set([
@@ -663,7 +669,9 @@ describe("pool rows", () => {
       id: "pool-chat",
       kind: "chat",
       epicId: "epic-1",
-      chatId: canonicalChatId,
+      chatId: wireChatId,
+      chatTitle: "Refactor the parser",
+      epicTitle: "Parser work",
       open: true,
       poolScopeId: "scope-a",
     });
