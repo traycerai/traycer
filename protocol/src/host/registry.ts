@@ -1307,6 +1307,7 @@ import {
   hostNotificationsMarkAllRead,
   hostNotificationsMarkAllReadUpgradeV10ToV11,
   hostNotificationsMarkAllReadV11,
+  hostNotificationsWatch,
   hostNotificationsMarkRead,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
@@ -8792,6 +8793,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostPreviousAccountRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.notifications.watch": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostNotificationsWatch,
           upgradeFromPreviousVersion: null,
         },
       },
