@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
@@ -136,17 +141,22 @@ const LIST_KEY = [
   "invitation-user",
 ] as const;
 
-function watchListInvalidation(queryClient: QueryClient, order: string[]) {
-  queryClient.setQueryData(LIST_KEY, { environments: [] });
-  const invalidate = queryClient.invalidateQueries.bind(queryClient);
-  return vi
-    .spyOn(queryClient, "invalidateQueries")
-    .mockImplementation((filters, options) => {
-      const list = queryClient.getQueryCache().find({ queryKey: LIST_KEY });
-      if (list !== undefined && filters?.predicate?.(list) === true)
-        order.push("invalidate-list");
-      return invalidate(filters, options);
-    });
+function watchListReads(queryClient: QueryClient, order: string[]): void {
+  renderHook(
+    () =>
+      useQuery(
+        queryOptions({
+          queryKey: LIST_KEY,
+          initialData: { environments: [] },
+          staleTime: Infinity,
+          queryFn: () => {
+            order.push("read-list");
+            return { environments: [] };
+          },
+        }),
+      ),
+    { wrapper: createWrapper(queryClient) },
+  );
 }
 
 function listInvalidated(queryClient: QueryClient): boolean {
@@ -192,13 +202,16 @@ describe("invitation acceptance clears the local host door state", () => {
     );
     const directoryRefresh = vi.fn(() => Promise.resolve([]));
     const order: string[] = [];
+    const started = deferred<void>();
     const reread = deferred<LiveRevalidationOutcome>();
     mocks.revalidate.mockImplementation(() => {
       order.push("revalidate");
+      started.resolve();
       return reread.promise;
     });
     installAuth(accept, context, directoryRefresh);
-    const invalidateQueries = watchListInvalidation(queryClient, order);
+    watchListReads(queryClient, order);
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
     const { result } = renderHook(
       () => useEnvironmentInvitationAcceptMutation(),
       { wrapper: createWrapper(queryClient) },
@@ -207,10 +220,11 @@ describe("invitation acceptance clears the local host door state", () => {
     const mutation: { value: Promise<unknown> | null } = { value: null };
     await act(async () => {
       mutation.value = result.current.mutateAsync({ environmentId: "team-1" });
-      await vi.waitFor(() => expect(order).toEqual(["revalidate"]));
+      await started.promise;
     });
-    // The account read is held: a list invalidation made alongside it would already be in `order`.
-    expect(listInvalidated(queryClient)).toBe(false);
+    // A new subscriber must see a stale list, but this mounted reader waits for the account.
+    expect(listInvalidated(queryClient)).toBe(true);
+    expect(order).toEqual(["revalidate"]);
 
     await act(async () => {
       reread.resolve({ kind: "superseded" });
@@ -226,16 +240,15 @@ describe("invitation acceptance clears the local host door state", () => {
     });
     expect(directoryRefresh).toHaveBeenCalledOnce();
     expect(mocks.refreshHostFleet).toHaveBeenCalledOnce();
-    // The list joins each row to the account's teams, so it is invalidated after the account read.
-    expect(order).toEqual(["revalidate", "invalidate-list"]);
-    expect(listInvalidated(queryClient)).toBe(true);
+    expect(order).toEqual(["revalidate", "read-list"]);
+    expect(listInvalidated(queryClient)).toBe(false);
   });
 
   it.each([
     ["rejects", () => Promise.reject(new Error("authn is down"))],
     ["answers network-error", () => Promise.resolve({ kind: "network-error" })],
   ] satisfies [string, () => Promise<LiveRevalidationOutcome>][])(
-    "still invalidates the environment list when the account read %s",
+    "still refreshes the environment list when the account read %s",
     async (_name, answer) => {
       const order: string[] = [];
       mocks.revalidate.mockImplementation(() => {
@@ -247,7 +260,7 @@ describe("invitation acceptance clears the local host door state", () => {
         createContext("direct-user"),
         () => Promise.resolve([]),
       );
-      watchListInvalidation(queryClient, order);
+      watchListReads(queryClient, order);
       const { result } = renderHook(
         () => useEnvironmentInvitationAcceptMutation(),
         { wrapper: createWrapper(queryClient) },
@@ -257,8 +270,8 @@ describe("invitation acceptance clears the local host door state", () => {
         await result.current.mutateAsync({ environmentId: "team-1" });
       });
 
-      expect(order).toEqual(["revalidate", "invalidate-list"]);
-      expect(listInvalidated(queryClient)).toBe(true);
+      expect(order).toEqual(["revalidate", "read-list"]);
+      expect(listInvalidated(queryClient)).toBe(false);
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
     },
   );
