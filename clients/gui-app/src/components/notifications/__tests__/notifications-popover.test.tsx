@@ -2473,9 +2473,10 @@ describe("NotificationsPopover", () => {
       expect(ids).toEqual(["global:collab"]);
     });
     expect(screen.queryByText("Needs attention")).toBeNull();
-    expect(screen.getByTestId("notifications-mark-all-read").disabled).toBe(
-      false,
-    );
+    expect(
+      screen.getByTestId<HTMLButtonElement>("notifications-mark-all-read")
+        .disabled,
+    ).toBe(false);
   });
 
   it("restores Recent rows from the filtered-empty Reset filters control", async () => {

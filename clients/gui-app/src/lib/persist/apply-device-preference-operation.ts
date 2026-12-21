@@ -191,7 +191,8 @@ function applyListOperation(
 
 function claimed(
   claim:
-    { readonly won: true; readonly record: object } | { readonly won: false },
+    | { readonly won: true; readonly record: object }
+    | { readonly won: false },
   state: PreferenceFieldRecord,
 ): StateResult {
   return claim.won
