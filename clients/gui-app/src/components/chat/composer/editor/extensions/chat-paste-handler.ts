@@ -1,5 +1,5 @@
 import { Extension } from "@tiptap/core";
-import { Plugin, type EditorState } from "@tiptap/pm/state";
+import { Plugin, type EditorState, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   DOMParser as ProseMirrorDOMParser,
@@ -16,6 +16,7 @@ import { normalizeComposerContent } from "@/lib/composer/composer-content-normal
 import { sanitizeMarkdownHtml } from "@/lib/composer/markdown-paste";
 import { normalizeSliceSoftBreaks } from "@/lib/composer/normalize-soft-breaks";
 import {
+  mentionAttachmentFromAttrs,
   parseLeadingSlashCommand,
   slashCommandParagraph,
   slashCommandPlainTextFromAttrs,
@@ -36,6 +37,7 @@ import {
   leadingTokenInDocument,
 } from "./slash-command-extension";
 import type { ComposerPickerStore } from "../../picker/composer-picker-store";
+import { chatMentionableInBox } from "../../picker/task-bot-mention-entries";
 
 const BOLD_MARK = { type: "bold" };
 
@@ -359,6 +361,15 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
             },
           },
         }),
+        new Plugin({
+          appendTransaction: (transactions, _oldState, newState) =>
+            transactions.some(pastedOrDropped)
+              ? ownChatMentionsAsText(
+                  newState,
+                  deps.pickerStore.getState().ownChatId,
+                )
+              : null,
+        }),
       ];
     },
   });
@@ -453,6 +464,54 @@ function capPastedFileAttachmentFragment(
     return Fragment.fromArray(kept);
   };
   return { fragment: visit(fragment), refusedNames };
+}
+
+/** Whether a transaction put pasted or dropped content in the document. */
+function pastedOrDropped(tr: Transaction): boolean {
+  if (!tr.docChanged) return false;
+  if (tr.getMeta(COMPOSER_PASTE_META) === true) return true;
+  const uiEvent: unknown = tr.getMeta("uiEvent");
+  return uiEvent === "paste" || uiEvent === "drop";
+}
+
+/**
+ * Every mention of the box's own chat, which the @-menu and a drop never
+ * offer it (`chatMentionableInBox`), replaced by its name as plain text, so
+ * a paste or a drop of a copied chip cannot bring one in by any route. The
+ * name carries no `@`, which would reopen the mention menu on it. `null`
+ * when there is none.
+ */
+function ownChatMentionsAsText(
+  state: EditorState,
+  ownChatId: string | null,
+): Transaction | null {
+  if (ownChatId === null) return null;
+  const found: {
+    readonly pos: number;
+    readonly node: ProseMirrorNode;
+    readonly label: string;
+  }[] = [];
+  state.doc.descendants((node, pos) => {
+    if (node.type.name !== "mention") return true;
+    const mention = mentionAttachmentFromAttrs(node.attrs);
+    if (
+      mention !== null &&
+      mention.contextType === "chat" &&
+      mention.chatId !== null &&
+      !chatMentionableInBox(mention.chatId, ownChatId)
+    ) {
+      found.push({ pos, node, label: mention.label });
+    }
+    return false;
+  });
+  if (found.length === 0) return null;
+  const tr = state.tr;
+  for (const { pos, node, label } of found.toReversed()) {
+    const end = pos + node.nodeSize;
+    if (label.length === 0) tr.delete(pos, end);
+    else tr.replaceWith(pos, end, state.schema.text(label, node.marks));
+  }
+  return tr.setMeta(COMPOSER_PASTE_META, true);
 }
 
 function plainSlashContent(node: JsonContent): JsonContent | null {
