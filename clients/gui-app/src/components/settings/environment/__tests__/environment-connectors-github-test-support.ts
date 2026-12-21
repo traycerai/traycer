@@ -56,6 +56,11 @@ export function spinningButtons(scope: HTMLElement): HTMLElement[] {
     .filter((button) => button.querySelector(SPINNER) !== null);
 }
 
+/** The muted spinners of `scope`, whether or not a button holds them. */
+export function spinners(scope: HTMLElement): Element[] {
+  return [...scope.querySelectorAll(SPINNER)];
+}
+
 /** One account GitHub has not connected yet: a request waiting for an owner. */
 export const WAITING_ACCOUNT = githubAccount(1, {
   status: "awaiting_approval",

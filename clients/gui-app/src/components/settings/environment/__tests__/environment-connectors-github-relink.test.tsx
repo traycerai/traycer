@@ -9,6 +9,7 @@ import {
   json,
   newWorld,
   rowOf,
+  spinners,
   spinningButtons,
   topConnect,
   githubServicesAnswer,
@@ -207,36 +208,58 @@ describe("the relink offer on the Connectors page", () => {
     expect(within(github).queryByText(CHANGED_LINE)).toBeNull();
   });
 
-  it("shows no progress on the Connect buttons while the relink press waits for its prepare", async () => {
-    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
-    const { harness, wire, runtime } = await mountGithubReturns(
-      newWorld([APPROVED_ACCOUNT]),
-      "editor",
-      {
-        attempt: (call, operation) =>
-          operation === "redeem"
-            ? wireEnvelope(call, MISMATCH, WIRE_PHASE_ID)
-            : null,
-        prepare: (call) =>
-          call.body.purpose === "person-link" ? held.promise : null,
-      },
-    );
-    renderPage(harness);
-    const github = await githubItem();
-    fireEvent.click(topConnect(github));
-    await awaitLaunch(runtime);
-    returnFromBrowser(wire);
-    expect(await within(github).findByText(FAILED_LINE)).toBeTruthy();
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+  it.each([
+    { state: "zero accounts", accounts: [], connects: 1 },
+    { state: "an approved account", accounts: [APPROVED_ACCOUNT], connects: 2 },
+  ])(
+    "replaces the failed line and the recovery Link with the person link's own waiting status and one spinner outside every button while its prepare is held, beside $state",
+    async ({ accounts, connects }) => {
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      const { harness, wire, runtime } = await mountGithubReturns(
+        newWorld(accounts),
+        "editor",
+        {
+          attempt: (call, operation) =>
+            operation === "redeem"
+              ? wireEnvelope(call, MISMATCH, WIRE_PHASE_ID)
+              : null,
+          prepare: (call) =>
+            call.body.purpose === "person-link" ? held.promise : null,
+        },
+      );
+      renderPage(harness);
+      const github = await githubItem();
+      fireEvent.click(topConnect(github));
+      await awaitLaunch(runtime);
+      returnFromBrowser(wire);
+      expect(await within(github).findByText(FAILED_LINE)).toBeTruthy();
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-    fireEvent.click(within(github).getByRole("button", { name: LINK }));
+      fireEvent.click(within(github).getByRole("button", { name: LINK }));
 
-    await waitFor(() => expect(wire.prepares()).toHaveLength(2));
-    expect(topConnect(github)).toHaveProperty("disabled", true);
-    expect(spinningButtons(github)).toEqual([]);
-    held.resolve(json(409, { code: "connector_app_update_required" }));
-    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-  });
+      await waitFor(() => expect(wire.prepares()).toHaveLength(2));
+      expect(wire.prepares().map((call) => call.body.purpose)).toEqual([
+        "install",
+        "person-link",
+      ]);
+      expect(linkButtons(github)).toEqual([]);
+      expect(within(github).queryByText(FAILED_LINE)).toBeNull();
+      expect(await within(github).findByText(WAITING_LINE)).toBeTruthy();
+      const progress = spinners(github);
+      expect(progress).toHaveLength(1);
+      expect(progress.at(0)?.closest("button")).toBeNull();
+      expect(spinningButtons(github)).toEqual([]);
+      const connectButtons = within(github).getAllByRole("button", {
+        name: "Connect",
+      });
+      expect(connectButtons).toHaveLength(connects);
+      for (const button of connectButtons)
+        expect(button).toHaveProperty("disabled", true);
+
+      held.resolve(json(409, { code: "connector_app_update_required" }));
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    },
+  );
 
   it("offers no Link my account after a manual-code preview answers the mismatch, though the wire carries the linked login", async () => {
     const { harness, wire, runtime } = await mountAnswering({
