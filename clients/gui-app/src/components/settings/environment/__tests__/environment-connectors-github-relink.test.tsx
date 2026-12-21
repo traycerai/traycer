@@ -841,8 +841,9 @@ describe("the relink offer under the real configuration boundary", () => {
         await deliverSavedInstall(attempt);
         await watch.failed;
         // Ownership is unknown, so Personal reads as a team computer's: the
-        // claim has settled and nothing is offered.
+        // claim has settled and nothing is offered, not even its failed line.
         expect(linkButtons(document.body)).toEqual([]);
+        expect(screen.queryByText(FAILED_LINE)).toBeNull();
         registry.release();
       } else {
         registry.release();
