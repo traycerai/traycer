@@ -85,7 +85,6 @@ export function CommGraphAgentDetailPanel(
               hostId: agent.hostId,
             }}
             mascotSize={14}
-            botStateTile={null}
             thread={null}
             worker={
               <EpicNodeTabIcon
