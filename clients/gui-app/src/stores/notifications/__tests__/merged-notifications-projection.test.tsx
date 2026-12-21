@@ -1,21 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import * as Y from "yjs";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
+  HostNotificationsCloudFeedRowV112,
   HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  createNotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
@@ -41,7 +31,6 @@ import {
 } from "@/stores/notifications/cloud-notifications-store";
 import {
   appLocalFeedId,
-  globalFeedId,
   hostFeedId,
   otherOriginFeedId,
   notificationBellAccessibleLabel,
@@ -58,11 +47,6 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
 import { collabInviteRow } from "./collab-invite-row-fixture";
 
 const reconnectEngine = createHostReconnectEngine();
@@ -323,82 +307,6 @@ function appLocalEntry(
 }
 
 /** An informational collaboration row: news about a task the person has. */
-function globalEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-      epicId: "epic-1",
-      artifactType: "spec",
-      artifactId: "artifact-1",
-      threadId: "thread-1",
-      actorName: "Alice",
-    },
-  };
-}
-
-/** The collaboration row that counts on the bell: a task shared with them. */
-function invitedEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.INVITED,
-      epicId: "epic-1",
-      actorName: "Alice",
-    },
-  };
-}
-
-function buildSnapshot(entries: ReadonlyArray<NotificationEntry>): Uint8Array {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  return Y.encodeStateAsUpdate(donor);
-}
-
-function openGlobalStream(): {
-  readonly seed: (entries: ReadonlyArray<NotificationEntry>) => void;
-} {
-  let current: NotificationsStreamCallbacks | null = null;
-  openNotificationsStream(
-    reconnectEngine,
-    (callbacks) => {
-      current = callbacks;
-      return {
-        applyUpdate: () => {},
-        close: () => {},
-      };
-    },
-    null,
-  );
-  return {
-    seed: (entries) => {
-      if (current === null) throw new Error("stream factory not invoked");
-      current.onSnapshot({ schemaVersion: "2" }, buildSnapshot(entries));
-    },
-  };
-}
-
-function seedGlobal(entries: ReadonlyArray<NotificationEntry>): void {
-  openGlobalStream().seed(entries);
-}
-
 function applyHostSnapshot(
   entries: ReadonlyArray<HostNotificationEntry | HostNotificationFeedEntry>,
   summary: HostNotificationsSummaryV110,
@@ -443,6 +351,55 @@ function seedAppLocal(entries: ReadonlyArray<AppLocalNotificationEntry>): void {
   }
 }
 
+function seedCloudRows(
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+): void {
+  useCloudNotificationsStore.getState().applySnapshot({
+    rows,
+    summary: {
+      totalCount: rows.length,
+      unreadCount: rows.filter((row) => row.entry.readAt === null).length,
+      attentionCount: rows.filter(
+        (row) =>
+          row.entry.readAt === null && row.entry.severity === "needs_action",
+      ).length,
+    },
+    version: 1,
+  });
+}
+
+function collabThreadRow(input: {
+  readonly entryId: string;
+  readonly updatedAt: number;
+  readonly readAt: number | null;
+}): HostNotificationsCloudFeedRowV112 {
+  return {
+    entryId: input.entryId,
+    originHostId: "00000000-0000-0000-0000-000000000000",
+    coalesceKey: `collab:comment:threadCreated:${input.entryId}`,
+    entry: {
+      id: input.entryId,
+      updatedAt: input.updatedAt,
+      readAt: input.readAt,
+      kind: "collab.thread.created",
+      sourceRef: null,
+      severity: "info",
+      outcome: "completed",
+      epicId: "epic-1",
+      chatId: null,
+      payload: {
+        kind: "collab_thread_created",
+        epicId: "epic-1",
+        artifactType: "spec",
+        artifactId: "artifact-1",
+        threadId: input.entryId,
+        actorName: "Alice",
+      },
+    },
+    presentation: { epicTitle: "Roadmap", chatTitle: null },
+  };
+}
+
 function resetPopoverFilters(): void {
   useNotificationsPopoverStore.setState({
     open: false,
@@ -468,7 +425,6 @@ describe("merged notification projection (Attention / Recent)", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     notificationFeedModeRef.value = "local";
     resetPopoverFilters();
@@ -485,20 +441,23 @@ describe("merged notification projection (Attention / Recent)", () => {
   });
 
   // Equal timestamps must tie-break feedId ASC (matches SQLite id ASC); pre-fix DESC would reverse these.
-  it("breaks equal-createdAt ties by ascending feedId", () => {
+  it("breaks timestamp ties by plane and then ascending feedId", () => {
     applyHostSnapshot(
       [hostDone("zebra", 100, null), hostDone("alpha", 100, null)],
       { unreadCount: 2, attentionCount: 0 },
     );
     seedAppLocal([appLocalEntry("mid", 100, null)]);
-    seedGlobal([globalEntry("beta", 100, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "beta", updatedAt: 100, readAt: null }),
+    ]);
 
     const { result: all } = renderHook(() => useFeedIds());
     expect(all.current).toEqual([
       appLocalFeedId("mid"),
-      globalFeedId("beta"),
       hostFeedId("alpha"),
       hostFeedId("zebra"),
+      cloudNotificationFeedId("beta"),
     ]);
   });
 
@@ -525,7 +484,10 @@ describe("merged notification projection (Attention / Recent)", () => {
       { unreadCount: 3, attentionCount: 2 },
     );
     seedAppLocal([appLocalEntry("app-fail", 70, null)]);
-    seedGlobal([globalEntry("global-1", 60, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "global-1", updatedAt: 60, readAt: null }),
+    ]);
 
     const { result: attention } = renderHook(() =>
       useAttentionNotificationIds(),
@@ -538,7 +500,7 @@ describe("merged notification projection (Attention / Recent)", () => {
       hostFeedId("failure"),
       hostFeedId("done"),
       appLocalFeedId("app-fail"),
-      globalFeedId("global-1"),
+      cloudNotificationFeedId("global-1"),
     ];
     expect(new Set(all.current)).toEqual(new Set(expected));
 
@@ -560,14 +522,15 @@ describe("merged notification projection (Attention / Recent)", () => {
     ]);
     expect(recent.current).toEqual([
       hostFeedId("done"),
-      globalFeedId("global-1"),
+      cloudNotificationFeedId("global-1"),
     ]);
   });
 
   it("keeps informational collaboration rows in Recent only", () => {
-    seedGlobal([
-      globalEntry("g-unread", 50, null),
-      globalEntry("g-read", 40, 10),
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "g-unread", updatedAt: 50, readAt: null }),
+      collabThreadRow({ entryId: "g-read", updatedAt: 40, readAt: 10 }),
     ]);
 
     const { result: attention } = renderHook(() =>
@@ -577,15 +540,20 @@ describe("merged notification projection (Attention / Recent)", () => {
 
     expect(attention.current).toEqual([]);
     expect(recent.current).toEqual([
-      globalFeedId("g-unread"),
-      globalFeedId("g-read"),
+      cloudNotificationFeedId("g-unread"),
+      cloudNotificationFeedId("g-read"),
     ]);
   });
 
   it("places an unread task invitation in Attention and moves it to Recent once read", () => {
-    seedGlobal([
-      invitedEntry("invite-unread", 50, null),
-      invitedEntry("invite-read", 40, 10),
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabInviteRow({
+        entryId: "invite-unread",
+        epicId: "epic-1",
+        readAt: null,
+      }),
+      collabInviteRow({ entryId: "invite-read", epicId: "epic-1", readAt: 10 }),
     ]);
 
     const { result: attention } = renderHook(() =>
@@ -593,8 +561,10 @@ describe("merged notification projection (Attention / Recent)", () => {
     );
     const { result: recent } = renderHook(() => useRecentNotificationIds());
 
-    expect(attention.current).toEqual([globalFeedId("invite-unread")]);
-    expect(recent.current).toEqual([globalFeedId("invite-read")]);
+    expect(attention.current).toEqual([
+      cloudNotificationFeedId("invite-unread"),
+    ]);
+    expect(recent.current).toEqual([cloudNotificationFeedId("invite-read")]);
   });
 
   it("keeps an unread task invitation out of the blocking count: no agent is waiting", () => {
@@ -602,7 +572,10 @@ describe("merged notification projection (Attention / Recent)", () => {
       unreadCount: 1,
       attentionCount: 1,
     });
-    seedGlobal([invitedEntry("invite", 50, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabInviteRow({ entryId: "invite", epicId: "epic-1", readAt: null }),
+    ]);
 
     const { result } = renderHook(() => ({
       attention: useAttentionNotificationIds(),
@@ -611,7 +584,7 @@ describe("merged notification projection (Attention / Recent)", () => {
 
     expect(result.current.attention).toEqual([
       hostFeedId("prompt"),
-      globalFeedId("invite"),
+      cloudNotificationFeedId("invite"),
     ]);
     expect(result.current.blocking).toBe(1);
   });
@@ -731,7 +704,6 @@ describe("local-mode unread count", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     notificationFeedModeRef.value = "local";
     activeHostIdRef.value = mockLocalHostEntry.hostId;
@@ -771,7 +743,6 @@ describe("cloud feed projection authority", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useSettingsStore.setState({
       notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
@@ -815,7 +786,7 @@ describe("cloud feed projection authority", () => {
   }
 
   function deliverCloud(
-    rows: ReadonlyArray<HostNotificationsCloudFeedRow>,
+    rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
     summary: { unreadCount: number; attentionCount: number },
   ): void {
     useCloudNotificationsStore.getState().applySnapshot({
@@ -924,17 +895,26 @@ describe("cloud feed projection authority", () => {
   });
 
   it("lists an older host's rows as released beside the cloud, app-local and collaboration rows, newest first", () => {
-    deliverCloud([fromServingHost(cloudDone("entry-cloud", 95, null))], {
-      unreadCount: 1,
-      attentionCount: 0,
-    });
+    deliverCloud(
+      [
+        fromServingHost(cloudDone("entry-cloud", 95, null)),
+        collabThreadRow({
+          entryId: "collab-thread",
+          updatedAt: 80,
+          readAt: null,
+        }),
+      ],
+      {
+        unreadCount: 2,
+        attentionCount: 0,
+      },
+    );
     // No copy version reported: the host serves its projection as released.
     applyHostSnapshot(
       [hostDone("local-host", 100, null), hostDone("older-host", 50, null)],
       { unreadCount: 2, attentionCount: 0 },
     );
     seedAppLocal([appLocalEntry("local-app", 90, null)]);
-    seedGlobal([globalEntry("local-global", 80, null)]);
 
     const { result } = renderCenter();
 
@@ -942,7 +922,7 @@ describe("cloud feed projection authority", () => {
       hostFeedId("local-host"),
       cloudNotificationFeedId("entry-cloud"),
       appLocalFeedId("local-app"),
-      globalFeedId("local-global"),
+      cloudNotificationFeedId("collab-thread"),
       hostFeedId("older-host"),
     ]);
     // The cloud row, both host rows and the comment; the app-local row is
@@ -1788,7 +1768,8 @@ describe("Recent filters leave Attention invariant", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    notificationFeedModeRef.value = "local";
     resetPopoverFilters();
     window.localStorage.clear();
   });
@@ -1807,7 +1788,10 @@ describe("Recent filters leave Attention invariant", () => {
       { unreadCount: 2, attentionCount: 1 },
     );
     seedAppLocal([appLocalEntry("app-read", 70, 5)]);
-    seedGlobal([globalEntry("collab", 60, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "collab", updatedAt: 60, readAt: null }),
+    ]);
 
     const { result: attention } = renderHook(() =>
       useAttentionNotificationIds(),
@@ -1820,7 +1804,7 @@ describe("Recent filters leave Attention invariant", () => {
       hostFeedId("done-unread"),
       hostFeedId("done-read"),
       appLocalFeedId("app-read"),
-      globalFeedId("collab"),
+      cloudNotificationFeedId("collab"),
     ]);
 
     act(() => {
@@ -1829,7 +1813,7 @@ describe("Recent filters leave Attention invariant", () => {
     expect(attention.current).toEqual(attentionBefore);
     expect(recent.current).toEqual([
       hostFeedId("done-unread"),
-      globalFeedId("collab"),
+      cloudNotificationFeedId("collab"),
     ]);
 
     act(() => {
@@ -1839,7 +1823,7 @@ describe("Recent filters leave Attention invariant", () => {
     expect(attention.current).toEqual(attentionBefore);
     expect(recent.current).toEqual([
       appLocalFeedId("app-read"),
-      globalFeedId("collab"),
+      cloudNotificationFeedId("collab"),
     ]);
 
     act(() => {
@@ -1897,33 +1881,14 @@ describe("Recent filters leave Attention invariant", () => {
       useNotificationsPopoverStore.getState().categories.has("collaboration"),
     ).toBe(false);
   });
-
-  it("drops a global row from Recent immediately after store markAsRead while unreadOnly is active", () => {
-    // Regression: reading global entries via the store
-    // must invalidate the filtered Recent projection. Going through
-    // useMergedNotificationsActions would mask a missing entries dep.
-    seedGlobal([globalEntry("collab-unread", 60, null)]);
-
-    act(() => {
-      useNotificationsPopoverStore.getState().setUnreadOnly(true);
-    });
-
-    const { result: recent } = renderHook(() => useRecentNotificationIds());
-    expect(recent.current).toEqual([globalFeedId("collab-unread")]);
-
-    act(() => {
-      useNotificationsStore.getState().markAsRead("collab-unread");
-    });
-
-    expect(recent.current).toEqual([]);
-  });
 });
 
 describe("useNotificationBellState", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    notificationFeedModeRef.value = "local";
     window.localStorage.clear();
     useSettingsStore.setState({
       notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
@@ -2003,9 +1968,12 @@ describe("useNotificationBellState", () => {
     expect(result.current).toEqual({ kind: "attention", count: 1 });
   });
 
-  it("counts room info as a quiet dot only while Info is enabled", () => {
+  it("counts cloud collaboration info as a quiet dot only while Info is enabled", () => {
     applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
-    seedGlobal([globalEntry("room-info", 20, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "room-info", updatedAt: 20, readAt: null }),
+    ]);
     useSettingsStore.setState({
       notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: false },
     });
@@ -2024,16 +1992,21 @@ describe("useNotificationBellState", () => {
     expect(result.current.bell).toEqual({ kind: "quietDot" });
   });
 
-  it("counts an unread room invitation and respects the bell setting", () => {
+  it("counts an unread cloud invitation and respects the bell setting", () => {
     applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
-    seedGlobal([invitedEntry("invite", 20, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabInviteRow({ entryId: "invite", epicId: "epic-1", readAt: null }),
+    ]);
 
     const { result } = renderHook(() => ({
       bell: useNotificationBellState(),
       unreadCount: useMergedNotificationUnreadCount(),
       attention: useAttentionNotificationIds(),
     }));
-    expect(result.current.attention).toEqual([globalFeedId("invite")]);
+    expect(result.current.attention).toEqual([
+      cloudNotificationFeedId("invite"),
+    ]);
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
     expect(result.current.unreadCount).toBe(1);
 
@@ -2047,10 +2020,15 @@ describe("useNotificationBellState", () => {
     });
     expect(result.current.bell).toEqual({ kind: "clear" });
     expect(result.current.unreadCount).toBe(1);
-    expect(result.current.attention).toEqual([globalFeedId("invite")]);
+    expect(result.current.attention).toEqual([
+      cloudNotificationFeedId("invite"),
+    ]);
 
     act(() => {
-      seedGlobal([globalEntry("comment", 10, null)]);
+      seedCloudRows([
+        collabInviteRow({ entryId: "invite", epicId: "epic-1", readAt: null }),
+        collabThreadRow({ entryId: "comment", updatedAt: 10, readAt: null }),
+      ]);
       useSettingsStore.setState({
         notificationNotify: {
           ...DEFAULT_NOTIFICATION_NOTIFY,
@@ -2063,45 +2041,15 @@ describe("useNotificationBellState", () => {
     expect(result.current.unreadCount).toBe(2);
   });
 
-  it("counts room invitations alongside the cloud feed unless muted on the bell", () => {
-    notificationFeedModeRef.value = "cloud";
-    try {
-      useCloudNotificationsStore.getState().applySnapshot({
-        rows: [],
-        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-        version: 1,
-      });
-      seedGlobal([invitedEntry("invite", 20, null)]);
-
-      const { result } = renderHook(() => ({
-        bell: useNotificationBellState(),
-        unreadCount: useMergedNotificationUnreadCount(),
-      }));
-      expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
-      expect(result.current.unreadCount).toBe(1);
-
-      act(() => {
-        useSettingsStore.setState({
-          notificationNotify: {
-            ...DEFAULT_NOTIFICATION_NOTIFY,
-            needs_action: false,
-          },
-        });
-      });
-      expect(result.current.bell).toEqual({ kind: "clear" });
-      expect(result.current.unreadCount).toBe(1);
-    } finally {
-      notificationFeedModeRef.value = "local";
-      useCloudNotificationsStore.getState().reset();
-    }
-  });
-
   it("returns quietDot when there is unread activity but no attention", () => {
     applyHostSnapshot([hostDone("done", 10, null)], {
       unreadCount: 1,
       attentionCount: 0,
     });
-    seedGlobal([globalEntry("g1", 5, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "g1", updatedAt: 5, readAt: null }),
+    ]);
 
     const { result } = renderHook(() => useNotificationBellState());
     expect(result.current).toEqual({ kind: "quietDot" });
@@ -2113,17 +2061,17 @@ describe("useNotificationBellState", () => {
       attentionCount: 0,
     });
     seedAppLocal([appLocalEntry("app", 5, 1)]);
-    seedGlobal([globalEntry("g1", 3, 1)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "g1", updatedAt: 3, readAt: 1 }),
+    ]);
 
     const { result } = renderHook(() => useNotificationBellState());
     expect(result.current).toEqual({ kind: "clear" });
   });
 
-  it("returns unknown whenever host summary is null, even with exact app/global unreads", () => {
-    // Host store starts with summary null; leave it that way.
+  it("returns unknown while the local host summary is missing", () => {
     seedAppLocal([appLocalEntry("app", 10, null)]);
-    seedGlobal([globalEntry("g1", 5, null)]);
-
     const { result } = renderHook(() => useNotificationBellState());
     expect(result.current).toEqual({ kind: "unknown" });
     expect(useHostNotificationsStore.getState().summary).toBeNull();
@@ -2175,7 +2123,8 @@ describe("host unavailable / partial center state", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    notificationFeedModeRef.value = "local";
     resetPopoverFilters();
     window.localStorage.clear();
     activeHostIdRef.value = null;
@@ -2188,9 +2137,12 @@ describe("host unavailable / partial center state", () => {
     cleanup();
   });
 
-  it("still surfaces app-local and global rows when host summary is null", () => {
+  it("still surfaces app-local and cloud rows when host summary is null", () => {
     seedAppLocal([appLocalEntry("app", 20, null)]);
-    seedGlobal([globalEntry("collab", 10, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "collab", updatedAt: 10, readAt: null }),
+    ]);
 
     const { result: recent } = renderHook(() => useRecentNotificationIds());
     const { result: all } = renderHook(() => useFeedIds());
@@ -2200,11 +2152,11 @@ describe("host unavailable / partial center state", () => {
 
     expect(all.current).toEqual([
       appLocalFeedId("app"),
-      globalFeedId("collab"),
+      cloudNotificationFeedId("collab"),
     ]);
     // Unread app-local failure is still attention-eligible without a host.
     expect(attention.current).toEqual([appLocalFeedId("app")]);
-    expect(recent.current).toEqual([globalFeedId("collab")]);
+    expect(recent.current).toEqual([cloudNotificationFeedId("collab")]);
   });
 
   it("marks center host state partial when active host id is null", () => {
@@ -2248,7 +2200,8 @@ describe("row category and resolvedAt projection fields", () => {
     notificationFeedModeRef.value = "local";
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    notificationFeedModeRef.value = "local";
     window.localStorage.clear();
   });
 
@@ -2262,7 +2215,10 @@ describe("row category and resolvedAt projection fields", () => {
       { unreadCount: 2, attentionCount: 2 },
     );
     seedAppLocal([appLocalEntry("app", 15, null)]);
-    seedGlobal([globalEntry("g", 10, null)]);
+    notificationFeedModeRef.value = "cloud";
+    seedCloudRows([
+      collabThreadRow({ entryId: "g", updatedAt: 10, readAt: null }),
+    ]);
 
     const { result: prompt } = renderHook(() =>
       useMergedNotificationRow(hostFeedId("prompt")),
@@ -2273,8 +2229,8 @@ describe("row category and resolvedAt projection fields", () => {
     const { result: app } = renderHook(() =>
       useMergedNotificationRow(appLocalFeedId("app")),
     );
-    const { result: global } = renderHook(() =>
-      useMergedNotificationRow(globalFeedId("g")),
+    const { result: cloud } = renderHook(() =>
+      useMergedNotificationRow(cloudNotificationFeedId("g")),
     );
 
     const expected: ReadonlyArray<{
@@ -2285,7 +2241,7 @@ describe("row category and resolvedAt projection fields", () => {
       { row: prompt.current, category: "task", resolvedAt: null },
       { row: fail.current, category: "task", resolvedAt: null },
       { row: app.current, category: "system", resolvedAt: null },
-      { row: global.current, category: "collaboration", resolvedAt: null },
+      { row: cloud.current, category: "collaboration", resolvedAt: null },
     ];
 
     for (const item of expected) {
@@ -2301,7 +2257,9 @@ describe("row category and resolvedAt projection fields", () => {
       attentionCount: 0,
     });
     seedAppLocal([appLocalEntry("app", 20, null)]);
-    seedGlobal([globalEntry("global", 10, null)]);
+    seedCloudRows([
+      collabThreadRow({ entryId: "global", updatedAt: 10, readAt: null }),
+    ]);
 
     const { result } = renderHook(() => useFeedIds());
     expect(result.current).toEqual([]);

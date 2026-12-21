@@ -24,19 +24,6 @@ describe("classifyNotificationLifecycle", () => {
     ).toEqual({ section: "attention", tier: "blocking" });
   });
 
-  it("places an unread global needs_action row in attention as an invitation, never blocking", () => {
-    expect(
-      classifyNotificationLifecycle(
-        input({ source: "global", severity: "needs_action" }),
-      ),
-    ).toEqual({ section: "attention", tier: "invitation" });
-    expect(
-      classifyNotificationLifecycle(
-        input({ source: "global", severity: "needs_action", readAt: 7 }),
-      ),
-    ).toEqual({ section: "recent" });
-  });
-
   it("places an unread cloud collab.invited row in attention as an invitation, and moves it to recent when read", () => {
     expect(
       classifyNotificationLifecycle(
@@ -136,7 +123,7 @@ describe("compareAttentionOrder", () => {
       {
         tier: "invitation" as const,
         createdAt: 4_000,
-        feedId: "global:invite",
+        feedId: "cloud:invite",
       },
       { tier: "failure" as const, createdAt: 2_000, feedId: "host:failure" },
       { tier: "blocking" as const, createdAt: 1_000, feedId: "host:prompt" },
@@ -144,7 +131,7 @@ describe("compareAttentionOrder", () => {
 
     expect(
       rows.toSorted(compareAttentionOrder).map((row) => row.feedId),
-    ).toEqual(["host:prompt", "host:failure", "global:invite"]);
+    ).toEqual(["host:prompt", "host:failure", "cloud:invite"]);
   });
 
   it("orders newest createdAt first within the same tier", () => {

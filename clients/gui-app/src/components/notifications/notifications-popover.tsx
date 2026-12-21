@@ -173,7 +173,7 @@ interface NotificationFeedStatusPresentation {
   /**
    * `degraded` is the amber reading: the cloud feed is not delivering, but
    * the popover is still usable - rows already on this device (the retained
-   * cloud snapshot, app-local and collaboration rows) keep rendering. It is
+   * cloud snapshot, app-local rows) keep rendering. It is
    * never red: nothing is lost, and the relay retries on its own.
    * `neutral` is bootstrap, which claims nothing about health.
    */
@@ -218,15 +218,10 @@ function isMarkAllReadDisabled(input: {
     // fan-out was added for: a local `needs_action` row already read via
     // navigation, still dismissable, and the only thing left to act on.
     //
-    // Everything on the CLOUD-INDEPENDENT side of the fan-out counts here:
-    // the host plane's own unread rows (its liveness is the notification
-    // host's, not the relay's), plus the app-local and collaboration rows,
-    // which are client-side state.
     const cloudIndependentWork =
       actionableHostAttention +
       (input.hasActiveHost ? listed.host + input.cloudModeHostUnread : 0) +
-      listed.appLocal +
-      listed.global;
+      listed.appLocal;
     const cloudWork = input.unreadCount + listed.cloud;
     if (cloudWork === 0 && cloudIndependentWork === 0) return true;
     // Only the cloud LEG needs its connection: with no cloud-independent work
@@ -240,8 +235,7 @@ function isMarkAllReadDisabled(input: {
     input.unreadCount === 0 &&
     actionableHostAttention === 0 &&
     listed.host === 0 &&
-    listed.appLocal === 0 &&
-    listed.global === 0
+    listed.appLocal === 0
   );
 }
 
@@ -344,7 +338,7 @@ function isClearAllDisabled(input: {
   // fans out over every lane the feed renders, so the button is live while
   // ANY of them still holds a row. Gating mixed mode on the cloud lane alone
   // disabled it in exactly the case the fan-out exists for - a populated
-  // host/app-local/global feed behind an empty or unreachable relay.
+  // host/app-local feed behind an empty or unreachable relay.
   //
   // The renderer-local lanes need no connection at all; the host lane needs
   // the notification host, whose liveness is independent of the relay's.
@@ -499,7 +493,7 @@ export function NotificationsPopover(
   // buttons are bound to, and `null` during a disconnect even though the
   // runtime binding is retained.
   const notificationHostId = useNotificationResolveHostId();
-  // Loaded HOST Attention rows (feed ids are `host:<id>`); app-local/global
+  // Loaded HOST Attention rows (feed ids are `host:<id>`); app-local
   // attention is locally actionable and already reflected in `unreadCount`.
   const loadedHostAttentionCount = allAttentionIds.filter((feedId) =>
     feedId.startsWith("host:"),
@@ -616,14 +610,9 @@ export function NotificationsPopover(
   // disconnected: the action intentionally skips an unbound host RPC.
   const hasRetainedHostRows =
     notificationHostId === null && hasLoadedHostNotifications;
-  // Renderer-local lanes - app-local failures and the collaboration room -
-  // are client state, so "Clear all" can always act on them. Read off the
-  // UNFILTERED order for the same reason the host probe above is: the action
-  // clears the whole feed, not the current filter's slice of it.
-  const hasRendererLocalRows = fullOccurrenceOrder.some(
-    (entry) =>
-      entry.feedId.startsWith("app-local:") ||
-      entry.feedId.startsWith("global:"),
+  // Clear all includes app-local failures hidden by the current filter.
+  const hasRendererLocalRows = fullOccurrenceOrder.some((entry) =>
+    entry.feedId.startsWith("app-local:"),
   );
   const occurrenceKeyByFeedId = useMemo(
     () =>
@@ -1308,7 +1297,7 @@ function notificationFeedStatus(input: {
   if (input.feedMode === "local") return null;
   // Every non-bootstrap branch below is worded about the CLOUD feed, not
   // "notifications": in cloud mode the merged list keeps rendering the
-  // retained cloud snapshot plus app-local and collaboration rows while the
+  // retained cloud snapshot plus app-local rows while the
   // relay is down, so a whole-capability "unavailable" would overclaim. The
   // host-origin (v1) stream is deliberately not opened in cloud mode, which is
   // why the copy says "already on this device" rather than promising new

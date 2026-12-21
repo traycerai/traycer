@@ -1,3 +1,6 @@
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -9,7 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -22,7 +24,6 @@ import {
 } from "@tanstack/react-router";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -35,26 +36,10 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-} from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  createNotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
-
-const reconnectEngine = createHostReconnectEngine();
 
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
@@ -136,43 +121,6 @@ function createTestQueryClient(): QueryClient {
       mutations: { retry: false },
     },
   });
-}
-
-function seedEntries(
-  callbacks: NotificationsStreamCallbacks,
-  entries: ReadonlyArray<NotificationEntry>,
-): void {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  callbacks.onSnapshot({ schemaVersion: "2" }, Y.encodeStateAsUpdate(donor));
-}
-
-function openGlobalStream(): {
-  readonly seed: (entries: ReadonlyArray<NotificationEntry>) => void;
-} {
-  let current: NotificationsStreamCallbacks | null = null;
-  openNotificationsStream(
-    reconnectEngine,
-    (callbacks) => {
-      current = callbacks;
-      return {
-        applyUpdate: () => {},
-        close: () => {},
-      };
-    },
-    null,
-  );
-  return {
-    seed: (entries) => {
-      if (current === null) throw new Error("stream factory not invoked");
-      seedEntries(current, entries);
-    },
-  };
 }
 
 function hostDone(
@@ -325,9 +273,15 @@ function renderPopoverRouter(
   onFilterMenuOpenChange: (open: boolean) => void,
 ): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider router={buildPopoverRouter(onFilterMenuOpenChange)} />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider router={buildPopoverRouter(onFilterMenuOpenChange)} />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -492,6 +446,8 @@ function resetStores(): void {
         collaboratorsAvailable: true,
       });
     }
+    if (method === "host.notifications.cloudFeed.markRead")
+      return Promise.resolve({ status: "applied", version: 2 });
     if (
       method === "host.notifications.markRead" ||
       method === "host.notifications.markAllRead"
@@ -506,7 +462,6 @@ function resetStores(): void {
     createRequesterForHostId: () => hostClient,
   };
   hostBindingState.current = { hostClient };
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useNotificationsPopoverStore.setState({
@@ -530,9 +485,10 @@ function resetStores(): void {
 
 describe("notification desktop-pass design corrections", () => {
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     resetStores();
     // The collaboration rows below are cloud-held, and marking one read is a
-    // Notifications-room write - gated on the session's cloud verdict, so
+    // cloud feed write - gated on the session's cloud verdict, so
     // this suite runs signed in. The host rows need no verdict.
     useAuthStore
       .getState()
@@ -645,25 +601,18 @@ describe("notification desktop-pass design corrections", () => {
     });
 
     it("removes the rail after mark-as-read without changing the row class contract", async () => {
-      const stream = openGlobalStream();
-      renderPopoverRouter(noopFilterMenuOpenChange);
       act(() => {
-        stream.seed([
-          {
+        publishCloudRows([
+          commentEntry({
             id: "collab-unread",
-            createdAt: Date.now() - 60_000,
-            readAt: null,
-            event: {
-              kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-              epicId: "epic-1",
-              artifactId: "art-1",
-              artifactType: "ticket",
-              threadId: "thread-1",
-              actorName: "Alice",
-            },
-          },
+            updatedAt: Date.now() - 60_000,
+            epicId: "epic-1",
+            artifactId: "art-1",
+            threadId: "thread-1",
+          }),
         ]);
       });
+      renderPopoverRouter(noopFilterMenuOpenChange);
 
       const row = await screen.findByTestId("notification-entry");
       const classBefore = row.className;
@@ -982,25 +931,18 @@ describe("notification desktop-pass design corrections", () => {
 
     it("mounts no title tooltip when the title fits, including Collaboration rows", async () => {
       const restore = stubTitleTruncation(false);
-      const stream = openGlobalStream();
-      renderPopoverRouter(noopFilterMenuOpenChange);
       act(() => {
-        stream.seed([
-          {
+        publishCloudRows([
+          commentEntry({
             id: "collab-fit",
-            createdAt: Date.now() - 30_000,
-            readAt: null,
-            event: {
-              kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-              epicId: "epic-1",
-              artifactId: "art-1",
-              artifactType: "ticket",
-              threadId: "thread-1",
-              actorName: "Alice",
-            },
-          },
+            updatedAt: Date.now() - 30_000,
+            epicId: "epic-1",
+            artifactId: "art-1",
+            threadId: "thread-1",
+          }),
         ]);
       });
+      renderPopoverRouter(noopFilterMenuOpenChange);
 
       const title = await screen.findByTestId("notification-title");
       fireEvent.pointerMove(title);
