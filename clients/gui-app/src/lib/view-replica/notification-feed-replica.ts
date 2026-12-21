@@ -13,6 +13,7 @@ import {
 } from "@traycer-clients/shared/view-replica/identity";
 import { ACCOUNT_ROW_SCOPE } from "@traycer-clients/shared/view-replica/row-scope";
 import { ViewReplicaService } from "@traycer-clients/shared/view-replica/service";
+import { visibleSummaryCounts } from "@/lib/notifications/dropped-notification-kinds";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 
 const SERVICE = "host.notifications.cloudFeed.subscribe";
@@ -67,9 +68,16 @@ export const notificationFeedReplicaService =
       const parsedShell = shellSchema.safeParse(shell);
       const parsedRows = rowsSchema.safeParse(rows);
       if (!parsedShell.success || !parsedRows.success) return null;
+      // A cloud snapshot contains the whole visible feed. Its stored counts
+      // can predate the current attention rule even at the same wire version.
+      const counts = visibleSummaryCounts(parsedRows.data);
       return {
         rows: parsedRows.data,
-        summary: parsedShell.data.summary,
+        summary: {
+          totalCount: counts.total,
+          unreadCount: counts.unread,
+          attentionCount: counts.attention,
+        },
         cloudFeedVersion: parsedShell.data.cloudFeedVersion,
       };
     },

@@ -3,6 +3,7 @@ import {
   isBotConversationAttention,
   isBotThreadVerdictNotification,
   type HostNotificationKind,
+  type HostNotificationsCloudFeedRowV112,
   type HostNotificationSeverity,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -10,7 +11,10 @@ import {
   HOST_OPERATION_BOT_REPLY,
   HOST_OPERATION_BOT_THREAD_VERDICT,
 } from "@traycer/protocol/host/notifications/payloads";
-import type { CountedNotificationSeverities } from "@/lib/notifications/notification-count-gate";
+import {
+  EVERY_SEVERITY_COUNTED,
+  type CountedNotificationSeverities,
+} from "@/lib/notifications/notification-count-gate";
 
 /**
  * The read policy (a row no surface shows or counts) is the protocol's,
@@ -84,4 +88,27 @@ export function notificationSummaryContribution(
     isBotThreadVerdictNotification(entry) ||
     isBotConversationAttention(entry);
   return { unread: 1, attention: attention ? 1 : 0 };
+}
+
+export function visibleSummaryCounts(
+  rows: Iterable<HostNotificationsCloudFeedRowV112 | undefined>,
+): {
+  readonly total: number;
+  readonly unread: number;
+  readonly attention: number;
+} {
+  let total = 0;
+  let unread = 0;
+  let attention = 0;
+  for (const row of rows) {
+    if (row === undefined) continue;
+    total += 1;
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
+    unread += counted.unread;
+    attention += counted.attention;
+  }
+  return { total, unread, attention };
 }

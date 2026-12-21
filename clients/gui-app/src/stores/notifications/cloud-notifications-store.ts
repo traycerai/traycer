@@ -18,6 +18,7 @@ import {
   isBotNotification,
   isDroppedNotification,
   notificationSummaryContribution,
+  visibleSummaryCounts,
 } from "@/lib/notifications/dropped-notification-kinds";
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
@@ -561,29 +562,6 @@ function emptyMutationOverlay(accountId: string | null): CloudMutationOverlay {
     bulkReads: [],
     bulkClears: [],
   };
-}
-
-function visibleSummaryCounts(
-  rows: Iterable<HostNotificationsCloudFeedRowV112 | undefined>,
-): {
-  readonly total: number;
-  readonly unread: number;
-  readonly attention: number;
-} {
-  let total = 0;
-  let unread = 0;
-  let attention = 0;
-  for (const row of rows) {
-    if (row === undefined) continue;
-    total += 1;
-    const counted = notificationSummaryContribution(
-      row.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
-    unread += counted.unread;
-    attention += counted.attention;
-  }
-  return { total, unread, attention };
 }
 
 const LOCAL_ENTRY_READ_TOKEN = "local";
