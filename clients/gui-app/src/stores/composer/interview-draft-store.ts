@@ -371,6 +371,40 @@ function persistedBlockIdsForChat(
   }
 }
 
+// Resolve only the current owner's entries, after the old chat-only format
+// has supplied its task. Keep both addresses when two answers converge.
+function restoredInterviewAddress(
+  owner: string,
+  entries: ReadonlyMap<string, string>,
+  saved: {
+    key: string;
+    raw: string;
+    address: ChatDraftAddress;
+    blockId: string;
+  },
+): ChatDraftAddress {
+  const { key, raw, address, blockId } = saved;
+  const chatId = cloudChatIdOf(address.chatId);
+  if (chatId === address.chatId) return address;
+  const target = interviewDraftKey(address.epicId, chatId, blockId);
+  const held = entries.get(target);
+  if (held !== undefined && held !== raw) return address;
+  const from = stampDraftKey(owner, desktopEntryOf(key));
+  const to = stampDraftKey(owner, desktopEntryOf(target));
+  if (draftsOnDesktop) {
+    sendDraftFieldEdits(INTERVIEW_DRAFTS_KEY, [
+      { kind: "set", path: ["drafts", to], value: raw },
+      { kind: "delete", path: ["drafts", from] },
+    ]);
+  } else if (mayMigratePhoneDrafts(INTERVIEW_RECORD_KEY)) {
+    const prefix = interviewDraftKeyPrefix();
+    const storage = window.localStorage;
+    if (held === undefined) storage.setItem(prefix + to, raw);
+    storage.removeItem(prefix + from);
+  }
+  return { epicId: address.epicId, chatId };
+}
+
 function readAllStoredDraftsUnguarded(
   owner: string,
 ): StoredInterviewDraftsByAddress {
@@ -391,7 +425,8 @@ function readAllStoredDraftsUnguarded(
   // Build in Maps (arbitrary string keys, no prototype chain), then materialize
   // via Object.fromEntries so even a `"__proto__"` id lands as an OWN property.
   const byAddress = new Map<string, Map<string, StoredInterviewDraft>>();
-  for (const [key, raw] of storedDraftEntries(owner)) {
+  const entries = new Map(storedDraftEntries(owner));
+  for (const [key, raw] of entries) {
     const segments = key.slice(prefix.length).split(":");
     if (segments.length !== 3) continue;
     const [epicSegment, chatSegment, blockSegment] = segments;
@@ -400,9 +435,14 @@ function readAllStoredDraftsUnguarded(
     const blockId = safeDecode(blockSegment);
     if (epicId === null || chatId === null || blockId === null) continue;
     if (epicId.length === 0 || chatId.length === 0) continue;
-    const address = { epicId, chatId };
     const parsed = parseStoredDraftJson(raw);
     if (parsed === null) continue;
+    const address = restoredInterviewAddress(owner, entries, {
+      key,
+      raw,
+      address: { epicId, chatId },
+      blockId,
+    });
     // Migrate a pre-id row in place. Keeping the minted id in memory only
     // let a second window mint a DIFFERENT id for the same row and publish
     // two host rows for one interview; the first window to read it fixes

@@ -66,6 +66,55 @@ afterEach(() => {
 });
 
 describe("an interview draft saved by today's build, keyed by chat and block", () => {
+  it.each(["released", "task", "stamped"])(
+    "keeps both answers across a second hydration from %s",
+    async (origin) => {
+      const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+      const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+      let from = stampedInterviewKey(TASK_A, old, BLOCK);
+      if (origin === "released") from = RETIRED_KEY.replace(CHAT, old);
+      if (origin === "task") from = interviewDraftKey(TASK_A, old, BLOCK);
+      const answers = [
+        { selected: ["Beta"], otherText: "", otherSelected: false },
+      ];
+      window.localStorage.setItem(
+        from,
+        row({ targetEpicId: TASK_A, draftId: "old-answer", answers }),
+      );
+      window.localStorage.setItem(
+        stampedInterviewKey(TASK_A, chatId, BLOCK),
+        row({ draftId: "current-answer" }),
+      );
+      for (let i = 0; i < 2; i++) {
+        rehydrateInterviewDraftsFromStorage();
+        await withAccountStorageLock(() => undefined);
+        expect(
+          readInterviewDraftSnapshot({ epicId: TASK_A, chatId }, BLOCK),
+        ).toMatchObject({
+          draftId: "current-answer",
+          answers: [{ selected: ["Alpha"] }],
+        });
+        expect(
+          readInterviewDraftSnapshot({ epicId: TASK_A, chatId: old }, BLOCK),
+        ).toMatchObject({ draftId: "old-answer", answers });
+      }
+    },
+  );
+
+  it("moves the stamped task-keyed answer without leaving a stale copy", async () => {
+    const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const from = stampedInterviewKey(TASK_A, old, BLOCK);
+    const raw = row({ draftId: "answer" });
+    window.localStorage.setItem(from, raw);
+    rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
+    expect(window.localStorage.getItem(from)).toBeNull();
+    expect(
+      window.localStorage.getItem(stampedInterviewKey(TASK_A, chatId, BLOCK)),
+    ).toBe(raw);
+  });
+
   it("keeps a phase answer with the same block and task after chat migration", async () => {
     const old = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
     const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";

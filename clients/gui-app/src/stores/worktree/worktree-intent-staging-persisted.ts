@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { z } from "zod";
 import {
   worktreeIntentSchema,
@@ -342,10 +343,35 @@ const stagingRecordStateSchema = z.object({
 export function stagingContentsOfRecordState(state: unknown): StagingContents {
   const parsed = stagingRecordStateSchema.safeParse(state);
   if (!parsed.success) return EMPTY_STAGING_CONTENTS;
-  return {
-    intentByKey: parsed.data.intentByKey,
-    consumeIdBySlot: parsed.data.consumeIdBySlot ?? {},
-  };
+  const { intentByKey, consumeIdBySlot = {} } = parsed.data;
+  // The pick and its dispatch guard address the same chat on the same host.
+  // A pick already staged under the new address wins as a unit.
+  for (const key of new Set([
+    ...Object.keys(intentByKey),
+    ...Object.keys(consumeIdBySlot),
+  ])) {
+    const [surface, host, task, kind, id, ...rest] = key.split(":");
+    if (
+      surface !== "owner" ||
+      kind !== "chat" ||
+      rest.length ||
+      id !== `${task}-phase-conversation`
+    )
+      continue;
+    const target = `owner:${host}:${task}:chat:${cloudChatIdOf(id)}`;
+    if (
+      target === key ||
+      Object.hasOwn(intentByKey, target) ||
+      Object.hasOwn(consumeIdBySlot, target)
+    )
+      continue;
+    if (Object.hasOwn(intentByKey, key)) intentByKey[target] = intentByKey[key];
+    if (Object.hasOwn(consumeIdBySlot, key))
+      consumeIdBySlot[target] = consumeIdBySlot[key];
+    delete intentByKey[key];
+    delete consumeIdBySlot[key];
+  }
+  return { intentByKey, consumeIdBySlot };
 }
 
 function fieldValue(value: unknown): PreferenceFieldValue | undefined {

@@ -842,6 +842,15 @@ export function createAppLocalNotificationsStore(initialName: string) {
         }),
         migrate: (persisted) =>
           migrateAppLocalNotificationsPersistedState(persisted),
+        // A released v4 bucket already has this version. Its routes still
+        // cross the same decoder as a foreground notification.
+        merge: (persisted, current) =>
+          persisted === undefined
+            ? current
+            : {
+                ...current,
+                ...migrateAppLocalNotificationsPersistedState(persisted),
+              },
       },
     ),
   );

@@ -554,6 +554,39 @@ describe("worktree-intent-staging-store", () => {
     ).not.toContain("/b");
   });
 
+  it("restores a released phase chat's worktree pick on its original host", async () => {
+    const epicId = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90";
+    const from = {
+      ...OWNER_KEY,
+      epicId,
+      ownerId: `${epicId}-phase-conversation`,
+    };
+    const current = {
+      ...from,
+      ownerId: "c8f38387-e5f8-5019-8f4f-a609a3f4f27e",
+    };
+    window.localStorage.setItem(
+      worktreeIntentStagingKey(null),
+      JSON.stringify({
+        version: 2,
+        state: {
+          intentByKey: {
+            [worktreeStagingKeyString(from)]: {
+              entries: [worktreeEntry("/phase")],
+            },
+          },
+        },
+      }),
+    );
+    await useWorktreeIntentStagingStore.persist.rehydrate();
+    expect(readStagedWorktreeIntent(current)?.entries[0]?.workspacePath).toBe(
+      "/phase",
+    );
+    expect(
+      readStagedWorktreeIntent({ ...current, hostId: "other" }),
+    ).toBeNull();
+  });
+
   it("restores a persisted pending pick on rehydrate", async () => {
     const ownerId = worktreeStagingKeyString(OWNER_KEY);
     window.localStorage.setItem(

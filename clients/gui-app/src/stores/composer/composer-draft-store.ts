@@ -578,16 +578,21 @@ function maybeClaimDesktopComposerDrafts(
 // attachment hydration. A distinct edit already in the new slot wins that
 // slot, leaving both edits available by their original draft IDs.
 function restoreChatAddresses(drafts: Partial<Record<string, DraftState>>) {
+  const moves: { from: string; to: string }[] = [];
   for (const [key, draft] of Object.entries(drafts)) {
     const address = chatDraftAddressFromKey(key);
     if (!address || !draft) continue;
     const chatId = cloudChatIdOf(address.chatId);
     if (chatId === address.chatId) continue;
     const target = chatDraftKey({ epicId: address.epicId, chatId });
-    if (drafts[target] !== undefined) continue;
-    drafts[target] = draft;
+    const existing = drafts[target];
+    if (existing && (!draft.draftId || existing.draftId !== draft.draftId))
+      continue;
+    drafts[target] = existing ?? draft;
     delete drafts[key];
+    moves.push({ from: key, to: target });
   }
+  return moves;
 }
 
 function scopePersistedComposerState(
@@ -1078,7 +1083,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           if (draft !== undefined) drafts[key] = draft;
         }
         mergeWindowAnnotationsIntoDrafts(drafts, windowAnnotations, held);
-        restoreChatAddresses(drafts);
+        const movedChats = restoreChatAddresses(drafts);
         Object.assign(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
@@ -1099,7 +1104,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                 owner,
               ),
             },
-            { movedFences, detached },
+            { movedFences, detached, movedChats },
             new Set(
               Object.keys(drafts).filter((key) => {
                 const row = drafts[key];
@@ -1694,23 +1699,7 @@ export function readStoredComposerDraftContent(
   if (!hasDraftMap(persisted)) return null;
   const key = chatDraftKey(address);
   const stamped = stampDraftKey(owner, key);
-  // A second window can read main's snapshot before the restored composer
-  // has written its first edit under the new key.
-  let raw = persisted.drafts[stamped];
-  if (raw === undefined) {
-    for (const [savedKey, row] of Object.entries(
-      ownerScopedEntries(persisted.drafts, owner),
-    )) {
-      const saved = chatDraftAddressFromKey(savedKey);
-      if (
-        saved?.epicId === address.epicId &&
-        cloudChatIdOf(saved.chatId) === address.chatId
-      ) {
-        raw = row;
-        break;
-      }
-    }
-  }
+  const raw = persisted.drafts[stamped];
   const rows =
     draftHome.kind === "desktop"
       ? deserializedEntries({ [key]: raw })

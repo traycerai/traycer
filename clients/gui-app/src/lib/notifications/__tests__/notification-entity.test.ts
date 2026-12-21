@@ -1,3 +1,4 @@
+import { parseNotificationPayload } from "../payload";
 import { describe, expect, it } from "vitest";
 import type { HostNotificationCloudEntryV212 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -35,11 +36,11 @@ describe("notification entity chat ids", () => {
       const hostEntity = notificationEntityFromHostEntry(
         hostEntry(sourceChatId),
       );
-      const localPayload = {
+      const localPayload = parseNotificationPayload({
         kind: "chat",
         epicId: "epic-1",
         chatId: sourceChatId,
-      };
+      });
       const localEntity = notificationEntityFromPayload(localPayload);
       const expected = { epicId: "epic-1", chatId: cloudChatId };
 

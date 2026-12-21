@@ -1,4 +1,3 @@
-import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
@@ -72,7 +71,7 @@ function adoptRetiredInterviewDraft(
       blockId !== null &&
       epicId !== null
     ) {
-      const target = interviewDraftKey(epicId, cloudChatIdOf(chatId), blockId);
+      const target = interviewDraftKey(epicId, chatId, blockId);
       if (storage.getItem(target) === null) {
         storage.setItem(target, withoutTask(raw));
       }

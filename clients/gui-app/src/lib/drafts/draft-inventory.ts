@@ -6,6 +6,7 @@ import {
 } from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { PoolDraft } from "./pool-drafts";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -193,7 +194,9 @@ function poolChatRow(
 ): DraftInventoryRow | null {
   if (draft.kind !== "chat-composer" && draft.kind !== "new-chat") return null;
   const { draftId, ownerHostId, lastTouchedAt, target, portable } = draft;
-  const { epicId, chatId } = target;
+  // The address used for titles and open tiles follows the migrated chat.
+  // Preserve the pool document as received for the next revisioned save.
+  const { epicId } = target;
   if (epicId === null || isEmptyLandingDraftContent(portable.content))
     return null;
   const fields = {
@@ -220,7 +223,8 @@ function poolChatRow(
         EPIC_TITLE_FALLBACK,
     };
   }
-  if (chatId === null) return null;
+  if (target.chatId === null) return null;
+  const chatId = cloudChatIdOf(target.chatId);
   const key = chatDraftKey({ epicId, chatId });
   const local = input.composer[key];
   const titles = local?.draftId === draftId ? local : null;

@@ -494,6 +494,7 @@ export function restoringPhoneDrafts(): boolean {
 }
 
 interface ComposerRecovery {
+  readonly movedChats: readonly { from: string; to: string }[];
   readonly movedFences: readonly {
     readonly from: string;
     readonly to: string;
@@ -717,6 +718,17 @@ export function phoneDraftStorage(
       bind(lifetime).projectionInstalled(pending);
       projectionCount++;
       observed = lastRead;
+      // Re-read both slots under the same owner grant used for recovery.
+      // A later edit must compare against the bytes at the new address.
+      if (
+        recovery?.movedChats.length &&
+        mayMigratePhoneDrafts(COMPOSER_DRAFTS_KEY)
+      ) {
+        const journal = bind(lifetime);
+        for (const move of recovery.movedChats)
+          journal.moveChatDraft(move.from, move.to);
+        observed = readRows(owner);
+      }
       projected = entries(owner, parsePhoneRecord(JSON.stringify({ state })));
       // Hash settlement edits the still-visible document, even when the
       // durable row advanced under it while the image was being prepared.

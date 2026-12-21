@@ -640,6 +640,37 @@ describe("pool rows", () => {
     ]);
   });
 
+  it("projects a pool chat onto its canonical open address and keeps the wire target", () => {
+    const wireChatId =
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const canonicalChatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const wireDraft = {
+      ...chatPool,
+      target: { ...chatPool.target, chatId: wireChatId },
+    };
+
+    const [row] = list({
+      scope: LANDING_SCOPE,
+      filter: "all",
+      poolDrafts: [wireDraft],
+      poolScopeId: "scope-a",
+      openChatDraftKeys: new Set([
+        chatDraftKey({ epicId: "epic-1", chatId: canonicalChatId }),
+      ]),
+    });
+
+    expect(row).toMatchObject({
+      id: "pool-chat",
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: canonicalChatId,
+      open: true,
+      poolScopeId: "scope-a",
+    });
+    expect(row.poolDraft).toBe(wireDraft);
+    expect(row.poolDraft?.target.chatId).toBe(wireChatId);
+  });
+
   it("keeps pool rows out of the start-page picker", () => {
     expect(
       list({

@@ -1,3 +1,10 @@
+import {
+  bindComposerDraftHost,
+  collectDraftMirrorDirtyWrites,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { Profiler, useMemo, useRef, useState } from "react";
 import {
   act,
@@ -317,6 +324,65 @@ describe("useChatComposerDraft bridge", () => {
     expect(
       readComposerDraftSnapshot(epic1Chat(CLOUD_PHASE_CHAT_ID)).draftId,
     ).toBe("draft-phase-local");
+  });
+
+  it("retires the old phone key and mirrors only the restored chat after a second edit", async () => {
+    const locks = installFakeWebLocks();
+    const old = epic1Chat(PHASE_CHAT_ID);
+    const current = epic1Chat(CLOUD_PHASE_CHAT_ID);
+    const key = (address: typeof old) =>
+      phoneDraftRowKey(
+        DRAFT_STORAGE_KEY,
+        "user-1",
+        "drafts",
+        stampDraftKey("user-1", chatDraftKey(address)),
+      );
+    const id = "15623c2d-1080-4d2b-862d-dd3a3f4d1a21";
+    try {
+      window.localStorage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          state: {
+            drafts: { [chatDraftKey(old)]: savedDraft("offline", id, 1) },
+          },
+        }),
+      );
+      await useComposerDraftStore.persist.rehydrate();
+      await withAccountStorageLock(() => undefined);
+      const store = useComposerDraftStore.getState();
+      expect(readComposerDraftSnapshot(current).draftId).toBe(id);
+      store.setSnapshot(current, doc("edited once"), null);
+      await withAccountStorageLock(() => undefined);
+      expect(window.localStorage.getItem(key(old)) ?? "null").toBe("null");
+      expect(window.localStorage.getItem(key(current))).toContain(
+        "edited once",
+      );
+      await useComposerDraftStore.persist.rehydrate();
+      await withAccountStorageLock(() => undefined);
+      expect(readComposerDraftSnapshot(current)).toMatchObject({
+        draftId: id,
+        content: doc("edited once"),
+      });
+      bindComposerDraftHost(current, "host-a");
+      store.setSnapshot(current, doc("edited twice"), null);
+      await withAccountStorageLock(() => undefined);
+      const locations = Object.entries(useComposerDraftStore.getState().drafts)
+        .filter(([, draft]) => draft?.draftId === id)
+        .map(([location]) => location);
+      expect(locations).toEqual([chatDraftKey(current)]);
+      const writes = collectDraftMirrorDirtyWrites("host-a").filter(
+        ({ write }) => write.draftId === id,
+      );
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.write).toMatchObject({
+        target: current,
+        portable: { content: doc("edited twice") },
+      });
+    } finally {
+      resetDraftMirrorCoordinatorForTests();
+      locks.restore();
+    }
   });
 
   it("keeps both saved edits when the canonical phase-chat draft already exists", async () => {

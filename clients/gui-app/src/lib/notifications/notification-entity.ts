@@ -28,6 +28,16 @@ export function notificationEntityFromHostEntry(
   };
 }
 
+/** Cloud snapshot admission already decoded the chat column. */
+export function acceptedNotificationEntity(
+  entry: HostNotificationCloudEntryV212,
+): HostNotificationsEntityRef | null {
+  if (entry.epicId === null) return null;
+  return entry.chatId === null
+    ? { epicId: entry.epicId }
+    : { epicId: entry.epicId, chatId: entry.chatId };
+}
+
 /** Returns the table entity addressed by an app-local notification payload. */
 export function notificationEntityFromPayload(
   payload: unknown,
@@ -41,13 +51,7 @@ export function notificationEntityFromPayload(
       ? readNonEmptyString(record.terminalId)
       : readNonEmptyString(record.chatId);
   if (chatId === null) return { epicId };
-  return {
-    epicId,
-    chatId:
-      record.kind === "terminal" || record.surface === "terminal"
-        ? chatId
-        : cloudChatIdOf(chatId),
-  };
+  return { epicId, chatId };
 }
 
 export function notificationEntitiesMatch(
