@@ -1,13 +1,25 @@
-import { useDesktopAppResourceUsage } from "@/hooks/resources/use-desktop-app-resource-usage";
-import { useGlobalResourcesUnsupported } from "@/hooks/resources/use-global-resources-unsupported";
-import { attributedProjection } from "@/lib/resources/headline-resource-summary";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
+import type { DesktopAppResourceUsage } from "@/lib/resources/desktop-app-resource-usage";
+import {
+  getDesktopAppResourceSnapshot,
+  subscribeDesktopAppResourceUsage,
+} from "@/hooks/resources/use-desktop-app-resource-usage";
+import { useGlobalResourcesPreCheckUnsupported } from "@/hooks/resources/use-global-resources-unsupported";
 import {
   statusBarResourceMetricViews,
-  statusBarResourceReading,
+  statusBarResourceSegmentLabel,
   type StatusBarResourceMetricView,
 } from "@/lib/resources/status-bar-resource-reading";
 import { CPU_WARNING_PERCENT } from "@/lib/layout/reading-density";
-import { useGlobalResourceProjection } from "@/stores/resources/resources-registry";
+import {
+  resourcesRegistry,
+  type ResourceHeader,
+} from "@/stores/resources/resources-registry";
 import { useRegionValues } from "@/lib/layout-overrides";
 import {
   shownResourceMetrics,
@@ -16,95 +28,180 @@ import {
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
 import { SAMPLE_RESOURCE_VALUES } from "@/components/sample-workspace/sample-workspace-scene";
 
-/** Machine CPU share at or above the shared threshold reads in the warning color. */
-export function isCpuWarning(cpuPercent: number | null): boolean {
-  return cpuPercent !== null && cpuPercent >= CPU_WARNING_PERCENT;
-}
-
 const CPU_ONLY: ReadonlyArray<ResourceMetric> = ["cpu"];
 
-/**
- * The resource readings, as one hook every surface drawing them asks: the
- * status bar segment and the reading buttons (`ResourceMonitorPopover`), so
- * the two never derive "why is there no number" twice. Every source under it
- * is a store or context read, so a second caller pays nothing for it.
- *
- * The views plus the number behind the CPU one, which is what the warning color
- * is decided from: the view carries only the formatted string, and a rule
- * parsed back out of `"92%"` would break with the format.
- *
- * `compact` replaces the Metrics selection with CPU alone: a Compact reading is
- * the CPU icon and its percent whatever Metrics says, so the selection is not
- * consulted at all. `cpuPercent` is `null` in the sample shell, whose numbers
- * are specimens and never a warning.
- */
-export function useStatusBarResourceMetrics(input: {
-  /** The watched host, for the "too old to stream" verdict and its copy. */
+interface ResourceDisplay {
+  readonly views: readonly StatusBarResourceMetricView[];
+  readonly name: string;
+  readonly warning: boolean;
+}
+
+export interface ResourceReadings {
+  readonly metrics: readonly ResourceMetric[];
+  readonly subscribe: (notify: () => void) => () => void;
+  readonly read: () => ResourceDisplay;
+}
+
+export function useResourceOutput<
+  T extends string | boolean | null | undefined,
+>(readings: ResourceReadings, select: (display: ResourceDisplay) => T): T {
+  const snapshot = () => select(readings.read());
+  return useSyncExternalStore(readings.subscribe, snapshot, snapshot);
+}
+
+// The trigger owns the two subscriptions. Changing the metric list or
+// mounting a tooltip must not restart the sampler or lose its last reply.
+function createListeners() {
+  const listeners = new Set<() => void>();
+  return {
+    subscribe: (notify: () => void) => {
+      listeners.add(notify);
+      return () => {
+        listeners.delete(notify);
+      };
+    },
+    publish: () => {
+      for (const notify of listeners) notify();
+    },
+  };
+}
+
+interface ReadingScope {
   readonly hostId: string | null;
   readonly hostLabel: string;
-  /**
-   * Whether that host was PICKED rather than followed - the burden of proof the
-   * projection has to meet before its numbers may be printed under this host's
-   * name. See `attributedProjection`.
-   */
   readonly hasExplicitPick: boolean;
-  /**
-   * The watched host is THIS computer, so the desktop shell's own processes
-   * belong in its total - the same answer the resource monitor's headline
-   * gives (`readingShowsLocalDesktop`), so the strip and the panel print one
-   * number for one machine.
-   */
   readonly watchesThisMachine: boolean;
   readonly compact: boolean;
-}): {
-  readonly views: ReadonlyArray<StatusBarResourceMetricView>;
-  readonly cpuPercent: number | null;
-} {
-  const selected = shownResourceMetrics(useRegionValues("resourceMonitor"));
-  const metrics = input.compact ? CPU_ONLY : selected;
-  // Raw, and handed over raw: `statusBarResourceMetricViews` attributes it to
-  // the watched host before reading a number out of it. The registry publishes
-  // one projection for the window, which is not necessarily the watched host's.
-  const projection = useGlobalResourceProjection();
-  // Answered against this subtree's stream binding.
-  const globalStreamUnsupported = useGlobalResourcesUnsupported(input.hostId);
+  readonly active: boolean;
+}
+
+export function useStatusBarResourceMetrics(
+  input: ReadingScope,
+): ResourceReadings {
+  const { hostId, hostLabel, hasExplicitPick, watchesThisMachine, compact } =
+    input;
+  const settings = useRegionValues("resourceMonitor");
+  const metrics = useMemo(
+    () => (compact ? CPU_ONLY : shownResourceMetrics(settings)),
+    [compact, settings],
+  );
+  const precheck = useGlobalResourcesPreCheckUnsupported();
   const sample = useSampleScene();
-  // The shell sampler is an IPC round trip a second, started by its first
-  // subscriber, and this hook is mounted for the life of the window. So it is
-  // asked for only while something would print it: a reading about another
-  // machine does not count the shell, a readout with every metric off draws
-  // nothing, and the sample shell prints specimens.
-  const desktopApp = useDesktopAppResourceUsage(
-    input.watchesThisMachine && metrics.length > 0 && !sample,
+  const live = input.active && metrics.length > 0 && !sample;
+  const local = live && watchesThisMachine;
+  const listeners = useMemo(() => createListeners(), []);
+  // The stream sibling releases its lease in passive cleanup. Disconnect
+  // first so that release cannot fan out to already detached readings.
+  useLayoutEffect(() => {
+    if (!live) return;
+    const release = resourcesRegistry.subscribeGlobal(listeners.publish);
+    // A delivery may have landed between render and this subscription.
+    listeners.publish();
+    return release;
+  }, [listeners, live]);
+  useEffect(() => {
+    if (!local) return;
+    const release = subscribeDesktopAppResourceUsage(listeners.publish);
+    listeners.publish();
+    return release;
+  }, [listeners, local]);
+
+  return useMemo(
+    () =>
+      createReadings({
+        metrics,
+        subscribe: listeners.subscribe,
+        local,
+        precheck,
+        hostId,
+        hostLabel,
+        hasExplicitPick,
+        sample,
+      }),
+    [
+      metrics,
+      listeners,
+      local,
+      precheck,
+      hostId,
+      hostLabel,
+      hasExplicitPick,
+      sample,
+    ],
   );
-  const views = statusBarResourceMetricViews({
+}
+
+// All selections for a trigger share the same derivation. Keep only the
+// current inputs so a rounded-away delta still counts in the next sum.
+function createReadings(
+  input: Pick<ReadingScope, "hostId" | "hostLabel" | "hasExplicitPick"> &
+    Pick<ResourceReadings, "metrics" | "subscribe"> & {
+      readonly local: boolean;
+      readonly precheck: boolean;
+      readonly sample: boolean;
+    },
+): ResourceReadings {
+  const {
     metrics,
-    projection,
-    watchedHostId: input.hostId,
-    hasExplicitPick: input.hasExplicitPick,
-    desktopApp,
-    globalStreamUnsupported,
-    hostLabel: input.hostLabel,
-  });
-  // The sample shell prints sample readings, never the host's own.
-  if (sample) {
-    return {
-      views: views.map((view) => ({
-        ...view,
-        value: SAMPLE_RESOURCE_VALUES[view.metric],
-        unavailableReason: null,
-        cpuCoresLabel: null,
-      })),
-      cpuPercent: null,
-    };
-  }
-  const reading = statusBarResourceReading(
-    attributedProjection({
-      scopeHostId: input.hostId,
-      hasExplicitPick: input.hasExplicitPick,
-      streamed: projection,
-    }),
-    desktopApp,
-  );
-  return { views, cpuPercent: reading.cpuPercent };
+    subscribe,
+    local,
+    precheck,
+    hostId,
+    hostLabel,
+    hasExplicitPick,
+    sample,
+  } = input;
+  let previous:
+    | {
+        readonly header: ResourceHeader;
+        readonly desktop: DesktopAppResourceUsage | null;
+        readonly unsupported: boolean;
+        readonly display: ResourceDisplay;
+      }
+    | undefined;
+  return {
+    metrics,
+    subscribe,
+    read() {
+      const header = resourcesRegistry.getResourceHeader();
+      const desktop = local ? getDesktopAppResourceSnapshot() : null;
+      const unsupported =
+        precheck ||
+        resourcesRegistry.getGlobalScopeSupport(hostId) === "unsupported";
+      if (
+        previous?.header === header &&
+        previous.desktop === desktop &&
+        previous.unsupported === unsupported
+      )
+        return previous.display;
+
+      const reading = statusBarResourceMetricViews({
+        metrics,
+        projection: header,
+        watchedHostId: hostId,
+        hasExplicitPick,
+        desktopApp: desktop,
+        globalStreamUnsupported: unsupported,
+        hostLabel,
+      });
+      const views = sample
+        ? reading.views.map((view) => ({
+            ...view,
+            value: SAMPLE_RESOURCE_VALUES[view.metric],
+            unavailableReason: null,
+            cpuCoresLabel: null,
+          }))
+        : reading.views;
+      const display = {
+        views,
+        name: statusBarResourceSegmentLabel(views),
+        warning:
+          !sample &&
+          reading.cpuPercent !== null &&
+          reading.cpuPercent >= CPU_WARNING_PERCENT,
+      };
+      previous = { header, desktop, unsupported, display };
+      return display;
+    },
+  };
 }

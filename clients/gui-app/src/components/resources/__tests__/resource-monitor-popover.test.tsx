@@ -5899,6 +5899,67 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     return stub;
   }
 
+  it("keeps the open panel attached to its trigger across header forms", () => {
+    installStubFactory();
+    const view = (form: BarReadingForm) => (
+      <TooltipProvider>
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form={form}
+          claimsOpenAction
+        />
+      </TooltipProvider>
+    );
+    const root = render(view("strip"));
+    const button = screen.getByTestId("resource-monitor-header-button");
+    fireEvent.click(button);
+    const panel = screen.getByRole("dialog");
+    for (const form of [
+      "inline",
+      "rows",
+      "readout",
+      "tile",
+      "glyph",
+      "strip",
+    ] as const) {
+      root.rerender(view(form));
+      expect(screen.getByTestId("resource-monitor-header-button")).toBe(button);
+      expect(screen.getByRole("dialog")).toBe(panel);
+      expect(button.getAttribute("aria-controls")).toBe(panel.id);
+    }
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("defers owner grouping until open and then shows the latest owner behind an unchanged reading", () => {
+    const tiles = canvasMock.state.canvasByTabId["tab-1"].tilesByInstanceId;
+    tiles["tile-term-1"] = { ...tiles["tile-term-1"], titleSource: "default" };
+    const stub = renderPopoverForm("inline");
+    const full = vi.spyOn(resourcesRegistry, "getGlobalProjection");
+    try {
+      for (const activeProcessName of ["first-command", "second-command"]) {
+        act(() =>
+          stub.emit().onUpdate(
+            projection({
+              app: app(),
+              owners: [owner({ activeProcessName })],
+            }),
+          ),
+        );
+      }
+      const button = screen.getByRole("button", {
+        name: "Resources: cpu 0.06% (0.0 of 16 cores), procs 1",
+      });
+      expect.soft(full).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      expect(full).toHaveBeenCalled();
+      expect(screen.getByText("second-command")).toBeDefined();
+      expect(screen.queryByText("first-command")).toBeNull();
+    } finally {
+      full.mockRestore();
+    }
+  });
+
   it("draws the metrics the layout store shows, and its accessible name follows them", () => {
     const stub = renderPopoverForm("inline");
     act(() => {
