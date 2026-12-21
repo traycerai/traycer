@@ -43,7 +43,7 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
  *   `chatAutoArchive.*` (the account's auto-archive policy), a
  *   configuration's own cloud state (its records, secrets, members, host
- *   list, history and plans, and the skills and guide its room holds: what
+ *   list, history, plans and skills: what
  *   its Settings pages read and edit, so they work with no host running it; a
  *   member's running work, which only the computer running it can count, is
  *   the one members read that stays `target-host`). In a build with a pool,
@@ -240,15 +240,12 @@ export const NO_SERVING_PEER_DECISION: HostServingDecision = Object.freeze({
 
 /**
  * The account-wide methods a team computer serves, for the environment it
- * serves only: its Guide and the Skills its room holds. Everything else
+ * serves only: skill uploads. Everything else
  * account-wide is the member's own (their bell and cloud feed, organisation,
  * auto-policy, the account-wide task list, unscoped lookups) and goes to the
  * pool even when the team computer's manifest names it.
  */
 const TEAM_COMPUTER_ENVIRONMENT_METHODS: ReadonlySet<string> = new Set([
-  "environment.configuration.guide.get",
-  "environment.configuration.guide.reset",
-  "environment.configuration.guide.set",
   "environment.configuration.skills.upload",
 ]);
 
@@ -258,8 +255,7 @@ export function isTeamComputer(entry: HostDirectoryEntry): boolean {
 }
 
 /**
- * The environment a call names, read from its params: the Guide and Skills
- * requests carry `environmentId`. `null` for a call with none.
+ * The environment a call names in its params, or `null` for a call with none.
  */
 export function callEnvironmentIdOf(params: unknown): string | null {
   if (typeof params !== "object" || params === null) return null;
@@ -729,11 +725,10 @@ export const HOST_UNARY_RPC_ROUTES = {
   // Built-in skill reads go to the computer the caller targets.
   "environment.builtInSkills.list": "target-host",
   "environment.builtInSkills.read": "target-host",
-  // The configuration's room: its guide, read and written with no host running
-  // the configuration.
-  "environment.configuration.guide.get": "account-wide",
-  "environment.configuration.guide.reset": "account-wide",
-  "environment.configuration.guide.set": "account-wide",
+  // The selected computer checks that it still serves this environment.
+  "environment.configuration.guide.get": "target-host",
+  "environment.configuration.guide.reset": "target-host",
+  "environment.configuration.guide.set": "target-host",
   // A configuration's cloud state, from the cloud: its records, secrets,
   // members, host list, history and plans. A configuration's pages read and
   // edit it with no host running that configuration. What is about one host

@@ -2522,9 +2522,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The environments redesign: the move, a configuration through the server
-  // pool, members and the retrospective sheet. Reads take the latest answer;
-  // every write is ordered and never joined.
+  // Environment settings include the guide on the selected computer.
+  // Reads take the latest answer and writes are ordered and never joined.
   "environment.move.plan": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.stopPreview": { ...LATEST_SCHEDULING, poll: null },
   "environment.configuration.revision": {
