@@ -907,6 +907,11 @@ export function useThreadPlacement() {
   >({
     client,
     method: "epic.reparentChat",
+    // A reconnect while the dialog is open can replace the advertised host.
+    requiredHostMethodVersion: () => ({
+      method: "epic.reparentChat",
+      version: { major: 1, minor: 1 },
+    }),
     mapVariables: ({ epicId, chatId, newParentId, threadAction }) => ({
       epicId,
       chatId,
