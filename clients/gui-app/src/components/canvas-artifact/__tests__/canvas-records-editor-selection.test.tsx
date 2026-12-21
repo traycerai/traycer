@@ -74,11 +74,11 @@ vi.mock("@xyflow/react", async () => {
           setViewport: () => Promise.resolve(true),
         });
       }, [onInit]);
-      const noteNodes = nodes.map((node) => {
-        if (!node.data.note || !node.type) return null;
-        const NoteNode = nodeTypes[node.type];
+      const renderedNodes = nodes.map((node) => {
+        if (!node.type) return null;
+        const FlowNode = nodeTypes[node.type];
         return (
-          <NoteNode
+          <FlowNode
             key={node.id}
             id={node.id}
             type={node.type}
@@ -101,7 +101,7 @@ vi.mock("@xyflow/react", async () => {
           role="group"
           aria-label="Canvas workspace"
         >
-          {noteNodes}
+          {renderedNodes}
           {children}
         </div>
       );
@@ -201,6 +201,14 @@ describe("the Records canvas editor across a held reconnect", () => {
     expect(node(boardId).selected).toBe(true);
     expect(node(noteId).selected).toBe(true);
 
+    fireEvent.doubleClick(
+      screen.getByText("overview", {
+        selector: "[data-canvas-board-handle] span",
+      }),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Board name" }), {
+      target: { value: "Interrupted title" },
+    });
     act(() => sessions[0].transition("reconnecting", "held", null));
     expect(sessions).toHaveLength(1);
     expect(mountedStore().getSnapshot().readOnly).toBe(true);
@@ -212,7 +220,10 @@ describe("the Records canvas editor across a held reconnect", () => {
     expect(node(boardId).selected).toBe(false);
     expect(node(noteId).selected).toBe(false);
 
-    mountedStore().renameBoard("boards/overview.html", "blocked during hold");
+    mountedStore().moveItems(
+      [{ boardPath: "boards/overview.html", x: 45, y: 55 }],
+      [],
+    );
     expect(sessions[0].sent).toHaveLength(0);
 
     act(() => sessions[0].transition("open", "continued", null));
@@ -221,29 +232,26 @@ describe("the Records canvas editor across a held reconnect", () => {
     expect(node(boardId).selected).toBe(true);
     expect(node(noteId).selected).toBe(true);
 
-    mountedStore().renameBoard(
-      "boards/overview.html",
-      "allowed after continued open",
-    );
+    expect(node(boardId).data.board?.title).toBe("Interrupted title");
     expect(sessions[0].sent).toMatchObject([
       {
         kind: "setBoardMetadata",
         boardPath: "boards/overview.html",
-        patch: { title: "allowed after continued open" },
+        patch: { title: "Interrupted title" },
       },
     ]);
   });
-  it("keeps both drafts through two brief disconnects without replaying edits", () => {
+  it("sends each note edit once after two short attachment losses", () => {
     const { client, sessions } = createCanvasStreamClient();
-    const tree = (source: CanvasStreamClient) => (
+    render(
       <TooltipProvider>
-        <LiveEditor client={source} />
-      </TooltipProvider>
+        <LiveEditor client={client} />
+      </TooltipProvider>,
     );
-    const view = render(tree(client));
     const session = sessions[0];
     act(() => session.emit(canvasSnapshot("Project flow", false)));
-    const edit = (text: string) => {
+
+    const editNote = (text: string) => {
       fireEvent.doubleClick(
         screen.getByRole("button", { name: "Edit sticky note" }),
       );
@@ -251,61 +259,56 @@ describe("the Records canvas editor across a held reconnect", () => {
       fireEvent.change(editor, { target: { value: text } });
       return editor;
     };
-    const draft = () =>
-      screen.getByRole("textbox", { name: "Unsaved note text" });
-    const first = edit("First unsent note");
+
+    const firstEditor = editNote("First unsent note");
     act(() => session.setHostAttached(false));
     expect(
       screen.queryByRole("textbox", { name: "Sticky note text" }),
     ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Edit sticky note" }),
-    ).toBeNull();
-    fireEvent.blur(first);
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Note changes weren’t saved",
-    );
-    expect(draft()).toHaveProperty("readOnly", true);
-    expect(draft()).toHaveProperty("value", "First unsent note");
-    expect(session.sent).toEqual([]);
-    act(() => session.setHostAttached(true));
+    expect(screen.getByText("First unsent note")).toBeTruthy();
+    fireEvent.blur(firstEditor);
     expect(session.sent).toEqual([]);
 
-    const second = edit("Second unsent note");
-    act(() => {
-      session.setHostAttached(false);
-      fireEvent.blur(second);
-    });
-    expect(mountedStore().getSnapshot().readOnly).toBe(true);
-    expect(draft()).toHaveProperty("value", "Second unsent note");
-    expect(session.sent).toEqual([]);
     act(() => session.setHostAttached(true));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Dismiss unsaved note" }),
-    );
-    expect(draft()).toHaveProperty("value", "First unsent note");
-    expect(sessions).toHaveLength(1);
-    expect(session.sent).toEqual([]);
-
-    fireEvent.blur(edit("Deliberate new edit"));
+    expect(screen.getByText("First unsent note")).toBeTruthy();
     expect(session.sent).toMatchObject([
       {
         kind: "updateNote",
         noteId: "n1",
-        patch: { text: "Deliberate new edit" },
+        patch: { text: "First unsent note" },
+        auto: false,
       },
     ]);
-    act(() => session.emit(canvasSnapshot("View only", true)));
-    expect(session.sent).toHaveLength(1);
-    const replacement = createCanvasStreamClient();
-    view.rerender(tree(replacement.client));
-    expect(session.attachmentListenerCount()).toBe(0);
-    act(() =>
-      replacement.sessions[0].emit(canvasSnapshot("Replacement", false)),
-    );
+
+    const secondEditor = editNote("Second unsent note");
+    act(() => {
+      session.setHostAttached(false);
+      fireEvent.blur(secondEditor);
+    });
+    expect(mountedStore().getSnapshot().readOnly).toBe(true);
     expect(
-      screen.queryByRole("textbox", { name: "Unsaved note text" }),
+      screen.queryByRole("textbox", { name: "Sticky note text" }),
     ).toBeNull();
-    expect(replacement.sessions[0].sent).toEqual([]);
+    expect(screen.getByText("Second unsent note")).toBeTruthy();
+    expect(session.sent).toHaveLength(1);
+
+    act(() => session.setHostAttached(true));
+    expect(mountedStore().getSnapshot().readOnly).toBe(false);
+    expect(screen.getByText("Second unsent note")).toBeTruthy();
+    expect(session.sent).toMatchObject([
+      {
+        kind: "updateNote",
+        noteId: "n1",
+        patch: { text: "First unsent note" },
+        auto: false,
+      },
+      {
+        kind: "updateNote",
+        noteId: "n1",
+        patch: { text: "Second unsent note" },
+        auto: false,
+      },
+    ]);
+    expect(sessions).toHaveLength(1);
   });
 });

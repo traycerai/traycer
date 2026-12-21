@@ -438,69 +438,70 @@ describe("RecordsCanvasLayoutStore", () => {
     ]);
   });
 
-  it("blocks edits while reconnecting until a fresh snapshot arrives and resumes held streams on continued open", () => {
+  it("drops a removed note on rebuild and only sends text after a held reconnect", () => {
     const { client, sessions } = createFakeStreamClient();
     const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
-    const listener = vi.fn<() => void>();
-    store.subscribe(listener);
-
-    sessions[0].emit(
-      baseSnapshotFrame({
-        tooLarge: false,
-        readOnly: false,
-        byteLength: 512,
-        canUndo: false,
-        canRedo: false,
-      }),
-    );
-    expect(store.getSnapshot().readOnly).toBe(false);
-
-    // Ordinary reconnect makes the store read-only and blocks mutations.
+    const fresh = reconnectSnapshot(false);
+    if (fresh.kind !== "snapshot") throw new Error("Expected a snapshot");
+    sessions[0].emit(fresh);
+    sessions[0].emitStatus("reconnecting", "held");
+    store.setNoteText("n1", "removed while offline");
     sessions[0].emitStatus("reconnecting", null);
+    sessions[0].emitStatus("open", null);
+    sessions[0].emit({ ...fresh, snapshot: { ...fresh.snapshot, notes: {} } });
+    expect(store.getSnapshot().layout.notes).toEqual({});
+    sessions[0].emit(fresh);
+    expect(sessions[0].sent).toEqual([]);
+
+    sessions[0].emitStatus("reconnecting", "held");
     expect(store.getSnapshot().readOnly).toBe(true);
-    store.setNoteText("n1", "lost during reconnect");
+    store.setNoteText("n1", "first held note");
+    store.setNoteText("n1", "latest held note");
+    store.renameBoard("a.html", "first held title");
+    store.renameBoard("a.html", "latest held title");
+
+    store.moveItems(
+      [{ boardPath: "a.html", x: 10, y: 20 }],
+      [{ noteId: "n1", x: 30, y: 40 }],
+    );
     expect(
       store.resizeBoard("a.html", { x: 0, y: 0, w: 320, h: 500 }, false),
     ).toBe(false);
+    store.updateNote("n1", { color: "#112233" }, false);
+    store.addNote("n2", {
+      type: "sticky",
+      x: 0,
+      y: 0,
+      text: "blocked add",
+      page: "p1",
+    });
+    store.removeNotes(["n1"]);
     expect(sessions[0].sent).toHaveLength(0);
-
-    // Fresh open without continuity stays read-only until the fresh snapshot arrives.
-    sessions[0].emitStatus("open", null);
-    expect(store.getSnapshot().readOnly).toBe(true);
-    store.setNoteText("n1", "still awaiting snapshot");
-    expect(sessions[0].sent).toHaveLength(0);
-
-    // Fresh snapshot restores writability.
-    sessions[0].emit(
-      baseSnapshotFrame({
-        tooLarge: false,
-        readOnly: false,
-        byteLength: 512,
-        canUndo: false,
-        canRedo: false,
-      }),
-    );
-    expect(store.getSnapshot().readOnly).toBe(false);
-    store.setNoteText("n1", "delivered after snapshot");
-    expect(sessions[0].sent).toHaveLength(1);
-
-    // Held reconnect blocks edits while offline and resumes immediately on continued open.
-    sessions[0].emitStatus("reconnecting", "held");
-    expect(store.getSnapshot().readOnly).toBe(true);
-    store.renameBoard("a.html", "blocked while held");
-    expect(sessions[0].sent).toHaveLength(1);
 
     sessions[0].emitStatus("open", "continued");
     expect(store.getSnapshot().readOnly).toBe(false);
-    store.renameBoard("a.html", "delivered after resume");
     expect(sessions[0].sent).toHaveLength(2);
+    expect(sessions[0].sent).toEqual([
+      {
+        kind: "updateNote",
+        hasBinaryPayload: false,
+        noteId: "n1",
+        patch: { text: "latest held note" },
+        auto: false,
+      },
+      {
+        kind: "setBoardMetadata",
+        hasBinaryPayload: false,
+        boardPath: "a.html",
+        patch: { title: "latest held title" },
+      },
+    ]);
 
-    // Terminal closed keeps the store read-only.
     sessions[0].emitStatus("closed", null);
     expect(store.getSnapshot().readOnly).toBe(true);
+    store.setNoteText("n1", "blocked after close");
     store.renameBoard("a.html", "blocked after close");
     expect(sessions[0].sent).toHaveLength(2);
-
     store.dispose();
   });
 
@@ -571,7 +572,7 @@ describe("RecordsCanvasLayoutStore", () => {
     },
   );
 
-  it("keeps a writable straggler read-only through a held reconnect and accepts edits after continued open", () => {
+  it("keeps the latest note edit across a writable held straggler until continued open", () => {
     const { client, sessions } = createFakeStreamClient();
     const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
     sessions[0].emit(reconnectSnapshot(false));
@@ -581,17 +582,18 @@ describe("RecordsCanvasLayoutStore", () => {
     sessions[0].emit(reconnectSnapshot(false));
     expect(store.getSnapshot().readOnly).toBe(true);
 
-    store.setNoteText("n1", "blocked while the old connection is held");
+    store.setNoteText("n1", "held note draft");
+    store.setNoteText("n1", "latest held note draft");
     expect(sessions[0].sent).toHaveLength(0);
 
     sessions[0].emitStatus("open", "continued");
     expect(store.getSnapshot().readOnly).toBe(false);
-    store.setNoteText("n1", "sent after continued open");
-    expect(sessions[0].sent).toMatchObject([
+    expect(sessions[0].sent).toEqual([
       {
         kind: "updateNote",
+        hasBinaryPayload: false,
         noteId: "n1",
-        patch: { text: "sent after continued open" },
+        patch: { text: "latest held note draft" },
         auto: false,
       },
     ]);
@@ -604,36 +606,58 @@ describe("RecordsCanvasLayoutStore", () => {
     sessions[0].emit(reconnectSnapshot(false));
 
     sessions[0].emitStatus("reconnecting", "held");
+    store.setNoteText("n1", "held draft before viewer snapshot");
+    store.renameBoard("a.html", "held title before viewer snapshot");
     sessions[0].emit(reconnectSnapshot(true));
     expect(store.getSnapshot().readOnly).toBe(true);
 
     sessions[0].emitStatus("open", "continued");
     expect(store.getSnapshot().readOnly).toBe(true);
+    store.setNoteText("n1", "viewer cannot edit");
     store.renameBoard("a.html", "viewer cannot rename");
     expect(sessions[0].sent).toHaveLength(0);
     store.dispose();
   });
 
-  it("requires a fresh open and snapshot after a reset even if a writable straggler arrives first", () => {
+  it("flushes only the latest text after reset when the fresh snapshot arrives", () => {
     const { client, sessions } = createFakeStreamClient();
     const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
     sessions[0].emit(reconnectSnapshot(false));
 
+    sessions[0].emitStatus("reconnecting", "held");
+    store.setNoteText("n1", "first draft before replacement");
+    store.renameBoard("a.html", "first title before replacement");
     sessions[0].emitStatus("reconnecting", null);
     sessions[0].emit(reconnectSnapshot(false));
     expect(store.getSnapshot().readOnly).toBe(true);
-    store.setNoteText("n1", "blocked before the replacement opens");
+    expect(store.getSnapshot().layout.notes.n1.text).toBe(
+      "first draft before replacement",
+    );
     expect(sessions[0].sent).toHaveLength(0);
 
     sessions[0].emitStatus("open", null);
     expect(store.getSnapshot().readOnly).toBe(true);
-    store.setNoteText("n1", "blocked until the replacement snapshot");
+    store.setNoteText("n1", "latest draft before fresh snapshot");
+    store.renameBoard("a.html", "latest title before fresh snapshot");
     expect(sessions[0].sent).toHaveLength(0);
 
     sessions[0].emit(reconnectSnapshot(false));
     expect(store.getSnapshot().readOnly).toBe(false);
-    store.setNoteText("n1", "allowed after replacement snapshot");
-    expect(sessions[0].sent).toHaveLength(1);
+    expect(sessions[0].sent).toEqual([
+      {
+        kind: "updateNote",
+        hasBinaryPayload: false,
+        noteId: "n1",
+        patch: { text: "latest draft before fresh snapshot" },
+        auto: false,
+      },
+      {
+        kind: "setBoardMetadata",
+        hasBinaryPayload: false,
+        boardPath: "a.html",
+        patch: { title: "latest title before fresh snapshot" },
+      },
+    ]);
     store.dispose();
   });
 

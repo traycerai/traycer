@@ -35,6 +35,11 @@ import type {
   CanvasRecordsPresencePort,
 } from "./canvas-layout-store";
 
+interface PendingText {
+  readonly text: string;
+  unsent: boolean;
+}
+
 const EMPTY_LAYOUT: CanvasLayoutSnapshot = {
   v: 1,
   title: "",
@@ -75,6 +80,8 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private ready = false;
   private disposed = false;
   private hostReadOnly = false;
+  // Only an editor that was writable can have an interrupted edit.
+  private canFinishText = false;
   private streamStatus: StreamConnectionStatus | null = null;
   private awaitingFreshSnapshot = true;
   private closeReason: StreamCloseReason | null = null;
@@ -83,7 +90,9 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private cursorPublished = false;
   private activeDragPage: string | null = null;
   private readonly pendingBoardFrames = new Map<string, CanvasBoardFrame>();
-  private readonly pendingNoteText = new Map<string, string>();
+  private readonly pendingNoteText = new Map<string, PendingText>();
+  private readonly pendingBoardTitles = new Map<string, PendingText>();
+  private visibleState = this.state;
 
   readonly presence: CanvasRecordsPresencePort;
 
@@ -192,7 +201,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         if (this.streamStatus === null || this.streamStatus === "open")
           this.awaitingFreshSnapshot = false;
         this.pendingBoardFrames.clear();
-        this.pendingNoteText.clear();
+        this.pruneText(frame.snapshot);
         this.state = {
           layout: frame.snapshot,
           canUndo: frame.canUndo,
@@ -202,6 +211,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
           readOnly: this.hostReadOnly || !this.streamWritable,
           writeRefusal: frame.tooLarge ? this.state.writeRefusal : null,
         };
+        this.flushText();
         this.notify();
         return;
       }
@@ -234,8 +244,11 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       }
       if (frame.kind === "writeRefused") {
         this.pendingBoardFrames.clear();
-        this.pendingNoteText.clear();
-        if (frame.auto) return;
+        this.pruneText(this.state.layout);
+        if (frame.auto) {
+          this.notify();
+          return;
+        }
         this.state = {
           ...this.state,
           writeRefusal: {
@@ -278,6 +291,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     reason: StreamCloseReason | null,
     continuity: StreamContinuity,
   ): void {
+    if (this.streamStatus === "closed") return;
     this.streamStatus = status;
     this.closeReason = reason;
     if (status === "open") {
@@ -285,7 +299,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     } else if (continuity !== "held" || !this.ready) {
       this.awaitingFreshSnapshot = true;
       this.pendingBoardFrames.clear();
-      this.pendingNoteText.clear();
+      if (status === "closed") this.pruneText(EMPTY_LAYOUT);
       this.cursorPublished = false;
       this.activeDragPage = null;
       this.clearRemotePresence();
@@ -298,14 +312,70 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     const readOnly = this.hostReadOnly || !this.streamWritable;
     if (readOnly !== this.state.readOnly) {
       this.state = { ...this.state, readOnly };
+      this.flushText();
       this.notify();
-    } else if (this.hasOpenFailed()) {
+    } else if (this.streamStatus === "closed") {
       // Connecting may already have made the store read-only.
       this.notify();
     }
   }
 
+  // A snapshot supersedes sent edits. Only text interrupted before send
+  // survives a rebuild, and only while the same editable item still exists.
+  private pruneText(layout: CanvasLayoutSnapshot): void {
+    for (const [id, edit] of this.pendingNoteText)
+      if (!edit.unsent || this.hostReadOnly || !Object.hasOwn(layout.notes, id))
+        this.pendingNoteText.delete(id);
+    for (const [path, edit] of this.pendingBoardTitles)
+      if (
+        !edit.unsent ||
+        this.hostReadOnly ||
+        !Object.hasOwn(layout.boards, path)
+      )
+        this.pendingBoardTitles.delete(path);
+  }
+
+  readonly discardPendingText = (): void => {
+    if (!this.pendingNoteText.size && !this.pendingBoardTitles.size) return;
+    this.pendingNoteText.clear();
+    this.pendingBoardTitles.clear();
+    this.notify();
+  };
+
+  private flushText(): void {
+    if (this.hostReadOnly) this.canFinishText = false;
+    if (!this.canMutate()) return;
+    this.canFinishText = true;
+    if (this.pendingNoteText.size || this.pendingBoardTitles.size)
+      this.state = { ...this.state, writeRefusal: null };
+    for (const [id, edit] of this.pendingNoteText) {
+      if (!edit.unsent) continue;
+      edit.unsent = false;
+      this.sendRaw({
+        kind: "updateNote",
+        hasBinaryPayload: false,
+        noteId: id,
+        patch: { text: edit.text },
+        auto: false,
+      });
+    }
+    for (const [path, edit] of this.pendingBoardTitles) {
+      if (!edit.unsent) continue;
+      edit.unsent = false;
+      this.sendRaw({
+        kind: "setBoardMetadata",
+        hasBinaryPayload: false,
+        boardPath: path,
+        patch: { title: edit.text },
+      });
+    }
+  }
+
   private notify(): void {
+    this.visibleState =
+      this.pendingNoteText.size || this.pendingBoardTitles.size
+        ? { ...this.state, layout: this.getLatestLayout() }
+        : this.state;
     for (const listener of this.listeners) listener();
   }
 
@@ -347,13 +417,17 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   readonly openFailureReason = (): StreamCloseReason | null => this.closeReason;
   readonly isReady = (): boolean => this.ready;
   readonly isActive = (): boolean => !this.disposed;
-  readonly getSnapshot = (): CanvasLayoutState => this.state;
+  readonly getSnapshot = (): CanvasLayoutState => this.visibleState;
   readonly getLatestLayout = (): CanvasLayoutSnapshot => {
-    if (this.pendingBoardFrames.size === 0 && this.pendingNoteText.size === 0) {
+    if (
+      this.pendingBoardFrames.size === 0 &&
+      this.pendingNoteText.size === 0 &&
+      this.pendingBoardTitles.size === 0
+    ) {
       return this.state.layout;
     }
     let boards = this.state.layout.boards;
-    if (this.pendingBoardFrames.size > 0) {
+    if (this.pendingBoardFrames.size > 0 || this.pendingBoardTitles.size > 0) {
       const nextBoards = { ...boards };
       for (const [boardPath, frame] of this.pendingBoardFrames) {
         if (!Object.hasOwn(nextBoards, boardPath)) continue;
@@ -365,12 +439,16 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
           h: frame.h,
         };
       }
+      for (const [path, { text: title }] of this.pendingBoardTitles) {
+        if (Object.hasOwn(nextBoards, path))
+          nextBoards[path] = { ...nextBoards[path], title };
+      }
       boards = nextBoards;
     }
     let notes = this.state.layout.notes;
     if (this.pendingNoteText.size > 0) {
       const nextNotes = { ...notes };
-      for (const [noteId, text] of this.pendingNoteText) {
+      for (const [noteId, { text }] of this.pendingNoteText) {
         if (!Object.hasOwn(nextNotes, noteId)) continue;
         nextNotes[noteId] = {
           ...nextNotes[noteId],
@@ -397,15 +475,32 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     this.clearRefusalIfPresent();
   };
 
+  private commitText(
+    pending: Map<string, PendingText>,
+    key: string,
+    text: string,
+    current: string | undefined,
+  ): void {
+    if (
+      this.disposed ||
+      !this.canFinishText ||
+      this.streamStatus === "closed" ||
+      isUnsyncedExitFenceHeld()
+    )
+      return;
+    if ((pending.get(key)?.text ?? current) === text) return;
+    pending.set(key, { text, unsent: true });
+    this.flushText();
+    this.notify();
+  }
+
   readonly renameBoard = (boardPath: string, title: string): void => {
-    this.sendMutation(
-      {
-        kind: "setBoardMetadata",
-        hasBinaryPayload: false,
-        boardPath,
-        patch: { title },
-      },
-      false,
+    if (!Object.hasOwn(this.state.layout.boards, boardPath)) return;
+    this.commitText(
+      this.pendingBoardTitles,
+      boardPath,
+      title,
+      this.state.layout.boards[boardPath].title,
     );
   };
 
@@ -478,22 +573,12 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   };
 
   readonly setNoteText = (noteId: string, text: string): void => {
-    if (!this.canMutate()) return;
     if (!Object.hasOwn(this.state.layout.notes, noteId)) return;
-    const currentText = this.pendingNoteText.has(noteId)
-      ? this.pendingNoteText.get(noteId)
-      : this.state.layout.notes[noteId].text;
-    if (currentText === text) return;
-    this.pendingNoteText.set(noteId, text);
-    this.sendMutation(
-      {
-        kind: "updateNote",
-        hasBinaryPayload: false,
-        noteId,
-        patch: { text },
-        auto: false,
-      },
-      false,
+    this.commitText(
+      this.pendingNoteText,
+      noteId,
+      text,
+      this.state.layout.notes[noteId].text,
     );
   };
 
@@ -505,7 +590,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     if (!this.canMutate()) return;
     if (!Object.hasOwn(this.state.layout.notes, noteId)) return;
     if (patch.text !== undefined) {
-      this.pendingNoteText.set(noteId, patch.text);
+      this.pendingNoteText.set(noteId, { text: patch.text, unsent: false });
     }
     this.sendMutation(
       {
@@ -574,14 +659,14 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   readonly undo = (): void => {
     if (!this.canMutate()) return;
     this.pendingBoardFrames.clear();
-    this.pendingNoteText.clear();
+    this.discardPendingText();
     this.sendMutation({ kind: "undo", hasBinaryPayload: false }, false);
   };
 
   readonly redo = (): void => {
     if (!this.canMutate()) return;
     this.pendingBoardFrames.clear();
-    this.pendingNoteText.clear();
+    this.discardPendingText();
     this.sendMutation({ kind: "redo", hasBinaryPayload: false }, false);
   };
 
@@ -610,6 +695,8 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
       });
     }
     this.disposed = true;
+    this.pendingNoteText.clear();
+    this.pendingBoardTitles.clear();
     this.unsubscribeAttachment?.();
     this.session.close();
     this.listeners.clear();

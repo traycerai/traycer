@@ -631,48 +631,6 @@ function buildNoteFlowNode(input: {
   };
 }
 
-interface UnsavedNotes {
-  readonly store: CanvasLayoutStorePort;
-  readonly texts: readonly string[];
-}
-
-function UnsavedNoteBanner({
-  drafts,
-  store,
-  onDismiss,
-}: {
-  readonly drafts: UnsavedNotes | null;
-  readonly store: CanvasLayoutStorePort;
-  readonly onDismiss: () => void;
-}) {
-  if (drafts?.store !== store) return null;
-  return (
-    <div
-      role="alert"
-      className="pointer-events-auto mx-auto flex w-full max-w-lg flex-wrap items-center gap-2 rounded-md border bg-card p-2 text-ui-xs shadow-sm"
-    >
-      <span className="flex-1">
-        Note changes weren’t saved. Copy your text before closing.
-        {drafts.texts.length > 1 ? ` (${drafts.texts.length} drafts)` : null}
-      </span>
-      <textarea
-        aria-label="Unsaved note text"
-        readOnly
-        value={drafts.texts[0]}
-        className="max-h-24 max-w-full select-text rounded border bg-background p-1"
-      />
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Dismiss unsaved note"
-        onClick={onDismiss}
-      >
-        <X />
-      </Button>
-    </div>
-  );
-}
-
 function CanvasWriteStatusBanner({
   tooLarge,
   hasRefusal,
@@ -763,37 +721,6 @@ function CanvasEditorSurface({
   // Holding Space pans from any tool, as in design tools, without changing it.
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [editingNote, setEditingNote] = useState<string | null>(null);
-  const noteDraft = useRef<string | null>(null);
-  const [unsavedNotes, setUnsavedNotes] = useState<UnsavedNotes | null>(null);
-  const keepNote = useCallback(
-    (text: string) => {
-      setUnsavedNotes((previous) => {
-        const texts = previous?.store === store ? previous.texts : [];
-        return texts[0] === text
-          ? previous
-          : { store, texts: [text, ...texts] };
-      });
-    },
-    [store],
-  );
-  // A read-only render removes the textarea without necessarily blurring it.
-  // Keep the local edit for copying, never as a command to replay on resume.
-  useLayoutEffect(() => {
-    if (editingNote === null) return;
-    const interrupt = () => {
-      if (!store.getSnapshot().readOnly) return;
-      const text = noteDraft.current;
-      if (text !== null) keepNote(text);
-      noteDraft.current = null;
-      setEditingNote(null);
-    };
-    interrupt();
-    const unsubscribe = store.subscribe(interrupt);
-    return () => {
-      noteDraft.current = null;
-      unsubscribe();
-    };
-  }, [editingNote, keepNote, store]);
   const [navigation, setNavigation] = useState<CanvasNodeActions["navigation"]>(
     {},
   );
@@ -806,6 +733,25 @@ function CanvasEditorSurface({
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  // Finish the focused inline edit before the read-only render removes it.
+  // Removing a textarea by itself does not reliably fire blur.
+  useLayoutEffect(() => {
+    if (!store.discardPendingText) return;
+    if (viewOnly) store.discardPendingText();
+    return store.subscribe(() => {
+      if (!store.getSnapshot().readOnly) return;
+      const surface = surfaceRef.current;
+      const input = surface?.ownerDocument.activeElement;
+      if (
+        input instanceof HTMLElement &&
+        surface?.contains(input) &&
+        input.matches(
+          "[data-canvas-note-text], [data-canvas-board-handle] input",
+        )
+      )
+        input.blur();
+    });
+  }, [store, viewOnly]);
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayLayerRef = useRef<HTMLDivElement>(null);
   const boardFramesRef = useRef(new Map<string, HTMLIFrameElement>());
@@ -1488,14 +1434,12 @@ function CanvasEditorSurface({
       stopPlay,
       playingBoard,
       navigation,
-      renameBoard: (path, title) => store.renameBoard(path, title),
+      renameBoard: (path, title) => {
+        if (!viewOnly && activeStore.current === store)
+          store.renameBoard(path, title);
+      },
       setNoteText: (id, text) => {
-        if (activeStore.current !== store || !store.isActive()) return;
-        noteDraft.current = null;
-        if (readOnly || store.getSnapshot().readOnly) {
-          if (text !== snapshot.notes[id]?.text) keepNote(text);
-          return;
-        }
+        if (viewOnly || activeStore.current !== store) return;
         if (Object.hasOwn(snapshot.notes, id)) store.setNoteText(id, text);
       },
       updateNote: (id, patch) => {
@@ -1568,8 +1512,8 @@ function CanvasEditorSurface({
       onAddError,
       store,
       snapshot,
+      viewOnly,
       editingNote,
-      keepNote,
       commenting,
       openFullscreen,
       activeFullscreen,
@@ -1724,17 +1668,6 @@ function CanvasEditorSurface({
               if (isRelayedGuestFramePress(event.nativeEvent)) return;
               if (!isCanvasTextInput(event.target, event.currentTarget))
                 focusForPress(event.currentTarget, event.target);
-            }}
-            onChange={(event) => {
-              const input = event.target;
-              if (
-                editingNote !== null &&
-                input instanceof HTMLTextAreaElement &&
-                input.hasAttribute("data-canvas-note-text")
-              ) {
-                noteDraft.current =
-                  input.value === input.defaultValue ? null : input.value;
-              }
             }}
             onKeyUpCapture={(event) => {
               if (event.code === "Space") setSpaceHeld(false);
@@ -2068,18 +2001,6 @@ function CanvasEditorSurface({
                           />
                         </div>
                       </div>
-                      <UnsavedNoteBanner
-                        drafts={unsavedNotes}
-                        store={store}
-                        onDismiss={() =>
-                          setUnsavedNotes((previous) =>
-                            previous?.store === store &&
-                            previous.texts.length > 1
-                              ? { store, texts: previous.texts.slice(1) }
-                              : null,
-                          )
-                        }
-                      />
                       <CanvasWriteStatusBanner
                         tooLarge={state.tooLarge}
                         hasRefusal={state.writeRefusal !== null}
