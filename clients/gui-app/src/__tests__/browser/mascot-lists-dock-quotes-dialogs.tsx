@@ -445,7 +445,6 @@ const PROMPT_NOTIFICATION: MergedNotificationRow = {
   },
   hostKind: "approval.requested",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: null,
   resolvedAt: null,

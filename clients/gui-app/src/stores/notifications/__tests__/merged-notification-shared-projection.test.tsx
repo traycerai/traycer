@@ -257,7 +257,6 @@ describe("shared merged notification projection", () => {
       cloud: 1,
       host: 0,
       appLocal: 0,
-      global: 0,
     });
     expect(recent.result.current.projection).toEqual([
       cloudNotificationFeedId("entry-b"),

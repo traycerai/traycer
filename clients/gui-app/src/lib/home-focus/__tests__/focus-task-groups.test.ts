@@ -45,7 +45,6 @@ function activation(feedId: string): MergedNotificationRow {
     payload: null,
     hostKind: "approval.requested",
     appLocalKind: null,
-    globalEntry: null,
     severity: "needs_action",
     outcome: null,
     resolvedAt: null,

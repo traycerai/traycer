@@ -1,3 +1,6 @@
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -9,7 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -22,7 +24,6 @@ import {
 } from "@tanstack/react-router";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -32,10 +33,6 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-} from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
   skillChangeFeedId,
@@ -54,16 +51,6 @@ import {
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  type NotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  createNotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import type {
   HostNotificationEntry,
   HostNotificationsAttentionCursor,
@@ -78,8 +65,6 @@ import {
   changedWithoutApprovalLine,
   waitingSkillRequest,
 } from "./skill-bell-fixtures";
-
-const reconnectEngine = createHostReconnectEngine();
 
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
@@ -151,43 +136,6 @@ vi.mock("@/lib/host-error-toast", () => ({
 }));
 
 const TASK_TITLE = "Checkout notification title";
-
-function seedEntries(
-  callbacks: NotificationsStreamCallbacks,
-  entries: ReadonlyArray<NotificationEntry>,
-): void {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  callbacks.onSnapshot({ schemaVersion: "2" }, Y.encodeStateAsUpdate(donor));
-}
-
-function openGlobalStream(): {
-  readonly seed: (entries: ReadonlyArray<NotificationEntry>) => void;
-} {
-  let current: NotificationsStreamCallbacks | null = null;
-  openNotificationsStream(
-    reconnectEngine,
-    (callbacks) => {
-      current = callbacks;
-      return {
-        applyUpdate: () => {},
-        close: () => {},
-      };
-    },
-    null,
-  );
-  return {
-    seed: (entries) => {
-      if (current === null) throw new Error("stream factory not invoked");
-      seedEntries(current, entries);
-    },
-  };
-}
 
 function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
   return {
@@ -399,13 +347,19 @@ function buildRouter(component: () => ReactNode): AnyRouter {
 
 function renderPopover(): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider
-        router={buildRouter(() => (
-          <PopoverShell />
-        ))}
-      />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider
+          router={buildRouter(() => (
+            <PopoverShell />
+          ))}
+        />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -517,34 +471,14 @@ function listError(): HostRpcError {
   });
 }
 
-function globalEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-      epicId: "epic-1",
-      artifactId: "art-1",
-      artifactType: "ticket",
-      threadId: "thread-1",
-      actorName: "Alice",
-    },
-  };
-}
-
 describe("NotificationsPopover feed controls (T05)", () => {
   let getBoundingClientRectSpy: { mockRestore: () => void } | null = null;
 
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     hostRequestMock.mockReset();
     hostBindingState.current = null;
     window.localStorage.clear();
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     resetPopoverFilters();
@@ -623,8 +557,15 @@ describe("NotificationsPopover feed controls (T05)", () => {
         message: "Worktree failed",
         detail: null,
       });
-      const stream = openGlobalStream();
-      stream.seed([globalEntry("collab", 60, null)]);
+      publishCloudRows([
+        commentEntry({
+          id: "collab",
+          updatedAt: 60,
+          epicId: "epic-1",
+          artifactId: "art-1",
+          threadId: "thread-1",
+        }),
+      ]);
 
       renderPopover();
 
@@ -645,7 +586,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         attentionAlways,
       );
       expect(new Set(defaultIds.slice(attentionAlways.length))).toEqual(
-        new Set(["host:task-unread", "host:task-read", "global:collab"]),
+        new Set(["host:task-unread", "host:task-read", "cloud:collab"]),
       );
 
       // Drive the full filter matrix through the store (same state the menu
@@ -663,7 +604,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
         expect(ids).not.toContain("host:task-read");
         expect(ids).toContain("host:task-unread");
-        expect(ids).toContain("global:collab");
+        expect(ids).toContain("cloud:collab");
       });
 
       act(() => {
@@ -679,7 +620,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
         // Task Recent rows drop; collab remains; Attention unchanged.
         expect(ids).not.toContain("host:task-unread");
-        expect(ids).toContain("global:collab");
+        expect(ids).toContain("cloud:collab");
       });
 
       act(() => {
@@ -1387,8 +1328,15 @@ describe("NotificationsPopover feed controls (T05)", () => {
         recentCursor: null,
         attentionCursor: null,
       });
-      const stream = openGlobalStream();
-      stream.seed([globalEntry("collab-pre", 50, null)]);
+      publishCloudRows([
+        commentEntry({
+          id: "collab-pre",
+          updatedAt: 50,
+          epicId: "epic-1",
+          artifactId: "art-1",
+          threadId: "thread-1",
+        }),
+      ]);
 
       renderPopover();
       await screen.findByText("Recent activity");
@@ -1436,7 +1384,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       await waitFor(() => {
         expect(
           notificationIds(screen.getAllByTestId("notification-entry")),
-        ).toContain("global:collab-pre");
+        ).toContain("cloud:collab-pre");
       });
       expect(
         screen.getByTestId("notifications-new-arrivals").textContent,

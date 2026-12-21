@@ -28,7 +28,6 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
@@ -191,7 +190,6 @@ function mountBellWithRouter() {
 
 describe("useNotificationCenterOpenLifecycle", () => {
   beforeEach(() => {
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     useNotificationsPopoverStore.getState().setOpen(false);
