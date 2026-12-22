@@ -129,13 +129,15 @@ function ProvidersDeepLinkPlacing(props: {
     initialRefusalCount: entry.refusalCount,
     watching: false,
   }));
+  const retainsWatching =
+    entry.refusalIdentity === null && observation.watching;
   const current =
     observation.identity === entry.refusalIdentity
       ? observation
       : {
           identity: entry.refusalIdentity,
           initialRefusalCount: entry.refusalCount,
-          watching: entry.refusalIdentity === null && observation.watching,
+          watching: !failed || retainsWatching,
         };
   if (current !== observation) setObservation(current);
   else if (!failed && !current.watching)
@@ -152,8 +154,19 @@ function ProvidersDeepLinkPlacing(props: {
   });
   useLayoutEffect(() => {
     if (!failed) return;
-    if (watching || entry.refusalCount > initialRefusalCount) endWait();
+    if (
+      watching ||
+      entry.freshFailure ||
+      entry.refusalCount > initialRefusalCount
+    )
+      endWait();
     else readAgain();
-  }, [failed, watching, initialRefusalCount, entry.refusalCount]);
+  }, [
+    failed,
+    watching,
+    entry.freshFailure,
+    initialRefusalCount,
+    entry.refusalCount,
+  ]);
   return <SettingsPageLoading testId="providers-deep-link-pending" />;
 }

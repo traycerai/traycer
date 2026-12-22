@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { ProvidersDeepLink } from "../providers-deep-link";
 import {
+  hostOptionsFixture,
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
@@ -49,7 +50,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
     }),
 }));
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
-  useHostOptions: () => ({ listsResolved: true, listsFailed: false }),
+  useHostOptions: () =>
+    hostOptionsFixture({
+      hosts: [hostScopeOptionFixture({ hostId: "host-a" })],
+    }),
 }));
 vi.mock(
   "@/components/settings/environment/use-environment-status-model",
@@ -73,6 +77,7 @@ vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
             { explicit: true, environment: { environmentId: fixture.teamId } },
           ],
         ]),
+    ownSettingsHostIds: [],
     failedHostIds: [],
     retryFailed: () => undefined,
   }),

@@ -235,3 +235,28 @@ export function isOwnerPersonalSandbox(
     matchesPersonalAgentSandboxSummary(sandbox.summary, host.hostId)
   );
 }
+
+/**
+ * Whether `host` can still settle as the signed-in person's own personal agent
+ * sandbox once unread host-registry or sandbox-list facts arrive.
+ */
+export function awaitsOwnerPersonalSandboxFacts(
+  host: HostScopeOption | undefined,
+  viewerId: string | null,
+): boolean {
+  const sandbox = host?.sandbox ?? null;
+  if (
+    host === undefined ||
+    viewerId === null ||
+    sandbox === null ||
+    sandbox.teamOwned ||
+    !isActiveSandboxRecord(host, sandbox) ||
+    !matchesPersonalAgentSandboxSummary(sandbox.summary, host.hostId)
+  )
+    return false;
+  const owner = host.item?.owner ?? host.entry?.owner;
+  if (owner === undefined || owner === null) return host.item === null;
+  return (
+    owner.kind === "user" && owner.id === viewerId && sandbox.summary === null
+  );
+}

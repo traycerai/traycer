@@ -41,6 +41,7 @@ const harness = vi.hoisted(() => ({
   listLoading: false,
   listsResolved: true,
   listsFailed: false,
+  retryListsCalls: 0,
   personalMembershipHostIds: [] as string[],
   teamMembershipHostIds: [] as string[],
   bindingRequests: [] as string[],
@@ -67,6 +68,9 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         isLoading: harness.listLoading,
         listsResolved: harness.listsResolved,
         listsFailed: harness.listsFailed,
+        retryLists: () => {
+          harness.retryListsCalls += 1;
+        },
       }),
   };
 });
@@ -443,6 +447,7 @@ afterEach(() => {
   harness.listLoading = false;
   harness.listsResolved = true;
   harness.listsFailed = false;
+  harness.retryListsCalls = 0;
   harness.personalMembershipHostIds = [];
   harness.teamMembershipHostIds = [];
   harness.membershipState = "ready";
@@ -1309,6 +1314,97 @@ describe("Settings entry host resolution", () => {
       useSettingsHostScopeStore.getState().reset();
     }
   });
+
+  it.each(["ownSettings", "unlistedImplicitPersonal"] as const)(
+    "distinguishes loading from failed lists when sandbox summary is missing (%s) and preserves HostsPage retry",
+    async (mode) => {
+      entryClient = makeClient();
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "owner-1", username: "owner" },
+      });
+      const hostId = `missing-summary-${mode}`;
+      const summary = sandboxSummaryFixture({
+        id: `sbx-${mode}`,
+        hostId,
+        displayName: "Owner Stopped Sandbox",
+        kind: "agent",
+        state: "awake",
+      });
+      const baseSandbox = {
+        state: "awake" as const,
+        registryState: "awake" as const,
+        frozen: false,
+        summary: null,
+        ownerKind: "user" as const,
+        teamOwned: false,
+      };
+      const target = hostScopeOptionFixture({
+        hostId,
+        name: "Owner Stopped Sandbox",
+        isLocalMachine: false,
+        connectable: mode === "ownSettings",
+        registered: true,
+        item: {
+          ...sandboxHostListItemFixture(hostId, "awake", false),
+          owner: { kind: "user", id: "owner-1" },
+        },
+        sandbox: baseSandbox,
+      });
+      if (mode === "ownSettings") {
+        harness.ownSettingsHostIds = [hostId];
+      } else {
+        harness.resolvedBindingHostIds = [hostId];
+      }
+      harness.listLoading = true;
+      harness.listsResolved = false;
+      harness.listsFailed = false;
+
+      const { rendered } = requestEntry(target);
+
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
+      expect(rendered.result.current.isLoading).toBe(true);
+      expect(rendered.result.current.listsFailed).toBe(false);
+
+      // Lists settle with an error while summary is still null: no longer loading,
+      // pending entry is preserved for HostsPage retry rather than abandoned.
+      harness.listLoading = false;
+      harness.listsResolved = true;
+      harness.listsFailed = true;
+      act(() => rendered.rerender());
+
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
+      expect(rendered.result.current.isLoading).toBe(false);
+      expect(rendered.result.current.listsFailed).toBe(true);
+
+      act(() => {
+        rendered.result.current.retryLists();
+      });
+      expect(harness.retryListsCalls).toBeGreaterThan(0);
+
+      harness.hosts = [
+        {
+          ...target,
+          sandbox: {
+            ...baseSandbox,
+            summary,
+          },
+        },
+      ];
+      harness.listsFailed = false;
+      act(() => rendered.rerender());
+
+      await waitFor(() => {
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+      expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({
+        personal: { hostId, name: "Owner Stopped Sandbox" },
+      });
+    },
+  );
 
   it("holds an entry pending while its environment cannot be resolved", async () => {
     entryClient = makeClient();

@@ -3,30 +3,38 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
 import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import { isEnvironmentComputer } from "@/components/settings/environment/environment-picker-model";
-import { isOwnerPersonalSandbox } from "@/components/settings/host-scope/host-choice-consequence";
+import {
+  awaitsOwnerPersonalSandboxFacts,
+  isOwnerPersonalSandbox,
+} from "@/components/settings/host-scope/host-choice-consequence";
 import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import {
+  useHostOptions,
+  type HostOptions,
+} from "@/components/settings/host-scope/use-host-options";
 import {
   useHostEnvironmentBindings,
   type HostEnvironmentBindings,
 } from "@/hooks/environment/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
+import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -40,6 +48,7 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 /** Resolves a named entry before letting any Settings host panel read. */
 export function useSettingsHostEntry(): {
   readonly failed: boolean;
+  readonly freshFailure: boolean;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
   readonly retryStatus: (() => void) | null;
@@ -59,6 +68,12 @@ export function useSettingsHostEntry(): {
   const statusAbsent = useTargetStatusAbsent(targetHostId);
   const options = useHostOptions();
   const viewerId = useAuthStore(signedInUserId);
+  const listFailure = useHostOptionsListFailure({
+    targetHostId,
+    targetAct,
+    viewerId,
+    options,
+  });
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const status = useEnvironmentStatusModel(scope);
   const local = status.picker.localRows.find(
@@ -105,7 +120,10 @@ export function useSettingsHostEntry(): {
       : [targetHostId],
     targetHostId !== null,
   );
-  const listsSettled = options.listsResolved && !options.listsFailed;
+  const listsLoading =
+    !options.listsResolved || options.isLoading || listFailure.retrying;
+  const listsSettled =
+    options.listsResolved && !options.listsFailed && !listsLoading;
   const placement = resolveHostBindingPlacement({
     targetHostId,
     target,
@@ -120,9 +138,18 @@ export function useSettingsHostEntry(): {
       placement.candidate,
       placement.readsMembership,
     );
+  const targetMissing = target === undefined && listsSettled;
   const resolved = resolveSettingsHostEntry({
     targetHostId,
-    targetMissing: target === undefined && listsSettled,
+    targetMissing,
+    unread,
+    local,
+    placement,
+    membership,
+  });
+  const sandboxSummaryBlocked = isBlockedOnSandboxSummary({
+    targetHostId,
+    targetMissing,
     unread,
     local,
     placement,
@@ -161,18 +188,22 @@ export function useSettingsHostEntry(): {
       ),
     });
   };
-  return {
-    retryStatus: statusState === "failed" ? retryStatus : null,
+  const failure = buildEntryFailureReading({
+    targetHostId,
+    targetAct,
+    bindings,
+    placement,
+    membership,
+    options,
+    listsLoading,
+    sandboxSummaryBlocked,
+    listFailure,
     refusalCount,
     refusalIdentity,
-    failed:
-      targetHostId !== null &&
-      (bindings.failedHostIds.includes(targetHostId) ||
-        (placement.readsMembership && membership.state === "failed")),
-    retry: () => {
-      bindings.retryFailed();
-      membership.retry();
-    },
+  });
+  return {
+    retryStatus: statusState === "failed" ? retryStatus : null,
+    ...failure,
     undecided: resolved === null,
     defaultResolved: status.picker.defaultPick.kind !== "unresolved",
   };
@@ -284,6 +315,139 @@ function settingsHostEntryUnread(
   );
 }
 
+interface HostOptionsListFailure {
+  readonly hasTrackedError: boolean;
+  readonly retrying: boolean;
+  readonly errorCount: number;
+  readonly failedDuringAct: boolean;
+  readonly noteUntrackedRetry: () => void;
+}
+
+function useHostOptionsListFailure(input: {
+  readonly targetHostId: string | null;
+  readonly targetAct: number;
+  readonly viewerId: string | null;
+  readonly options: Pick<HostOptions, "listsFailed">;
+}): HostOptionsListFailure {
+  const { targetHostId, targetAct, viewerId, options } = input;
+  const active = targetHostId !== null;
+  const queryClient = useQueryClient();
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (!active) return () => undefined;
+      return subscribeToQueryFamily(
+        queryClient,
+        isHostOptionsListQueryKey,
+        onChange,
+      );
+    },
+    [active, queryClient],
+  );
+  const snapshot = useSyncExternalStore(subscribe, () =>
+    active
+      ? readHostOptionsListFailureSnapshot(queryClient, viewerId)
+      : "0:0:0",
+  );
+  const [trackedPart, retryingPart, countPart] = snapshot.split(":");
+  const hasTrackedError = trackedPart === "1";
+  const retrying = retryingPart === "1";
+  const queryErrorCount = Number(countPart);
+  const [windowState, setWindowState] = useState(() => ({
+    act: targetAct,
+    initialQueryErrorCount: queryErrorCount,
+    startedUnfailed: !options.listsFailed,
+    untrackedRetries: 0,
+  }));
+  const currentWindow =
+    windowState.act === targetAct
+      ? windowState
+      : {
+          act: targetAct,
+          initialQueryErrorCount: queryErrorCount,
+          startedUnfailed: !options.listsFailed,
+          untrackedRetries: 0,
+        };
+  if (currentWindow !== windowState) setWindowState(currentWindow);
+  const noteUntrackedRetry = (): void => {
+    if (hasTrackedError) return;
+    queueMicrotask(() => {
+      setWindowState((prev) =>
+        prev.act !== targetAct
+          ? prev
+          : { ...prev, untrackedRetries: prev.untrackedRetries + 1 },
+      );
+    });
+  };
+  return {
+    hasTrackedError,
+    retrying,
+    errorCount: queryErrorCount + currentWindow.untrackedRetries,
+    failedDuringAct: hasTrackedError
+      ? queryErrorCount > currentWindow.initialQueryErrorCount
+      : currentWindow.startedUnfailed || currentWindow.untrackedRetries > 0,
+    noteUntrackedRetry,
+  };
+}
+
+function isHostOptionsListQueryKey(queryKey: readonly unknown[]): boolean {
+  if (queryKey.length === 2 && queryKey[0] === "host-picker") {
+    return queryKey[1] !== "missing";
+  }
+  if (queryKey[0] !== "auth" || queryKey[1] !== "registered-hosts") {
+    return false;
+  }
+  return (
+    queryKey.length === 4 ||
+    (queryKey.length === 5 && queryKey[2] === "sandboxes")
+  );
+}
+
+function isTrackedListQueryFailure(
+  queryKey: readonly unknown[],
+  viewerId: string | null,
+  state: {
+    readonly status: "pending" | "error" | "success";
+    readonly data: unknown;
+    readonly fetchStatus: "fetching" | "paused" | "idle";
+    readonly errorUpdateCount: number;
+  },
+): boolean {
+  if (!isHostOptionsListQueryKey(queryKey)) return false;
+  const sandboxList = queryKey.length === 5;
+  const userSlot = sandboxList ? queryKey[4] : queryKey[3];
+  if (queryKey[0] === "auth" && userSlot !== viewerId) return false;
+  if (
+    state.status === "pending" &&
+    state.fetchStatus !== "idle" &&
+    state.errorUpdateCount > 0
+  ) {
+    return true;
+  }
+  if (state.status !== "error") return false;
+  return !sandboxList || state.data === undefined;
+}
+
+function readHostOptionsListFailureSnapshot(
+  queryClient: QueryClient,
+  viewerId: string | null,
+): string {
+  let tracked = false;
+  let retrying = false;
+  let errorCount = 0;
+  for (const query of queryClient.getQueryCache().getAll()) {
+    const queryKey: unknown = query.queryKey;
+    if (
+      Array.isArray(queryKey) &&
+      isTrackedListQueryFailure(queryKey, viewerId, query.state)
+    ) {
+      tracked = true;
+      errorCount += query.state.errorUpdateCount;
+      if (query.state.fetchStatus !== "idle") retrying = true;
+    }
+  }
+  return `${tracked ? 1 : 0}:${retrying ? 1 : 0}:${errorCount}`;
+}
+
 type SettingsHostEntryResolution =
   | {
       readonly kind: "complete";
@@ -299,7 +463,7 @@ interface HostBindingPlacement {
     | { readonly kind: "team"; readonly environmentId: string };
   readonly bindingResolved: boolean;
   readonly ownSettings: boolean;
-  readonly sandboxSummaryPending: boolean;
+  readonly awaitsSandboxFacts: boolean;
   readonly ownerPersonalSandbox: {
     readonly hostId: string;
     readonly name: string;
@@ -342,11 +506,10 @@ function resolveHostBindingPlacement(input: {
     binding?.explicit === true
       ? { kind: "team", environmentId: binding.environment.environmentId }
       : { kind: "personal" };
-  const sandboxSummaryPending =
-    target !== undefined &&
-    target.sandbox !== null &&
-    target.sandbox.summary === null &&
-    !input.listsSettled;
+  const awaitsSandboxFacts =
+    !input.listsSettled &&
+    candidate.kind === "personal" &&
+    awaitsOwnerPersonalSandboxFacts(target, viewerId);
   const ownerPersonalSandbox = ownerPersonalSandboxEntry(
     target,
     candidate,
@@ -355,12 +518,12 @@ function resolveHostBindingPlacement(input: {
   const bindingResolved = binding !== undefined;
   const settlesViaMembership =
     bindingResolved ||
-    (ownSettings && !sandboxSummaryPending && ownerPersonalSandbox !== null);
+    (ownSettings && !awaitsSandboxFacts && ownerPersonalSandbox !== null);
   return {
     candidate,
     bindingResolved,
     ownSettings,
-    sandboxSummaryPending,
+    awaitsSandboxFacts,
     ownerPersonalSandbox,
     readsMembership:
       targetHostId !== null &&
@@ -370,12 +533,104 @@ function resolveHostBindingPlacement(input: {
   };
 }
 
+function isBlockedOnSandboxSummary(input: {
+  readonly targetHostId: string | null;
+  readonly targetMissing: boolean;
+  readonly unread: boolean;
+  readonly local: LocalPickerRow | undefined;
+  readonly placement: HostBindingPlacement;
+  readonly membership: HostsRunningConfiguration;
+}): boolean {
+  const { targetHostId, placement } = input;
+  if (
+    targetHostId === null ||
+    input.targetMissing ||
+    input.unread ||
+    input.local !== undefined ||
+    !placement.awaitsSandboxFacts
+  ) {
+    return false;
+  }
+  if (placement.ownSettings) return true;
+  return (
+    placement.bindingResolved &&
+    placement.candidate.kind === "personal" &&
+    input.membership.state === "ready" &&
+    !input.membership.hosts.some((host) => host.hostId === targetHostId)
+  );
+}
+
+function buildEntryFailureReading(input: {
+  readonly targetHostId: string | null;
+  readonly targetAct: number;
+  readonly bindings: HostEnvironmentBindings;
+  readonly placement: HostBindingPlacement;
+  readonly membership: HostsRunningConfiguration & {
+    readonly retry: () => void;
+  };
+  readonly options: Pick<
+    HostOptions,
+    "listsResolved" | "listsFailed" | "retryLists"
+  >;
+  readonly listsLoading: boolean;
+  readonly sandboxSummaryBlocked: boolean;
+  readonly listFailure: HostOptionsListFailure;
+  readonly refusalCount: number;
+  readonly refusalIdentity: string | null;
+}): {
+  readonly failed: boolean;
+  readonly freshFailure: boolean;
+  readonly refusalCount: number;
+  readonly refusalIdentity: string | null;
+  readonly retry: () => void;
+} {
+  const {
+    targetHostId,
+    bindings,
+    placement,
+    membership,
+    options,
+    sandboxSummaryBlocked,
+    listFailure,
+  } = input;
+  const membershipFailed =
+    placement.readsMembership && membership.state === "failed";
+  const sandboxSummaryFailed =
+    sandboxSummaryBlocked &&
+    options.listsResolved &&
+    options.listsFailed &&
+    !input.listsLoading;
+  return {
+    failed:
+      targetHostId !== null &&
+      (bindings.failedHostIds.includes(targetHostId) ||
+        membershipFailed ||
+        sandboxSummaryFailed),
+    freshFailure: sandboxSummaryFailed && listFailure.failedDuringAct,
+    refusalCount: sandboxSummaryBlocked
+      ? listFailure.errorCount
+      : input.refusalCount,
+    refusalIdentity:
+      sandboxSummaryBlocked && targetHostId !== null
+        ? `sandbox-summary:${targetHostId}:${input.targetAct}`
+        : input.refusalIdentity,
+    retry: () => {
+      bindings.retryFailed();
+      if (membershipFailed) membership.retry();
+      if (sandboxSummaryBlocked && options.listsFailed) {
+        options.retryLists();
+        listFailure.noteUntrackedRetry();
+      }
+    },
+  };
+}
+
 function resolveOwnSettingsEntry(
   targetHostId: string,
   placement: HostBindingPlacement,
   membership: HostsRunningConfiguration,
 ): SettingsHostEntryResolution {
-  if (placement.sandboxSummaryPending) return null;
+  if (placement.awaitsSandboxFacts) return null;
   if (placement.ownerPersonalSandbox === null) {
     return { kind: "abandon", hostId: targetHostId };
   }
@@ -433,10 +688,7 @@ function resolveSettingsHostEntry(input: {
       host: { hostId: listedMember.hostId, name: listedMember.name },
     };
   }
-  if (
-    placement.candidate.kind === "personal" &&
-    placement.sandboxSummaryPending
-  ) {
+  if (placement.candidate.kind === "personal" && placement.awaitsSandboxFacts) {
     return null;
   }
   return placement.ownerPersonalSandbox === null
