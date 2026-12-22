@@ -865,8 +865,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
       moving={transferRecovery.holder !== null}
       retrySave={() => {
-        setProblem(null);
-        void Promise.all([local.flush(), botWorkspace?.saveFolders()]).catch(
+        void Promise.all([local.flush(), botWorkspace?.saveFolders()]).then(
+          () => setProblem(null),
           saveFailed,
         );
         if (bindings.isError) void bindings.refetch();

@@ -1307,6 +1307,10 @@ describe("ChatDraftTile new bot computer and folders", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    // Until that save lands, the error stays up and holds Send.
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(screen.queryByRole("alert")).not.toBeNull();
+    expect(send.hasAttribute("disabled")).toBe(true);
     await untilClockless(
       () =>
         useChatDrafts.getState().get(draft.id)?.foldersByHost?.[HOST]?.workspace
@@ -1317,5 +1321,7 @@ describe("ChatDraftTile new bot computer and folders", () => {
       (await readChatDraft(USER, draft.id))?.foldersByHost?.[HOST]?.workspace
         .folders,
     ).toEqual(["/repo/app"]);
+    await untilClockless(() => screen.queryByRole("alert") === null);
+    expect(send.hasAttribute("disabled")).toBe(false);
   });
 });
