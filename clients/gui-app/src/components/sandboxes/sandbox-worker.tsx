@@ -36,13 +36,11 @@ function useWorkerIdsOnHost(hostId: string): ReadonlyArray<string> {
 
 /**
  * The worker on a sandbox, as a link to its chat: the one working now where
- * there are several, with how many more there are. `absent` stands in for a
- * sandbox no chat of the task runs on.
+ * there are several, with how many more there are. Nothing for a sandbox no
+ * chat of the task runs on: its creator can use it through remote commands and
+ * never put a worker there.
  */
-export function SandboxWorker(props: {
-  readonly hostId: string;
-  readonly absent: string | null;
-}): ReactNode {
+export function SandboxWorker(props: { readonly hostId: string }): ReactNode {
   const epicId = useMaybeOpenEpicHandle()?.epicId ?? null;
   const workerIds = useWorkerIdsOnHost(props.hostId);
   const activity = useEpicAgentActivity(epicId);
@@ -50,14 +48,7 @@ export function SandboxWorker(props: {
     workerIds.find((id) => activity.turn.has(id)) ??
     workerIds.find((id) => activity.working.has(id)) ??
     workerIds.at(0);
-  if (epicId === null) return null;
-  if (workerId === undefined) {
-    return props.absent === null ? null : (
-      <span className="min-w-0 truncate text-muted-foreground">
-        {props.absent}
-      </span>
-    );
-  }
+  if (epicId === null || workerId === undefined) return null;
   return (
     <>
       <SandboxWorkerLink epicId={epicId} workerId={workerId} />

@@ -87,6 +87,7 @@ import {
   composerSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { useGuestResourceReadings } from "@/stores/resources/guest-resource-readings";
@@ -94,6 +95,7 @@ import { useGuestResourceReadings } from "@/stores/resources/guest-resource-read
 const NOW = 1_800_000_000_000;
 const PERSONAL_ENV = "env-personal";
 const TEAM_ENV = "env-team";
+const TILE = "sandbox-card-tile";
 const SURFACE = composerSurfaceKey("window-test");
 const CARD_HOST: RemoteHostDirectoryEntry = {
   ...keylessDirectoryPq,
@@ -297,6 +299,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useToolOpenStore.getState().reset(TILE);
   useGuestResourceReadings.setState({
     byHost: new Map(),
     publishers: new Map(),
@@ -483,13 +486,24 @@ function CardRuntimeHarness(): ReactNode {
 
 function chatTile(children: ReactNode): ReactNode {
   return (
-    <ChatExpansionTestProviders tileInstanceId="sandbox-card-tile">
+    <ChatExpansionTestProviders tileInstanceId={TILE}>
       {children}
     </ChatExpansionTestProviders>
   );
 }
 
+/** Mounts the lines and opens each, as a press does. */
 function mount(children: ReactNode): void {
+  mountClosed(children);
+  for (const line of screen.queryAllByRole("button", { name: GROUP_LINE })) {
+    // Two lines of one group open together.
+    if (line.getAttribute("aria-expanded") === "false") fireEvent.click(line);
+  }
+}
+
+const GROUP_LINE = /^\d+ sandbox/;
+
+function mountClosed(children: ReactNode): void {
   const router = createRouter({
     routeTree: createRootRoute(),
     history: createMemoryHistory(),
@@ -557,19 +571,22 @@ async function confirmOnCard(
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
-/** Opens the line of a card whose sandboxes were all destroyed; its rows. */
+/** The rows an open line has once all its sandboxes were destroyed. */
 async function destroyedLinesOf(label: string): Promise<(string | null)[]> {
-  await userEvent.click(
-    await region(label).findByRole("button", { name: /Destroyed$/ }),
-  );
+  await region(label).findByRole("button", { name: /Destroyed$/ });
   return region(label)
     .getAllByRole("listitem")
     .map((line) => line.textContent);
 }
 
+/** A group's line, as it reads. */
+function lineOf(label: string): string | null {
+  return region(label).getByRole("button", { name: GROUP_LINE }).textContent;
+}
+
 function buttonsOf(sandboxId: string): (string | null)[] {
   return region(sandboxId)
-    .queryAllByRole("button")
+    .queryAllByRole("button", { name: /^(?!\d+ sandbox)/ })
     .map((button) => button.getAttribute("aria-label"));
 }
 
@@ -899,7 +916,7 @@ describe("the sandbox card", () => {
     serveList([row(sandboxId, { state: "awake" })]);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
 
-    expect(await region(sandboxId).findByText("Awake")).toBeDefined();
+    await waitFor(() => expect(statesOf(sandboxId)).toEqual(["Awake"]));
     expect(auth.getSandbox).not.toHaveBeenCalled();
   });
 
@@ -920,7 +937,7 @@ describe("the sandbox card", () => {
       }),
     ]);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
-    expect(await region(sandboxId).findByText("Destroying")).toBeDefined();
+    await waitFor(() => expect(statesOf(sandboxId)).toEqual(["Destroying"]));
 
     serveList([]);
     await act(() => queryClient.refetchQueries());
@@ -956,7 +973,7 @@ describe("the sandbox card", () => {
       ).toBeNull(),
     );
 
-    expect(region(sandboxId).getByText("Suspended")).toBeDefined();
+    expect(statesOf(sandboxId)).toEqual(["Suspended"]);
     expect(
       region(sandboxId).getByRole("button", {
         name: `View usage for ${sandboxId}`,
@@ -1838,10 +1855,52 @@ describe("a card of several sandboxes", () => {
     region("card")
       .getAllByTestId("sandbox-status-row-name")
       .map((name) => name.textContent);
-  const headerStatus = () =>
-    region("card").queryByTestId("sandbox-group-status")?.textContent ?? null;
 
-  it("counts them, states their shared size once, and counts those coming up until they cost", async () => {
+  it("is one closed line until it is pressed, and keeps what was pressed when it draws again", async () => {
+    serveList([row("a", {}), row("b", { state: "suspended" })]);
+    mountClosed(cardRegion(["a", "b"]));
+
+    await waitFor(() =>
+      expect(lineOf("card")).toBe("2 sandboxes·1 awake·1 suspended"),
+    );
+    expect(region("card").queryAllByTestId("sandbox-tile")).toEqual([]);
+
+    const line = () => region("card").getByRole("button", { name: GROUP_LINE });
+    await userEvent.click(line());
+    expect(names()).toEqual(["a", "b"]);
+
+    // As a row the transcript drops while it is scrolled away.
+    cleanup();
+    mountClosed(cardRegion(["a", "b"]));
+    expect(line().getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(line());
+    expect(region("card").queryAllByTestId("sandbox-tile")).toEqual([]);
+  });
+
+  it("says on the closed line which sandboxes failed, ran out of credits or are gone", async () => {
+    serveList([
+      row("a", { state: "failed" }),
+      row("b", { state: "suspended", frozen: true }),
+    ]);
+    useEndedSandboxHostsStore.setState({
+      byHostId: {
+        "host-c": {
+          name: "c",
+          at: NOW,
+          actor: { userId: "u1", displayName: "Ada" },
+        },
+      },
+    });
+    mountClosed(cardRegion(["a", "b", "c"]));
+
+    await waitFor(() =>
+      expect(lineOf("card")).toBe(
+        "3 sandboxes·1 suspended·1 failed·1 destroyed·1 out of credits",
+      ),
+    );
+  });
+
+  it("counts them, states their shared size once, and totals what they cost", async () => {
     Object.assign(auth, {
       getSandboxCosts: () =>
         Promise.resolve({
@@ -1861,8 +1920,11 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {}), row("b", { state: "creating" })]);
     mount(cardRegion(["a", "b"]));
 
-    await region("card").findByText("1 creating");
-    expect(region("card").getByText("2 sandboxes")).toBeDefined();
+    await waitFor(() =>
+      expect(lineOf("card")).toBe(
+        "2 sandboxes·1 awake·1 creating·$0.037 today",
+      ),
+    );
     expect(
       region("card").getByText("Linux · 2 vCPU · 4 GB each"),
     ).toBeDefined();
@@ -1871,7 +1933,9 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {}), row("b", {})]);
     await act(() => queryClient.refetchQueries());
 
-    await waitFor(() => expect(headerStatus()).toBe("$0.037 today"));
+    await waitFor(() =>
+      expect(lineOf("card")).toBe("2 sandboxes·Awake·$0.037 today"),
+    );
     expect(
       region("card")
         .getAllByTestId("sandbox-tile-cost")
@@ -1882,7 +1946,7 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {})]);
     await act(() => queryClient.refetchQueries());
     await waitFor(() => expect(names()).toEqual(["a", "stamped-b"]));
-    expect(headerStatus()).toBeNull();
+    expect(lineOf("card")).toBe("2 sandboxes·1 awake");
   });
 
   it("puts the size on each tile when they differ", async () => {
@@ -1898,7 +1962,7 @@ describe("a card of several sandboxes", () => {
     ).toEqual([" · Linux · 2 vCPU · 4 GB", " · Linux · 8 vCPU · 16 GB"]);
   });
 
-  it("keeps its tiles while one sandbox is left, and is one line once all were destroyed", async () => {
+  it("keeps its tiles while one sandbox is left, and lists what ended each once all were destroyed", async () => {
     const ended = (name: string) => ({
       name,
       at: NOW,
@@ -1955,12 +2019,15 @@ describe("a card of several sandboxes", () => {
     serveList([row("a", {}), row("b", {}), row("c", {})]);
     mount(cardRegion(["a", "b", "c"]));
 
-    await region("card").findByText("No worker yet");
+    await region("card").findByRole("button", { name: "View usage for c" });
     expect(
       region("card")
         .getAllByRole("button", { name: /^Open / })
         .map((link) => link.textContent),
     ).toEqual(["Worker one", "Worker three"]);
+    expect(
+      region("card").getAllByTestId("sandbox-tile")[2].textContent,
+    ).toMatch(/^cAwake/);
     expect(region("card").getByText("+1")).toBeDefined();
 
     await userEvent.click(
@@ -1971,17 +2038,6 @@ describe("a card of several sandboxes", () => {
       "user",
     );
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
-  });
-
-  it.each([
-    ["failed", "Failed"],
-    ["destroying", "Destroying"],
-  ] as const)("does not promise a %s sandbox a worker", async (state, word) => {
-    serveList([row("a", { state })]);
-    mount(cardRegion(["a"]));
-
-    await region("card").findByText(word);
-    expect(region("card").queryByText("No worker yet")).toBeNull();
   });
 
   it("says how long beside the state it counts, before what else holds", async () => {
@@ -1995,7 +2051,9 @@ describe("a card of several sandboxes", () => {
       </>,
     );
 
-    await region("card").findByText("Out of credits");
+    await waitFor(() =>
+      expect(statesOf("card")).toEqual(["Awake", "Out of credits"]),
+    );
     expect(region("card").getByTestId("sandbox-tile").textContent).toMatch(
       /Awake \d.* · Out of credits/,
     );
@@ -2004,26 +2062,19 @@ describe("a card of several sandboxes", () => {
     );
   });
 
-  it("does not tell a viewer that a sandbox has no worker", async () => {
-    serveList([row("a", {})]);
-    mount(<ChatViewerContext value>{cardRegion(["a"])}</ChatViewerContext>);
-
-    await region("card").findByText("Awake");
-    expect(region("card").queryByText("No worker yet")).toBeNull();
-  });
-
   it.each([
-    { panelAnimations: true, opened: ["block-b"] },
+    { panelAnimations: true, opened: ["b"] },
     { panelAnimations: false, opened: [] },
   ])(
-    "opens only a tile added after the card drew, with panel animations $panelAnimations",
+    "brings in only a tile added after the line opened, with panel animations $panelAnimations",
     async ({ panelAnimations, opened }) => {
       const before = useThemeLibraryStore.getState().panelAnimations;
       useThemeLibraryStore.setState({ panelAnimations });
       const animated: (string | null | undefined)[] = [];
       const animate = vi.fn(function (this: HTMLElement) {
         animated.push(
-          this.querySelector("[data-block-id]")?.getAttribute("data-block-id"),
+          this.querySelector('[data-testid="sandbox-status-row-name"]')
+            ?.textContent,
         );
       });
       Object.defineProperty(HTMLElement.prototype, "animate", {
