@@ -1180,8 +1180,9 @@ describe("ChatDraftTile DraftEditor sending", () => {
 });
 
 describe("ChatDraftTile new bot computer and folders", () => {
-  it("creates the bot on the computer and in the folder picked before the first Send", async () => {
-    const createStarted = Promise.withResolvers<CreateChatRequestV18>();
+  async function mountNewBot(
+    createChat: (request: CreateChatRequestV18) => void,
+  ): Promise<ChatDraft> {
     vi.spyOn(
       useRemoteFolderPickerStore.getState(),
       "requestPick",
@@ -1218,11 +1219,26 @@ describe("ChatDraftTile new bot computer and folders", () => {
           repoIdentifiers: [],
         }),
         "epic.createChat": (request) => {
-          createStarted.resolve(request);
+          createChat(request);
           return { chatId: request.chatId, resolution: "created" };
         },
       },
     );
+    return draft;
+  }
+
+  const modelIsRead = () =>
+    untilClockless(() => {
+      const toolbar = bodySeam.latestProps?.toolbarStore.getState();
+      return (
+        toolbar !== undefined &&
+        buildChatRunSettings(toolbar).model === CLAUDE_SETTINGS.model
+      );
+    });
+
+  it("creates the bot on the computer and in the folder picked before the first Send", async () => {
+    const createStarted = Promise.withResolvers<CreateChatRequestV18>();
+    const draft = await mountNewBot(createStarted.resolve);
 
     fireEvent.click(await screen.findByTestId("settings-host-switcher"));
     fireEvent.click(await screen.findByText("Browse all hosts"));
@@ -1238,13 +1254,7 @@ describe("ChatDraftTile new bot computer and folders", () => {
           ?.workspace.folders.length === 1,
     );
 
-    await untilClockless(() => {
-      const toolbar = bodySeam.latestProps?.toolbarStore.getState();
-      return (
-        toolbar !== undefined &&
-        buildChatRunSettings(toolbar).model === CLAUDE_SETTINGS.model
-      );
-    });
+    await modelIsRead();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(await createStarted.promise).toMatchObject({
       hostId: OTHER_HOST,
@@ -1255,5 +1265,57 @@ describe("ChatDraftTile new bot computer and folders", () => {
         ],
       },
     });
+  });
+
+  it("does not send a press made before the computer changed", async () => {
+    const createChat = vi.fn<(request: CreateChatRequestV18) => void>();
+    const draft = await mountNewBot(createChat);
+    await modelIsRead();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+    await untilClockless(
+      () =>
+        useChatDrafts.getState().get(draft.id)?.foldersByHost?.[HOST]?.workspace
+          .folders.length === 1,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(locks?.heldNames()).toContain(draft.id);
+      await changeChatDraft(draft, (current) => ({
+        ...current,
+        hostId: OTHER_HOST,
+      }));
+      await untilClockless(() => locks?.heldNames().length === 0);
+    });
+
+    expect(createChat).not.toHaveBeenCalled();
+    expect(await readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: OTHER_HOST,
+      submission: null,
+      issue: null,
+    });
+  });
+
+  it("saves the picked folder on Try again after its save failed", async () => {
+    const draft = await mountNewBot(() => undefined);
+    await modelIsRead();
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put");
+    putSpy.mockImplementationOnce(() => {
+      throw new Error("idb put failed");
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await untilClockless(
+      () =>
+        useChatDrafts.getState().get(draft.id)?.foldersByHost?.[HOST]?.workspace
+          .folders.length === 1,
+    );
+
+    expect(
+      (await readChatDraft(USER, draft.id))?.foldersByHost?.[HOST]?.workspace
+        .folders,
+    ).toEqual(["/repo/app"]);
   });
 });

@@ -39,6 +39,8 @@ export interface DraftBotWorkspace {
   readonly intent: WorktreeIntent | null;
   readonly workspaceMode: WorktreeBindingWorkspaceMode;
   readonly roots: ReadonlyArray<string>;
+  /** Saves the folders as they stand, for a save that failed. */
+  readonly saveFolders: () => Promise<void>;
   readonly controls: ReactNode;
 }
 
@@ -149,6 +151,10 @@ export function useDraftBotWorkspace(input: {
     intent,
     workspaceMode: deriveWorkspaceMode(workspace.folders.length, intent),
     roots,
+    saveFolders: () =>
+      chosen
+        ? saveChatDraftFolders(draft, hostId, { workspace, intent })
+        : Promise.resolve(),
     controls: (
       <ActiveHostWorkspaceControls
         disabled={sending || draft.submission !== null}

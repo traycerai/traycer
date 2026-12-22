@@ -774,7 +774,9 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       if (
         !current ||
         writePressEnded(press) ||
-        current.attempt !== draft.attempt
+        current.attempt !== draft.attempt ||
+        // The folders below were read for the computer this press was made on.
+        current.hostId !== hostId
       )
         return;
       const settings = buildChatRunSettings(toolbarStore.getState());
@@ -864,7 +866,9 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       moving={transferRecovery.holder !== null}
       retrySave={() => {
         setProblem(null);
-        void local.flush().catch(saveFailed);
+        void Promise.all([local.flush(), botWorkspace?.saveFolders()]).catch(
+          saveFailed,
+        );
         if (bindings.isError) void bindings.refetch();
       }}
     />
