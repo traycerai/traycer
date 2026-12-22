@@ -88,11 +88,15 @@ export interface DesktopVideoHelperPermissions {
    */
   allowsCheck(permission: string, requestingOrigin: string): boolean;
   /**
-   * A request is what opens a device or a capture. Only the capture of the
-   * tab is granted: the page runs code the host sends, and it must never
-   * reach this computer's camera or microphone.
+   * A request is what opens a device or a capture. Only a capture of video
+   * is granted: the page runs code the host sends, and it must never reach
+   * this computer's camera, microphone or system sound.
    */
-  allowsRequest(permission: string, requestingUrl: string): boolean;
+  allowsRequest(
+    permission: string,
+    requestingUrl: string,
+    mediaTypes: readonly string[],
+  ): boolean;
 }
 
 export interface DesktopVideoHelperPartition {
@@ -224,6 +228,7 @@ function createDefaultRuntime(): DesktopVideoHelperRuntime {
                 permissions.allowsRequest(
                   permission,
                   details.requestingUrl ?? "",
+                  "mediaTypes" in details ? (details.mediaTypes ?? []) : [],
                 ),
               );
             },
@@ -468,8 +473,10 @@ export class DesktopVideoHelperHost {
       const permissions: DesktopVideoHelperPermissions = {
         allowsCheck: (permission, requestingOrigin) =>
           permission === "media" && isHelperUrl(requestingOrigin),
-        allowsRequest: (permission, requestingUrl) =>
-          permission === "display-capture" && isHelperUrl(requestingUrl),
+        allowsRequest: (permission, requestingUrl, mediaTypes) =>
+          permission === "display-capture" &&
+          !mediaTypes.includes("audio") &&
+          isHelperUrl(requestingUrl),
       };
       partition.configureForTarget(permissions, () => {
         if (record.closed || input.entry.webContents.isDestroyed()) {

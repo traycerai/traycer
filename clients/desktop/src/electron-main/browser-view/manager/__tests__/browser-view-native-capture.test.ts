@@ -1291,7 +1291,7 @@ describe("DesktopVideoHelperHost", () => {
         url,
         [
           permissions.allowsCheck("media", url),
-          permissions.allowsRequest("display-capture", url),
+          permissions.allowsRequest("display-capture", url, ["video"]),
         ],
       ]),
     );
@@ -1315,8 +1315,16 @@ describe("DesktopVideoHelperHost", () => {
 
     // A `media` request is what `getUserMedia` makes for camera and microphone.
     expect(
-      names.filter((name) => permissions.allowsRequest(name, helperUrl)),
+      names.filter((name) =>
+        permissions.allowsRequest(name, helperUrl, ["video"]),
+      ),
     ).toEqual(["display-capture"]);
+    // A capture that asks for audio would hand the page the system sound.
+    expect(
+      [["video"], ["audio", "video"], ["audio"]].map((mediaTypes) =>
+        permissions.allowsRequest("display-capture", helperUrl, mediaTypes),
+      ),
+    ).toEqual([true, false, false]);
     // A `media` check opens no device.
     expect(
       names.filter((name) =>
