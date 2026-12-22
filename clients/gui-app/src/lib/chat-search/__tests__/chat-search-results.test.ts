@@ -8,6 +8,7 @@ import type {
 import {
   chatSearchDateRange,
   chatSearchHitJumpTarget,
+  chatSearchUnfinishedCursor,
   chatSearchGroupKey,
   chatSearchTaskTitleIndex,
   type ChatSearchTitledTask,
@@ -172,6 +173,42 @@ describe("mergeChatSearchPages", () => {
     });
 
     expect(merged.chatNextCursor).toBe("cursor-2");
+  });
+});
+
+describe("chatSearchUnfinishedCursor", () => {
+  const empty = response({ messageNextCursor: "next" });
+  const rows = response({
+    messageMatches: [messageMatch({ chatId: "c1" })],
+    messageNextCursor: "next",
+  });
+
+  it("goes on only from a last page that is empty and has a cursor", () => {
+    expect(chatSearchUnfinishedCursor([empty, rows], "messages")).toBeNull();
+    expect(chatSearchUnfinishedCursor([rows, empty], "messages")).toBe("next");
+    expect(
+      chatSearchUnfinishedCursor([rows, response({})], "messages"),
+    ).toBeNull();
+    // Each section is read on its own rows and cursor.
+    expect(chatSearchUnfinishedCursor([empty], "chats")).toBeNull();
+  });
+
+  it("waits for a page still in flight", () => {
+    expect(
+      chatSearchUnfinishedCursor([empty, undefined], "messages"),
+    ).toBeNull();
+  });
+
+  it("reads past 20 empty pages in a row and no more", () => {
+    const empties = (count: number) =>
+      Array.from({ length: count }, () => empty);
+
+    expect(chatSearchUnfinishedCursor([rows, ...empties(20)], "messages")).toBe(
+      "next",
+    );
+    expect(
+      chatSearchUnfinishedCursor([rows, ...empties(21)], "messages"),
+    ).toBeNull();
   });
 });
 

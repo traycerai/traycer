@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -12,10 +13,12 @@ import {
   CHAT_SEARCH_CHAT_PAGE_SIZE,
   CHAT_SEARCH_EXPANSION_PAGE_SIZE,
   CHAT_SEARCH_MESSAGE_PAGE_SIZE,
+  chatSearchUnfinishedCursor,
   mergeChatSearchExpansionPages,
   mergeChatSearchPages,
   type ChatSearchMergedResults,
 } from "@/lib/chat-search/chat-search-results";
+import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -32,7 +35,12 @@ export type ChatSearchBaseRequest = Omit<
  */
 export type ChatSearchStatus =
   | { readonly kind: "idle" }
-  | { readonly kind: "loading" }
+  /**
+   * Nothing to show yet: no answer, or answers that found nothing while the
+   * search goes on. `failing` is a host that keeps failing the request, which
+   * is still being sent again.
+   */
+  | { readonly kind: "loading"; readonly failing: boolean }
   | { readonly kind: "unsupported" }
   | { readonly kind: "error"; readonly message: string }
   | {
@@ -41,10 +49,15 @@ export type ChatSearchStatus =
       /** A show-more page is in flight. */
       readonly loadingMore: boolean;
       /**
-       * A show-more page that failed after its retries. The pages before it
-       * stay on screen; `retry` refetches just that page.
+       * A show-more page the host refused. The pages before it stay on
+       * screen; `retry` refetches just that page.
        */
       readonly loadMoreError: ChatSearchLoadMoreError | null;
+      /**
+       * Set when nothing was found on a host still reading messages into its
+       * index, so an answer may yet appear: asks again. `null` otherwise.
+       */
+      readonly recheck: (() => void) | null;
     };
 
 export interface ChatSearchLoadMoreError {
@@ -55,12 +68,12 @@ export interface ChatSearchLoadMoreError {
 
 /** Shared by every `chat.search` read, the chat tile's find included. */
 export const CHAT_SEARCH_QUERY_OPTIONS = {
-  // Neither refusal is transient: `E_HOST_UNSUPPORTED` is a host without the
-  // index, `E_INVALID_ARGUMENT` a request the host will refuse again.
-  retry: (failureCount: number, error: HostRpcError) =>
-    !isUnservedMethodCode(error.code) &&
-    error.code !== "E_INVALID_ARGUMENT" &&
-    failureCount < 2,
+  // Sent again for as long as someone is waiting for it, ever further apart
+  // (the query layer's backoff, up to 30 s): a search recovers by itself
+  // rather than asking the person to. Only a refusal the host will repeat is
+  // an answer.
+  retry: (_failureCount: number, error: HostRpcError) =>
+    lastingHostRefusal(error) === null && error.code !== "E_INVALID_ARGUMENT",
   // No placeholderData: the status carries no request identity, so a held
   // previous answer would read as THIS request's results, and a row from the
   // old query could be opened under the new one. Between two debounced
@@ -68,113 +81,248 @@ export const CHAT_SEARCH_QUERY_OPTIONS = {
   staleTime: 30_000,
 } as const;
 
-function statusOf(
-  results: ReadonlyArray<UseQueryResult<ChatSearchResponse, HostRpcError>>,
-): Exclude<ChatSearchStatus, { readonly kind: "idle" | "ready" }> | null {
-  const failed = results.find((result) => result.isError);
-  if (failed !== undefined) {
-    return isUnservedMethodCode(failed.error.code)
-      ? { kind: "unsupported" }
-      : { kind: "error", message: failed.error.message };
-  }
-  return null;
+/** Failures of one request before the wait is put down to the host. */
+const FAILING_AFTER = 3;
+
+/** How often a search that found nothing asks a host that is still indexing. */
+const RECHECK_MS = 10_000;
+
+type ChatSearchPageResult = UseQueryResult<ChatSearchResponse, HostRpcError>;
+
+function refusalOf(
+  first: ChatSearchPageResult,
+): Extract<
+  ChatSearchStatus,
+  { readonly kind: "unsupported" | "error" }
+> | null {
+  if (!first.isError) return null;
+  return isUnservedMethodCode(first.error.code)
+    ? { kind: "unsupported" }
+    : { kind: "error", message: first.error.message };
+}
+
+/** One request past the first: where it goes on, for each section it pages. */
+interface ChatSearchStep {
+  readonly chatCursor: string | null;
+  readonly messageCursor: string | null;
+}
+
+interface Paging {
+  /** The request the steps were issued for; any other request starts over. */
+  readonly key: string;
+  readonly steps: ReadonlyArray<ChatSearchStep>;
+}
+
+const NO_STEPS: ReadonlyArray<ChatSearchStep> = [];
+
+export interface ChatSearchResults {
+  readonly status: ChatSearchStatus;
+  /** Names the request and the host it is sent to; empty without one. */
+  readonly requestKey: string;
+  readonly showMoreChats: (cursor: string) => void;
+  readonly showMoreMessages: (cursor: string) => void;
+}
+
+/** What the loaded pages say, and the step they ask to be followed by. */
+interface ChatSearchAnswer {
+  readonly status: ChatSearchStatus;
+  readonly follow: ChatSearchStep | null;
 }
 
 /**
- * The two-section search, with one extra request per "show more" press.
- *
- * `chatCursors` / `messageCursors` are the cursors the user has asked to load,
- * in order. Each becomes its own request, paging only its own section; the
- * pages fold through {@link mergeChatSearchPages}, which also keeps every chat
- * in one section only.
+ * The two-section search and its paging: one more request per "show more"
+ * press, and one whenever a section came back empty with its search not over
+ * ({@link chatSearchUnfinishedCursor}). The pages fold through
+ * {@link mergeChatSearchPages}, which also keeps every chat in one section
+ * only.
  */
 export function useChatSearchResults(args: {
   readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string | null;
   /** `null` sends nothing - an empty query or a host known to lack search. */
   readonly base: ChatSearchBaseRequest | null;
-  readonly chatCursors: ReadonlyArray<string>;
-  readonly messageCursors: ReadonlyArray<string>;
-}): ChatSearchStatus {
-  const { base, chatCursors, client, messageCursors } = args;
-  const requests =
-    base === null
-      ? []
-      : [
-          {
-            method: "chat.search" as const,
-            params: {
-              ...base,
-              chatCursor: null,
-              chatLimit: CHAT_SEARCH_CHAT_PAGE_SIZE,
-              messageCursor: null,
-              messageLimit: CHAT_SEARCH_MESSAGE_PAGE_SIZE,
-            },
-          },
-          ...chatCursors.map((cursor) => ({
-            method: "chat.search" as const,
-            params: {
-              ...base,
-              chatCursor: cursor,
-              chatLimit: CHAT_SEARCH_CHAT_PAGE_SIZE,
-              // The message half of this answer is discarded; ask for as
-              // little of it as the schema allows.
-              messageCursor: null,
-              messageLimit: 1,
-            },
-          })),
-          ...messageCursors.map((cursor) => ({
-            method: "chat.search" as const,
-            params: {
-              ...base,
-              chatCursor: null,
-              chatLimit: 1,
-              messageCursor: cursor,
-              messageLimit: CHAT_SEARCH_MESSAGE_PAGE_SIZE,
-            },
-          })),
-        ];
-  return useHostQueries<HostRpcRegistry, "chat.search", ChatSearchStatus>({
+}): ChatSearchResults {
+  const { base, client, hostId } = args;
+  // The host is part of the request's identity: a cursor is the answering
+  // host's, so a host switch under an unchanged query must reset paging.
+  const requestKey = base === null ? "" : JSON.stringify([hostId, base]);
+  const [paging, setPaging] = useState<Paging>({ key: "", steps: NO_STEPS });
+  const steps = paging.key === requestKey ? paging.steps : NO_STEPS;
+  const { status, follow } = useHostQueries<
+    HostRpcRegistry,
+    "chat.search",
+    ChatSearchAnswer
+  >({
     client,
-    requests,
+    requests:
+      base === null
+        ? []
+        : [
+            {
+              method: "chat.search" as const,
+              params: {
+                ...base,
+                chatCursor: null,
+                chatLimit: CHAT_SEARCH_CHAT_PAGE_SIZE,
+                messageCursor: null,
+                messageLimit: CHAT_SEARCH_MESSAGE_PAGE_SIZE,
+              },
+            },
+            // A step's answer is read only for the sections it pages; ask for
+            // as little of the other as the schema allows.
+            ...steps.map(({ chatCursor, messageCursor }) => ({
+              method: "chat.search" as const,
+              params: {
+                ...base,
+                chatCursor,
+                chatLimit: chatCursor === null ? 1 : CHAT_SEARCH_CHAT_PAGE_SIZE,
+                messageCursor,
+                messageLimit:
+                  messageCursor === null ? 1 : CHAT_SEARCH_MESSAGE_PAGE_SIZE,
+              },
+            })),
+          ],
     cacheKeyIdentity: undefined,
     options: CHAT_SEARCH_QUERY_OPTIONS,
-    combine: (results) => {
-      if (base === null) return { kind: "idle" };
-      const [first, ...rest] = results;
-      // Only the first page decides the whole surface: a later page that
-      // failed keeps what is already loaded and reports beside its section.
-      const failure = statusOf([first]);
-      if (failure !== null) return failure;
-      if (first.data === undefined) return { kind: "loading" };
-      const moreChats = rest.slice(0, chatCursors.length);
-      const moreMessages = rest.slice(chatCursors.length);
-      const failedIndex = rest.findIndex((result) => result.isError);
-      const failed = failedIndex === -1 ? undefined : rest[failedIndex];
-      return {
-        kind: "ready",
-        results: mergeChatSearchPages({
-          first: first.data,
-          moreChats: moreChats.map((result) => result.data),
-          moreMessages: moreMessages.map((result) => result.data),
-        }),
-        loadingMore: rest.some(
-          (result) => result.data === undefined && !result.isError,
-        ),
-        loadMoreError:
-          failed === undefined || !failed.isError
-            ? null
-            : {
-                section:
-                  failedIndex < chatCursors.length ? "chats" : "messages",
-                message: failed.error.message,
-                retry: () => {
-                  redialRequesterHost(client);
-                  void failed.refetch();
-                },
-              },
-      };
-    },
+    combine: (results) =>
+      base === null
+        ? { status: { kind: "idle" }, follow: null }
+        : answerOf(results, steps, client),
   });
+  // React's "adjust state during render" idiom: the next page is asked for in
+  // the same pass as the empty one that named it.
+  if (follow !== null) {
+    setPaging({ key: requestKey, steps: [...steps, follow] });
+  }
+
+  const rechecking = status.kind === "ready" && status.recheck !== null;
+  const recheck = useEffectEvent(() => {
+    if (status.kind === "ready") status.recheck?.();
+  });
+  useEffect(() => {
+    if (!rechecking) return;
+    const timer = window.setInterval(() => recheck(), RECHECK_MS);
+    return () => window.clearInterval(timer);
+  }, [rechecking]);
+
+  // Functional, against the key the cursor was shown under: a press that lands
+  // after the request moved on starts the new request's paging, never appends
+  // a stale cursor to it.
+  const append = useCallback(
+    (step: ChatSearchStep) =>
+      setPaging((previous) => ({
+        key: requestKey,
+        steps: previous.key === requestKey ? [...previous.steps, step] : [step],
+      })),
+    [requestKey],
+  );
+  const showMoreChats = useCallback(
+    (cursor: string) => append({ chatCursor: cursor, messageCursor: null }),
+    [append],
+  );
+  const showMoreMessages = useCallback(
+    (cursor: string) => append({ chatCursor: null, messageCursor: cursor }),
+    [append],
+  );
+  return { status, requestKey, showMoreChats, showMoreMessages };
+}
+
+function answerOf(
+  results: ReadonlyArray<ChatSearchPageResult>,
+  steps: ReadonlyArray<ChatSearchStep>,
+  client: HostClient<HostRpcRegistry> | null,
+): ChatSearchAnswer {
+  const [first, ...rest] = results;
+  // Only the first page decides the whole surface: a later page the host
+  // refused keeps what is already loaded and reports beside its section.
+  const refusal = refusalOf(first);
+  if (refusal !== null) return { status: refusal, follow: null };
+  if (first.data === undefined) {
+    return { status: loadingStatus([first]), follow: null };
+  }
+  const moreOf = (
+    section: keyof ChatSearchStep,
+  ): ReadonlyArray<ChatSearchResponse | undefined> =>
+    rest.flatMap((result, index) =>
+      steps[index][section] === null ? [] : [result.data],
+    );
+  const moreChats = moreOf("chatCursor");
+  const moreMessages = moreOf("messageCursor");
+  const merged = mergeChatSearchPages({
+    first: first.data,
+    moreChats,
+    moreMessages,
+  });
+  const follow = rest.every((result) => result.data !== undefined)
+    ? unfinishedStep([first.data, ...moreChats], [first.data, ...moreMessages])
+    : null;
+  const loadingMore =
+    follow !== null ||
+    rest.some((result) => result.data === undefined && !result.isError);
+  const found = merged.chatMatches.length + merged.messageMatches.length > 0;
+  if (!found && loadingMore) return { status: loadingStatus(rest), follow };
+  const loadMoreError = loadMoreErrorOf(rest, steps, client);
+  const exhausted =
+    !found &&
+    loadMoreError === null &&
+    merged.chatNextCursor === null &&
+    merged.messageNextCursor === null;
+  return {
+    status: {
+      kind: "ready",
+      results: merged,
+      loadingMore,
+      loadMoreError,
+      recheck:
+        exhausted && first.data.indexState === "partial"
+          ? () => {
+              for (const result of results) void result.refetch();
+            }
+          : null,
+    },
+    follow,
+  };
+}
+
+function loadingStatus(
+  results: ReadonlyArray<ChatSearchPageResult>,
+): Extract<ChatSearchStatus, { readonly kind: "loading" }> {
+  return {
+    kind: "loading",
+    failing: results.some(
+      (result) =>
+        result.data === undefined && result.failureCount >= FAILING_AFTER,
+    ),
+  };
+}
+
+function unfinishedStep(
+  chatPages: ReadonlyArray<ChatSearchResponse | undefined>,
+  messagePages: ReadonlyArray<ChatSearchResponse | undefined>,
+): ChatSearchStep | null {
+  const chatCursor = chatSearchUnfinishedCursor(chatPages, "chats");
+  const messageCursor = chatSearchUnfinishedCursor(messagePages, "messages");
+  return chatCursor === null && messageCursor === null
+    ? null
+    : { chatCursor, messageCursor };
+}
+
+function loadMoreErrorOf(
+  rest: ReadonlyArray<ChatSearchPageResult>,
+  steps: ReadonlyArray<ChatSearchStep>,
+  client: HostClient<HostRpcRegistry> | null,
+): ChatSearchLoadMoreError | null {
+  const index = rest.findIndex((result) => result.isError);
+  const failed = index === -1 ? undefined : rest[index];
+  if (failed === undefined || !failed.isError) return null;
+  return {
+    section: steps[index].chatCursor === null ? "messages" : "chats",
+    message: failed.error.message,
+    retry: () => {
+      redialRequesterHost(client);
+      void failed.refetch();
+    },
+  };
 }
 
 export type ChatSearchExpansionStatus =
@@ -186,6 +334,8 @@ export type ChatSearchExpansionStatus =
       /** Total from the expansion snapshot, when its chat group is present. */
       readonly matchCount: number | null;
       readonly nextCursor: string | null;
+      /** The next cursor, when the rows go on by themselves from it. */
+      readonly follow: string | null;
       readonly loadingMore: boolean;
       /** A later page that failed; the rows before it stay. */
       readonly loadMoreError: ChatSearchPageError | null;
@@ -241,16 +391,15 @@ export function useChatSearchMessageRows(args: {
       // only it decides the whole expansion. A later page that failed keeps
       // the rows already loaded and reports beside them.
       const [first, ...rest] = results;
-      const failure = statusOf([first]);
+      const failure = refusalOf(first);
       if (failure !== null) {
         return failure.kind === "error"
           ? failure
           : { kind: "error", message: "Search is unavailable on this host." };
       }
       if (first.data === undefined) return { kind: "loading" };
-      const merged = mergeChatSearchExpansionPages(
-        results.map((result) => result.data),
-      );
+      const pages = results.map((result) => result.data);
+      const merged = mergeChatSearchExpansionPages(pages);
       const failedIndex = rest.findIndex((result) => result.isError);
       const failed = failedIndex === -1 ? undefined : rest[failedIndex];
       return {
@@ -261,6 +410,7 @@ export function useChatSearchMessageRows(args: {
             (match) => match.chatId === chatId && match.epicId === epicId,
           )?.matchCount ?? null,
         nextCursor: merged.nextCursor,
+        follow: chatSearchUnfinishedCursor(pages, "messages"),
         loadingMore: rest.some(
           (result) => result.data === undefined && !result.isError,
         ),

@@ -39,14 +39,7 @@ export function ChatSearchExpandedRows(
   } = props;
   const navProps = useChatSearchNavProps();
   const childTabIndex = navProps.onKeyDown === undefined ? 0 : -1;
-  const [cursors, setCursors] = useState<ReadonlyArray<string>>([]);
-  const status = useChatSearchMessageRows({
-    client,
-    base,
-    epicId,
-    chatId,
-    cursors,
-  });
+  const { showMore, status } = usePagedRows({ client, base, epicId, chatId });
   const messages = status.kind === "ready" ? status.messages : [];
   const snippets = collapseIdenticalSnippets(
     best === null ? messages : [best, ...messages],
@@ -153,9 +146,7 @@ export function ChatSearchExpandedRows(
                   disabled={!expanded || status.loadingMore}
                   className={CONTINUATION_CLASS}
                   onClick={() => {
-                    const next = status.nextCursor;
-                    if (next !== null)
-                      setCursors((current) => [...current, next]);
+                    if (status.nextCursor !== null) showMore(status.nextCursor);
                   }}
                 >
                   Show more matches
@@ -167,6 +158,21 @@ export function ChatSearchExpandedRows(
       </div>
     </>
   );
+}
+
+/** The chat's rows, whose paging goes on by itself past an unfinished page. */
+function usePagedRows(
+  request: Omit<Parameters<typeof useChatSearchMessageRows>[0], "cursors">,
+) {
+  const [cursors, setCursors] = useState<ReadonlyArray<string>>([]);
+  const status = useChatSearchMessageRows({ ...request, cursors });
+  // React's "adjust state during render" idiom, as `useChatSearchResults`.
+  const follow = status.kind === "ready" ? status.follow : null;
+  if (follow !== null) setCursors([...cursors, follow]);
+  return {
+    status,
+    showMore: (cursor: string) => setCursors((current) => [...current, cursor]),
+  };
 }
 
 const CONTINUATION_CLASS =

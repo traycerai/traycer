@@ -9,8 +9,15 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
+import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -18,6 +25,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
+  ChatSearchRequest,
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
 import {
@@ -87,7 +95,7 @@ function answer(
   };
 }
 
-function fixture(response: ChatSearchResponse): {
+function fixture(host: (request: ChatSearchRequest) => ChatSearchResponse): {
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly client: HostClient<HostRpcRegistry>;
 } {
@@ -102,7 +110,7 @@ function fixture(response: ChatSearchResponse): {
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "req-1",
-      handlers: { "chat.search": () => response },
+      handlers: { "chat.search": host },
     }),
   });
   hostClient.setRequestContext(
@@ -119,7 +127,7 @@ function fixture(response: ChatSearchResponse): {
 async function readyExpansion(
   response: ChatSearchResponse,
 ): Promise<ReadyExpansion> {
-  const { Wrapper, client } = fixture(response);
+  const { Wrapper, client } = fixture(() => response);
   const { result } = renderHook(
     () =>
       useChatSearchMessageRows({
@@ -162,5 +170,35 @@ describe("useChatSearchMessageRows: the expansion's own total", () => {
     const status = await readyExpansion(answer([]));
 
     expect(status.matchCount).toBeNull();
+  });
+});
+
+describe("ChatSearchExpandedRows: an empty page that still has a cursor", () => {
+  it("goes on to the rows without a press", async () => {
+    const { Wrapper, client } = fixture((request) =>
+      request.messageCursor === null
+        ? { ...answer([]), messageNextCursor: "page-2" }
+        : answer([group(EPIC_ID, CHAT_ID, 2)]),
+    );
+
+    render(
+      <ChatSearchExpandedRows
+        client={client}
+        base={BASE}
+        epicId={EPIC_ID}
+        chatId={CHAT_ID}
+        chatTitle="title"
+        best={null}
+        matchCount={2}
+        expanded
+        variant="full"
+        lead="chat"
+        onOpenMessage={() => {}}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(await screen.findByText(`text of ${CHAT_ID}-m1`)).toBeTruthy();
+    expect(screen.getByText(`text of ${CHAT_ID}-m2`)).toBeTruthy();
   });
 });
