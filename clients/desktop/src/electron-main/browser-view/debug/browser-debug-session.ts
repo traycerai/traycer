@@ -1489,10 +1489,20 @@ export class BrowserDebugSession {
    * waiting on `ready` is ordered against other readers by that turn.
    */
   private replayHeld(): Promise<void> {
-    if (this.viewportDensityOverride === null) return this.replayTouch();
+    if (this.viewportDensityOverride === null) {
+      this.sendOwedDensityClear();
+      return this.replayTouch();
+    }
     return Promise.all([this.replayViewportDensity(), this.replayTouch()]).then(
       () => undefined,
     );
+  }
+
+  /** Not awaited: a lease's `ready` keeps its turn among other readers. */
+  private sendOwedDensityClear(): void {
+    if (this.viewportDensityOverride !== null || !this.viewportDensityClearOwed)
+      return;
+    void this.setViewportDensityOverride(null).catch(() => undefined);
   }
 
   private replayViewportDensity(): Promise<void> {
@@ -1579,6 +1589,7 @@ export class BrowserDebugSession {
 
     let enablePromise!: Promise<void>;
     const browserDebugger = this.webContents.debugger;
+    this.sendOwedDensityClear();
     const replayed =
       this.viewportDensityOverride !== null
         ? toViewportDensityMetrics(this.viewportDensityOverride)
@@ -1813,7 +1824,11 @@ export class BrowserDebugSession {
       ) {
         void this.webContents.debugger
           .sendCommand(CLEAR_DEVICE_METRICS, {}, undefined)
-          .catch(() => undefined);
+          .catch(() => {
+            // Another client's attachment outlives this release.
+            this.viewportDensityClearOwed =
+              this.viewportDensityOverride === null && this.isAttached();
+          });
       }
       this.viewportDensityOverride = null;
       this.viewportDensityClearOwed = false;

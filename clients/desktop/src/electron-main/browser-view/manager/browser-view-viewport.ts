@@ -710,16 +710,15 @@ export class BrowserViewViewport {
     state.densityScale = 1;
     state.densityDpr = null;
     const debug = entry.debugSession;
-    if (debug !== null) {
-      if (hadDensity) {
-        await debug.setViewportDensityOverride(null);
-        signal.throwIfAborted();
-      } else if (await debug.clearDeviceMetricsOverride()) {
-        signal.throwIfAborted();
-      }
+    if (!hadDensity && debug !== null) {
+      if (await debug.clearDeviceMetricsOverride()) signal.throwIfAborted();
     }
     if (!this.entries.isCurrent(entry))
       throw new Error("The browser tab closed during resize.");
+    // The override pins the page's layout at the phone's width, so it goes
+    // only once the box has shrunk: cleared first, the page would be laid out
+    // across the enlarged box until the window next drew.
+    let densityToClear = hadDensity ? debug : null;
 
     let width = Math.max(1, Math.round(target.width * zoom));
     let height = Math.max(1, Math.round(target.height * zoom));
@@ -733,6 +732,12 @@ export class BrowserViewViewport {
         remoteHolder: input.remoteHolder,
       });
       signal.throwIfAborted();
+      if (densityToClear !== null) {
+        const held = densityToClear;
+        densityToClear = null;
+        await held.setViewportDensityOverride(null);
+        signal.throwIfAborted();
+      }
       const applied = await this.readLaidOutGeometry(
         entry,
         target,

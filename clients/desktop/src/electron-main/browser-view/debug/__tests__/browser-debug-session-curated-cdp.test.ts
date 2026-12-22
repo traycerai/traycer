@@ -901,6 +901,74 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     ).not.toContain("Emulation.clearDeviceMetricsOverride");
   });
 
+  /**
+   * The last lease goes while another client holds the debugger. Returns once
+   * the clear that release sent has been answered.
+   */
+  async function densityReleasedOnAnotherClient(answer: "refused" | "cleared") {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    if (answer === "refused") {
+      browserDebugger.failures.set(
+        "Emulation.clearDeviceMetricsOverride",
+        new Error("Clear refused"),
+      );
+    }
+    const sendCommand = browserDebugger.sendCommand.bind(browserDebugger);
+    let releaseClear: Promise<unknown> | null = null;
+    const spy = vi
+      .spyOn(browserDebugger, "sendCommand")
+      .mockImplementation((method, params, sessionId) => {
+        const sent = sendCommand(method, params, sessionId);
+        if (method === "Emulation.clearDeviceMetricsOverride") {
+          releaseClear = sent;
+        }
+        return sent;
+      });
+    lease.release();
+    spy.mockRestore();
+    browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
+    // Waited on after the session's own handler was attached to it.
+    await Promise.allSettled([releaseClear]);
+    const released = browserDebugger.commands.length;
+    return {
+      session: harness.session,
+      clearsSinceRelease: () =>
+        browserDebugger.commands
+          .slice(released)
+          .filter(
+            (command) =>
+              command.method === "Emulation.clearDeviceMetricsOverride",
+          ).length,
+    };
+  }
+
+  it.each(["acquire", "acquireBare"] as const)(
+    "sends a density clear refused at the last release again when the next lease from %s is ready",
+    async (acquire) => {
+      const released = await densityReleasedOnAnotherClient("refused");
+
+      await released.session[acquire]().ready();
+
+      expect(released.clearsSinceRelease()).toBe(1);
+    },
+  );
+
+  it.each(["acquire", "acquireBare"] as const)(
+    "sends no further clear on the next lease from %s when the release cleared the density",
+    async (acquire) => {
+      const released = await densityReleasedOnAnotherClient("cleared");
+
+      await released.session[acquire]().ready();
+
+      expect(released.clearsSinceRelease()).toBe(0);
+    },
+  );
+
   it("inherits a same-process frame route without attaching a child target", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;

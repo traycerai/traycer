@@ -2373,4 +2373,79 @@ describe("BrowserViewViewport phone density", () => {
       expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBe(2.5);
     },
   );
+
+  /** A confirmed phone-density tab, and the release that lays it out without. */
+  async function phoneDensityTabBeingReleased() {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 1,
+      pageKind: "responsive",
+    });
+    await harness.viewport.apply(harness.entry, PHONE_INPUT);
+    const confirmed = harness.webContents.debugger.commands.length;
+    const report = harness.viewport.reportPresentation.bind(harness.viewport);
+    /** Metrics commands sent since the phone's density was confirmed. */
+    const metricsSent = (): string[] =>
+      harness.webContents.debugger.commands
+        .slice(confirmed)
+        .map((command) => command.method)
+        .filter((method) => method.endsWith("DeviceMetricsOverride"));
+    const release = (): Promise<BrowserViewportGeometry> =>
+      harness.viewport.apply(harness.entry, {
+        ...PHONE_INPUT,
+        revision: 2,
+        geometry: { width: 390, height: 844, dpr: 1 },
+        phoneDensity: false,
+      });
+    return { harness, report, metricsSent, release };
+  }
+
+  it("clears the density override only once the window has applied the smaller box", async () => {
+    const { harness, report, metricsSent, release } =
+      await phoneDensityTabBeingReleased();
+    const atRequest: string[][] = [];
+    const atAcknowledgement: string[][] = [];
+    harness.onPresentation(() => atRequest.push(metricsSent()));
+    vi.spyOn(harness.viewport, "reportPresentation").mockImplementation(
+      (windowId, result) => {
+        atAcknowledgement.push(metricsSent());
+        report(windowId, result);
+      },
+    );
+
+    await release();
+
+    expect(atRequest).toEqual([[]]);
+    expect(atAcknowledgement).toEqual([[]]);
+    expect(metricsSent()).toEqual(["Emulation.clearDeviceMetricsOverride"]);
+  });
+
+  it("never clears the density override when the window refuses the smaller box", async () => {
+    const { harness, report, metricsSent, release } =
+      await phoneDensityTabBeingReleased();
+    let refusals = 0;
+    vi.spyOn(harness.viewport, "reportPresentation").mockImplementation(
+      (windowId, result) => {
+        const applied = refusals > 0;
+        refusals += 1;
+        report(windowId, { ...result, applied });
+      },
+    );
+
+    await expect(release()).rejects.toThrow(
+      "The browser guest could not apply its viewport.",
+    );
+
+    // The rollback sets the phone's metrics again; no clear went before it.
+    expect(metricsSent()).not.toContain("Emulation.clearDeviceMetricsOverride");
+    expect(
+      harness.webContents.debugger.commands.findLast(
+        (command) => command.method === "Emulation.setDeviceMetricsOverride",
+      )?.params["deviceScaleFactor"],
+    ).toBeCloseTo(PHONE_DENSITY_DPR, 6);
+    expect(metricsSent().at(-1)).toBe("Emulation.setDeviceMetricsOverride");
+    expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBeCloseTo(
+      PHONE_DENSITY_DPR,
+      6,
+    );
+  });
 });
