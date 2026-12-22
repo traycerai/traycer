@@ -106,6 +106,11 @@ export interface ChatLinkPolicyDeps {
     intent: TileOpenIntent,
     provenance: NestedFocusProvenance,
   ) => void;
+  /**
+   * Only finds what a click opens ({@link peekChatLinkTile}): `openTile` is
+   * told the tile, no line is asked of it, and no other task is opened.
+   */
+  readonly peek: boolean;
 }
 
 /**
@@ -222,6 +227,43 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
   };
 }
 
+/**
+ * Finds the tile a click on `link` opens here, without opening it, by running
+ * the click's own policy. `found` gets `null` where a click opens no tile of
+ * this task. Returns the cancel, after which `found` is not called.
+ */
+export function peekChatLinkTile(
+  deps: ChatLinkPolicyDeps,
+  link: MarkdownFileLink,
+  found: (tile: EpicCanvasTileRef | null) => void,
+): () => void {
+  let cancelled = false;
+  let cancelProjectionWait: (() => void) | null = null;
+  const settle = (tile: EpicCanvasTileRef | null): void => {
+    if (!cancelled) found(tile);
+  };
+  const policy = buildChatLinkPolicy({
+    ...deps,
+    peek: true,
+    openTile: ({ node }) => settle(node),
+  });
+  const handled = policy(link, {
+    isDisposed: () => cancelled,
+    getPendingProjectedOpenCancel: () => cancelProjectionWait,
+    setPendingProjectedOpenCancel: (cancel) => {
+      cancelProjectionWait = cancel;
+    },
+    beginClick: () => 0,
+    isCurrent: () => true,
+    onAsyncFailure: () => settle(null),
+  });
+  if (!handled) settle(null);
+  return () => {
+    cancelled = true;
+    cancelProjectionWait?.();
+  };
+}
+
 interface ArtifactLinkTarget {
   readonly artifactEpicId: string;
   readonly resolveHostId: string;
@@ -270,6 +312,10 @@ export function openResolvedArtifact(
         onCleanup: null,
       }),
     );
+    return;
+  }
+  if (deps.peek) {
+    lifecycle.onAsyncFailure();
     return;
   }
   // Cross epic: navigate + focus the artifact via the existing route-sync
@@ -452,7 +498,7 @@ function openWorkspaceFileRef(
   link: MarkdownFileLink,
   ref: WorkspaceFileRef,
 ): void {
-  if (link.line !== null) {
+  if (link.line !== null && !deps.peek) {
     setWorkspaceFileRevealTarget(deps.tabId, ref.id, link.line, link.col);
   }
   deps.openTile(chatLinkOpenIntent(deps.tabId, ref), "user");

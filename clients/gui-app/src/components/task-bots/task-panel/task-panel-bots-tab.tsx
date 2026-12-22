@@ -25,7 +25,9 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { useMutation, type Mutation } from "@tanstack/react-query";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -130,6 +132,7 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import type {
   ArchivedTaskBot,
@@ -185,7 +188,10 @@ import {
   taskChatIdentity,
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
-import { TaskBotsSearchingContext } from "./task-rail-context";
+import {
+  TaskBotsSearchDraftContext,
+  TaskBotsSearchingContext,
+} from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import {
@@ -254,7 +260,7 @@ interface TaskPanelBotsTabProps {
 }
 
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useSearchText(props.epicId);
   useReportSearching(query.trim().length > 0);
   // A reveal lands on a list row, so it clears any query hiding that row.
   const tabId = useEpicViewTabId() ?? "";
@@ -311,6 +317,25 @@ function TaskBotsOrderSyncNote(props: { readonly epicId: string }): ReactNode {
   if (pending !== "retrying" && pending !== "authentication-required")
     return null;
   return <BotOrderSyncNote status={pending} />;
+}
+
+/**
+ * The search box's text. Until the task's session is open it is also held
+ * above the panel, so the panel drawn in its place as the session opens starts
+ * from it. Leaving the panel drops what is held along with the box.
+ */
+function useSearchText(
+  epicId: string,
+): readonly [string, Dispatch<SetStateAction<string>>] {
+  const draft = use(TaskBotsSearchDraftContext);
+  const sessionOpen = useMaybeOpenEpicHandle() !== null;
+  const [text, setText] = useState(() => draft?.read(epicId) ?? "");
+  useEffect(() => {
+    if (draft === null || sessionOpen) return;
+    draft.write(epicId, text);
+    return () => draft.write(epicId, "");
+  }, [draft, epicId, sessionOpen, text]);
+  return [text, setText];
 }
 
 /** Reports whether search results replace the list in the column header. */

@@ -1,0 +1,216 @@
+import {
+  BOT_ID,
+  EPIC_ID,
+  HOST_ID,
+  OWNER_ID,
+  client,
+  panel,
+  queryClient,
+  requests,
+  searchInput,
+  tabId,
+} from "./task-panel-bots-search-fixture";
+import type { ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import {
+  requestPanelChatReveal,
+  useSidebarNodeRevealStore,
+} from "@/stores/epics/sidebar-node-reveal-store";
+import { TaskAttentionScope } from "../task-attention-scope";
+import { TaskBotsSearchDraftScope } from "../task-bots-search-draft-scope";
+import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import { useOpenTaskBots } from "../use-task-bots";
+
+/** The Bots panel of `epicId`, listing what the task holds so far. */
+function Panel(props: { readonly epicId: string }): ReactNode {
+  const bots = useOpenTaskBots(props.epicId);
+  return (
+    <TaskPanelBotsTab
+      epicId={props.epicId}
+      tabId={tabId}
+      sessionHostId={panel.sessionHostId}
+      bots={bots}
+      frontBotId={null}
+    />
+  );
+}
+
+/**
+ * The task's column with its Bots or another panel shown, before its session
+ * is open and after: the opening session draws everything under the attention
+ * scope anew.
+ */
+function Column(props: {
+  readonly epicId: string;
+  readonly session: "opening" | "open";
+  readonly panel: "bots" | "other";
+}): ReactNode {
+  const open = props.session === "open";
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext.Provider
+          value={open ? __getOpenEpicRegistryForTests().peek(EPIC_ID) : null}
+        >
+          <EpicSessionHostClientContext.Provider value={open ? client : null}>
+            <EpicViewTabContext.Provider value={tabId}>
+              <TaskBotsSearchDraftScope>
+                <TaskAttentionScope epicId={props.epicId} tabId={tabId}>
+                  {props.panel === "bots" ? (
+                    <Panel epicId={props.epicId} />
+                  ) : null}
+                </TaskAttentionScope>
+              </TaskBotsSearchDraftScope>
+            </EpicViewTabContext.Provider>
+          </EpicSessionHostClientContext.Provider>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+beforeEach(() => {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: OWNER_ID, userName: "Owner", email: "owner@example.invalid" },
+      { userId: OWNER_ID, username: "Owner" },
+      [],
+    );
+  registerInitialChatHandoff({
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    epicId: EPIC_ID,
+    chatId: BOT_ID,
+    content: { type: "doc", content: [] },
+    settings: PICKED_SETTINGS,
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "search-before-session-message",
+    clientActionId: "search-before-session-action",
+    createdAt: 1,
+  });
+});
+
+afterEach(() => {
+  useInitialChatHandoffStore.setState(
+    useInitialChatHandoffStore.getInitialState(),
+    true,
+  );
+  useSidebarNodeRevealStore.setState(
+    useSidebarNodeRevealStore.getInitialState(),
+    true,
+  );
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
+
+describe("Bots search in a new task whose session is not open yet", () => {
+  it("takes what is typed and says nothing matches it", async () => {
+    const user = userEvent.setup();
+    render(<Column epicId={EPIC_ID} session="opening" panel="bots" />);
+
+    await user.type(searchInput(), "needle");
+
+    expect(searchInput().value).toBe("needle");
+    expect(
+      screen.getByTestId("task-panel-bots-search-empty").textContent,
+    ).toContain("No bots or threads match your search.");
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps the text when the session opens and searches the open task for it", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <Column epicId={EPIC_ID} session="opening" panel="bots" />,
+    );
+    await user.type(searchInput(), "needle");
+
+    view.rerender(<Column epicId={EPIC_ID} session="open" panel="bots" />);
+
+    expect(searchInput().value).toBe("needle");
+    expect(screen.getByRole("button", { name: /Needle helper/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(requests.map((request) => request.query)).toEqual(["needle"]);
+    });
+  });
+
+  it("does not bring back text cleared before the session opened", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <Column epicId={EPIC_ID} session="opening" panel="bots" />,
+    );
+    await user.type(searchInput(), "needle");
+    await user.keyboard("{Escape}");
+
+    view.rerender(<Column epicId={EPIC_ID} session="open" panel="bots" />);
+
+    expect(searchInput().value).toBe("");
+  });
+
+  it.each(["opening", "open"] as const)(
+    "shows a revealed bot in the list after the person left the panel, its session %s",
+    async (session) => {
+      const user = userEvent.setup();
+      const view = render(
+        <Column epicId={EPIC_ID} session="opening" panel="bots" />,
+      );
+      await user.type(searchInput(), "zzz");
+      view.rerender(
+        <Column epicId={EPIC_ID} session="opening" panel="other" />,
+      );
+      view.rerender(
+        <Column epicId={EPIC_ID} session={session} panel="other" />,
+      );
+      act(() => requestPanelChatReveal(tabId, BOT_ID));
+
+      view.rerender(<Column epicId={EPIC_ID} session={session} panel="bots" />);
+
+      expect(searchInput().value).toBe("");
+      expect(screen.getByTestId("task-panel-bot-row")).toBeTruthy();
+    },
+  );
+
+  it("shows another task's search empty", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <Column epicId={EPIC_ID} session="opening" panel="bots" />,
+    );
+    await user.type(searchInput(), "needle");
+
+    view.rerender(<Column epicId="another-task" session="open" panel="bots" />);
+
+    expect(searchInput().value).toBe("");
+  });
+
+  it("starts empty when the task is opened again", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <Column epicId={EPIC_ID} session="opening" panel="bots" />,
+    );
+    await user.type(searchInput(), "needle");
+    view.rerender(<Column epicId={EPIC_ID} session="open" panel="bots" />);
+    expect(searchInput().value).toBe("needle");
+    view.unmount();
+
+    render(<Column epicId={EPIC_ID} session="open" panel="bots" />);
+
+    expect(searchInput().value).toBe("");
+  });
+});

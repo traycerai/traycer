@@ -7,6 +7,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import {
   buildChatLinkPolicy,
   firstEagerlyTrueIndex,
+  peekChatLinkTile,
 } from "@/components/chat/build-chat-link-policy";
 import type {
   ChatLinkLifecycle,
@@ -17,6 +18,10 @@ import type { FetchResolveArtifactByPathArgs } from "@/lib/host/resolve-artifact
 import type { ProjectedSidebarNodeOpenArgs } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { FetchWorkspaceFileExistsArgs } from "@/lib/host/probe-workspace-file-exists";
+import type {
+  EpicCanvasTileRef,
+  EpicNodeRef,
+} from "@/stores/epics/canvas/types";
 
 const OPEN_EPIC_ID = "epic-open";
 const ACTIVE_HOST_ID = "host-active";
@@ -141,7 +146,7 @@ vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
 let pendingCancel: (() => void) | null = null;
 let disposed = false;
 let clickToken = 0;
-const openTile = vi.fn();
+const openTile = vi.fn<ChatLinkPolicyDeps["openTile"]>();
 
 /**
  * The intent every chat link open produces: a single-click gesture into
@@ -200,6 +205,7 @@ function makeDeps(overrides: Partial<ChatLinkPolicyDeps>): ChatLinkPolicyDeps {
     computerOutOfReach: false,
     navigate: (() => undefined) as never,
     openTile,
+    peek: false,
     ...overrides,
   };
 }
@@ -1325,5 +1331,250 @@ describe("buildChatLinkPolicy", () => {
       mocks.resolveArtifactByPath.mock.calls.map(([args]) => args.filePath),
     ).toEqual([path, `${path}/index.md`]);
     expect(openTile).not.toHaveBeenCalled();
+  });
+});
+
+describe("peekChatLinkTile", () => {
+  const DOCUMENT_TILE: EpicNodeRef = {
+    id: "artifact-same",
+    instanceId: "document-instance",
+    type: "spec",
+    name: "Some spec",
+    hostId: ACTIVE_HOST_ID,
+  };
+  const ABSOLUTE_CANDIDATES = [
+    { id: "direct", workspacePath: "/repo", filePath: "notes" },
+    { id: "index", workspacePath: "/repo/notes", filePath: "index.md" },
+  ];
+
+  /** The computer knows the path as a document the task already holds. */
+  function holdDocument(): void {
+    mocks.resolveArtifactByPath.mockResolvedValue({
+      artifactId: DOCUMENT_TILE.id,
+      kind: "spec",
+    });
+    mocks.openProjectedSidebarNodeInTabWhenAvailable.mockImplementation(
+      (args) => {
+        args.openNode(DOCUMENT_TILE);
+        return () => undefined;
+      },
+    );
+  }
+
+  function peeked() {
+    return vi.fn<(tile: EpicCanvasTileRef | null) => void>();
+  }
+
+  it.each([
+    {
+      link: "a relative file at a line",
+      click: fileLink({ line: 42, col: 7 }),
+      arrange: () => undefined,
+    },
+    {
+      link: "a relative file only a later folder has",
+      click: fileLink({ path: "app.ts" }),
+      arrange: () => {
+        mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValue([
+          { id: "root-a", workspacePath: "/repo-a", filePath: "app.ts" },
+          { id: "root-b", workspacePath: "/repo-b", filePath: "app.ts" },
+        ]);
+        mocks.fetchWorkspaceFileExists.mockImplementation((args) =>
+          Promise.resolve(args.workspacePath === "/repo-b"),
+        );
+      },
+    },
+    {
+      link: "an absolute file in a folder",
+      click: fileLink({ path: "/repo/notes" }),
+      arrange: () => {
+        mocks.candidateWorkspaceFileRefsForAbsoluteLinkPath.mockReturnValue(
+          ABSOLUTE_CANDIDATES,
+        );
+      },
+    },
+    {
+      link: "an absolute path the computer has no file at",
+      click: fileLink({ path: "/repo/notes" }),
+      arrange: () => {
+        mocks.candidateWorkspaceFileRefsForAbsoluteLinkPath.mockReturnValue(
+          ABSOLUTE_CANDIDATES,
+        );
+        mocks.fetchWorkspaceFileExists.mockResolvedValue(false);
+      },
+    },
+    {
+      link: "an absolute file outside every folder",
+      click: fileLink({ path: "/elsewhere/SKILL.md" }),
+      arrange: () => {
+        mocks.workspaceFileRefFromLinkPath.mockReturnValue(null);
+        mocks.workspaceFileRefFromAbsoluteFilePath.mockReturnValue({
+          id: "outside",
+        });
+      },
+    },
+    {
+      link: "a document of this task",
+      click: fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+      arrange: holdDocument,
+    },
+    {
+      link: "a document's folder",
+      click: fileLink({
+        path: `/Users/me/.traycer/epics/${OPEN_EPIC_ID}/artifacts/some-spec`,
+        isDirectory: true,
+      }),
+      arrange: holdDocument,
+    },
+    {
+      link: "a relative file that is a document",
+      click: fileLink({ path: "artifacts/some-spec/index.md" }),
+      arrange: () => {
+        mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValue([
+          {
+            id: "relative-document",
+            workspacePath: `/Users/me/.traycer/epics/${OPEN_EPIC_ID}`,
+            filePath: "artifacts/some-spec/index.md",
+          },
+        ]);
+        holdDocument();
+      },
+    },
+    {
+      link: "a document path the computer does not know",
+      click: fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+      arrange: () => {
+        mocks.resolveArtifactByPath.mockResolvedValue(null);
+      },
+    },
+  ])(
+    "reports the tile a click opens for $link, and itself opens nothing",
+    async ({ click, arrange }) => {
+      arrange();
+      const deps = makeDeps({});
+      const found = peeked();
+
+      peekChatLinkTile(deps, click, found);
+      await flush();
+
+      expect(openTile).not.toHaveBeenCalled();
+      expect(mocks.setWorkspaceFileRevealTarget).not.toHaveBeenCalled();
+
+      buildChatLinkPolicy(deps)(click, lifecycle);
+      await flush();
+
+      expect(openTile).toHaveBeenCalledOnce();
+      const [[{ node }]] = openTile.mock.calls;
+      expect(found.mock.calls).toEqual([[node]]);
+    },
+  );
+
+  it.each([
+    {
+      link: "another task's document",
+      click: fileLink({ path: CROSS_EPIC_ARTIFACT_PATH }),
+      arrange: () => {
+        mocks.resolveArtifactByPath.mockResolvedValue({
+          artifactId: "artifact-cross",
+          kind: "ticket",
+        });
+      },
+    },
+    {
+      link: "a relative file no folder has",
+      click: fileLink({ path: "missing.ts" }),
+      arrange: () => {
+        mocks.fetchWorkspaceFileExists.mockResolvedValue(false);
+      },
+    },
+    {
+      link: "a document the computer refuses",
+      click: fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+      arrange: () => {
+        mocks.resolveArtifactByPath.mockRejectedValue(new Error("denied"));
+      },
+    },
+    {
+      link: "a folder, which a click leaves alone",
+      click: fileLink({ path: "src/", isDirectory: true }),
+      arrange: () => undefined,
+    },
+  ])(
+    "reports no tile, and goes nowhere, for $link",
+    async ({ click, arrange }) => {
+      arrange();
+      const found = peeked();
+
+      peekChatLinkTile(makeDeps({}), click, found);
+      await flush();
+
+      expect(found.mock.calls).toEqual([[null]]);
+      expect(openTile).not.toHaveBeenCalled();
+      expect(mocks.navigateToTabIntent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      answer: "whether a file exists",
+      click: fileLink({}),
+      arrange: () => {
+        const exists = Promise.withResolvers<boolean>();
+        mocks.fetchWorkspaceFileExists.mockReturnValue(exists.promise);
+        return () => exists.resolve(true);
+      },
+    },
+    {
+      answer: "which document a path is",
+      click: fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+      arrange: () => {
+        const lookup =
+          Promise.withResolvers<ResolveArtifactByPathResult | null>();
+        mocks.resolveArtifactByPath.mockReturnValue(lookup.promise);
+        return () =>
+          lookup.resolve({ artifactId: DOCUMENT_TILE.id, kind: "spec" });
+      },
+    },
+  ])(
+    "reports nothing when cancelled before the computer says $answer",
+    async ({ click, arrange }) => {
+      const answer = arrange();
+      const found = peeked();
+
+      const cancel = peekChatLinkTile(makeDeps({}), click, found);
+      cancel();
+      answer();
+      await flush();
+
+      expect(found).not.toHaveBeenCalled();
+      expect(
+        mocks.openProjectedSidebarNodeInTabWhenAvailable,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it("ends its wait for a document still arriving when cancelled", async () => {
+    mocks.resolveArtifactByPath.mockResolvedValue({
+      artifactId: DOCUMENT_TILE.id,
+      kind: "spec",
+    });
+    const endWait = vi.fn();
+    const waiting = Promise.withResolvers<void>();
+    mocks.openProjectedSidebarNodeInTabWhenAvailable.mockImplementation(() => {
+      waiting.resolve();
+      return endWait;
+    });
+    const found = peeked();
+
+    const cancel = peekChatLinkTile(
+      makeDeps({}),
+      fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+      found,
+    );
+    await waiting.promise;
+    cancel();
+
+    expect(endWait).toHaveBeenCalledOnce();
+    expect(found).not.toHaveBeenCalled();
   });
 });

@@ -212,6 +212,11 @@ export interface EpicCanvasWorkspaceFileDragData {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly ref: WorkspaceFileRef;
+  /** The line a link to the file names, which a drop scrolls to. */
+  readonly reveal?: {
+    readonly line: number;
+    readonly col: number | null;
+  };
 }
 
 /**
@@ -846,7 +851,22 @@ function readWorkspaceFileSource(
   const scope = readCanvasSourceScope(value);
   const ref = parseTileRef(value.ref);
   if (scope === null || ref === null || !isWorkspaceFileRef(ref)) return null;
-  return { kind: WORKSPACE_FILE_DND_TYPE, ...scope, ref };
+  return {
+    kind: WORKSPACE_FILE_DND_TYPE,
+    ...scope,
+    ref,
+    reveal: readFileReveal(value.reveal),
+  };
+}
+
+function readFileReveal(
+  value: unknown,
+): EpicCanvasWorkspaceFileDragData["reveal"] {
+  if (!isRecord(value) || typeof value.line !== "number") return undefined;
+  return {
+    line: value.line,
+    col: typeof value.col === "number" ? value.col : null,
+  };
 }
 
 function readWorkspaceFolderSource(
