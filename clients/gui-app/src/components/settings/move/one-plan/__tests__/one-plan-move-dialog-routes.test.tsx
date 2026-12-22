@@ -668,7 +668,13 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     const body = await screen.findByTestId("one-plan-move-review-body");
     expect(screen.getByText(`Move ${TEST_HOST_NAME} to Personal`)).toBeTruthy();
-    expect(screen.getByText(`6 stay on ${TEST_HOST_NAME}`)).toBeTruthy();
+    expect(screen.getByText(/4 items stay host-only/)).toBeTruthy();
+    expect(screen.getByText("Stays on this host only · 4 items")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "These stay local to this host and aren't shared with Personal.",
+      ),
+    ).toBeTruthy();
     expect(
       within(body).getByText("Moves · shared with every host in Personal"),
     ).toBeTruthy();
@@ -686,15 +692,28 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(within(body).getByText("Claude Code · CLI options")).toBeTruthy();
     expect(within(body).getByText("1 variable")).toBeTruthy();
     expect(within(body).getByText("Shell · /bin/zsh -l")).toBeTruthy();
-    expect(within(body).getByText("1 connector")).toBeTruthy();
-    expect(within(body).getByText("1 skill")).toBeTruthy();
-    expect(within(body).getByText("1 provider variable")).toBeTruthy();
-    expect(within(body).getByText("1 model provider")).toBeTruthy();
+    const staySection = screen.getByTestId("one-plan-move-section-stay");
+    const moveSection = screen.getByTestId("one-plan-move-section-move");
+    expect(within(moveSection).getByText("1 connector")).toBeTruthy();
+    expect(within(moveSection).getByText("1 skill")).toBeTruthy();
+    expect(within(moveSection).getByText("1 provider variable")).toBeTruthy();
+    expect(within(moveSection).getByText("1 model provider")).toBeTruthy();
+    expect(within(staySection).getByText("1 model provider")).toBeTruthy();
+    expect(within(staySection).getByText("local-llm")).toBeTruthy();
+    expect(within(staySection).getByText("2 connectors")).toBeTruthy();
     expect(
-      within(screen.getByTestId("one-plan-move-section-stay")).getByText(
-        "local-llm, Claude Code · local-mcp, disabled-mcp · Off, Codex · local-mcp · Off, Claude Code · local-skill, Codex · local-skill",
-      ),
-    ).toBeTruthy();
+      within(staySection).queryByText(/Claude Code|Codex ·|Show all/),
+    ).toBeNull();
+    expect(within(staySection).getByText("1 skill")).toBeTruthy();
+    const stayListItems = within(staySection)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent);
+    expect(stayListItems).toEqual([
+      "local-mcpOff in Codex",
+      "disabled-mcpOff",
+      "local-skill",
+      "local-llm",
+    ]);
     expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
       `You can move ${TEST_HOST_NAME} back to local later.`,
     );
@@ -780,9 +799,15 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     const replaced = await screen.findByTestId(
       "one-plan-move-section-replaced",
     );
-    expect(within(replaced).getByText("Replaced, not kept")).toBeTruthy();
-    expect(within(replaced).getByText(`${TEST_HOST_NAME} now`)).toBeTruthy();
-    expect(within(replaced).getByText("After the move")).toBeTruthy();
+    expect(within(replaced).getByText("Replaced by Personal")).toBeTruthy();
+    expect(
+      within(replaced).getByText(
+        "Personal's values will replace these on this host.",
+      ),
+    ).toBeTruthy();
+    expect(within(replaced).getByText("Setting")).toBeTruthy();
+    expect(within(replaced).getByText("Current")).toBeTruthy();
+    expect(within(replaced).getByText("After move")).toBeTruthy();
     expect(within(replaced).getByText(customPath)).toBeTruthy();
     expect(within(replaced).getByText("1.4.2")).toBeTruthy();
     expect(within(replaced).getByText("Managed · 1.5.0")).toBeTruthy();
@@ -869,16 +894,15 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       within(keepSection).getByText("Claude Code CLI · Managed · 1.5.0"),
     ).toBeTruthy();
     expect(within(keepSection).getByText("Shell · /bin/zsh")).toBeTruthy();
-    expect(within(keepSection).getByText("2 connectors")).toBeTruthy();
-    expect(
-      within(keepSection).getByText("Claude Code · docs, Codex · docs"),
-    ).toBeTruthy();
-    expect(within(keepSection).getByText("2 skills")).toBeTruthy();
-    expect(
-      within(keepSection).getByText(
-        "Claude Code · review, Codex · review · Off",
-      ),
-    ).toBeTruthy();
+    expect(within(keepSection).getByText("1 connector")).toBeTruthy();
+    expect(within(keepSection).getByText("docs")).toBeTruthy();
+    expect(within(keepSection).getByText("1 skill")).toBeTruthy();
+    const keepListItems = within(keepSection)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent);
+    expect(keepListItems).toEqual(["API_BASE", "docs", "reviewOff in Codex"]);
+    expect(keepSection.textContent).not.toContain("Claude Code · docs");
+    expect(keepSection.textContent).not.toContain("Claude Code · review");
     expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
       `You can move ${TEST_HOST_NAME} back later.`,
     );
@@ -1064,7 +1088,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       expectedFooter: `You can move ${TEST_HOST_NAME} back to local later.`,
     },
   ])(
-    "renders $name with Remote access card, From destination section, and route footer",
+    "renders $name with Who can reach this host card, From destination section, and route footer",
     async (spec) => {
       const snapshot = makeEffectiveSnapshot({
         hostId: TEST_HOST_ID,
@@ -1107,7 +1131,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       const remoteCard = await screen.findByTestId(
         "one-plan-move-section-remote-access",
       );
-      expect(remoteCard.textContent).toContain("Remote access");
+      expect(remoteCard.textContent).toContain("Who can reach this host");
       expect(remoteCard.textContent).toContain(spec.expectedRemote);
       expect(
         screen.getByTestId("one-plan-move-section-gain").textContent,
@@ -2054,6 +2078,310 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(cliNode.className).toContain("break-all");
     expect(cliNode.className).toContain("select-text");
     expect(versionNode.className).toContain("select-text");
+  });
+
+  it("collapses >5 host-only items behind Show all / Hide list, formats subtitle nouns without repeating host name, and hides unchanged remote_access", async () => {
+    const user = userEvent.setup();
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        cliSelections: {
+          claude: {
+            selection: "custom",
+            path: "/usr/local/bin/claude-custom",
+            pinnedVersion: null,
+          },
+        },
+        variables: { MOVED_VAR: "moved" },
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-mcp-1",
+            transport: "stdio",
+            command: "cmd-1",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-mcp-2",
+            transport: "stdio",
+            command: "cmd-2",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-mcp-3",
+            transport: "stdio",
+            command: "cmd-3",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-mcp-4",
+            transport: "stdio",
+            command: "cmd-4",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-mcp-5",
+            transport: "stdio",
+            command: "cmd-5",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-mcp-6",
+            transport: "stdio",
+            command: "cmd-6",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-mcp-7",
+            transport: "stdio",
+            command: "cmd-7",
+            enabled: true,
+          },
+        ],
+      },
+    });
+    const destSnapshot = makeCloudSnapshot({
+      items: [
+        {
+          kind: "cli_path",
+          key: "claude",
+          os: "any",
+          value: { selection: "managed", path: null, customPaths: [] },
+        },
+      ],
+    });
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+
+    const dialog = await screen.findByTestId("one-plan-move-dialog");
+    expect(
+      within(dialog).getByText(`Move ${TEST_HOST_NAME} to Personal`),
+    ).toBeTruthy();
+    const subtitle = within(dialog).getByText(
+      "1 setting moves · 7 items stay host-only · 1 setting replaced",
+    );
+    expect(subtitle.textContent).not.toContain(TEST_HOST_NAME);
+
+    const replaced = within(dialog).getByTestId(
+      "one-plan-move-section-replaced",
+    );
+    expect(within(replaced).getByText("Replaced by Personal")).toBeTruthy();
+    expect(
+      within(replaced).getByText(
+        "Personal's values will replace these on this host.",
+      ),
+    ).toBeTruthy();
+    expect(within(replaced).getByText("Setting")).toBeTruthy();
+    expect(within(replaced).getByText("Current")).toBeTruthy();
+    expect(within(replaced).getByText("After move")).toBeTruthy();
+
+    const stay = within(dialog).getByTestId("one-plan-move-section-stay");
+    expect(
+      within(stay).getByText("Stays on this host only · 7 items"),
+    ).toBeTruthy();
+    expect(within(stay).getByText("7 connectors")).toBeTruthy();
+    expect(
+      within(stay).getByText(
+        "host-mcp-1, host-mcp-2, host-mcp-3, host-mcp-4, host-mcp-5 and 2 more",
+      ),
+    ).toBeTruthy();
+    expect(stay.textContent).not.toContain("host-mcp-6");
+    expect(within(stay).queryAllByRole("listitem")).toHaveLength(0);
+
+    const showAllBtn = within(stay).getByRole("button", { name: "Show all 7" });
+    expect(showAllBtn.getAttribute("aria-expanded")).toBe("false");
+    await user.click(showAllBtn);
+    expect(within(stay).getAllByRole("listitem")).toHaveLength(7);
+    expect(stay.textContent).toContain("host-mcp-6");
+    expect(stay.textContent).toContain("host-mcp-7");
+    const hideBtn = within(stay).getByRole("button", { name: "Hide list" });
+    expect(hideBtn.getAttribute("aria-expanded")).toBe("true");
+    await user.click(hideBtn);
+    expect(stay.textContent).not.toContain("host-mcp-6");
+    expect(within(stay).queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("keeps Who can reach this host visible when moving between two same-named teams with different environment ids", async () => {
+    mountRoutesDialog({
+      snapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        teamId: TEST_TEAM_A_ID,
+        detectedPathVersions: {},
+        declarative: { variables: { SOURCE_VAR: "source" } },
+      }),
+      destSnapshot: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_B_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_B_ID,
+        items: [],
+      }),
+      storedSourceTeamSnapshot: null,
+      environments: [
+        personalDescriptor(1),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+        }),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_B_ENV_ID,
+          ownerId: TEST_TEAM_B_ID,
+          label: "Alpha",
+        }),
+      ],
+      registeredOwner: { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" },
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "team",
+      to: {
+        kind: "team",
+        teamId: TEST_TEAM_B_ID,
+      },
+    });
+    await screen.findByTestId("one-plan-move-review-body");
+    expect(
+      screen.getByTestId("one-plan-move-section-remote-access"),
+    ).toBeTruthy();
+  });
+
+  it("includes nouns in every team-move review subtitle clause (replaced, stay, already the same)", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        variables: {
+          TEAM_REPLACED_ONE: "local-1",
+          TEAM_REPLACED_TWO: "local-2",
+          SAME_VAR: "shared",
+        },
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-only-1",
+            transport: "stdio",
+            command: "cmd-1",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-only-2",
+            transport: "stdio",
+            command: "cmd-2",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "host-only-3",
+            transport: "stdio",
+            command: "cmd-3",
+            enabled: true,
+          },
+        ],
+      },
+    });
+    const destSnapshot = makeCloudSnapshot({
+      kind: "team",
+      environmentId: TEST_TEAM_A_ENV_ID,
+      label: "Alpha",
+      teamId: TEST_TEAM_A_ID,
+      items: [
+        {
+          kind: "variable",
+          key: "TEAM_REPLACED_ONE",
+          os: "any",
+          value: { value: "team-1" },
+        },
+        {
+          kind: "variable",
+          key: "TEAM_REPLACED_TWO",
+          os: "any",
+          value: { value: "team-2" },
+        },
+        {
+          kind: "variable",
+          key: "SAME_VAR",
+          os: "any",
+          value: { value: "shared" },
+        },
+      ],
+    });
+    mountRoutesDialog({
+      snapshot,
+      destSnapshot,
+      storedSourceTeamSnapshot: null,
+      environments: [
+        personalDescriptor(1),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+        }),
+      ],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "team", teamId: TEST_TEAM_A_ID },
+    });
+
+    const dialog = await screen.findByTestId("one-plan-move-dialog");
+    expect(
+      within(dialog).getByText(
+        "2 settings replaced · 3 items stay host-only · 1 setting already the same",
+      ),
+    ).toBeTruthy();
   });
 });
 

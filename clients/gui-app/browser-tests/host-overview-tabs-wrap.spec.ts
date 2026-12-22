@@ -52,7 +52,7 @@ for (const viewport of VIEWPORTS) {
       await trigger.click({ trial: true });
       return;
     }
-    await expect(tools).toHaveCount(6);
+    await expect(tools).toHaveCount(7);
     const report = await page.evaluate((): WrapReport => {
       const overlaps = (a: Rect, b: Rect): boolean => {
         const horizontal =
@@ -136,8 +136,8 @@ for (const viewport of VIEWPORTS) {
       return measure(list, body, menu, triggers);
     });
 
-    expect(report.triggerCount).toBe(6);
-    expect(report.firstRowCount, JSON.stringify(report)).toBe(6);
+    expect(report.triggerCount).toBe(7);
+    expect(report.firstRowCount, JSON.stringify(report)).toBe(7);
     expect(report.menuInsetDelta).toBeLessThanOrEqual(0.5);
     expect(report.clearance).toBeGreaterThan(0);
     expect(report.failures, JSON.stringify(report)).toEqual([]);

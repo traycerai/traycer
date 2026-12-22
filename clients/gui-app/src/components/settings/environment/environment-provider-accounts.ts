@@ -9,14 +9,7 @@ import type { EnvironmentProviderComputer } from "./use-environment-provider-com
 export type ComputerProviderState = ProvidersListResponse["providers"][number];
 
 export interface LocalSignInRow {
-  readonly computer: Pick<
-    EnvironmentProviderComputer,
-    "hostId" | "name" | "offline"
-  > & {
-    readonly authorizeWrite:
-      | EnvironmentProviderComputer["authorizeWrite"]
-      | null;
-  };
+  readonly computer: EnvironmentProviderComputer;
   readonly state: ComputerProviderState;
   readonly profile: ProviderProfile | null;
 }

@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JSX, ReactNode } from "react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 /**
  * Outcome delivery for the three pack-version mutations.
@@ -243,7 +244,43 @@ describe("usePackVersion outcome delivery", () => {
 
     await waitFor(() => {
       expect(mocks.toastSuccess).toHaveBeenCalledWith(
-        "Pin cleared — new sessions follow automatic version selection",
+        "New sessions will use the latest version",
+      );
+    });
+  });
+
+  it("uses the latest-version fallback error when returning to Latest rejects, and the version fallback otherwise", async () => {
+    mocks.request.mockRejectedValue(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "boom",
+        requestId: "req-err",
+        method: "providers.usePackVersion",
+        fatalDetails: null,
+      }),
+    );
+    const { result } = renderHook(() => useProvidersUsePackVersion(null), {
+      wrapper: wrapper(),
+    });
+
+    result.current.mutate({ packId: "opencode", version: null, policy: null });
+
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "Couldn't switch to the latest version.",
+      );
+    });
+
+    mocks.toastError.mockClear();
+    result.current.mutate({
+      packId: "opencode",
+      version: "2.0.0",
+      policy: null,
+    });
+
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "Couldn't switch to this version.",
       );
     });
   });

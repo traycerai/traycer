@@ -57,9 +57,11 @@ import {
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
+  hostIdsOf,
   mountSignedInTeamPage,
   personalPoolSource,
   poolSource,
+  registerBorrowableRemoteSession,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
@@ -1137,6 +1139,175 @@ describe("HostCliSegment regressions", () => {
         customPaths: ["/opt/codex"],
       },
     });
+  });
+
+  it("renders bare SemVer for unpinned bundled CLI and routes Check for updates through the target host's pinned requester, invalidating its providers.list", async () => {
+    const targetHostId = "host-b";
+    let discovered = false;
+    const managedState = (afterDiscovery: boolean) => ({
+      ...providerState("claude-code", null),
+      packId: "claude-pack",
+      candidates: [
+        {
+          kind: "bundled" as const,
+          path: "",
+          version: "2.1.0",
+          available: true,
+          versionPending: false,
+        },
+      ],
+      managedVersions: {
+        autoDownload: true,
+        pinnedVersion: null,
+        updateAvailable: afterDiscovery ? { version: "2.2.0" } : null,
+        sharedWithProviders: [],
+        totalSizeBytes: null,
+        available: [
+          {
+            version: "2.1.0",
+            sizeBytes: 1,
+            certification: "eligible" as const,
+            recommended: false,
+            current: true,
+            installState: { status: "installed" as const },
+          },
+          ...(afterDiscovery
+            ? [
+                {
+                  version: "2.2.0",
+                  sizeBytes: 2,
+                  certification: "eligible" as const,
+                  recommended: true,
+                  current: false,
+                  installState: { status: "absent" as const },
+                },
+              ]
+            : []),
+        ],
+      },
+    });
+    const studioHost = {
+      ...reachableHost,
+      hostId: targetHostId,
+      hostLabel: "Studio",
+    };
+    queueHostMocks.hosts = [
+      hostScopeOptionFixture({
+        hostId: targetHostId,
+        name: "Studio",
+        isLocalMachine: false,
+        isActive: false,
+      }),
+    ];
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({ hosts: [studioHost] }),
+      "providers.list": () => ({
+        providers: [managedState(discovered)],
+        native: null,
+      }),
+      "providers.refreshPackDiscovery": () => {
+        discovered = true;
+        return {
+          result: { ok: true as const, outcome: "moved" as const },
+        };
+      },
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => jsonEnvironmentAnswer({ overrides: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/hosts",
+      (req) => {
+        if (new URL(req.url).searchParams.get("include") === "inventory") {
+          return jsonEnvironmentAnswer({
+            hosts: [
+              {
+                hostId: targetHostId,
+                purgePending: false,
+                sandboxState: null,
+              },
+            ],
+          });
+        }
+        return jsonEnvironmentAnswer({
+          hosts: [
+            {
+              hostId: targetHostId,
+              hostName: "Studio",
+              hostPlatform: "darwin",
+              enrolledByUserId: "u-1",
+              hostKind: "personal",
+              boundAt: 1,
+              reportedAt: 1,
+              online: true,
+              purgePending: false,
+              hasLocalRow: false,
+              items: [],
+            },
+          ],
+        });
+      },
+    );
+    negotiateMethodsOn(targetHostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.installPackVersion": { major: 1, minor: 0 },
+      "providers.removePackVersion": { major: 1, minor: 0 },
+      "providers.usePackVersion": { major: 1, minor: 2 },
+      "providers.setPackPolicy": { major: 1, minor: 1 },
+      "providers.refreshPackDiscovery": { major: 1, minor: 0 },
+    });
+    registerBorrowableRemoteSession(targetHostId);
+
+    const user = userEvent.setup();
+    render(
+      <HostProvidersTab
+        layout="menu"
+        environmentId="env-a"
+        hostId={targetHostId}
+        canEdit
+        providerId="claude-code"
+        segment="cli"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "claude-pack CLI version",
+    });
+    expect(trigger.textContent).toBe("2.1.0");
+    expect(trigger.querySelector("svg")).not.toBeNull();
+
+    await user.click(trigger);
+    const popover = await screen.findByTestId("provider-pack-version-manager");
+    expect(
+      within(popover).queryByTestId("provider-pack-version-row-2.2.0"),
+    ).toBeNull();
+
+    await user.click(
+      within(popover).getByTestId("provider-pack-discovery-check"),
+    );
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.refreshPackDiscovery")).toEqual([
+        targetHostId,
+      ]);
+      expect(hostIdsOf(harness, "providers.list")).toEqual([
+        targetHostId,
+        targetHostId,
+      ]);
+    });
+    expect(targetHostId).not.toBe(HOST_ID);
+    expect(harness.paramsOf("providers.refreshPackDiscovery")).toEqual([
+      { packId: "claude-pack" },
+    ]);
+    expect(
+      await within(popover).findByTestId("provider-pack-version-row-2.2.0"),
+    ).toBeTruthy();
   });
 });
 

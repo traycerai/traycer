@@ -1049,16 +1049,16 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     const management = buildOverviewManagement({ cliManifest: manifestRead });
     readyLocal();
     const { queryClient } = mount(management);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("updates");
 
-    const trigger = screen.getByTestId("host-overview-tab-overview");
+    const trigger = screen.getByTestId("host-overview-tab-updates");
     const dot = await within(trigger).findByTestId(
       "host-overview-installation-dot",
     );
     expect(dot.textContent).toBe(" (command-line tools need an upgrade)");
-    const group = await within(installationPane()).findByTestId(
-      "host-overview-command-line-tools",
-    );
+    const group = await within(
+      screen.getByTestId("host-overview-tab-panel-updates"),
+    ).findByTestId("host-overview-command-line-tools");
     expect(group.textContent).toContain("Command-line tools");
     expect(
       within(group).getByTestId("settings-host-package-manager-upgrade-command")
@@ -1126,27 +1126,27 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     mount(
       buildOverviewManagement({ cliManifest: vi.fn(() => cliManifest(true)) }),
     );
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("updates");
 
     expect(
-      await within(installationPane()).findByTestId(
-        "host-overview-command-line-tools",
-      ),
+      await within(
+        screen.getByTestId("host-overview-tab-panel-updates"),
+      ).findByTestId("host-overview-command-line-tools"),
     ).not.toBeNull();
     expect(
-      within(screen.getByTestId("host-overview-tab-overview")).getByTestId(
+      within(screen.getByTestId("host-overview-tab-updates")).getByTestId(
         "host-overview-installation-dot",
       ),
     ).not.toBeNull();
   });
 
-  it("on a phone, rides the Overview option of the section select and its trigger once selected", async () => {
+  it("on a phone, rides the Updates option of the section select and its trigger once selected", async () => {
     window.innerWidth = 500;
     readyLocal();
     armSettingsOpenIntent({
       section: "host",
       resetToGeneral: false,
-      tab: "installation",
+      tab: "updates",
       draft: null,
       hostId: null,
     });
@@ -1161,7 +1161,7 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     ).not.toBeNull();
 
     await userEvent.setup().click(select);
-    const option = await screen.findByRole("option", { name: /Overview/ });
+    const option = await screen.findByRole("option", { name: /Updates/ });
     expect(
       within(option).getByTestId("host-overview-installation-dot"),
     ).not.toBeNull();

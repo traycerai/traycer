@@ -513,16 +513,16 @@ export function HostConnectorsSegment(props: {
                   overrideRow !== null && "pl-4",
                 )}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="truncate text-ui-sm font-medium text-foreground">
                       {server.name}
                     </span>
-                    <span className="text-ui-xs text-muted-foreground">
+                    <span className="shrink-0 text-ui-xs text-muted-foreground">
                       {effectiveEnabled ? "Connected" : "Disabled"}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <ConnectorToggleSource
                       serverName={server.name}
                       hostDisplayName={hostDisplayName}
@@ -597,13 +597,13 @@ export function HostConnectorsSegment(props: {
                 data-host-override-row=""
                 className="flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-col">
-                    <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-ui-sm font-medium text-foreground">
                         {name}
                       </span>
-                      <span className="text-ui-xs text-muted-foreground">
+                      <span className="shrink-0 text-ui-xs text-muted-foreground">
                         {enabled ? "Connected" : "Disabled"}
                       </span>
                     </div>
@@ -613,7 +613,7 @@ export function HostConnectorsSegment(props: {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <HostValueSource
                       kind="host-only"
                       environmentName={environmentName}

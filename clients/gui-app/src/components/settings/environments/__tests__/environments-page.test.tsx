@@ -517,7 +517,9 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     setPickDirectly({ kind: "team", environmentId: "env-acme" });
     const page = renderWithProviders(<SidebarAndPage />);
     const trigger = screen.getByTestId("environment-picker-trigger");
-    expect(trigger.textContent).toContain("4 hosts");
+    expect(trigger.textContent).not.toContain("4 hosts");
+    const teamBefore = screen.getByTestId("environments-row-team-env-acme");
+    expect(teamBefore.textContent).toContain("4 hosts");
 
     const removed: EnvironmentHostRecordV13 = {
       ...makeTeamHostRecord({
@@ -533,7 +535,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       hostsByEnvironmentId: new Map([["env-acme", [removed]]]),
     };
     page.rerender(<SidebarAndPage />);
-    expect(trigger.textContent).toContain("no hosts yet");
+    expect(trigger.textContent).not.toContain("no hosts yet");
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("no hosts yet");
     fireEvent.click(team);
@@ -555,6 +557,128 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(
       screen.getByTestId("environments-detail-meta").textContent,
     ).toContain("Team · 1 member · Admin");
+  });
+
+  it("omits duplicated host counts from sidebar switcher and uses end-truncation across switcher and Environments UI", () => {
+    const longTeamName =
+      "Very Long Engineering Team Name That Truncates At The End";
+    const longHostName = "very-long-production-workstation-name.internal";
+    harnessState.personalRunning = {
+      ...harnessState.personalRunning,
+      hosts: [
+        {
+          hostId: "host-mac",
+          hostName: "MacBook Pro",
+          name: "MacBook Pro",
+          kind: "personal",
+          isThisComputer: true,
+        },
+        {
+          hostId: "host-mini",
+          hostName: "Mac Mini",
+          name: "Mac Mini",
+          kind: "personal",
+          isThisComputer: false,
+        },
+      ],
+    };
+    harnessState.environments = [
+      harnessState.environments[0],
+      {
+        ...harnessState.environments[1],
+        label: longTeamName,
+        hostCount: 7,
+      },
+    ];
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([
+        [
+          "env-acme",
+          [
+            makeTeamHostRecord({
+              hostId: "host-long",
+              hostName: longHostName,
+              online: true,
+            }),
+            ...Array.from({ length: 6 }, (_, index) =>
+              makeTeamHostRecord({
+                hostId: `host-${String(index)}`,
+                hostName: `Worker ${String(index + 1)}`,
+                online: false,
+              }),
+            ),
+          ],
+        ],
+      ]),
+    };
+
+    const view = renderWithProviders(<SidebarAndPage />);
+    const trigger = screen.getByTestId("environment-picker-trigger");
+    expect(trigger.textContent).toContain("Personal");
+    expect(trigger.textContent).toContain("Cloud");
+    expect(trigger.textContent).not.toContain("2 hosts");
+    expect(trigger.querySelector('[dir="ltr"]')).toBeNull();
+
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    view.rerender(<SidebarAndPage />);
+    expect(trigger.textContent).toContain(longTeamName);
+    expect(trigger.textContent).toContain("Team");
+    expect(trigger.textContent).not.toContain("Team · View only");
+    expect(trigger.textContent).not.toContain("7 hosts");
+    expect(trigger.querySelector('[dir="ltr"]')).toBeNull();
+    const returnButton = screen.getByTestId("environment-return-this-mac");
+    expect(returnButton.querySelector('[dir="ltr"]')).toBeNull();
+    expect(returnButton.querySelector(".truncate")).not.toBeNull();
+
+    harnessState.environments = [
+      harnessState.environments[0],
+      {
+        ...harnessState.environments[1],
+        effectiveRole: "viewer",
+      },
+    ];
+    view.rerender(<SidebarAndPage />);
+    expect(trigger.textContent).toContain("Team · View only");
+    expect(trigger.textContent).not.toContain("7 hosts");
+
+    setPickDirectly(PERSONAL_PICK);
+    view.rerender(<SidebarAndPage />);
+    const teamRow = screen.getByTestId("environments-row-team-env-acme");
+    expect(teamRow.querySelector('[dir="ltr"]')).toBeNull();
+    expect(teamRow.querySelector(".truncate")?.textContent).toBe(longTeamName);
+
+    fireEvent.click(teamRow);
+    const detail = screen.getByTestId("environments-detail-pane");
+    expect(detail.querySelector('[dir="ltr"]')).toBeNull();
+    const detailMeta = screen.getByTestId("environments-detail-meta");
+    expect(detailMeta.closest(".flex.items-start")?.className).toContain(
+      "min-w-[min(100%,10rem)]",
+    );
+    const openSettings = screen.getByTestId("environments-open-settings");
+    expect(openSettings.className).toContain("max-w-[min(100%,18rem)]");
+    expect(openSettings.querySelector(".truncate")?.textContent).toBe(
+      `Open ${longTeamName}'s settings`,
+    );
+    const allHosts = screen.getByTestId("environments-all-hosts");
+    expect(allHosts.className).toContain("max-w-[min(100%,16rem)]");
+    expect(allHosts.querySelector(".truncate")?.textContent).toBe(
+      `Open ${longTeamName}'s 7 hosts`,
+    );
+
+    const previewHost = screen.getByTestId(
+      "environments-preview-host-host-long",
+    );
+    expect(previewHost.querySelector('[dir="ltr"]')).toBeNull();
+    expect(previewHost.querySelector(".truncate")?.textContent).toBe(
+      longHostName,
+    );
+    fireEvent.click(previewHost);
+    const openHost = screen.getByTestId("environments-open-host");
+    expect(openHost.className).toContain("max-w-[min(100%,18rem)]");
+    expect(openHost.querySelector(".truncate")?.textContent).toBe(
+      `Open ${longHostName} in ${longTeamName}`,
+    );
   });
 
   it("omits unresolved member counts without claiming the team is empty", () => {

@@ -121,7 +121,10 @@ import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
 } from "./add-provider-profile-dialog";
-import { ProviderProfileScopedSection } from "./provider-profile-scoped-section";
+import {
+  ProviderProfileScopedSection,
+  type LocalSignInStart,
+} from "./provider-profile-scoped-section";
 import { profileControlsHold } from "./provider-profile-controls-hold";
 import {
   ProvidersPageSignInHoldProvider,
@@ -143,9 +146,9 @@ import {
   resolvedProfileRow,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
-import { EnvironmentLocalSignIns } from "@/components/settings/environment/environment-local-sign-ins";
 import {
   readLocalProviderSignInMode,
   useLocalProviderSignInMode,
@@ -311,28 +314,23 @@ function resolveTabForProvider(
   return tabs[0] ?? "general";
 }
 
+/** Opens on a usable account, though a switched-off own sign-in is listed first. */
 function initialSelectedProfileId(
-  profiles: readonly ProviderProfile[],
-  removedProfiles: readonly RemovedProviderProfile[],
-  focusProfileId: string | null,
+  focused: ProviderProfile | null,
+  openable: readonly ProviderProfile[],
 ): string | null {
-  if (focusProfileId !== null) {
-    const focused = focusedSettingsProfile(
-      profiles,
-      removedProfiles,
-      focusProfileId,
-    );
-    if (focused !== null) return profileCommitId(focused);
-  }
-  return defaultSelectedProfileId(profiles);
+  return focused === null
+    ? defaultSelectedProfileId(openable)
+    : profileCommitId(focused);
 }
 
 /** A removed or unknown id focuses nothing; the page opens on its first row. */
 function focusedSettingsProfile(
   profiles: readonly ProviderProfile[],
   removedProfiles: readonly RemovedProviderProfile[],
-  focusProfileId: string,
+  focusProfileId: string | null,
 ): ProviderProfile | null {
+  if (focusProfileId === null) return null;
   return resolvedProfileRow(
     profiles,
     removedProfiles,
@@ -1341,11 +1339,45 @@ function scopedLocalSignInNeeded(state: ProviderListState): boolean {
     : local.status === "signed-out" && local.needsSignIn;
 }
 
-function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
-  readonly profile: ProviderProfile | undefined;
-  readonly disabledProfile: ProviderProfile | undefined;
-  readonly rows: ReactNode;
-} {
+/** The host lists no profile for a signed-out login, so its row is made here. */
+const SIGNED_OUT_LOCAL_PROFILE: ProviderProfile = {
+  profileId: AMBIENT_PROFILE_ID_SENTINEL,
+  kind: "ambient",
+  label: LOCAL_SIGN_IN_LABEL,
+  accentColor: null,
+  enabled: true,
+  authType: "oauth",
+  auth: {
+    status: "unauthenticated",
+    badgeText: null,
+    label: null,
+    detail: null,
+  },
+  identity: null,
+  usageUpdatedAt: null,
+  rateLimitStatus: "unknown",
+  rateLimitLimitedScopes: null,
+  duplicateOfProfileId: null,
+  ambientDriftNotice: null,
+};
+
+/** The provider's profiles with this computer's own sign-in first. */
+function profilesWithLocalSignIn(state: ProviderListState): ProviderProfile[] {
+  const local = state.localSignIn;
+  if (local === undefined) return state.profiles;
+  const own =
+    local.disabledProfile ??
+    (scopedLocalSignInNeeded(state) ? SIGNED_OUT_LOCAL_PROFILE : undefined);
+  if (own === undefined) return state.profiles;
+  return [
+    own,
+    ...state.profiles.filter((profile) => profile.kind !== "ambient"),
+  ];
+}
+
+function useScopedLocalSignIn(
+  input: ScopedLocalSignInInput,
+): LocalSignInStart | undefined {
   const {
     state,
     hostId,
@@ -1355,8 +1387,6 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
   } = input;
   const open = useContext(ScopedLocalSignInContext)?.open;
   const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
-  const needsSignIn = state.localSignIn?.needsSignIn === true;
-  const disabledProfile = state.localSignIn?.disabledProfile;
   const availableMode = useLocalProviderSignInMode(
     state,
     hostId,
@@ -1383,34 +1413,11 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
       onInitialSignInOpened();
     }
   }, [focusMode, onInitialSignInOpened, request]);
-  const profile =
-    disabledProfile ??
-    (state.localSignIn?.status === "signed-in"
-      ? state.profiles.find((candidate) => candidate.kind === "ambient")
-      : undefined);
-  const rows =
-    hostId !== null && (needsSignIn || profile !== undefined) ? (
-      <EnvironmentLocalSignIns
-        inMenu={false}
-        canEdit
-        rows={[
-          {
-            computer: {
-              hostId,
-              name: hostName,
-              offline: false,
-              authorizeWrite: null,
-            },
-            state,
-            profile: profile ?? null,
-          },
-        ]}
-        onSignIn={() => {
-          if (availableMode !== null) request(availableMode);
-        }}
-      />
-    ) : null;
-  return { profile, disabledProfile, rows };
+  if (state.localSignIn === undefined) return undefined;
+  return {
+    needed: scopedLocalSignInNeeded(state),
+    start: availableMode === null ? null : () => request(availableMode),
+  };
 }
 
 function startsFocusedProfileReauth(input: {
@@ -1508,13 +1515,12 @@ function ProviderDetail({
   // changes.
   const list = useProvidersList({ enabled: true, subscribed: true }).data;
   const removedProfiles = removedProfilesForProvider(list, providerId);
-  const localSignInProfile = localSignIn.profile;
+  const profiles = profilesWithLocalSignIn(state);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
     () =>
       initialSelectedProfileId(
-        state.profiles,
-        removedProfiles,
-        initialProfileId,
+        focusedSettingsProfile(profiles, removedProfiles, initialProfileId),
+        localSignIn?.needed === true ? [] : state.profiles,
       ),
   );
   const setProfileEnabled = useAccountProfileSetEnabledForClient(
@@ -1586,7 +1592,7 @@ function ProviderDetail({
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
     profileEnablementAvailable: supportsProfileEnablement,
-    profileInventory: state.profiles,
+    localSignIn,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({
@@ -1601,12 +1607,10 @@ function ProviderDetail({
       <ProviderSections
         providerId={providerId}
         badge={
-          state.profiles.length === 0 ? (
-            <ProviderAuthBadge state={state} />
-          ) : null
+          profiles.length === 0 ? <ProviderAuthBadge state={state} /> : null
         }
         footer={
-          state.profiles.length === 0 ? (
+          profiles.length === 0 ? (
             <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-2">
               <ProviderAuthLine state={state} />
             </div>
@@ -1618,27 +1622,10 @@ function ProviderDetail({
             providers={providers}
             hostId={hostId}
             canEdit
-            disabledLocalProfile={localSignIn.disabledProfile !== undefined}
+            disabledLocalProfile={
+              state.localSignIn?.disabledProfile !== undefined
+            }
           />
-        }
-        beforeTabs={
-          <>
-            {localSignIn.rows}
-            {activeTab === "usage" &&
-            localSignInProfile !== undefined &&
-            state.profiles.every((profile) => profile.kind === "ambient") &&
-            canAddProfile ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="self-start"
-                onClick={openAddProfile}
-              >
-                Add a profile
-              </Button>
-            ) : null}
-          </>
         }
         tabs={tabs}
         activeTab={activeTab}
@@ -1650,16 +1637,7 @@ function ProviderDetail({
         renderSection={(tab) => (
           <ProviderTabBody
             tab={tab}
-            state={
-              tab === "usage" && localSignInProfile !== undefined
-                ? {
-                    ...state,
-                    profiles: state.profiles.filter(
-                      (profile) => profile.kind !== "ambient",
-                    ),
-                  }
-                : state
-            }
+            state={tab === "usage" ? { ...state, profiles } : state}
             providers={providers}
             hostId={hostId}
             detailPaneInert={detailPaneInert}
@@ -1713,7 +1691,7 @@ interface ProviderProfileTabProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
-  readonly profileInventory: readonly ProviderProfile[];
+  readonly localSignIn: LocalSignInStart | undefined;
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,

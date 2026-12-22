@@ -43,7 +43,7 @@ import type { EnvironmentProviderComputer } from "./use-environment-provider-com
 
 type ViewingComputer = Pick<
   EnvironmentProviderComputer,
-  "name" | "offline" | "list" | "query"
+  "hostId" | "name" | "offline" | "list" | "query"
 >;
 
 type ViewingComputerLimitGuard =
@@ -58,11 +58,10 @@ type ViewingComputerLimitGuard =
 
 function useViewingComputerLimitGuard(
   computer: ViewingComputer | null,
-  onOpenHostPicker: () => void,
 ): ViewingComputerLimitGuard {
   const scope = useTeamViewingHost();
   const configurationName = useConfigurationName();
-  const viewingHostId = scope.viewingHost?.hostId ?? null;
+  const viewingHostId = computer?.hostId ?? scope.viewingHost?.hostId ?? null;
   const offlineMessage =
     computer?.offline === true ? `${unreachableNoticeTitle(computer)}.` : null;
   const offlineNotice = renderStatusNotice(offlineMessage);
@@ -71,7 +70,7 @@ function useViewingComputerLimitGuard(
     <TeamContentNeedsHost
       content="rate-limits"
       teamName={configurationName}
-      onPickHost={onOpenHostPicker}
+      onPickHost={null}
     />
   );
   const unavailable = offlineNotice ?? noHost;
@@ -83,7 +82,7 @@ function useViewingComputerLimitGuard(
     return {
       kind: "blocked",
       content: (
-        <TeamViewingHostBinding unavailable={unavailable}>
+        <TeamViewingHostBinding hostId={null} unavailable={unavailable}>
           {null}
         </TeamViewingHostBinding>
       ),
@@ -96,7 +95,10 @@ function useViewingComputerLimitGuard(
     return {
       kind: "blocked",
       content: (
-        <TeamViewingHostBinding unavailable={unavailable}>
+        <TeamViewingHostBinding
+          hostId={viewingHostId}
+          unavailable={unavailable}
+        >
           {failure ?? offlineNotice}
         </TeamViewingHostBinding>
       ),
@@ -106,7 +108,10 @@ function useViewingComputerLimitGuard(
     return {
       kind: "blocked",
       content: (
-        <TeamViewingHostBinding unavailable={unavailable}>
+        <TeamViewingHostBinding
+          hostId={viewingHostId}
+          unavailable={unavailable}
+        >
           {renderStatusNotice("Couldn't read this host's providers.")}
         </TeamViewingHostBinding>
       ),
@@ -127,15 +132,11 @@ export function EnvironmentSelectedProfileLimits(props: {
   readonly onSignInProfile:
     | ((profileId: string, hostId: string) => void)
     | null;
-  readonly onOpenHostPicker: () => void;
 }): ReactNode {
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const records = useTeamProviderRecords();
-  const guard = useViewingComputerLimitGuard(
-    props.computer,
-    props.onOpenHostPicker,
-  );
+  const guard = useViewingComputerLimitGuard(props.computer);
   if (!isRateLimitCapableProvider(props.providerId)) return null;
   if (guard.kind === "none") return null;
   if (guard.kind === "blocked") {
@@ -164,10 +165,12 @@ export function EnvironmentSelectedProfileLimits(props: {
   });
 
   return (
-    <TeamViewingHostBinding unavailable={guard.unavailable}>
+    <TeamViewingHostBinding
+      hostId={guard.viewingHostId}
+      unavailable={guard.unavailable}
+    >
       <EmbeddedProviderRateLimitForProvider
         providerId={props.providerId}
-        hostName={guard.computer.name}
         canResetCredit={canEdit}
         manualRefresh
         profileId={hostProfile.profileId}
@@ -192,13 +195,9 @@ export function EnvironmentNoProfileRateLimits(props: {
   readonly providerId: ProviderId;
   readonly personal: boolean;
   readonly computer: ViewingComputer | null;
-  readonly onOpenHostPicker: () => void;
 }): ReactNode {
   const canEdit = useCanEditConfiguration();
-  const guard = useViewingComputerLimitGuard(
-    props.computer,
-    props.onOpenHostPicker,
-  );
+  const guard = useViewingComputerLimitGuard(props.computer);
   if (!isRateLimitCapableProvider(props.providerId)) return null;
   if (guard.kind === "none") return null;
   if (guard.kind === "blocked") {
@@ -219,10 +218,12 @@ export function EnvironmentNoProfileRateLimits(props: {
   if (!showUnscoped) return null;
 
   return (
-    <TeamViewingHostBinding unavailable={guard.unavailable}>
+    <TeamViewingHostBinding
+      hostId={guard.viewingHostId}
+      unavailable={guard.unavailable}
+    >
       <ProviderRateLimitForProvider
         providerId={props.providerId}
-        hostName={guard.computer.name}
         canResetCredit={canEdit}
         profileId={null}
         usageUpdatedAt={null}
