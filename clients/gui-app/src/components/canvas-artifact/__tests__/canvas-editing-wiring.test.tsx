@@ -32,7 +32,7 @@ import {
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
-import { ARTIFACT_ID, docFromFixture } from "./canvas-fixtures";
+import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
 import {
   canvasElement,
   disposeBridges,
@@ -227,7 +227,7 @@ function pageBridge() {
 }
 
 function mountEditing() {
-  const doc = docFromFixture({
+  const store = storeFromFixture({
     pages: [{ id: "flow", name: "Flow" }],
     boards: { [HOME]: { x: 0, y: 0, w: 640, h: 400, title: "Home" } },
     notes: {},
@@ -256,8 +256,7 @@ function mountEditing() {
     head: { files, capturedAt: 0 },
   };
   const binding: CanvasArtifactFixture = {
-    doc,
-    awareness: null,
+    store,
     user: { name: "Ada", color: "#112233" },
     treePath: "wiring",
     readSpan,

@@ -32,14 +32,10 @@ import type {
   CanvasNote,
   CanvasLayoutSnapshot,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { Awareness } from "y-protocols/awareness";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
-import type {
-  CanvasLayoutStorePort,
-  CanvasPresenceSnapshot,
-} from "./canvas-layout-store";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { useCanvasLayoutState } from "./use-canvas-layout";
 import {
   boardFrame,
@@ -150,7 +146,6 @@ export interface CanvasArtifactEditorProps {
   readonly onAddError?: (path: string, error: CanvasPageError) => void;
   readonly artifactId: string;
   readonly store: CanvasLayoutStorePort;
-  readonly awareness: Awareness | null;
   readonly user: CollabUser;
   readonly sourceForBoard: (path: string) => SandboxSource | null;
   /** The committed manifest's paths; see {@link canvasPageItems}. */
@@ -208,13 +203,6 @@ function notePosition(note: CanvasNote): CanvasPoint {
     y: Math.min(note.y ?? 0, note.y2 ?? note.y ?? 0),
   };
 }
-const EMPTY_REMOTE_PRESENCE: CanvasPresenceSnapshot = {
-  cursors: [],
-  drags: [],
-};
-const getEmptyRemotePresence = (): CanvasPresenceSnapshot =>
-  EMPTY_REMOTE_PRESENCE;
-const noopSubscribe = (): (() => void) => () => undefined;
 
 function buildLiveDragItems(
   draggedNodes: readonly CanvasFlowNode[],
@@ -463,13 +451,10 @@ function useRemoteCanvasPresence(
   readonly remoteBoardDrags: ReadonlyMap<string, CanvasDragItemWire>;
   readonly remoteNoteDrags: ReadonlyMap<string, CanvasDragItemWire>;
 } {
-  const subscribe = presence === null ? noopSubscribe : presence.subscribe;
-  const getSnapshot =
-    presence === null ? getEmptyRemotePresence : presence.getSnapshot;
   const remotePresence = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getSnapshot,
+    presence.subscribe,
+    presence.getSnapshot,
+    presence.getSnapshot,
   );
   return useMemo(() => {
     const boards = new Map<string, CanvasDragItemWire>();
@@ -671,7 +656,6 @@ function CanvasWriteStatusBanner({
 function CanvasEditorSurface({
   artifactId,
   store,
-  awareness,
   user,
   sourceForBoard,
   boardFiles,
@@ -772,9 +756,7 @@ function CanvasEditorSurface({
     getResolvedTheme,
   );
   const pointer = useCanvasPointer({
-    awareness,
     presence: store.presence,
-    artifactId,
     page,
     user,
   });
@@ -785,13 +767,13 @@ function CanvasEditorSurface({
   const dragPublisher = useMemo(
     () =>
       createCursorThrottle<readonly CanvasDragItemWire[]>((dragItems) => {
-        store.presence?.publishDrag(page, user, dragItems);
+        store.presence.publishDrag(page, user, dragItems);
       }),
     [store.presence, page, user],
   );
   const endLiveDrag = useCallback((): void => {
     dragPublisher.cancel();
-    store.presence?.endDrag(page);
+    store.presence.endDrag(page);
   }, [dragPublisher, store.presence, page]);
   useEffect(() => endLiveDrag, [endLiveDrag]);
   useEffect(() => {
@@ -1811,7 +1793,7 @@ function CanvasEditorSurface({
                       if (!wheelSettling()) setSettledViewport(value);
                     }}
                     onNodeDrag={(_event, node, dragged) => {
-                      if (readOnly || store.presence === null) return;
+                      if (readOnly) return;
                       const dragItems = buildLiveDragItems(
                         dragged.length === 0 ? [node] : dragged,
                         snapshot,
@@ -1896,9 +1878,7 @@ function CanvasEditorSurface({
                     {presentation.fullscreen ? null : (
                       <>
                         <CanvasCursors
-                          awareness={awareness}
                           presence={store.presence}
-                          artifactId={artifactId}
                           page={page}
                           viewport={viewport}
                         />

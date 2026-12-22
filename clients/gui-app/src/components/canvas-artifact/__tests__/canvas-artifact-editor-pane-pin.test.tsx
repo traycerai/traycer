@@ -40,7 +40,7 @@ import {
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
-import type { CanvasLayoutStore } from "../canvas-layout-store";
+import type { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
 import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
 
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
@@ -66,7 +66,7 @@ const artifact = {
 } as const;
 const projections = {
   available: true,
-  layout: null as CanvasLayoutStore | null,
+  layout: null as RecordsCanvasLayoutStore | null,
 };
 vi.mock("@/lib/epic-selectors", async (original) => ({
   ...(await original<typeof import("@/lib/epic-selectors")>()),
@@ -142,7 +142,6 @@ function EditorInProvider() {
         notes: {},
         order: [],
       })}
-      awareness={null}
       user={{ name: "Ada", color: "#112233" }}
       sourceForBoard={() => null}
       boardFiles={null}

@@ -32,10 +32,7 @@ import {
 } from "./canvas-surface-context";
 import { canvasDevice, liveBoardSlotBudget } from "./canvas-model";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import {
-  useCanvasLayoutDocument,
-  useRecordsCanvasLayout,
-} from "./use-canvas-layout";
+import { useRecordsCanvasLayout } from "./use-canvas-layout";
 
 export interface CanvasErrorAttachment extends CanvasPageError {
   readonly artifact: ArtifactProjection;
@@ -153,7 +150,6 @@ function LiveCanvasEditorBody({
         onAddError?.({ artifact, boardPath: path, ...error })
       }
       store={store}
-      awareness={null}
       user={user}
       sourceForBoard={sourceForBoard}
       boardFiles={boardFiles}
@@ -246,7 +242,6 @@ function FixtureCanvasSurface({
   readonly artifact: ArtifactProjection;
   readonly fixture: CanvasArtifactFixture;
 }) {
-  const store = useCanvasLayoutDocument(fixture.doc, artifactId);
   const readSpan = useCachedBoardReader(fixture.readSpan);
   const frameEvents = useContext(CanvasFrameEventsContext);
   const sourceForBoard = useBoardSource(
@@ -257,7 +252,7 @@ function FixtureCanvasSurface({
   );
   const { boardFiles, boardByteLengths } = useBoardFiles(artifact);
   const liveSlotBudget = useLiveBoardSlotBudget(artifactId);
-  return store === null ? null : (
+  return (
     <CanvasArtifactEditor
       key={artifactId}
       artifactId={artifactId}
@@ -265,8 +260,7 @@ function FixtureCanvasSurface({
       onAddError={(path, error) =>
         onAddError?.({ artifact, boardPath: path, ...error })
       }
-      store={store}
-      awareness={fixture.awareness}
+      store={fixture.store}
       user={fixture.user}
       sourceForBoard={sourceForBoard}
       boardFiles={boardFiles}

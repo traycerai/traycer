@@ -112,7 +112,6 @@ export function mountCanvasQuitEditor(epicId: string) {
     return el(CanvasArtifactEditor, {
       artifactId: "art-1",
       store,
-      awareness: null,
       user: { name: "Ada", color: "#112233" },
       sourceForBoard: () => null,
       boardFiles: null,

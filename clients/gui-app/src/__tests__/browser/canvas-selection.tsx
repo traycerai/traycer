@@ -1,16 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
-import { Awareness } from "y-protocols/awareness";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
-import {
-  applyCanvasJson,
-  openCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { EpicEditArtboardRequest } from "@traycer/protocol/host/epic/artboard-edit";
 import type { EpicReadArtifactObjectRequest } from "@traycer/protocol/host/epic/artifact-objects";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -26,6 +20,7 @@ import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-ad
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
+import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -122,30 +117,26 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
-const doc = new Y.Doc();
-const awareness = new Awareness(doc);
-applyCanvasJson(
-  openCanvasLayout(doc, ARTIFACT_ID),
-  {
-    v: 1,
-    title: "Selection",
-    pages: [{ id: "page", name: "Page" }],
-    boards: {
-      [BOARD_PATH]: {
-        x: 0,
-        y: 0,
-        w: 640,
-        h: 420,
-        title: BOARD_TITLE,
-        page: "page",
-        is_interactive: false,
-      },
+const canvasStore = openProofCanvas(ARTIFACT_ID, {
+  v: 1,
+  title: "Selection",
+  pages: [{ id: "page", name: "Page", pos: "0" }],
+  boards: {
+    [BOARD_PATH]: {
+      x: 0,
+      y: 0,
+      w: 640,
+      h: 420,
+      title: BOARD_TITLE,
+      page: "page",
+      pos: "0",
+      is_interactive: false,
     },
-    notes: {},
-    order: [BOARD_PATH],
   },
-  { baseline: null, protectedBoardPaths: [] },
-);
+  notes: {},
+  order: [BOARD_PATH],
+  extra: {},
+});
 
 useAuthStore
   .getState()
@@ -393,8 +384,7 @@ createRoot(container).render(
                 <TooltipProvider>
                   <CanvasArtifactFixtureProvider
                     value={{
-                      doc,
-                      awareness,
+                      store: canvasStore,
                       treePath: "canvas-selection",
                       user: { name: "You", color: "#14b8a6" },
                       resolveOutsideReference: () => null,

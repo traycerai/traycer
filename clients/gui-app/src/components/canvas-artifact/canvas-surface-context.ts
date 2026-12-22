@@ -1,15 +1,13 @@
 import { createContext } from "react";
-import type * as Y from "yjs";
-import type { Awareness } from "y-protocols/awareness";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import type {
   ArtifactOutsideReferenceResolver,
   ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 export interface CanvasArtifactFixture {
-  readonly doc: Y.Doc;
-  readonly awareness: Awareness | null;
+  readonly store: CanvasLayoutStorePort;
   readonly user: CollabUser;
   readonly treePath: string;
   readonly readSpan: ArtifactReadSpan;
