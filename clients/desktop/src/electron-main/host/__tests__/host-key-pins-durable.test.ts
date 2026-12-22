@@ -6,6 +6,8 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostKeyPinMismatch } from "../../../ipc-contracts/platform-types";
 import {
   applyHostKeyPins,
+  applyHostKeyPinsGuarded,
+  hostVerificationCode,
   clearHostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
@@ -14,10 +16,11 @@ import {
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   installDesktopHostKeyPins,
+  verifyDesktopHostKey,
   setHostKeyPinMismatchEmitter,
 } from "../host-key-pins";
 
-const electronState = vi.hoisted(() => ({ userDataPath: "" }));
+const electronState = vi.hoisted(() => ({ userDataPath: "", prompt: vi.fn() }));
 const writeFault = vi.hoisted(() => ({
   failOnce: false,
   failSync: false,
@@ -41,6 +44,7 @@ const logger = vi.hoisted(() => ({
 }));
 
 vi.mock("electron", () => ({
+  dialog: { showMessageBox: electronState.prompt },
   app: { getPath: () => electronState.userDataPath },
 }));
 
@@ -150,6 +154,7 @@ function hostRow(pqPublicKey: string | null): HostListItem {
 beforeEach(() => {
   directoryPath = mkdtempSync(join(tmpdir(), "traycer-host-key-pins-"));
   electronState.userDataPath = directoryPath;
+  electronState.prompt.mockReset().mockResolvedValue({ response: 1 });
   logger.info.mockClear();
   logger.warn.mockClear();
   logger.error.mockClear();
@@ -170,6 +175,185 @@ afterEach(() => {
 });
 
 describe("desktop host key pins with the real JSON file store", () => {
+  const original = hostRow(null);
+  const other = {
+    ...original,
+    hostId: "other",
+    publicKey: staticKeyHex("other"),
+  };
+  const changed = {
+    ...original,
+    publicKey: staticKeyHex("replacement"),
+    pqPublicKey: pqKeyWire("new-k"),
+  };
+  const request = {
+    hostId: original.hostId,
+    code: hostVerificationCode(
+      original.hostId,
+      Buffer.from(changed.publicKey, "hex").toString("base64"),
+      changed.pqPublicKey,
+    ),
+    isCurrent: () => true,
+    readHost: () => Promise.resolve(changed),
+  };
+
+  it("keeps a changed key out of routing until verified, then replaces only that computer across restarts", async () => {
+    await applyHostKeyPins([original, other]);
+    const denied = await applyHostKeyPinsGuarded(
+      [changed, other],
+      request.isCurrent,
+    );
+    expect(denied.hosts).toEqual([other]);
+    expect(denied.changedStaticKeys).toEqual(new Set([original.hostId]));
+    expect(await verifyDesktopHostKey(request)).toBe(true);
+    expect(electronState.prompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        defaultId: 0,
+        cancelId: 0,
+        detail: expect.stringContaining(request.code),
+      }),
+    );
+    expect(await applyHostKeyPins([changed])).toEqual([changed]);
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    expect(await applyHostKeyPins([original, changed, other])).toEqual([
+      changed,
+      other,
+    ]);
+    expect(await applyHostKeyPins([{ ...changed, pqPublicKey: null }])).toEqual(
+      [],
+    );
+  });
+
+  it("finishes a verified replacement after directory sync recovers without another prompt or write", async () => {
+    await applyHostKeyPins([original]);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    const writesAfterRename = writeFault.writes;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    expect(await installedStore.current?.read(original.hostId)).toBe(
+      original.publicKey,
+    );
+    writeFault.failSync = false;
+    expect(await verifyDesktopHostKey(request)).toBe(true);
+    expect(await applyHostKeyPins([original, changed])).toEqual([changed]);
+    expect(await applyHostKeyPins([{ ...changed, pqPublicKey: null }])).toEqual(
+      [],
+    );
+    expect(electronState.prompt).toHaveBeenCalledTimes(1);
+    expect(writeFault.writes).toBe(writesAfterRename);
+  });
+
+  it("recognizes the approved pair once when another computer's first pin completes the sync", async () => {
+    await applyHostKeyPins([original]);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    writeFault.failSync = false;
+    expect(await applyHostKeyPins([other])).toEqual([other]);
+    expect(await installedStore.current?.read(changed.hostId)).toBe(
+      changed.publicKey,
+    );
+    const writes = writeFault.writes;
+    expect(await verifyDesktopHostKey(request)).toBe(true);
+    expect(await verifyDesktopHostKey(request)).toBe(false);
+    expect(await applyHostKeyPins([original, changed, other])).toEqual([
+      changed,
+      other,
+    ]);
+    expect(writeFault.writes).toBe(writes);
+    expect(electronState.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to recover a different key pair from disk after a failed sync", async () => {
+    await applyHostKeyPins([original]);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    writeFault.failSync = false;
+    const { hostId, publicKey } = changed;
+    writeFileSync(
+      join(directoryPath, "host-key-pins.json"),
+      JSON.stringify({
+        pins: { [hostId]: publicKey },
+        pqPins: {
+          [hostId]: { publicKey, pqPublicKey: pqKeyWire("different") },
+        },
+      }),
+    );
+    expect(await verifyDesktopHostKey(request)).toBe(false);
+    expect(await installedStore.current?.read(hostId)).toBe(original.publicKey);
+  });
+
+  it("rejects another computer's code or another PQ key before the native prompt", async () => {
+    await applyHostKeyPins([original]);
+    expect(
+      await verifyDesktopHostKey({
+        ...request,
+        code: hostVerificationCode(
+          other.hostId,
+          changed.publicKey,
+          changed.pqPublicKey,
+        ),
+      }),
+    ).toBe(false);
+    expect(
+      await verifyDesktopHostKey({
+        ...request,
+        readHost: () =>
+          Promise.resolve({ ...changed, pqPublicKey: pqKeyWire("other") }),
+      }),
+    ).toBe(false);
+    expect(electronState.prompt).not.toHaveBeenCalled();
+    expect(await applyHostKeyPins([changed])).toEqual([]);
+  });
+
+  it("keeps the incumbent on cancellation, session change, a second rotation, or a failed save", async () => {
+    await applyHostKeyPins([original]);
+    electronState.prompt.mockResolvedValueOnce({ response: 0 });
+    expect(await verifyDesktopHostKey(request)).toBe(false);
+    let current = true;
+    electronState.prompt.mockImplementationOnce(() => {
+      current = false;
+      return Promise.resolve({ response: 1 });
+    });
+    expect(
+      await verifyDesktopHostKey({ ...request, isCurrent: () => current }),
+    ).toBe(false);
+    const readHost = vi
+      .fn()
+      .mockResolvedValueOnce(changed)
+      .mockResolvedValueOnce({ ...changed, publicKey: staticKeyHex("next") });
+    expect(await verifyDesktopHostKey({ ...request, readHost })).toBe(false);
+    writeFault.failOnce = true;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected first write failure",
+    );
+    expect(await applyHostKeyPins([original, changed])).toEqual([original]);
+  });
+
+  it("never removes a remembered PQ key to accept a classical-only replacement", async () => {
+    const store = installedStore.current;
+    if (store === null) throw new Error("pin store was not installed");
+    await store.pin(original.hostId, original.publicKey);
+    const key = pqKeyWire("old");
+    await store.pinPq(original.hostId, original.publicKey, key);
+    expect(
+      await verifyDesktopHostKey({
+        ...request,
+        readHost: () => Promise.resolve({ ...changed, pqPublicKey: null }),
+        code: hostVerificationCode(changed.hostId, changed.publicKey, null),
+      }),
+    ).toBe(false);
+    expect(await store.readPq(original.hostId, original.publicKey)).toBe(key);
+  });
+
   it("does not report an empty K read overtaken by a committed pin", async () => {
     const store = installedStore.current;
     if (store === null) throw new Error("pin store was not installed");

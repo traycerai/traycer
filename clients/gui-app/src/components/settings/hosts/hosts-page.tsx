@@ -42,6 +42,7 @@ import {
   HostsBatchUpdateStatusSummary,
 } from "@/components/settings/hosts/hosts-batch-update-dialog";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
   HostsListNavigationContext,
@@ -1683,6 +1684,7 @@ function HostsPageBody(props: {
   return (
     <>
       <HostsPageLayout
+        notices={<HostKeyAlerts team={inventory.isTeamPick} />}
         showListPane={showListPane}
         isLocalPick={inventory.isLocalPick}
         isMobile={isMobile}
