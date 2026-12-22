@@ -543,6 +543,7 @@ function renderContainer(input: {
   readonly session?: OpenedStoreForTest;
   /** Mounted beside the container, inside the epic session. */
   readonly probe?: ReactNode;
+  readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
 }) {
   if (!hasActiveTestSelectionAuthority()) {
     mountTestSelectionAuthority({
@@ -591,6 +592,7 @@ function renderContainer(input: {
             ? (input.providedOwnerUserId ?? input.ownerUserId)
             : input.providedOwnerUserId
         }
+        renderExtraActions={input.renderExtraActions}
       />
     </EpicSessionHostClientContext>
   );
@@ -1301,6 +1303,58 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
       expect(screen.queryByTestId("banner-under-test")).toBeNull();
     },
   );
+
+  it("keeps recovery actions mounted standalone when a destroyed sandbox suppresses a copy's banner", async () => {
+    destroy();
+    renderContainer({
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: true,
+      reason: "sandbox-removed",
+      renderExtraActions: (inBanner) => (
+        <button
+          type="button"
+          data-testid="standalone-recovery"
+          data-in-banner={String(inBanner)}
+        >
+          Retry
+        </button>
+      ),
+    });
+    await settleEpicSession();
+
+    expect(screen.queryByTestId("banner-under-test")).toBeNull();
+    expect(
+      screen.getByTestId("standalone-recovery").getAttribute("data-in-banner"),
+    ).toBe("false");
+  });
+
+  it("keeps recovery actions mounted standalone when a sandbox footer line suppresses the banner", async () => {
+    sandboxHookSources.sandboxes = [
+      sandboxSummaryFixture({ ...ROW, state: "suspended" }),
+    ];
+    renderContainer({
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: true,
+      reason: "host-offline",
+      renderExtraActions: (inBanner) => (
+        <button
+          type="button"
+          data-testid="standalone-recovery"
+          data-in-banner={String(inBanner)}
+        >
+          Retry
+        </button>
+      ),
+    });
+    await settleEpicSession();
+
+    expect(screen.queryByTestId("banner-under-test")).toBeNull();
+    expect(
+      screen.getByTestId("standalone-recovery").getAttribute("data-in-banner"),
+    ).toBe("false");
+  });
 });
 
 describe("ChatDeadTileBannerContainer - answered-host reasons", () => {

@@ -1329,8 +1329,9 @@ function resolveLiveChatBanner(input: {
         input.hasReadySession,
       );
   if (strip === "offline") {
-    const retryInBanner =
-      input.snapshotLoaded && input.originalComputerRetry !== null;
+    const retryAction = input.snapshotLoaded
+      ? input.originalComputerRetry
+      : null;
     return {
       retryRowAction: null,
       banner: (
@@ -1345,15 +1346,20 @@ function resolveLiveChatBanner(input: {
           // This mount's body is a load state or a cached live session -
           // never a published copy the banner could truthfully point at.
           showsPublishedCopy={false}
-          extraActions={
-            retryInBanner ? (
-              <ChatOriginalComputerRetryButton
-                key={input.originalComputerRetry.hostId}
-                action={input.originalComputerRetry}
-                label="Retry"
-                row={false}
-              />
-            ) : undefined
+          renderExtraActions={
+            retryAction !== null
+              ? (inBanner) =>
+                  inBanner ? (
+                    <ChatOriginalComputerRetryButton
+                      key={retryAction.hostId}
+                      action={retryAction}
+                      label="Retry"
+                      row={false}
+                    />
+                  ) : (
+                    <ChatOriginalComputerRetryRow action={retryAction} />
+                  )
+              : undefined
           }
           testId={`chat-dead-tile-${input.chatId}`}
         />
@@ -1934,7 +1940,7 @@ interface ChatDeadTileBannerContainerProps {
    */
   readonly sourceOwnerUserId?: string;
   readonly publishedSourceListing?: CloudChatSummary | null;
-  readonly extraActions?: ReactNode;
+  readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
 }
 
 function useDeadTileSourceOwner(props: DeadTileOfferSource): string | null {
@@ -2030,6 +2036,72 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
   };
 }
 
+interface ChatDeadTileFallbackBannerProps {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly sourceTitle: string;
+  readonly hostLabel: string | null;
+  readonly reason: ChatDeadTileBannerReason;
+  readonly ownedByViewer: boolean;
+  readonly ownerName: string | null;
+  readonly cloneTargetLabel: string | null;
+  readonly environmentOwned: boolean;
+  readonly showsPublishedCopy: boolean;
+  readonly continues: boolean;
+  readonly moves: boolean;
+  readonly continueOffer: {
+    readonly targetLabel: string | null;
+    readonly continuing: boolean;
+    readonly continueHere: () => void;
+  };
+  readonly offer: ChatCloneOnHostSwitch;
+  readonly chatKind: ChatTitleKind;
+  readonly extraActions: ReactNode;
+  readonly testId: string;
+}
+
+function ChatDeadTileFallbackBanner(
+  props: ChatDeadTileFallbackBannerProps,
+): ReactNode {
+  const [choosingHost, setChoosingHost] = useState(false);
+  const { continues, moves, offer, continueOffer } = props;
+  return (
+    <>
+      <ChatDeadTileBanner
+        hostLabel={props.hostLabel}
+        reason={props.reason}
+        ownedByViewer={props.ownedByViewer}
+        ownerName={props.ownerName}
+        cloneTargetLabel={props.cloneTargetLabel}
+        environmentOwned={props.environmentOwned}
+        showsPublishedCopy={props.showsPublishedCopy}
+        continueTargetLabel={continueOffer.targetLabel}
+        chatKind={props.chatKind}
+        onAction={() => {
+          if (moves) setChoosingHost(true);
+          else if (continues) continueOffer.continueHere();
+          else if (!offer.readUnavailableOnPool()) offer.clone();
+        }}
+        actionUnavailable={!continues && !moves && offer.unavailableOnPool}
+        actionPending={offer.cloning || continueOffer.continuing}
+        extraActions={props.extraActions}
+        className={continues ? "order-last border-b-0 border-t" : undefined}
+        testId={props.testId}
+      />
+      {moves && choosingHost ? (
+        <OfflineChatMove
+          epicId={props.epicId}
+          chatId={props.chatId}
+          sourceHostId={props.sourceHostId}
+          name={props.sourceTitle}
+          onClose={() => setChoosingHost(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
 /** The dead-tile banner and its recovery action. */
 export function ChatDeadTileBannerContainer(
   props: ChatDeadTileBannerContainerProps,
@@ -2068,7 +2140,6 @@ export function ChatDeadTileBannerContainer(
     ownedByViewer,
     environmentOwned,
   });
-  const [choosingHost, setChoosingHost] = useState(false);
   const continues = continueOffer.eligible && props.reason === "host-offline";
   const reason = continues ? "sandbox-removed" : props.reason;
   const moves = canChangeOfflineHost(reason, {
@@ -2077,17 +2148,24 @@ export function ChatDeadTileBannerContainer(
   });
   const ownerName = useCollaboratorDisplayName(props.epicId, sourceOwnerUserId);
   const cloneTargetLabel = useChatCloneTargetLabel();
-  // A sandbox's footer under the chat says its state.
-  if (sandbox.line?.place === "footer") return null;
+  // A sandbox's footer under the chat says its state, while any recovery
+  // action or probe still mounts standalone so it is never dropped.
+  if (sandbox.line?.place === "footer") {
+    return props.renderExtraActions?.(false) ?? null;
+  }
   const stateLine = chatSandboxStateLine(
     sandbox.line,
     sandboxState.kind === "destroyed" ? (
       <SandboxEndActionButtons ended={sandboxState.ended} offer={offer} />
     ) : null,
   );
+  // A copy says the same line, with these same actions, in its own place;
+  // keep any recovery action or probe mounted standalone.
+  if (stateLine !== null && props.showsPublishedCopy) {
+    return props.renderExtraActions?.(false) ?? null;
+  }
+  const extraActions = props.renderExtraActions?.(true);
   if (stateLine !== null) {
-    // A copy says the same line, with these same actions, in its own place.
-    if (props.showsPublishedCopy) return null;
     return (
       <div
         role="status"
@@ -2095,44 +2173,32 @@ export function ChatDeadTileBannerContainer(
         className="order-last flex flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
       >
         <span className="min-w-0 flex-1">{stateLine.line}</span>
-        {props.extraActions}
+        {extraActions}
         {stateLine.actions}
       </div>
     );
   }
   return (
-    <>
-      <ChatDeadTileBanner
-        hostLabel={props.hostLabel}
-        reason={reason}
-        ownedByViewer={ownedByViewer}
-        ownerName={ownerName}
-        cloneTargetLabel={cloneTargetLabel}
-        environmentOwned={environmentOwned}
-        showsPublishedCopy={props.showsPublishedCopy}
-        continueTargetLabel={continueOffer.targetLabel}
-        chatKind={chatKind}
-        onAction={() => {
-          if (moves) setChoosingHost(true);
-          else if (continues) continueOffer.continueHere();
-          else if (!offer.readUnavailableOnPool()) offer.clone();
-        }}
-        actionUnavailable={!continues && !moves && offer.unavailableOnPool}
-        actionPending={offer.cloning || continueOffer.continuing}
-        extraActions={props.extraActions}
-        className={continues ? "order-last border-b-0 border-t" : undefined}
-        testId={props.testId}
-      />
-      {moves && choosingHost ? (
-        <OfflineChatMove
-          epicId={props.epicId}
-          chatId={props.chatId}
-          sourceHostId={props.sourceHostId}
-          name={sourceTitle}
-          onClose={() => setChoosingHost(false)}
-        />
-      ) : null}
-    </>
+    <ChatDeadTileFallbackBanner
+      epicId={props.epicId}
+      chatId={props.chatId}
+      sourceHostId={props.sourceHostId}
+      sourceTitle={sourceTitle}
+      hostLabel={props.hostLabel}
+      reason={reason}
+      ownedByViewer={ownedByViewer}
+      ownerName={ownerName}
+      cloneTargetLabel={cloneTargetLabel}
+      environmentOwned={environmentOwned}
+      showsPublishedCopy={props.showsPublishedCopy}
+      continues={continues}
+      moves={moves}
+      continueOffer={continueOffer}
+      offer={offer}
+      chatKind={chatKind}
+      extraActions={extraActions}
+      testId={props.testId}
+    />
   );
 }
 

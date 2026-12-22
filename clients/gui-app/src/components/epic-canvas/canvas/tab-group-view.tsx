@@ -2579,7 +2579,7 @@ function PublishedFallbackBody(props: {
                 publishedSourceListing: sourceListing,
               }
         }
-        extraActions={substitutionBanner !== null ? recovery(true) : null}
+        renderExtraActions={substitutionBanner !== null ? recovery : undefined}
       >
         {catchingUp !== null ? (
           <SubstitutedCatchingUpBanner
@@ -2610,7 +2610,7 @@ function PublishedFallbackBody(props: {
 
 function SubstitutedPublishedChatBanner(props: {
   readonly banner: ComponentProps<typeof ChatDeadTileBannerContainer> | null;
-  readonly extraActions?: ReactNode;
+  readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
   readonly children: ReactNode;
 }) {
   const [publishedHead, setPublishedHead] = useState<CloudChatSummary | null>(
@@ -2621,7 +2621,7 @@ function SubstitutedPublishedChatBanner(props: {
       {props.banner !== null ? (
         <ChatDeadTileBannerContainer
           {...props.banner}
-          extraActions={props.extraActions}
+          renderExtraActions={props.renderExtraActions}
           publishedSourceListing={
             publishedHead ?? props.banner.publishedSourceListing
           }
