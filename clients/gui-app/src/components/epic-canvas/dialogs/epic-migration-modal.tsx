@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { use, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
@@ -19,6 +19,7 @@ import {
 } from "@/lib/epic-selectors";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { LANDING_ROUTE } from "@/lib/routes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
@@ -82,6 +83,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
   const migration = useEpicMigrationState();
   const retryMigration = useEpicRetryMigration();
   const sessionHostId = useEpicSessionHostId();
+  const session = use(EpicSessionPresentationContext);
   const navigate = useNavigate();
   const modalRootRef = useRef<HTMLDivElement | null>(null);
   const blocking = migration.status !== "idle";
@@ -118,6 +120,11 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
     body = <NotAllowedBody onClose={handleClose} />;
   } else {
     const handleRetry = (): void => {
+      // A failed session has ended its connections: only a new one can go on.
+      if (session?.kind === "failed") {
+        session.retry();
+        return;
+      }
       if (sessionHostId !== null) redialHostForRetry(sessionHostId);
       retryMigration();
     };

@@ -60,6 +60,18 @@ const RUNNING = {
   progress: { phase: "upload", chunksDone: 1, chunksTotal: 2 },
 } as const;
 
+/** A close the connection does not come back from by itself. */
+const LOST = {
+  kind: "fatalError",
+  details: {
+    code: "INTERNAL",
+    reason: "The task's connection ended",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  },
+  signInVerdict: null,
+} as const;
+
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -206,6 +218,39 @@ describe("a task the pool must convert first", () => {
     await screen.findByText("Migrating your task");
     expect(presentation()).toMatchObject({ kind: "ready" });
   });
+
+  it.each([
+    { closes: ["status"] },
+    { closes: ["state"] },
+    { closes: ["status", "state"] },
+    { closes: ["state", "status"] },
+  ] as const)(
+    "offers a Retry that opens the task after these connections closed: $closes",
+    async ({ closes }) => {
+      const { spy } = mountTask(POOL_HOST_ID);
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const session = spy.sessions.at(0);
+      openWithConversion(session, RUNNING);
+      await screen.findByText("Migrating your task");
+
+      assertPoolTaskLanes(session, "expected the task's lanes");
+      for (const lane of closes) {
+        const { onConnectionStatus } = session[lane];
+        act(() => onConnectionStatus("closed", LOST, null, null));
+        await screen.findByText("Migration didn't finish");
+      }
+
+      pressRetry();
+      // A session that lost its records is replaced; the other one reconnects.
+      const replaced = closes.some((lane) => lane === "state");
+      const next = await spy.waitForSession(replaced ? 1 : 0);
+      await waitFor(() => assertPoolTaskLanes(next, "expected new lanes"));
+      seedLanes(next, CONVERTED, TITLE);
+      await screen.findByText("Task content");
+      expect(presentation()).toMatchObject({ kind: "ready" });
+      expect(screen.queryByTestId("epic-migration-modal")).toBeNull();
+    },
+  );
 
   it("moves a conversion screen to the pool when its computer goes away", async () => {
     const { authority, spy, retryMigration } = mountTask(COMPUTER);
