@@ -1423,6 +1423,14 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     bridge.refreshBrowserDisplayScale();
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });
   });
+  // A window dragged to a display of another scale changes no display.
+  const refreshMovedWindowScale = (): void => {
+    bridge.refreshBrowserDisplayScale();
+  };
+  windowRegistry.on("moved", refreshMovedWindowScale);
+  bridge.disposeFns.push(() => {
+    windowRegistry.off("moved", refreshMovedWindowScale);
+  });
   // Every window gets the stream; AppKit already routed the wheel ticks to
   // the window under the pointer, and the renderer only claims a sequence
   // once its own DOM wheel ticks confirm it is that window.

@@ -17,7 +17,7 @@ import type { NativeCaptureVideoHelperCallbacks } from "./native-capture-source"
 const HELPER_BOUNDS = { x: 0, y: 0, width: 16, height: 16 } as const;
 const CPU_SAMPLE_INTERVAL_MS = 2_000;
 const SYSTEM_CPU_SHORT_RATIO = 0.85;
-/** 140% across the Electron app's processes (~1.4 cores). */
+/** The Electron app's processes together use about 1.4 cores. */
 const APP_CPU_SHORT_PERCENT = 140;
 const STATIC_REPAINT_FOLLOWUP_DELAYS_MS = [30, 100, 220, 400] as const;
 /** Keep change-driven mainFrame capture ahead of the helper 20s idle stall probe (10s = 0.1 fps). */
@@ -130,7 +130,9 @@ function createDefaultCpuShortageReader(): () => boolean {
         appPercent += percent;
       }
     }
-    return appPercent >= APP_CPU_SHORT_PERCENT;
+    // Electron divides each process's usage by the processor count, so the
+    // sum is a share of the whole machine, not of one core.
+    return appPercent * os.cpus().length >= APP_CPU_SHORT_PERCENT;
   };
 }
 

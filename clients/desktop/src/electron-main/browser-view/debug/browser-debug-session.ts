@@ -1162,8 +1162,9 @@ export class BrowserDebugSession {
     }
     const hadOverride = this.viewportDensityOverride !== null;
     this.viewportDensityOverride = null;
-    if (!hadOverride) return;
-    if (!this.isAttached() || !(this.enabled || this.attachedBySession)) return;
+    // Sent on any attachment, as the set was: one another client attached
+    // carries the override too.
+    if (!hadOverride || !this.isAttached()) return;
     const restored = this.deviceMetricsOverride;
     await this.raceWithAttachmentEnd(
       restored !== null
@@ -1471,6 +1472,16 @@ export class BrowserDebugSession {
       });
       return Promise.reject(err);
     }
+    return this.replayHeld();
+  }
+
+  /**
+   * Puts back what a lease holds on the attachment. With no phone density
+   * held this is the touch replay alone, and settles when it does: a reader
+   * waiting on `ready` is ordered against other readers by that turn.
+   */
+  private replayHeld(): Promise<void> {
+    if (this.viewportDensityOverride === null) return this.replayTouch();
     return Promise.all([this.replayViewportDensity(), this.replayTouch()]).then(
       () => undefined,
     );
@@ -1544,17 +1555,9 @@ export class BrowserDebugSession {
     }
     if (this.leases === 0) return Promise.resolve();
     if (this.isAttached()) {
-      if (this.enabled)
-        return Promise.all([
-          this.replayViewportDensity(),
-          this.replayTouch(),
-        ]).then(() => undefined);
+      if (this.enabled) return this.replayHeld();
       if (this.enablePromise !== null)
-        return this.enablePromise.then(() =>
-          Promise.all([this.replayViewportDensity(), this.replayTouch()]).then(
-            () => undefined,
-          ),
-        );
+        return this.enablePromise.then(() => this.replayHeld());
     }
     try {
       this.ensureAttached();
@@ -1575,7 +1578,9 @@ export class BrowserDebugSession {
     enablePromise = this.raceWithDebugSessionEnd(
       Promise.all([
         // First: a clear sent from here on is applied after it. A refused
-        // replay leaves the page at its own metrics, not the tab undriven.
+        // replay of an agent's override leaves the page at its own metrics,
+        // not the tab undriven. A refused phone density fails the enable:
+        // input is scaled by that density, so it must be on the page.
         replayed === null
           ? Promise.resolve()
           : browserDebugger
@@ -1584,6 +1589,7 @@ export class BrowserDebugSession {
                 log.warn("[browser-view] device metrics replay failed", {
                   error: describeLogError(error),
                 });
+                if (this.viewportDensityOverride !== null) throw error;
               }),
         this.replayTouch(),
         browserDebugger.sendCommand("Page.enable", {}, undefined),

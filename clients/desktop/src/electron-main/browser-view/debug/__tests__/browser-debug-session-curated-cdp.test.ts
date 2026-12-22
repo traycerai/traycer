@@ -25,6 +25,12 @@ const DEVICE_METRICS = {
   deviceScaleFactor: 2,
   mobile: true,
 } as const;
+const PHONE_DENSITY = {
+  width: 390,
+  height: 844,
+  deviceScaleFactor: 2.5,
+  scale: 2.5,
+} as const;
 
 async function recordRootFrame(
   harness: BrowserDebugSessionHarness,
@@ -748,6 +754,69 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
           (command) => command.method === "Emulation.setDeviceMetricsOverride",
         ),
     ).toBe(true);
+    lease.release();
+  });
+
+  it("fails the enable when replaying the phone density is refused", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("Density replay failed"),
+    );
+
+    const lease = harness.session.acquire();
+
+    await expect(lease.ready()).rejects.toThrow("Density replay failed");
+    expect(harness.session.isReady()).toBe(false);
+    lease.release();
+  });
+
+  it("clears a phone density set over another client's attachment", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    const afterSet = browserDebugger.commands.length;
+
+    await harness.session.setViewportDensityOverride(null);
+
+    expect(browserDebugger.commands.slice(afterSet)).toEqual([
+      {
+        method: "Emulation.clearDeviceMetricsOverride",
+        params: {},
+        sessionId: undefined,
+      },
+    ]);
+  });
+
+  it("puts an agent's metrics back when a phone density clears over another client's attachment", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    // Another client takes the debugger before this session enables again.
+    browserDebugger.emitDetach("target closed");
+    browserDebugger.attached = true;
+    const afterTakeover = browserDebugger.commands.length;
+
+    await harness.session.setViewportDensityOverride(null);
+
+    expect(browserDebugger.commands.slice(afterTakeover)).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+        },
+        sessionId: undefined,
+      },
+    ]);
     lease.release();
   });
 

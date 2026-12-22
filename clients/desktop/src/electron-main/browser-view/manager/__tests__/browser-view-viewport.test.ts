@@ -2281,4 +2281,96 @@ describe("BrowserViewViewport phone density", () => {
       harness.viewport.effectiveDevicePixelRatio(harness.entry, 2),
     ).toBeCloseTo(PHONE_DENSITY_DPR, 6);
   });
+
+  it("drops the density when a display scale refresh is refused, and lands in full on the next request", async () => {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 1,
+      pageKind: "responsive",
+    });
+    const browserDebugger = harness.webContents.debugger;
+    await harness.viewport.apply(harness.entry, PHONE_INPUT);
+
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("Density refused"),
+    );
+    harness.setDisplayScale(2);
+    harness.viewport.refreshDisplayScale();
+    // Queued behind the refresh, so it settles after the refusal is handled.
+    await expect(
+      harness.viewport.refreshAfterNavigation(harness.entry),
+    ).resolves.toBe(false);
+
+    expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBe(1);
+    expect(harness.viewport.effectiveDevicePixelRatio(harness.entry, 2)).toBe(
+      2,
+    );
+    expect(browserDebugger.commands.at(-1)?.method).toBe(
+      "Emulation.clearDeviceMetricsOverride",
+    );
+    expect(browserDebugger.attached).toBe(false);
+
+    browserDebugger.failures.delete("Emulation.setDeviceMetricsOverride");
+    await harness.viewport.apply(harness.entry, {
+      ...PHONE_INPUT,
+      revision: 2,
+    });
+    expect(harness.presentations.at(-1)?.densityScale).toBeCloseTo(
+      PHONE_DENSITY_DPR / 2,
+      6,
+    );
+    expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBeCloseTo(
+      PHONE_DENSITY_DPR / 2,
+      6,
+    );
+  });
+
+  it.each([
+    {
+      label: "the next display scale refresh",
+      reland: (
+        viewport: BrowserViewViewport,
+        _guest: PhoneDensityWebContents,
+      ) => viewport.refreshDisplayScale(),
+    },
+    {
+      label: "a navigation that resized the guest",
+      reland: (
+        _viewport: BrowserViewViewport,
+        guest: PhoneDensityWebContents,
+      ) => guest.present(800, 600),
+    },
+  ])(
+    "lands the asked dpr again on $label after a display outranked it",
+    async ({ reland }) => {
+      const harness = createPhoneDensityViewportHarness({
+        initialDisplayScale: 1,
+        pageKind: "responsive",
+      });
+      await harness.viewport.apply(harness.entry, {
+        ...PHONE_INPUT,
+        geometry: { width: 390, height: 844, dpr: 2.5 },
+      });
+
+      harness.setDisplayScale(3);
+      harness.viewport.refreshDisplayScale();
+      await expect(
+        harness.viewport.refreshAfterNavigation(harness.entry),
+      ).resolves.toBe(false);
+      expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBe(1);
+
+      harness.setDisplayScale(1);
+      reland(harness.viewport, harness.webContents);
+      await expect(
+        harness.viewport.refreshAfterNavigation(harness.entry),
+      ).resolves.toBe(false);
+
+      expect(
+        harness.webContents.debugger.commands.findLast(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        )?.params,
+      ).toMatchObject({ deviceScaleFactor: 2.5, scale: 2.5 });
+      expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBe(2.5);
+    },
+  );
 });
