@@ -112,7 +112,7 @@ export class BrowserDebugSession {
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
   private contextMenuDispatcher:
-    | ((clientX: number, clientY: number) => Promise<void>)
+    | ((clientX: number, clientY: number, issuedAt: number) => Promise<void>)
     | null = null;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
@@ -233,11 +233,12 @@ export class BrowserDebugSession {
       readPageScale: async () =>
         (await this.touchFrames.readViewportMetrics(undefined))?.scale ?? 1,
       readDensityScale: () => this.currentViewportDensityScale(),
-      triggerContextMenuClick: async (clientX, clientY) => {
+      triggerContextMenuClick: async (clientX, clientY, issuedAt) => {
         if (this.contextMenuDispatcher !== null) {
-          await this.contextMenuDispatcher(clientX, clientY);
+          await this.contextMenuDispatcher(clientX, clientY, issuedAt);
           return;
         }
+        if (issuedAt !== this.inputResets) return;
         await this.sendCommand(
           "Input.dispatchMouseEvent",
           {
@@ -270,7 +271,9 @@ export class BrowserDebugSession {
   }
 
   setLongPressContextMenuDispatcher(
-    dispatcher: ((clientX: number, clientY: number) => Promise<void>) | null,
+    dispatcher:
+      | ((clientX: number, clientY: number, issuedAt: number) => Promise<void>)
+      | null,
   ): void {
     this.contextMenuDispatcher = dispatcher;
   }
@@ -890,7 +893,7 @@ export class BrowserDebugSession {
         return Promise.reject(error);
       }
     });
-    this.touchGestures.afterTouchDispatched(touchInput, plan);
+    this.touchGestures.afterTouchDispatched(touchInput, plan, issuedAt);
     if (gesturePre.consumedByLongPress) {
       return {};
     }

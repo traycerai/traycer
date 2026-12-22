@@ -153,6 +153,7 @@ class TouchGesturesVmHarness {
   readonly contextMenuClicks: Array<{
     readonly clientX: number;
     readonly clientY: number;
+    readonly issuedAt: number;
   }> = [];
 
   readonly html = new FakeNode();
@@ -252,17 +253,19 @@ class TouchGesturesVmHarness {
       },
     };
     this.unsubGestures = this.session.subscribeTouchGestures(sink);
-    this.session.setLongPressContextMenuDispatcher(async (clientX, clientY) => {
-      this.contextMenuClicks.push({ clientX, clientY });
-      const target = this.hitResolver(clientX, clientY);
-      if (this.contextClickSelectsLink && target === this.link) {
-        this.selectLinkText();
-      }
-      this.emitGuestEvent("contextmenu", {
-        target,
-        path: [target, this.body, this.html],
-      });
-    });
+    this.session.setLongPressContextMenuDispatcher(
+      async (clientX, clientY, issuedAt) => {
+        this.contextMenuClicks.push({ clientX, clientY, issuedAt });
+        const target = this.hitResolver(clientX, clientY);
+        if (this.contextClickSelectsLink && target === this.link) {
+          this.selectLinkText();
+        }
+        this.emitGuestEvent("contextmenu", {
+          target,
+          path: [target, this.body, this.html],
+        });
+      },
+    );
     this.webContents.debugger.sendCommand = async (
       method,
       params,
@@ -1099,7 +1102,13 @@ describe("DesktopTouchGestures", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await vi.advanceTimersByTimeAsync(1);
-    expect(harness.contextMenuClicks).toEqual([{ clientX: 44, clientY: 170 }]);
+    expect(harness.contextMenuClicks).toEqual([
+      {
+        clientX: 44,
+        clientY: 170,
+        issuedAt: harness.session.inputResetCount(),
+      },
+    ]);
     expect(harness.gestureEvents).toContainEqual({
       kind: "touchContextMenu",
       menu: {
@@ -1195,6 +1204,56 @@ describe("DesktopTouchGestures", () => {
       "touchStart",
       "touchEnd",
     ]);
+    release();
+  });
+
+  it("sends the context click under the reset count its finger went down with", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    // Attached before the session, so a renewal raises the count and leaves
+    // the hold alone.
+    harness.webContents.debugger.attach("1.3");
+    const release = await harness.ready();
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    const before = harness.session.inputResetCount();
+    harness.session.renewAttachment();
+    expect(harness.session.inputResetCount()).not.toBe(before);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(harness.contextMenuClicks).toEqual([
+      { clientX: 40, clientY: 170, issuedAt: before },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it("keeps the reset count a press was issued under when the reset lands while its finger-down is being sent", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    harness.webContents.debugger.attach("1.3");
+    const release = await harness.ready();
+    const sent = harness.holdAnswer(
+      ({ method }) => method === "Input.dispatchTouchEvent",
+    );
+
+    const before = harness.session.inputResetCount();
+    const fingerDown = dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await sent.reached;
+    harness.session.renewAttachment();
+    expect(harness.session.inputResetCount()).not.toBe(before);
+    sent.release();
+    await fingerDown;
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(harness.contextMenuClicks).toEqual([
+      { clientX: 40, clientY: 170, issuedAt: before },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
     release();
   });
 

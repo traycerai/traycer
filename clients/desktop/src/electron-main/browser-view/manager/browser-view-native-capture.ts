@@ -113,10 +113,12 @@ export interface BrowserViewNativeCaptureOptions {
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly pageZoom?: (entry: BrowserViewEntry) => number;
+  /** `issuedAt` is the session's input reset count when the hold began. */
   readonly triggerLongPressContextMenu?: (
     entry: BrowserViewEntry,
     clientX: number,
     clientY: number,
+    issuedAt: number,
   ) => Promise<void>;
   readonly videoHelperRuntime?: DesktopVideoHelperRuntime | null;
   readonly now: () => number;
@@ -289,8 +291,9 @@ export class BrowserViewNativeCapture {
         const debugSession = this.options.debugSessions.ensure(entry);
         if (this.options.triggerLongPressContextMenu !== undefined) {
           const trigger = this.options.triggerLongPressContextMenu;
-          debugSession.setLongPressContextMenuDispatcher((clientX, clientY) =>
-            trigger(entry, clientX, clientY),
+          debugSession.setLongPressContextMenuDispatcher(
+            (clientX, clientY, issuedAt) =>
+              trigger(entry, clientX, clientY, issuedAt),
           );
         }
         releaseTouchZoom = debugSession.subscribeTouchZoom({

@@ -479,7 +479,12 @@ export class BrowserViewManager {
           ),
         ),
       pageZoom: (entry) => this.viewport.effectiveSurfaceScale(entry),
-      triggerLongPressContextMenu: async (entry, clientX, clientY) => {
+      triggerLongPressContextMenu: async (
+        entry,
+        clientX,
+        clientY,
+        issuedAt,
+      ) => {
         if (!this.entries.isCurrent(entry) || entry.webContents.isDestroyed()) {
           return;
         }
@@ -507,7 +512,7 @@ export class BrowserViewManager {
                   issuedAt,
                   () => null,
                 ),
-              debugSession.inputResetCount(),
+              issuedAt,
               clientX,
               clientY,
             );

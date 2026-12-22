@@ -64,6 +64,7 @@ export interface DesktopTouchGesturesPort {
   readonly triggerContextMenuClick: (
     clientX: number,
     clientY: number,
+    issuedAt: number,
   ) => Promise<void>;
   readonly onBindingCalled: (
     listener: (params: Record<string, unknown>) => void,
@@ -74,6 +75,8 @@ export interface DesktopTouchGesturesPort {
 
 interface ActiveLongPressHold {
   readonly token: number;
+  /** The input reset count the finger's own touch was issued under. */
+  readonly issuedAt: number;
   readonly startTileX: number;
   readonly startTileY: number;
   lastTileX: number;
@@ -1009,7 +1012,16 @@ export class DesktopTouchGestures {
     return { effectiveInput: input, consumedByLongPress: false };
   }
 
-  afterTouchDispatched(input: DesktopTouchInput, plan: DesktopTouchPlan): void {
+  /**
+   * `issuedAt` is the input reset count `input` was issued under. A long
+   * press keeps it for its context click, so a reset since the finger went
+   * down, even one during that touch's own send, refuses the click.
+   */
+  afterTouchDispatched(
+    input: DesktopTouchInput,
+    plan: DesktopTouchPlan,
+    issuedAt: number,
+  ): void {
     if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
       this.cancelLongPressHold();
       return;
@@ -1026,7 +1038,7 @@ export class DesktopTouchGestures {
     ) {
       const pt = input.touchPoints[0];
       if (pt !== undefined) {
-        this.armLongPressHold(pt.x * scale, pt.y * scale);
+        this.armLongPressHold(pt.x * scale, pt.y * scale, issuedAt);
       }
       return;
     }
@@ -1261,11 +1273,16 @@ export class DesktopTouchGestures {
     );
   }
 
-  private armLongPressHold(tileX: number, tileY: number): void {
+  private armLongPressHold(
+    tileX: number,
+    tileY: number,
+    issuedAt: number,
+  ): void {
     this.cancelLongPressHold();
     const token = (this.holdToken += 1);
     const hold: ActiveLongPressHold = {
       token,
+      issuedAt,
       startTileX: tileX,
       startTileY: tileY,
       lastTileX: tileX,
@@ -1315,7 +1332,11 @@ export class DesktopTouchGestures {
     }
     this.longPressConsumedHold = true;
     await this.port
-      .triggerContextMenuClick(prepared.clientX, prepared.clientY)
+      .triggerContextMenuClick(
+        prepared.clientX,
+        prepared.clientY,
+        hold.issuedAt,
+      )
       .catch(() => undefined);
   }
 
