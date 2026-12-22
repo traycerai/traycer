@@ -824,11 +824,13 @@ describe("DesktopVideoHelperHost", () => {
     nextEvaluateResult: unknown = {};
     /** The page restriction's answer: whether no capture call is left. */
     restrictionResult: unknown = { result: { value: true } };
-    readonly commands: Array<{
+    /** Settles once the host has asked for that answer. */
+    readonly restrictionAsked = Promise.withResolvers<void>();
+    /** The page's loads and the debugger's commands, in the order sent. */
+    readonly steps: Array<{
       readonly method: string;
       readonly params: Record<string, unknown>;
     }> = [];
-    private restriction: unknown = null;
     private readonly messageListeners: Array<
       (event: unknown, method: string, params: unknown) => void
     > = [];
@@ -837,6 +839,7 @@ describe("DesktopVideoHelperHost", () => {
     > = [];
 
     attach(_protocolVersion: string): void {
+      this.steps.push({ method: "attach", params: {} });
       this.attached = true;
     }
 
@@ -855,16 +858,17 @@ describe("DesktopVideoHelperHost", () => {
       method: string,
       commandParams: Record<string, unknown>,
     ): Promise<unknown> {
-      this.commands.push({ method, params: commandParams });
-      if (method === "Page.addScriptToEvaluateOnNewDocument") {
-        this.restriction = commandParams["source"];
-      }
-      return Promise.resolve(
+      this.steps.push({ method, params: commandParams });
+      const expression = commandParams["expression"];
+      if (
         method === "Runtime.evaluate" &&
-          commandParams["expression"] === this.restriction
-          ? this.restrictionResult
-          : this.nextEvaluateResult,
-      );
+        typeof expression === "string" &&
+        expression.includes("getUserMedia")
+      ) {
+        this.restrictionAsked.resolve();
+        return Promise.resolve(this.restrictionResult);
+      }
+      return Promise.resolve(this.nextEvaluateResult);
     }
 
     on(
@@ -898,9 +902,13 @@ describe("DesktopVideoHelperHost", () => {
     readonly debugger = new FakeHelperDebugger();
     destroyed = false;
     closed = false;
-    loadResult: Promise<void> = Promise.resolve();
-    /** Settles once the host has asked this page to load. */
-    readonly loadStarted = Promise.withResolvers<void>();
+    private readonly heldLoads = new Map<
+      string,
+      {
+        readonly started: PromiseWithResolvers<void>;
+        readonly finished: PromiseWithResolvers<void>;
+      }
+    >();
     private readonly willNavigateListeners: Array<
       (event: { preventDefault(): void }, url: string) => void
     > = [];
@@ -919,9 +927,23 @@ describe("DesktopVideoHelperHost", () => {
       return this.destroyed;
     }
 
-    loadURL(_url: string): Promise<void> {
-      this.loadStarted.resolve();
-      return this.loadResult;
+    /** Leaves a later load of `url` unfinished until `finish`. */
+    holdLoad(url: string): {
+      readonly started: Promise<void>;
+      readonly finish: () => void;
+    } {
+      const started = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      this.heldLoads.set(url, { started, finished });
+      return { started: started.promise, finish: () => finished.resolve() };
+    }
+
+    loadURL(url: string): Promise<void> {
+      this.debugger.steps.push({ method: "loadURL", params: { url } });
+      const held = this.heldLoads.get(url);
+      if (held === undefined) return Promise.resolve();
+      held.started.resolve();
+      return held.finished.promise;
     }
 
     close(): void {
@@ -1461,32 +1483,74 @@ describe("DesktopVideoHelperHost", () => {
     h.host.dispose();
   });
 
-  it("takes every getUserMedia form from the helper page before its open settles", async () => {
+  it("installs the removal of every getUserMedia form before the helper page loads, then checks it", async () => {
     const h = createVideoHelperHarness();
+    const url = "http://127.0.0.1:7777/browser-helper";
     await h.host.openHelper({
       helperId: "vh-restrict",
       owner: Symbol("owner-restrict"),
       entry: createNativeCaptureEntry(new FakeWebContents()),
-      url: "http://127.0.0.1:7777/browser-helper",
+      url,
       callbacks: h.callbacks,
     });
     const inspector = h.createdViews[0]?.webContents.debugger;
     if (inspector === undefined) throw new Error("expected helper view");
 
-    const source = inspector.commands[0]?.params["source"];
-    expect(inspector.commands).toEqual([
+    const source = inspector.steps[3]?.params["source"];
+    const expression = inspector.steps[5]?.params["expression"];
+    expect(inspector.steps).toEqual([
+      { method: "loadURL", params: { url: "about:blank" } },
+      { method: "attach", params: {} },
+      { method: "Page.enable", params: {} },
       {
         method: "Page.addScriptToEvaluateOnNewDocument",
-        params: { source, runImmediately: true },
+        params: { source },
       },
+      { method: "loadURL", params: { url } },
       {
         method: "Runtime.evaluate",
-        params: { expression: source, returnByValue: true },
+        params: { expression, returnByValue: true },
       },
     ]);
     expect(source).toContain('"getUserMedia"');
     expect(source).toContain('"webkitGetUserMedia"');
     expect(source).toContain('"mozGetUserMedia"');
+    // A check that ran the removal again would pass on an untouched page.
+    expect(expression).not.toBe(source);
+    h.host.dispose();
+  });
+
+  it("refuses the tab capture until the helper page is known to be restricted", async () => {
+    const h = createVideoHelperHarness();
+    const url = "http://127.0.0.1:7777/browser-helper";
+    const view = new FakeHelperView();
+    const load = view.webContents.holdLoad(url);
+    const check = Promise.withResolvers<unknown>();
+    view.webContents.debugger.restrictionResult = check.promise;
+    h.setNextView(view);
+
+    const opening = h.host.openHelper({
+      helperId: "vh-unchecked",
+      owner: Symbol("owner-unchecked"),
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url,
+      callbacks: h.callbacks,
+    });
+    await load.started;
+    const target = h.createdPartitions.get("video-helper-slot-0")
+      ?.configuredTargets[0];
+    if (target === undefined) throw new Error("expected helper handlers");
+    const request = (): boolean =>
+      target.permissions.allowsRequest("display-capture", url, ["video"], true);
+    expect(request()).toBe(false);
+
+    load.finish();
+    await view.webContents.debugger.restrictionAsked.promise;
+    expect(request()).toBe(false);
+
+    check.resolve({ result: { value: true } });
+    await opening;
+    expect(request()).toBe(true);
     h.host.dispose();
   });
 
@@ -1600,38 +1664,48 @@ describe("DesktopVideoHelperHost", () => {
     h.host.dispose();
   });
 
-  it("rejects an open whose helper is closed while its page never finishes loading", async () => {
-    const h = createVideoHelperHarness();
-    const owner = Symbol("owner-loading");
-    const entry = createNativeCaptureEntry(new FakeWebContents());
-    const open = {
-      helperId: "vh-loading",
-      owner,
-      entry,
-      url: "http://127.0.0.1:7777/browser-helper",
-      callbacks: h.callbacks,
-    };
-    const view = new FakeHelperView();
-    view.webContents.loadResult = new Promise<void>(() => undefined);
-    h.setNextView(view);
+  it.each([
+    { page: "its empty first page", heldUrl: "about:blank" },
+    {
+      page: "the helper page",
+      heldUrl: "http://127.0.0.1:7777/browser-helper",
+    },
+  ])(
+    "rejects an open whose helper is closed while $page never finishes loading",
+    async ({ heldUrl }) => {
+      const h = createVideoHelperHarness();
+      const owner = Symbol("owner-loading");
+      const entry = createNativeCaptureEntry(new FakeWebContents());
+      const open = {
+        helperId: "vh-loading",
+        owner,
+        entry,
+        url: "http://127.0.0.1:7777/browser-helper",
+        callbacks: h.callbacks,
+      };
+      const view = new FakeHelperView();
+      const load = view.webContents.holdLoad(heldUrl);
+      h.setNextView(view);
 
-    const rejected = expect(h.host.openHelper(open)).rejects.toThrow(
-      "Video helper closed while loading.",
-    );
-    await view.webContents.loadStarted.promise;
-    h.host.closeForOwner("vh-loading", owner);
+      const rejected = expect(h.host.openHelper(open)).rejects.toThrow(
+        "Video helper closed while loading.",
+      );
+      // An open that settles without ever loading that page fails here.
+      await Promise.race([load.started, rejected]);
+      h.host.closeForOwner("vh-loading", owner);
 
-    // Without the close ending the open, this never settles and the test's
-    // own timeout fails it.
-    await rejected;
-    expect(h.heldDraws[0]?.releaseCount).toBe(1);
-    await h.host.openHelper({ ...open, helperId: "vh-next" });
-    expect(h.viewCreationPartitions).toEqual([
-      "video-helper-slot-0",
-      "video-helper-slot-0",
-    ]);
-    h.host.dispose();
-  });
+      // Without the close ending the open, this never settles and the test's
+      // own timeout fails it.
+      await rejected;
+      expect(h.heldDraws[0]?.releaseCount).toBe(1);
+      await h.host.openHelper({ ...open, helperId: "vh-next" });
+      expect(h.viewCreationPartitions).toEqual([
+        "video-helper-slot-0",
+        "video-helper-slot-0",
+      ]);
+      h.host.dispose();
+    },
+  );
 
   it("keeps the helper that replaced one still loading under the same id", async () => {
     const h = createVideoHelperHarness();
@@ -1644,13 +1718,13 @@ describe("DesktopVideoHelperHost", () => {
       callbacks: h.callbacks,
     };
     const loading = new FakeHelperView();
-    loading.webContents.loadResult = new Promise<void>(() => undefined);
+    const load = loading.webContents.holdLoad(open.url);
     h.setNextView(loading);
 
     const superseded = expect(h.host.openHelper(open)).rejects.toThrow(
       "Video helper closed while loading.",
     );
-    await loading.webContents.loadStarted.promise;
+    await load.started;
     const replacement = h.host.openHelper(open);
     await Promise.all([superseded, replacement]);
 

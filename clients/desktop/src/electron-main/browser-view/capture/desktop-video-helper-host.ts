@@ -31,7 +31,7 @@ const IDLE_KEEPALIVE_TICKS = 5;
  * Takes `getUserMedia` away from the helper page, in every form: Electron
  * answers its older screen capture form with the whole screen, under the same
  * permission as the capture of the tab. The page captures with
- * `getDisplayMedia` only. Evaluates to whether none is left.
+ * `getDisplayMedia` only.
  */
 const REMOVE_SCREEN_CAPTURE_CALL = `(() => {
   const owners = [
@@ -50,12 +50,13 @@ const REMOVE_SCREEN_CAPTURE_CALL = `(() => {
       });
     } catch {}
   }
-  return (
-    navigator.mediaDevices?.getUserMedia === undefined &&
-    navigator.getUserMedia === undefined &&
-    navigator.webkitGetUserMedia === undefined
-  );
 })()`;
+/** Only reads: a page the removal never ran on must fail the check. */
+const SCREEN_CAPTURE_CALL_REMOVED = `(
+  navigator.mediaDevices?.getUserMedia === undefined &&
+  navigator.getUserMedia === undefined &&
+  navigator.webkitGetUserMedia === undefined
+)`;
 
 export interface DesktopVideoHelperDebugger {
   attach(protocolVersion: string): void;
@@ -508,6 +509,7 @@ export class DesktopVideoHelperHost {
     };
     this.helpers.set(input.helperId, record);
     this.ensureCpuSampler();
+    let restricted = false;
 
     try {
       // Electron reports an origin with a trailing slash, so the origins are
@@ -518,6 +520,7 @@ export class DesktopVideoHelperHost {
         allowsCheck: (permission, requestingOrigin) =>
           permission === "media" && isHelperUrl(requestingOrigin),
         allowsRequest: (permission, requestingUrl, mediaTypes, isMainFrame) =>
+          restricted &&
           !record.closed &&
           isMainFrame &&
           permission === "display-capture" &&
@@ -536,8 +539,7 @@ export class DesktopVideoHelperHost {
       });
       // The page creates no frame of its own. One made by code sent to it
       // would hold an untouched copy of the screen capture call, so the
-      // helper ends with the first; Electron reports a frame before any
-      // request made through it.
+      // helper ends with the first.
       view.webContents.on("frame-created", (_event, details) => {
         if (details.frame === null || details.frame.parent !== null) {
           this.closeHelper(input.helperId, "helper-frame-created");
@@ -557,15 +559,9 @@ export class DesktopVideoHelperHost {
         throw new Error("Video helper closed during guest draw setup.");
       }
 
-      // Closing removes the listeners the load settles on, so a helper closed
-      // while it loads is told by the close itself.
-      const loading = view.webContents.loadURL(input.url);
-      loading.catch(() => undefined);
-      await Promise.race([loading, record.whenClosed]);
-      if (record.closed || view.webContents.isDestroyed()) {
-        throw new Error("Video helper closed while loading.");
-      }
-
+      // An empty page first: the removal has to be in place before the
+      // helper page's own scripts run, and it is installed through a page.
+      await this.untilClosed(record, view.webContents.loadURL("about:blank"));
       view.webContents.debugger.attach("1.3");
       view.webContents.debugger.on("message", (_event, method, params) => {
         if (record.closed || method !== "Runtime.bindingCalled") return;
@@ -582,22 +578,26 @@ export class DesktopVideoHelperHost {
         this.closeHelper(input.helperId, `debugger-detached:${reason}`);
       });
 
-      // Sent before the open settles, so they run ahead of anything the host
-      // sends: on this document, and on any the page is reloaded into.
-      const restricted = await Promise.all([
+      // Chromium runs the script below only while the Page domain is enabled.
+      await this.untilClosed(
+        record,
+        view.webContents.debugger.sendCommand("Page.enable", {}),
+      );
+      await this.untilClosed(
+        record,
         view.webContents.debugger.sendCommand(
           "Page.addScriptToEvaluateOnNewDocument",
-          { source: REMOVE_SCREEN_CAPTURE_CALL, runImmediately: true },
+          { source: REMOVE_SCREEN_CAPTURE_CALL },
         ),
+      );
+      await this.untilClosed(record, view.webContents.loadURL(input.url));
+      const removed = await this.untilClosed(
+        record,
         view.webContents.debugger.sendCommand("Runtime.evaluate", {
-          expression: REMOVE_SCREEN_CAPTURE_CALL,
+          expression: SCREEN_CAPTURE_CALL_REMOVED,
           returnByValue: true,
         }),
-      ]);
-      if (record.closed || view.webContents.isDestroyed()) {
-        throw new Error("Video helper closed while loading.");
-      }
-      const removed = restricted[1];
+      );
       if (
         !isRecord(removed) ||
         !isRecord(removed["result"]) ||
@@ -605,6 +605,7 @@ export class DesktopVideoHelperHost {
       ) {
         throw new Error("Video helper page could not be restricted.");
       }
+      restricted = true;
     } catch (error) {
       // A later open of the same id closed this helper and holds the id now.
       if (this.helpers.get(input.helperId) === record) {
@@ -612,6 +613,24 @@ export class DesktopVideoHelperHost {
       }
       throw error;
     }
+  }
+
+  /**
+   * A step of an open. Closing a helper removes the listeners a load settles
+   * on, so a helper closed meanwhile is told by the close itself.
+   */
+  private async untilClosed<T>(
+    record: ActiveHelperRecord,
+    step: Promise<T>,
+  ): Promise<T> {
+    const closed = record.whenClosed.then((): never => {
+      throw new Error("Video helper closed while loading.");
+    });
+    const result = await Promise.race([step, closed]);
+    if (record.closed || record.view.webContents.isDestroyed()) {
+      throw new Error("Video helper closed while loading.");
+    }
+    return result;
   }
 
   async sendCdp(
