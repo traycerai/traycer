@@ -16,6 +16,14 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  ARCHIVED_BOT_PREVIEW_PAGE_ROWS,
+  previewArchivedBotsRequestSchema,
+  previewArchivedBotsResponseSchema,
+  type ArchivedBotPreviewRow,
+  type PreviewArchivedBotsRequest,
+  type PreviewArchivedBotsResponse,
+} from "@traycer/protocol/host/epic/archived-bot-preview";
+import {
   ARCHIVED_THREAD_PREVIEW_PAGE_ROWS,
   previewArchivedThreadsRequestSchema,
   previewArchivedThreadsResponseSchema,
@@ -41,6 +49,7 @@ import {
 } from "./task-panel-bots-list-test-fixture";
 
 const PREVIEW_METHOD = "epic.previewArchivedThreads";
+const ROOTS_METHOD = "epic.previewArchivedBots";
 const PAGE = ARCHIVED_THREAD_PREVIEW_PAGE_ROWS;
 
 export function parentOf(chatId: string): ArchivedThreadPreviewParent {
@@ -84,6 +93,70 @@ export const PREVIEW_VIEW = "view-1";
 
 type PagesReply = Extract<PreviewArchivedThreadsResponse, { kind: "pages" }>;
 
+/** The view token of the archived bot roots, distinct from the threads'. */
+export const ROOT_VIEW = "roots-1";
+
+/** The host's archived bot roots, and what the panel asked of them. */
+export interface RootPreviewHost {
+  /** Every root request the panel sent, in order, as the schema parsed it. */
+  readonly requests: PreviewArchivedBotsRequest[];
+  /** The roots the host holds, in archive order. */
+  rows: readonly ArchivedBotPreviewRow[];
+  /** While true, every root read comes back `unavailable`. */
+  unavailable: boolean;
+}
+
+/** An archived bot root: `rank` orders it, newest first. */
+export function archivedRoot(
+  chatId: string,
+  rank: number,
+  title: string,
+  archivedThreadCount: number,
+): ArchivedBotPreviewRow {
+  return {
+    chatId,
+    ownerUserId: OWNER,
+    originHostId: HOST,
+    title,
+    archivedAt: rank,
+    updatedAt: rank,
+    appearance: null,
+    archivedThreadCount,
+  };
+}
+
+function rootReply(
+  roots: RootPreviewHost,
+  request: PreviewArchivedBotsRequest,
+): PreviewArchivedBotsResponse {
+  const after = request.kind === "continue" ? request.cursor : null;
+  const scope = {
+    epicId: request.epicId,
+    hasDocReplica: request.hasDocReplica,
+    viewerUserId: OWNER,
+    servingHostId: HOST,
+    previousView: request.view,
+    after,
+  };
+  if (roots.unavailable) {
+    return { ...scope, kind: "unavailable", reason: "transient" };
+  }
+  const start = offsetOf(after);
+  const rows = roots.rows.slice(start, start + ARCHIVED_BOT_PREVIEW_PAGE_ROWS);
+  const end = start + rows.length;
+  return {
+    ...scope,
+    kind: "page",
+    view: ROOT_VIEW,
+    transition: request.view === null ? "bootstrap" : "stable",
+    rows,
+    next:
+      rows.length === ARCHIVED_BOT_PREVIEW_PAGE_ROWS && end < roots.rows.length
+        ? `r${String(end)}`
+        : null,
+  };
+}
+
 export interface PreviewHost {
   /** Every request the panel sent, in order, as the schema parsed it. */
   readonly requests: PreviewArchivedThreadsRequest[];
@@ -101,6 +174,8 @@ export interface PreviewHost {
    * scrolls with the primary's layout, so mount it only while that rests.
    */
   readonly mountSibling: () => RenderResult;
+  /** The archived bot roots the host serves. */
+  readonly roots: RootPreviewHost;
 }
 
 export type Membership = Record<string, readonly ArchivedThreadPreviewRow[]>;
@@ -172,14 +247,31 @@ function replyFor(
 export function mountPreviewPanel(
   chats: ChatProjection[],
   membership: Membership,
-  options: {
-    readonly supported: boolean;
-    readonly coverage: "unarchived" | "whole";
-    readonly showArchived: boolean;
-    /** Parents whose reads come back incomplete. */
-    readonly failing: readonly string[];
-    /** Who the host answers for. */
-    readonly viewerUserId: string;
+  options: PreviewOptions,
+): PreviewHost {
+  return mountRootsPanel(chats, membership, options, {
+    rootsSupported: false,
+    rows: [],
+  });
+}
+
+interface PreviewOptions {
+  readonly supported: boolean;
+  readonly coverage: "unarchived" | "whole";
+  readonly showArchived: boolean;
+  /** Parents whose reads come back incomplete. */
+  readonly failing: readonly string[];
+  /** Who the host answers for. */
+  readonly viewerUserId: string;
+}
+
+export function mountRootsPanel(
+  chats: ChatProjection[],
+  membership: Membership,
+  options: PreviewOptions,
+  rootWiring: {
+    readonly rootsSupported: boolean;
+    readonly rows: readonly ArchivedBotPreviewRow[];
   },
 ): PreviewHost {
   const panel = mountBotsList(chats);
@@ -196,6 +288,7 @@ export function mountPreviewPanel(
       for (const answer of waiting.splice(0)) answer();
     },
     mountSibling: () => render(withClient(client, panel.panelTree("visible"))),
+    roots: { requests: [], rows: rootWiring.rows, unavailable: false },
   };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -213,6 +306,13 @@ export function mountPreviewPanel(
           await new Promise<void>((resolve) => waiting.push(resolve));
         }
         return reply;
+      },
+      [ROOTS_METHOD]: (params) => {
+        const request = previewArchivedBotsRequestSchema.parse(params);
+        source.roots.requests.push(request);
+        return previewArchivedBotsResponseSchema.parse(
+          rootReply(source.roots, request),
+        );
       },
     },
   });
@@ -232,6 +332,9 @@ export function mountPreviewPanel(
   recordNegotiatedHostManifest(HOST, {
     "epic.listChatRecords": { major: 1, minor: 13 },
     ...(options.supported ? { [PREVIEW_METHOD]: { major: 1, minor: 0 } } : {}),
+    ...(rootWiring.rootsSupported
+      ? { [ROOTS_METHOD]: { major: 1, minor: 0 } }
+      : {}),
   });
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);

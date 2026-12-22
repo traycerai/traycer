@@ -149,7 +149,13 @@ import {
   type ThreadPages,
 } from "./use-archive-pages";
 import type { ArchivedThreadPreviewParent } from "@traycer/protocol/host/epic/archived-thread-preview";
-import { previewParentKey, type ThreadPreview } from "./archive-thread-session";
+import type { ArchivedBotPreviewRow } from "@traycer/protocol/host/epic/archived-bot-preview";
+import type { BotPreview } from "./archive-bot-session";
+import {
+  previewParentKey,
+  type PreviewDemand,
+  type ThreadPreview,
+} from "./archive-thread-session";
 import { useArchiveThreadPreviews } from "./use-archive-thread-previews";
 import {
   type AppendPreviewRows,
@@ -326,7 +332,9 @@ function TaskBotsList(
   const { botLimit, pages, changePage, pins } = archivePages;
   const pinnedKeys = usePinnedRowKeys(pins);
   const remote = useArchiveThreadPreviews(showArchived && !whole);
-  const appendPreviews = useAppendPreviewRows(remote?.entries, pins);
+  const entries = remote?.entries;
+  const roots = remote?.bots;
+  const appendPreviews = useAppendPreviewRows(entries, pins);
   const buildLive = useCallback(
     (held: ReadonlySet<string>) =>
       liveBotSection({
@@ -336,7 +344,7 @@ function TaskBotsList(
         pages,
         held,
         bots: props.bots,
-        previews: remote?.entries,
+        previews: entries,
         appendPreviews,
         viewerId,
         threadFilter,
@@ -348,7 +356,7 @@ function TaskBotsList(
       props.sessionHostId,
       pages,
       props.bots,
-      remote,
+      entries,
       appendPreviews,
       viewerId,
       threadFilter,
@@ -356,18 +364,20 @@ function TaskBotsList(
     ],
   );
   const buildRemoved = useCallback(
-    (held: ReadonlySet<string>) =>
-      showArchived
-        ? archivedBotSection({
-            epicId,
-            tabId,
-            sessionHostId: props.sessionHostId,
-            pages,
-            held,
-            archived,
-            botLimit,
-          })
-        : NO_SECTION,
+    (held: ReadonlySet<string>) => {
+      if (!showArchived) return NO_SECTION;
+      if (roots && entries)
+        return previewBotSection(roots, entries, appendPreviews);
+      return archivedBotSection({
+        epicId,
+        tabId,
+        sessionHostId: props.sessionHostId,
+        pages,
+        held,
+        archived,
+        botLimit,
+      });
+    },
     [
       epicId,
       tabId,
@@ -376,6 +386,9 @@ function TaskBotsList(
       showArchived,
       archived,
       botLimit,
+      roots,
+      entries,
+      appendPreviews,
     ],
   );
   const livePage = useMemo(() => buildLive(NO_HOLDS), [buildLive]);
@@ -426,14 +439,14 @@ function TaskBotsList(
         remote.setDemand(null);
         return;
       }
-      const parents = new Set<ArchivedThreadPreviewParent>();
+      const parents = new Set<PreviewDemand>();
       for (const key of keys) {
-        const parent = live.parents.get(key);
+        const parent = live.parents.get(key) ?? removed.parents.get(key);
         if (parent) parents.add(parent);
       }
       remote.setDemand([...parents]);
     },
-    [live, remote],
+    [live, removed, remote],
   );
   const restoreHostIds = canEdit
     ? [...new Set([...removed.restoreHostIds, ...live.restoreHostIds])]
@@ -535,7 +548,7 @@ function TaskBotsList(
           pinStore={pins}
           capturePosition={archivePages.capturePosition}
           initialPosition={archivePages.position}
-          loadMore={archivePages.loadMore}
+          loadMore={roots ? roots.loadMore : archivePages.loadMore}
           revealActive={props.revealActive}
           canFocusRow={canFocusRow}
           onVisibleRows={remote ? reportVisible : undefined}
@@ -551,7 +564,7 @@ function TaskBotsList(
  * that stands for one opens, and the host each Restore row restores on.
  */
 interface RowSection {
-  readonly parents: ReadonlyMap<string, ArchivedThreadPreviewParent>;
+  readonly parents: ReadonlyMap<string, PreviewDemand>;
   readonly rows: ReadonlyArray<PanelVirtualRow>;
   readonly focusChats: ReadonlyMap<string, TaskChatRow>;
   readonly restoreHosts: ReadonlyMap<string, string>;
@@ -578,7 +591,7 @@ const NO_HOLDS: ReadonlySet<string> = new Set();
 
 function newSection() {
   return {
-    parents: new Map<string, ArchivedThreadPreviewParent>(),
+    parents: new Map<string, PreviewDemand>(),
     rows: [] as PanelVirtualRow[],
     focusChats: new Map<string, TaskChatRow>(),
     restoreHosts: new Map<string, string>(),
@@ -923,6 +936,73 @@ function liveBotSection(
   };
 }
 
+const previewRoot = rowCache<ArchivedBotPreviewRow, PanelVirtualRow>();
+
+function previewBotSection(
+  roots: BotPreview,
+  entries: ReadonlyMap<string, ThreadPreview>,
+  append: AppendPreviewRows,
+): RowSection {
+  const section = newSection();
+  for (const root of roots.rows) {
+    const id = previewParentKey(root);
+    const group = `preview-root:${id}`;
+    const expanded = roots.expanded.has(root);
+    const start = section.rows.length;
+    const { toggle } = roots;
+    section.rows.push(
+      previewRoot(root, [expanded, toggle], () => ({
+        key: root.archivedThreadCount ? group : `empty:${group}`,
+        nodeId: null,
+        estimate: 48,
+        content: (
+          <ArchivedBotSummary
+            onToggle={() => toggle(root)}
+            expanded={expanded}
+            chatId={root.chatId}
+            appearance={root.appearance}
+            title={root.title}
+            threads={root.archivedThreadCount}
+            action={null}
+          />
+        ),
+      })),
+    );
+    if (!expanded) continue;
+    const entry = entries.get(id);
+    if (entry) append(section.rows, root, root.title, entry);
+    const demand = { root };
+    for (let index = start; index < section.rows.length; index++)
+      section.parents.set(section.rows[index].key, demand);
+  }
+  if (roots.retry)
+    section.rows.push({
+      key: "retry:archived-bots",
+      nodeId: null,
+      estimate: 36,
+      content: <RetryArchivedBots retry={roots.retry} />,
+    });
+  return { ...section, restoreHostIds: [] };
+}
+
+function RetryArchivedBots({
+  retry,
+}: {
+  readonly retry: () => void;
+}): ReactNode {
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size={inDrawer ? "touch" : "xs"}
+      onClick={retry}
+    >
+      Retry archived bots
+    </Button>
+  );
+}
+
 function archivedBotSection(
   input: RowPlace & {
     readonly archived: ReadonlyArray<ArchivedTaskBot>;
@@ -1151,7 +1231,6 @@ function ArchivedBotRow(props: {
 }): ReactNode {
   const { epicId, sessionHostId, bot, group, expanded } = props;
   const changePage = use(ThreadPagesContext);
-  const inDrawer = useTaskPanelDrawerClose() !== null;
   const hostId = bot.chat.hostId ?? sessionHostId;
   const { store } = useOpenEpicHandle();
   const whole = useEpicStore((state) => state.chatListCoverage === "whole");
@@ -1195,13 +1274,57 @@ function ArchivedBotRow(props: {
   const pending =
     use(PendingRestoresContext).has(props.pinKey) || restore.isPending;
   useVirtualRowPin(props.pinKey, pending);
-  // Its threads, which Restore brings back; never a count of its workers.
-  const threads = bot.threadIds.length;
-  const title = displayTitle(bot.chat.title, "bot");
+  const action = canRestore ? (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      disabled={pending}
+      onClick={() => {
+        restore.mutate(currentViewerGeneration());
+      }}
+    >
+      Restore
+      {pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
+  ) : null;
+  return (
+    <ArchivedBotSummary
+      onToggle={() =>
+        changePage?.({ group, change: "toggle", focusThread: null })
+      }
+      expanded={expanded}
+      chatId={bot.chat.id}
+      title={bot.chat.title}
+      appearance={bot.chat.appearance ?? null}
+      threads={bot.threadIds.length}
+      action={action}
+    />
+  );
+}
+
+function ArchivedBotSummary(props: {
+  readonly onToggle: () => void;
+  readonly expanded: boolean;
+  readonly chatId: string;
+  readonly appearance: ArchivedBotPreviewRow["appearance"];
+  readonly title: string;
+  readonly threads: number;
+  readonly action: ReactNode;
+}): ReactNode {
+  const { expanded, chatId, appearance, threads } = props;
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const title = displayTitle(props.title, "bot");
   return (
     <div
       data-testid="task-panel-archived-bot-row"
-      data-chat-id={bot.chat.id}
+      data-chat-id={chatId}
       className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
     >
       {threads > 0 ? (
@@ -1213,9 +1336,7 @@ function ArchivedBotRow(props: {
           aria-label={
             expanded ? `Hide threads for ${title}` : `Show threads for ${title}`
           }
-          onClick={() =>
-            changePage?.({ group, change: "toggle", focusThread: null })
-          }
+          onClick={props.onToggle}
         >
           {expanded ? (
             <ChevronDown aria-hidden />
@@ -1224,11 +1345,7 @@ function ArchivedBotRow(props: {
           )}
         </Button>
       ) : null}
-      <BotMascot
-        chatId={bot.chat.id}
-        appearance={bot.chat.appearance ?? null}
-        size="sm"
-      />
+      <BotMascot chatId={chatId} appearance={appearance} size="sm" />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="text-ui-sm wrap-anywhere text-muted-foreground">
           {title}
@@ -1240,26 +1357,7 @@ function ArchivedBotRow(props: {
           </span>
         </span>
       </div>
-      {canRestore ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={pending}
-          onClick={() => {
-            restore.mutate(currentViewerGeneration());
-          }}
-        >
-          Restore
-          {pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      ) : null}
+      {props.action}
     </div>
   );
 }
