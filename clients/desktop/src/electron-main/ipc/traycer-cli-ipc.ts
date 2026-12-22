@@ -1,6 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { dialog } from "electron";
+import { showOpenDialog } from "../app/open-dialog";
 import { isShellExecutablePathSupported } from "@traycer/protocol/config/shell-executable";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
@@ -313,7 +313,7 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(
     RunnerHostInvoke.traycerConfigShellPickProgramFile,
     async (): Promise<string | null> => {
-      const result = await dialog.showOpenDialog({
+      const result = await showOpenDialog("program", undefined, {
         properties: ["openFile"],
       });
       return result.canceled || result.filePaths.length === 0

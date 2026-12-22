@@ -104,6 +104,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       : hasOverlayControls
         ? "hidden"
         : "default",
+    ...(process.platform === "linux" ? { roundedCorners: false } : {}),
     trafficLightPosition: isMac ? { x: 12, y: 12 } : undefined,
     // `titleBarOverlay: true` on mac activates Chromium's Window Controls
     // Overlay API so the renderer can read native control geometry via

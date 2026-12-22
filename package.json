@@ -194,7 +194,7 @@
     "docx-preview": "^0.4.1",
     "dompurify": "^3.5.1",
     "echarts": "^6.1.0",
-    "electron": "^42.11.18",
+    "electron": "^45.8.2",
     "electron-builder": "^26.15.3",
     "electron-log": "^5.4.4",
     "encrypt-storage": "2.14.7",
