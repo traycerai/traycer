@@ -35,6 +35,7 @@ import {
   readUndeliveredSend,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 
 export type InitialChatHandoffStatus =
@@ -206,7 +207,7 @@ interface InitialChatHandoffStore {
     clientActionId: string,
     reason: string,
   ) => boolean;
-  consume: (scope: InitialChatHandoffScope) => void;
+  consume: (scope: InitialChatHandoffScope) => boolean;
   finishImportedPending: (handoff: InitialChatHandoff, landed: boolean) => void;
   resetForTests: () => void;
 }
@@ -634,20 +635,54 @@ const handoffState: StateCreator<
           };
         }),
       consume: (scope) => {
-        set((state) => {
-          const key = initialChatHandoffKey(scope);
-          if (!Object.hasOwn(state.handoffs, key)) return state;
-          const previous = state.handoffs[key];
-          const next = { ...state.handoffs };
-          delete next[key];
-          return {
-            handoffs: next,
-            settledFollowUpIds: withoutSettledEntry(
-              state.settledFollowUpIds,
-              previous,
-            ),
-          };
-        });
+        const key = initialChatHandoffKey(scope);
+        const state = get();
+        if (!Object.hasOwn(state.handoffs, key)) return true;
+        const previous = state.handoffs[key];
+        const deleteCommitted = (): boolean => {
+          set((current) => {
+            if (!Object.hasOwn(current.handoffs, key)) return current;
+            const next = { ...current.handoffs };
+            delete next[key];
+            return { handoffs: next };
+          });
+          if (!desktopUndeliveredSends() || previous.unsent === true)
+            return true;
+          const raw = readUndeliveredSend(
+            recordMapStorageKey(persistKey(STORE_KEYS.initialChatHandoff), key),
+          );
+          if (raw === null || raw === UNDELIVERED_SEND_TOMBSTONE) return true;
+          const parsed: unknown = JSON.parse(raw);
+          const stored = isPersistedHandoff(parsed) ? parsed : null;
+          return (
+            stored === null ||
+            stored.chatId !== previous.chatId ||
+            stored.messageId !== previous.messageId
+          );
+        };
+        try {
+          if (deleteCommitted()) {
+            setHandoffMemory((current) => {
+              const settledFollowUpIds = withoutSettledEntry(
+                current.settledFollowUpIds,
+                previous,
+              );
+              return settledFollowUpIds === current.settledFollowUpIds
+                ? current
+                : { settledFollowUpIds };
+            });
+            return true;
+          }
+        } catch {
+          // Persist updates memory first; keep the record and settled IDs until
+          // desktop storage confirms the same opening is gone.
+        }
+        setHandoffMemory((current) =>
+          Object.hasOwn(current.handoffs, key)
+            ? current
+            : { handoffs: { ...current.handoffs, [key]: previous } },
+        );
+        return false;
       },
       finishImportedPending: (handoff, landed) => {
         set((state) => {

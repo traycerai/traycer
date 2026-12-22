@@ -30,6 +30,7 @@ import {
   releaseRestoredFollowUps,
   restoreTaskFollowUps,
   selectInitialChatHandoff,
+  selectSettledFollowUpIds,
   selectUnsettledFollowUps,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
@@ -227,6 +228,7 @@ export function useInitialChatHandoffDriver(
       nodeId,
       profileUserId,
       replaceDraftContent,
+      retryRevision,
       scope,
       sendContent,
       sender,
@@ -410,6 +412,7 @@ interface ApplyInitialChatHandoffStepInput {
     content: InitialChatHandoff["content"],
     selection: null,
   ) => void;
+  readonly retryRevision: string;
   readonly scope: InitialChatHandoffScope;
   /**
    * The handoff's content in the shape this stream takes - see
@@ -666,16 +669,101 @@ function applyInitialChatHandoffStep(
   }
 }
 
+interface FailedOpeningPersist {
+  readonly kind: "clear-follow-ups" | "consume";
+  readonly handoffSignature: string;
+  readonly retryRevision: string;
+  readonly acceptedActions: ChatSessionState["acceptedActions"];
+  readonly messages: ChatSessionState["messages"];
+  readonly messageDelivery: ChatSessionState["messageDelivery"];
+}
+
+/**
+ * Last failed persistence write per opening handoff, so a desktop reload of
+ * the exact same unchanged record after a persistent save failure does not
+ * spin the driver in a tight write-reload loop. Any CAS-reloaded record change
+ * or meaningful driver state transition retries once.
+ */
+const failedOpeningPersists = new Map<string, FailedOpeningPersist>();
+
+function openingPersistKey(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+): string {
+  const { hostId, userId, epicId } = input.scope;
+  return JSON.stringify([
+    hostId,
+    userId,
+    epicId,
+    input.nodeId,
+    handoff.messageId,
+  ]);
+}
+
+function sameFailedPersistState(
+  failed: FailedOpeningPersist,
+  kind: FailedOpeningPersist["kind"],
+  handoffSignature: string,
+  input: ApplyInitialChatHandoffStepInput,
+): boolean {
+  return (
+    failed.kind === kind &&
+    failed.handoffSignature === handoffSignature &&
+    failed.retryRevision === input.retryRevision &&
+    failed.acceptedActions === input.state.acceptedActions &&
+    failed.messages === input.state.messages &&
+    failed.messageDelivery === input.state.messageDelivery
+  );
+}
+
 function clearHeldFollowUps(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
   claim: ChatDraftRestoreClaim | null,
-): void {
-  if (handoff.messageId === null) return;
+): boolean {
+  if (handoff.messageId === null) return false;
   const cleared = useInitialChatHandoffStore
     .getState()
     .attachFollowUps(input.scope, input.nodeId, handoff.messageId, []);
   if (cleared && claim !== null) acknowledgeDesktopDraftRestore(claim);
+  return cleared;
+}
+
+function persistOpeningSettlement(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  claim: ChatDraftRestoreClaim | null,
+  actionId: string | null,
+): void {
+  const kind: FailedOpeningPersist["kind"] = input.holdOpeningConsume
+    ? "clear-follow-ups"
+    : "consume";
+  const persistKey = openingPersistKey(input, handoff);
+  const handoffSignature = JSON.stringify(handoff);
+  const previousFailure = failedOpeningPersists.get(persistKey);
+  if (
+    previousFailure !== undefined &&
+    sameFailedPersistState(previousFailure, kind, handoffSignature, input)
+  )
+    return;
+  const persisted = input.holdOpeningConsume
+    ? clearHeldFollowUps(input, handoff, claim)
+    : useInitialChatHandoffStore.getState().consume(input.scope);
+  if (!persisted) {
+    failedOpeningPersists.set(persistKey, {
+      kind,
+      handoffSignature,
+      retryRevision: input.retryRevision,
+      acceptedActions: input.state.acceptedActions,
+      messages: input.state.messages,
+      messageDelivery: input.state.messageDelivery,
+    });
+    return;
+  }
+  failedOpeningPersists.delete(persistKey);
+  if (input.holdOpeningConsume) return;
+  if (claim !== null) acknowledgeDesktopDraftRestore(claim);
+  if (actionId !== null) input.state.ackAcceptedAction(actionId);
 }
 
 function consumeOpening(
@@ -697,14 +785,11 @@ function consumeOpening(
     followUps === null ? [] : selectUnsettledFollowUps(store, handoff);
   if (unsettled.length > 0 && !settleFollowUps(input, handoff, unsettled))
     return;
-  const claim = followUps === null ? null : followUpsClaim(input);
-  if (input.holdOpeningConsume) {
-    clearHeldFollowUps(input, handoff, claim);
-    return;
-  }
-  store.consume(input.scope);
-  if (claim !== null) acknowledgeDesktopDraftRestore(claim);
-  if (actionId !== null) input.state.ackAcceptedAction(actionId);
+  const claim =
+    followUps === null && selectSettledFollowUpIds(store, handoff) === undefined
+      ? null
+      : followUpsClaim(input);
+  persistOpeningSettlement(input, handoff, claim, actionId);
 }
 
 /** An empty list means an ordinary restoration. `null` leaves the handoff in

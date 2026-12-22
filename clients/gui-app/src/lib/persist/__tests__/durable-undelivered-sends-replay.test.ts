@@ -2,6 +2,7 @@ import {
   USER,
   SENDS,
   HANDOFFS,
+  SwitchableFs,
   openWindow,
   handSend,
   created,
@@ -14,7 +15,11 @@ import {
 } from "./durable-undelivered-sends.fixture";
 
 /// <reference types="node" />
-import { describe, expect, it } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatMessageDeliveryState } from "@traycer/protocol/host/agent/gui/message-delivery";
 import {
   UNDELIVERED_SEND_TOMBSTONE,
   type UndeliveredSendWrite,
@@ -24,6 +29,13 @@ import {
   MESSAGE_CONTENT,
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    hostClient: { getRequestContextUserId: () => USER },
+  }),
+}));
 
 describe("undelivered sends on the desktop", () => {
   it("keeps a removed handoff marker against stale progress and allows a fresh handoff", async () => {
@@ -194,5 +206,391 @@ describe("undelivered sends on the desktop", () => {
       dispatch: null,
       delivery: { chatId: "chat-1" },
     });
+  });
+
+  async function openDriverSession(input: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly sent: ChatSubscribeClientFrame[];
+    readonly deliveryMessageId: string;
+    readonly deliveryState: ChatMessageDeliveryState;
+  }) {
+    const chatStore = await import("@/stores/chats/chat-session-store");
+    const env =
+      await import("@/stores/chats/test-support/chat-store-test-environment");
+    const flush = await import("@/stores/chats/stream-flush-coordinator");
+    const handle = chatStore.createChatSessionStore({
+      environment: env.CHAT_STORE_TEST_ENVIRONMENT,
+      hostId: input.hostId,
+      epicId: input.epicId,
+      chatId: input.chatId,
+      userId: USER,
+      onAuthError: null,
+      onProviderAuthError: null,
+      wakeTransport: null,
+      streamFlushCoordinator: flush.IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+      streamClientFactory: () => ({
+        sendAction: (frame) => {
+          input.sent.push(frame);
+        },
+        sameTurnSteeringProtocolSupported: () => true,
+        accessPublicationProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => false,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
+        close: () => undefined,
+      }),
+    });
+    handle.store.setState({
+      connectionStatus: "open",
+      snapshotLoaded: true,
+      steerProtocolSupported: true,
+      access: { role: "owner", ownerUserId: USER, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      accessVerdictEpoch: handle.store.getState().connectionEpoch,
+      chat: {
+        id: input.chatId,
+        parentId: null,
+        userId: USER,
+        hostId: input.hostId,
+        title: "Opening Chat",
+        createdAt: 1,
+        updatedAt: 1,
+        isTitleEditedByUser: false,
+        settings: null,
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        archivedAt: null,
+        pinnedUserProviderHandle: null,
+      },
+      messageDelivery: {
+        messageId: input.deliveryMessageId,
+        revision: 1,
+        worktreeIntent: null,
+        state: input.deliveryState,
+      },
+    });
+    return handle;
+  }
+
+  it("does not spin on reload after a persistent save failure while clearing held opening follow-ups", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const win = await openWindow(main, "w1");
+    const base = handoffFor("epic-spin", "spin");
+    const scope = { hostId: base.hostId, userId: USER, epicId: base.epicId };
+    expect(
+      win.handoffs.registerInitialChatHandoff({
+        ...base,
+        opensNewTask: true,
+      }),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(scope, base.chatId, base.messageId, [
+          {
+            text: "steer once",
+            messageId: "follow-spin",
+            clientActionId: "action-follow-spin",
+            deliveryPolicy: "after_safe_point",
+          },
+        ]),
+    ).toBe(true);
+    const beforeFailure = win.handoffs.selectInitialChatHandoff(
+      win.handoffs.useInitialChatHandoffStore.getState(),
+      scope,
+    );
+    if (beforeFailure === null) throw new Error("expected persisted handoff");
+
+    let hydrations = 0;
+    const firstReload = Promise.withResolvers<void>();
+    const stopHydrationWatch =
+      win.handoffs.useInitialChatHandoffStore.persist.onFinishHydration(() => {
+        hydrations += 1;
+        firstReload.resolve();
+      });
+
+    const driver =
+      await import("@/hooks/chats/use-initial-chat-handoff-driver");
+    const restoreTarget =
+      await import("@/hooks/chats/test-support/plain-restore-target");
+    const epicRegistry = await import("@/lib/registries/epic-session-registry");
+    const laneFixture =
+      await import("@/stores/epics/open-epic/test-support/lane-session-fixture");
+    const openEpicTest =
+      await import("@/stores/epics/open-epic/test-support/open-store-for-test");
+
+    const sent: ChatSubscribeClientFrame[] = [];
+    const handle = await openDriverSession({
+      epicId: base.epicId,
+      chatId: base.chatId,
+      hostId: base.hostId ?? "host-a",
+      sent,
+      deliveryMessageId: base.messageId,
+      deliveryState: { phase: "pending" },
+    });
+    const epicHandle = openEpicTest.openStoreForTestAtHost(
+      {
+        epicId: base.epicId,
+        userId: USER,
+        factories: laneFixture.silentLaneFactories(),
+        writeCommand: null,
+      },
+      base.hostId ?? "host-a",
+    );
+    try {
+      fs.failWrites = true;
+      const draftTarget = restoreTarget.plainRestoreTarget(
+        base.epicId,
+        base.chatId,
+      );
+      const getDraftBlobBridgeSupported = (): boolean => false;
+      renderHook(
+        () =>
+          driver.useInitialChatHandoffDriver({
+            handle,
+            nodeId: base.chatId,
+            draftTarget,
+            scope,
+            profileUserId: USER,
+            getDraftBlobBridgeSupported,
+            isQueueEditOpen: () => false,
+          }),
+        {
+          wrapper: (props: { readonly children: ReactNode }) =>
+            createElement(
+              epicRegistry.EpicSessionContext,
+              { value: epicHandle },
+              props.children,
+            ),
+        },
+      );
+
+      act(() => {
+        handle.store.setState({
+          messageDelivery: {
+            messageId: base.messageId,
+            revision: 2,
+            worktreeIntent: null,
+            state: {
+              phase: "started",
+              turnId: "turn-1",
+              assistantMessageId: "assistant-1",
+            },
+          },
+        });
+      });
+
+      // Wait for the failed write's reload to recreate a fresh handoff object.
+      await firstReload.promise;
+      await waitFor(() => {
+        const current = win.handoffs.selectInitialChatHandoff(
+          win.handoffs.useInitialChatHandoffStore.getState(),
+          scope,
+        );
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(beforeFailure);
+      });
+
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        kind: "send",
+        messageId: "follow-spin",
+        deliveryPolicy: "after_safe_point",
+      });
+      // Exactly one failed write and one reload: the unchanged record does not spin.
+      expect(fs.rejectedWriteData).toHaveLength(1);
+      expect(hydrations).toBe(1);
+
+      // Once writes recover and the task snapshot loads, consume finishes cleanly
+      // with still one outbound frame and no leaked settlement state.
+      fs.failWrites = false;
+      act(() => {
+        epicHandle.store.setState({ snapshotLoaded: true });
+      });
+      await waitFor(() =>
+        expect(
+          win.handoffs.selectInitialChatHandoff(
+            win.handoffs.useInitialChatHandoffStore.getState(),
+            scope,
+          ),
+        ).toBeNull(),
+      );
+      expect(sent).toHaveLength(1);
+      expect(main.read(recordKey(HANDOFFS, `${USER}\x1f${base.epicId}`))).toBe(
+        UNDELIVERED_SEND_TOMBSTONE,
+      );
+      expect(
+        win.handoffs.useInitialChatHandoffStore.getState().settledFollowUpIds
+          .size,
+      ).toBe(0);
+    } finally {
+      stopHydrationWatch();
+      cleanup();
+      handle.dispose();
+      epicHandle.dispose();
+    }
+  });
+
+  it("retains settled follow-ups and defers restore acknowledgement across a conflicting final consume and rehydration", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const win = await openWindow(main, "w1");
+    const landingPort = await import("@/lib/persist/landing-sends-port");
+    const base = handoffFor("epic-cas", "cas");
+    const scope = { hostId: base.hostId, userId: USER, epicId: base.epicId };
+    const recordId = `${USER}\x1f${base.epicId}`;
+    const storageKey = recordKey(HANDOFFS, recordId);
+
+    const ackObservations: Array<{
+      readonly claimId: string;
+      readonly storedAtAck: string | null;
+    }> = [];
+    landingPort.installDesktopLandingSends({
+      call: (request) => {
+        if (request.kind === "track-chat-draft-send") {
+          return { kind: "chat-draft-send-tracked" };
+        }
+        if (request.kind === "acknowledge-draft-restore") {
+          ackObservations.push({
+            claimId: request.claim.id,
+            storedAtAck: main.read(storageKey),
+          });
+          return { kind: "chat-draft-send-settled" };
+        }
+        return { kind: "unavailable", reason: "test stub" };
+      },
+      onRetirementsChange: () => ({ dispose: () => undefined }),
+      onChange: () => ({ dispose: () => undefined }),
+    });
+
+    expect(win.handoffs.registerInitialChatHandoff(base)).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .markChatCreated(scope, base.chatId),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore.getState().markWaitingChat(scope),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(scope, base.chatId, base.messageId, [
+          {
+            text: "steer across cas",
+            messageId: "follow-cas",
+            clientActionId: "action-follow-cas",
+            deliveryPolicy: "after_safe_point",
+          },
+        ]),
+    ).toBe(true);
+
+    // Hold cross-window notifications to w1 and let a sibling update the same
+    // opening in main while retaining its follow-ups, forcing w1's first
+    // consume tombstone to conflict and reload the surviving record.
+    main.hold("w1");
+    const currentRaw = main.read(storageKey);
+    const currentStored = stored(main, HANDOFFS, recordId);
+    if (currentRaw === null || currentStored === null) {
+      throw new Error("expected stored opening");
+    }
+    const siblingRecord = {
+      ...currentStored,
+      status: "sending",
+      updatedAt: 99,
+    };
+    expect(
+      main.bridgeFor("w2").call({
+        kind: "write",
+        clearRevision: 0,
+        writes: [
+          {
+            kind: "put",
+            key: storageKey,
+            value: JSON.stringify(siblingRecord),
+            expected: currentRaw,
+          },
+        ],
+      }),
+    ).toMatchObject({ kind: "written", outcomes: ["written"] });
+
+    let rehydrations = 0;
+    const stopHydrationWatch =
+      win.handoffs.useInitialChatHandoffStore.persist.onFinishHydration(() => {
+        rehydrations += 1;
+      });
+    const driver =
+      await import("@/hooks/chats/use-initial-chat-handoff-driver");
+    const restoreTarget =
+      await import("@/hooks/chats/test-support/plain-restore-target");
+    const sent: ChatSubscribeClientFrame[] = [];
+    const handle = await openDriverSession({
+      epicId: base.epicId,
+      chatId: base.chatId,
+      hostId: base.hostId ?? "host-a",
+      sent,
+      deliveryMessageId: base.messageId,
+      deliveryState: {
+        phase: "started",
+        turnId: "turn-1",
+        assistantMessageId: "assistant-1",
+      },
+    });
+    try {
+      const draftTarget = restoreTarget.plainRestoreTarget(
+        base.epicId,
+        base.chatId,
+      );
+      const getDraftBlobBridgeSupported = (): boolean => false;
+      renderHook(() =>
+        driver.useInitialChatHandoffDriver({
+          handle,
+          nodeId: base.chatId,
+          draftTarget,
+          scope,
+          profileUserId: USER,
+          getDraftBlobBridgeSupported,
+          isQueueEditOpen: () => false,
+        }),
+      );
+
+      await waitFor(() =>
+        expect(
+          win.handoffs.selectInitialChatHandoff(
+            win.handoffs.useInitialChatHandoffStore.getState(),
+            scope,
+          ),
+        ).toBeNull(),
+      );
+      // Conflicting first delete triggered a real reload before the retry
+      // removed the record, yet the settled follow-up went out only once.
+      expect(rehydrations).toBeGreaterThanOrEqual(1);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        kind: "send",
+        messageId: "follow-cas",
+        deliveryPolicy: "after_safe_point",
+      });
+      expect(main.read(storageKey)).toBe(UNDELIVERED_SEND_TOMBSTONE);
+      expect(ackObservations).toEqual([
+        {
+          claimId: base.messageId,
+          storedAtAck: UNDELIVERED_SEND_TOMBSTONE,
+        },
+      ]);
+      expect(
+        win.handoffs.useInitialChatHandoffStore.getState().settledFollowUpIds
+          .size,
+      ).toBe(0);
+    } finally {
+      stopHydrationWatch();
+      cleanup();
+      handle.dispose();
+    }
   });
 });
