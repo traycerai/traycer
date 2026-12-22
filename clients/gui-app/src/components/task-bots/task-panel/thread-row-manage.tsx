@@ -72,9 +72,18 @@ export function ManagedThreadRow(props: {
   const hold = use(OverlayAnchorHoldContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);
+  const focusAfterCancel = useRef(false);
   const bindRow = useCallback((element: HTMLDivElement | null) => {
     row.current = element;
-    if (element !== null) return;
+    if (element !== null) {
+      if (focusAfterCancel.current) {
+        focusAfterCancel.current = false;
+        element
+          .querySelector<HTMLButtonElement>("[data-row-menu-trigger]")
+          ?.focus({ preventScroll: true });
+      }
+      return;
+    }
     deleteHold.current?.();
     deleteHold.current = null;
   }, []);
@@ -109,6 +118,10 @@ export function ManagedThreadRow(props: {
       <InlineThreadMove
         epicId={epicId}
         chatId={chatId}
+        cancel={() => {
+          focusAfterCancel.current = true;
+          setAction(null);
+        }}
         close={() => setAction(null)}
       />
     );

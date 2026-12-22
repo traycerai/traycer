@@ -1,3 +1,4 @@
+import { usePanelSetAside } from "./use-panel-set-aside";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,11 +30,14 @@ export function InlineThreadMove({
   epicId,
   chatId,
   close,
+  cancel,
 }: {
   epicId: string;
   chatId: string;
   close: () => void;
+  cancel: () => void;
 }) {
+  const isSetAside = usePanelSetAside();
   const handle = useOpenEpicHandle();
   const chats = useEpicStore((state) => state.chats.byId);
   const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
@@ -46,7 +50,12 @@ export function InlineThreadMove({
   const choices =
     source && supported
       ? Object.values(chats).filter((row) =>
-          threadDestination(handle.store.getState(), source, row.id),
+          threadDestination(
+            handle.store.getState(),
+            source,
+            row.id,
+            isSetAside,
+          ),
         )
       : [];
   return (
@@ -62,7 +71,12 @@ export function InlineThreadMove({
           if (
             !source ||
             !supported ||
-            !threadDestination(handle.store.getState(), source, newParentId)
+            !threadDestination(
+              handle.store.getState(),
+              source,
+              newParentId,
+              isSetAside,
+            )
           )
             return;
           mutation.mutate(
@@ -94,7 +108,7 @@ export function InlineThreadMove({
         ))}
       </select>
       {mutation.isPending ? <ThreadMovePending /> : null}
-      <Button variant="ghost" disabled={mutation.isPending} onClick={close}>
+      <Button variant="ghost" disabled={mutation.isPending} onClick={cancel}>
         Cancel
       </Button>
     </div>

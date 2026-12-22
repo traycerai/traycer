@@ -10,6 +10,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { PanelChatIdentity } from "./use-panel-set-aside";
 import type { TaskChatRow } from "./task-bots-model";
 
 type ThreadSource = Pick<
@@ -42,11 +43,13 @@ function validParent(
   state: OpenEpicState,
   drag: ThreadSource,
   target: ChatProjection,
+  isSetAside: (chat: PanelChatIdentity) => boolean,
 ): boolean {
   if (target.chatKind === "bot") return true;
   if (target.chatKind !== "thread" || !target.threadOf) return false;
   const bot = localRow(state, drag, target.threadOf);
-  if (bot?.chatKind !== "bot" || bot.archivedAt !== null) return false;
+  if (bot?.chatKind !== "bot" || bot.archivedAt !== null || isSetAside(bot))
+    return false;
   const seen = new Set([drag.nodeId]);
   let row = target;
   while (!seen.has(row.id)) {
@@ -64,15 +67,17 @@ export function threadDestination(
   state: OpenEpicState,
   source: ThreadSource,
   id: string,
+  isSetAside: (chat: PanelChatIdentity) => boolean,
 ) {
   const chat = localRow(state, source, source.nodeId);
   const target = localRow(state, source, id);
   if (
     chat?.chatKind !== "thread" ||
     !target ||
+    isSetAside(target) ||
     target.archivedAt !== null ||
     id === (chat.originThreadId ?? chat.threadOf) ||
-    !validParent(state, source, target)
+    !validParent(state, source, target, isSetAside)
   )
     return null;
   return target;
@@ -89,7 +94,7 @@ export function useThreadDrop(input: {
   readonly epicId: string;
   readonly tabId: string;
   readonly rows: ReadonlyMap<string, TaskChatRow>;
-  readonly isSetAside: (chat: TaskChatRow) => boolean;
+  readonly isSetAside: (chat: PanelChatIdentity) => boolean;
 }): ThreadDrop {
   const handle = useMaybeOpenEpicHandle();
   const mutation = useThreadPlacement();
@@ -122,10 +127,9 @@ export function useThreadDrop(input: {
   }
   function placement(source: EpicCanvasDragSourceData, key: string) {
     const row = input.rows.get(key);
-    if (!handle || !row || input.isSetAside(row) || !accepts(source))
-      return null;
+    if (!handle || !row || !accepts(source)) return null;
     const state = handle.store.getState();
-    const target = threadDestination(state, source, row.id);
+    const target = threadDestination(state, source, row.id, input.isSetAside);
     if (!target || row.hostId !== target.hostId || row.userId !== target.userId)
       return null;
     return {
