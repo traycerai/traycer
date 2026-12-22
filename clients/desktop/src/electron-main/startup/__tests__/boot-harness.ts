@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
@@ -613,9 +612,7 @@ export function invoke(
   return Promise.resolve(
     handler(
       {
-        sender: Object.assign(new EventEmitter(), {
-          id: window.webContents.id,
-        }),
+        sender: window.webContents,
         senderFrame: { parent: null },
       },
       ...args,
@@ -628,7 +625,6 @@ export const WORDS: UnsyncedEditsSnapshotEntry = {
   title: "Words no server has confirmed",
   queueSize: 3,
   isDirty: true,
-  workRevision: "words-1",
   unsyncable: false,
 };
 
