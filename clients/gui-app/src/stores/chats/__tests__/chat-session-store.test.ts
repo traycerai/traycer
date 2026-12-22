@@ -10785,7 +10785,8 @@ describe("createChatSessionStore", () => {
     ]);
   });
 
-  // A background workflow can start its next agent once no turn runs.
+  // A background workflow can start its next agent after its own turn, when no
+  // turn runs or while a later one does.
   describe("a subagent that starts under a settled row's block", () => {
     const settledRow: Message = {
       role: "assistant",
@@ -10820,10 +10821,12 @@ describe("createChatSessionStore", () => {
       imageResolutions: [],
     };
 
-    function openSettledChat(): {
+    interface SettledChat {
       readonly harness: Harness;
       readonly emit: (event: RuntimeEvent) => void;
-    } {
+    }
+
+    function openSettledChat(): SettledChat {
       const harness = createHarness();
       const callbacks = harness.callbacks();
       emitSnapshotFrame({
@@ -10846,8 +10849,31 @@ describe("createChatSessionStore", () => {
       };
     }
 
-    it("shows its card in that row, from its start to its end", () => {
-      const { harness, emit } = openSettledChat();
+    function openSettledChatWithRunningTurn(): SettledChat {
+      const chat = openSettledChat();
+      chat.harness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "running",
+        activeTurn: runningActiveTurn(),
+      });
+      chat.emit({
+        type: "text.delta",
+        blockId: "active-text",
+        timestamp: 20,
+        delta: "Active turn",
+      });
+      return chat;
+    }
+
+    it.each([
+      { name: "no turn runs", open: openSettledChat },
+      { name: "a later turn runs", open: openSettledChatWithRunningTurn },
+    ])("shows its card in that row while $name", ({ open }) => {
+      const { harness, emit } = open();
+      const running = harness.handle.store.getState().liveAssistantMessage;
       const card = (): unknown => {
         const [row] = harness.handle.store.getState().messages;
         return row.role === "assistant" ? row.blocks.slice(1) : null;
@@ -10884,6 +10910,9 @@ describe("createChatSessionStore", () => {
           result: "b-ok",
         }),
       ]);
+      expect(harness.handle.store.getState().liveAssistantMessage).toBe(
+        running,
+      );
     });
 
     it.each([
@@ -10892,7 +10921,7 @@ describe("createChatSessionStore", () => {
         name: "names a parent no row holds",
         parent: { parentBlockId: "unknown-call" },
       },
-    ])("changes nothing when it $name", ({ parent }) => {
+    ])("changes nothing with no turn when it $name", ({ parent }) => {
       const { harness, emit } = openSettledChat();
       const before = harness.handle.store.getState();
 
@@ -10907,6 +10936,54 @@ describe("createChatSessionStore", () => {
       const after = harness.handle.store.getState();
       expect(after.messages).toBe(before.messages);
       expect(after.liveAssistantMessage).toBe(before.liveAssistantMessage);
+    });
+
+    it.each([
+      { name: "it names no parent", parent: {} },
+      {
+        name: "no row holds its parent",
+        parent: { parentBlockId: "unknown-call" },
+      },
+      {
+        name: "that turn holds its parent",
+        parent: { parentBlockId: "active-text" },
+      },
+    ])("opens its card in the running turn when $name", ({ parent }) => {
+      const { harness, emit } = openSettledChatWithRunningTurn();
+      const { messages } = harness.handle.store.getState();
+
+      emit({
+        type: "subagent.started",
+        blockId: "late-agent",
+        timestamp: 30,
+        name: "Agent Two",
+        ...parent,
+      });
+
+      const after = harness.handle.store.getState();
+      expect(after.messages).toBe(messages);
+      expect(after.liveAssistantMessage?.blocks).toEqual([
+        expect.objectContaining({ blockId: "active-text" }),
+        expect.objectContaining({ type: "subagent", blockId: "late-agent" }),
+      ]);
+    });
+
+    it("keeps a card the running turn already holds when its start repeats with that parent", () => {
+      const { harness, emit } = openSettledChatWithRunningTurn();
+      const { messages } = harness.handle.store.getState();
+      const started = {
+        type: "subagent.started",
+        blockId: "late-agent",
+        timestamp: 30,
+        name: "Agent Two",
+      } as const;
+
+      emit(started);
+      emit({ ...started, parentBlockId: "workflow-call" });
+
+      const after = harness.handle.store.getState();
+      expect(after.messages).toBe(messages);
+      expect(after.liveAssistantMessage?.blocks).toHaveLength(2);
     });
   });
 
