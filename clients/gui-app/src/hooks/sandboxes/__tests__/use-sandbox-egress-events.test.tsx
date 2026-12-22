@@ -195,6 +195,15 @@ function policyFrame(applied: SandboxPolicyTarget | null): StreamFrameEnvelope {
   };
 }
 
+function pendingPolicyCheck() {
+  const check = mocks.lastPolicyCheck;
+  const candidate = mocks.candidatePolicyFrame;
+  if (check === null || candidate === null) {
+    throw new Error("policy hint did not request a matching check");
+  }
+  return { check, candidate };
+}
+
 function idsOf(events: readonly SandboxEgressEvent[]): string[] {
   return events.map((event) => event.id);
 }
@@ -226,6 +235,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("appendSandboxEgressEvent", () => {
@@ -327,17 +337,41 @@ describe("useSandboxEgressEvents", () => {
 
     pushFrame(policyFrame(APPLIED_TARGET));
     expect(result.current.applied).toBeNull();
-    const check = mocks.lastPolicyCheck;
-    const candidate = mocks.candidatePolicyFrame;
-    if (check === null || candidate === null) {
-      throw new Error("policy hint did not request a matching check");
-    }
+    const { check, candidate } = pendingPolicyCheck();
     pushFrame({ ...candidate, check: check + 1 });
     expect(result.current.applied).toBeNull();
     pushFrame({ ...candidate, check });
 
     expect(result.current.applied).toMatchObject(APPLIED_TARGET);
     expect(result.current.applied?.isFresh()).toBe(true);
+  });
+
+  it("deducts policy transit time and expires from the adjusted deadline", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date(1_000_000));
+    let monotonic = 4_000;
+    vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    mocks.echoPolicyCheck = false;
+    const { result } = renderHook(() => useSandboxEgressEvents(HOST_ID));
+    pushFrame(snapshotFrame([]));
+
+    pushFrame(policyFrame(APPLIED_TARGET));
+    const { check, candidate } = pendingPolicyCheck();
+
+    vi.setSystemTime(new Date(Date.now() + 900));
+    monotonic += 1_200;
+    pushFrame({ ...candidate, check, remainingMs: 5_000 });
+
+    const accepted = result.current.applied;
+    expect(accepted?.remainingMs()).toBe(3_800);
+
+    await act(async () => {
+      monotonic += 3_801;
+      await vi.advanceTimersByTimeAsync(3_801);
+    });
+
+    expect(result.current.applied).toBeNull();
+    expect(accepted?.isFresh()).toBe(false);
   });
 
   it("retires policy on OS sleep and rechecks after wake", () => {
