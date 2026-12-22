@@ -8,8 +8,32 @@ import { savedBotAppearanceSchema } from "./skills-pick";
  * milliseconds.
  */
 
-const skillModeSchema = z.enum(["follows", "self_evolving", "frozen"]);
+/**
+ * Who may change a skill, and what its source may do to it. `auto_update` is
+ * only on a skill with a source to take updates from.
+ */
+const skillModeSchema = z.enum([
+  "self_evolving",
+  "supervised",
+  "frozen",
+  "auto_update",
+]);
 export type SkillMode = z.infer<typeof skillModeSchema>;
+
+/** The modes an environment can start its new skills on. */
+const newSkillsModeSchema = skillModeSchema.extract([
+  "self_evolving",
+  "supervised",
+]);
+export type NewSkillsMode = z.infer<typeof newSkillsModeSchema>;
+
+/**
+ * Whether a built-in that still has Traycer's text is given as the store holds
+ * it, rather than as each computer's own app has it.
+ */
+export function keepsStoredText(mode: SkillMode): boolean {
+  return mode === "supervised" || mode === "frozen";
+}
 
 export const skillSourceRefKindSchema = z.enum(["branch", "pinned"]);
 export type SkillSourceRefKind = z.infer<typeof skillSourceRefKindSchema>;
@@ -212,7 +236,7 @@ const builtInSchema = z.object({
   id: z.string().optional(),
   /** The shipped name the copy stands for. */
   name: z.string(),
-  /** Traycer's version this copy last settled against: what switching back to Follows Traycer restores. */
+  /** Traycer's version this copy last settled against: what switching back to Auto-update restores. */
   settled: z.string(),
   /**
    * Where the copy applies here, also while it follows the app. Empty from a
@@ -233,9 +257,7 @@ export function builtInIdOf(builtIn: {
 const listedSkillFields = {
   skillId: z.string(),
   owner: ownerSchema,
-  frozen: z.boolean(),
-  /** Three-value setting; older servers omit it and it is inferred from `frozen`, `builtIn` and `inUse`. */
-  mode: skillModeSchema.optional(),
+  mode: skillModeSchema,
   /** Whether a sourced skill carries local edits distinct from its source marker. */
   customized: z.boolean().optional(),
   /** Optional external repo source metadata for imported skills. */
@@ -258,18 +280,6 @@ const listedSkillFields = {
   usedInstead: z.string().nullable().default(null),
 };
 
-function resolveMode(skill: {
-  readonly mode: SkillMode | undefined;
-  readonly frozen: boolean;
-  readonly builtIn: unknown;
-  readonly inUse: unknown;
-}): SkillMode {
-  if (skill.mode !== undefined) return skill.mode;
-  if (skill.builtIn !== null && skill.inUse === null && skill.frozen)
-    return "follows";
-  return skill.frozen ? "frozen" : "self_evolving";
-}
-
 /**
  * A skill has a copy in use here or nothing in use. With nothing in use, an
  * ordinary skill is a new one that only waits, listed for the change waiting
@@ -290,18 +300,11 @@ const listedSkillSchema = z.union([
       ({
         inUse: { usedInstead: legacyUsedInstead, ...inUse },
         usedInstead,
-        mode,
         customized,
         source,
         ...rest
       }) => ({
         ...rest,
-        mode: resolveMode({
-          mode,
-          frozen: rest.frozen,
-          builtIn: rest.builtIn,
-          inUse,
-        }),
         source: normalizeRepoSource(source, customized),
         inUse,
         usedInstead:
@@ -315,14 +318,8 @@ const listedSkillSchema = z.union([
       inUse: z.null(),
       waiting: z.tuple([waitingChangeSchema], waitingChangeSchema),
     })
-    .transform(({ mode, customized, source, ...rest }) => ({
+    .transform(({ customized, source, ...rest }) => ({
       ...rest,
-      mode: resolveMode({
-        mode,
-        frozen: rest.frozen,
-        builtIn: null,
-        inUse: null,
-      }),
       source: normalizeRepoSource(source, customized),
     })),
   z
@@ -332,14 +329,8 @@ const listedSkillSchema = z.union([
       inUse: z.null(),
       waiting: z.array(waitingChangeSchema),
     })
-    .transform(({ mode, customized, source, ...rest }) => ({
+    .transform(({ customized, source, ...rest }) => ({
       ...rest,
-      mode: resolveMode({
-        mode,
-        frozen: rest.frozen,
-        builtIn: rest.builtIn,
-        inUse: null,
-      }),
       source: normalizeRepoSource(source, customized),
     })),
 ]);
@@ -351,6 +342,17 @@ export function skillSourceOf(skill: ListedSkill): SkillSource | null {
   return skill.source !== null && skill.source.refKind === "branch"
     ? { kind: "repo", label: skill.source.label }
     : null;
+}
+
+/**
+ * The mode the review of a new skill starts on: how new skills start here, or
+ * Frozen for one that was added so, as one taken at a commit or tag is.
+ */
+export function modeOnceAccepted(
+  skill: ListedSkill,
+  newSkillsMode: NewSkillsMode,
+): SkillMode {
+  return skill.mode === "frozen" ? "frozen" : newSkillsMode;
 }
 
 /** Source badge/tooltip metadata for display, including pinned repository imports. */
@@ -382,18 +384,14 @@ export const skillListSchema = z.object({
    * leaves it out.
    */
   reviewer: z.boolean().default(false),
-  /**
-   * A new skill here starts Frozen and waits for an admin; false is
-   * Self-evolving. A server from before the setting leaves it out, and new
-   * skills there start as Self-evolving ones do.
-   */
-  newSkillsFrozen: z.boolean().default(false),
+  /** The mode a skill created here starts on. */
+  newSkillsMode: newSkillsModeSchema,
   skills: z.array(listedSkillSchema),
 });
 export type SkillList = z.infer<typeof skillListSchema>;
 
 /** `new-skills`: how new skills start here once the change is made. */
-export const newSkillsSettingSchema = z.object({ frozen: z.boolean() });
+export const newSkillsSettingSchema = z.object({ mode: newSkillsModeSchema });
 
 const deletedSkillSchema = z.object({
   skillId: z.string(),

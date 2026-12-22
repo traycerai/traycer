@@ -40,6 +40,8 @@ import {
   skillName,
   skillSourceOf,
   type ListedSkill,
+  modeOnceAccepted,
+  type NewSkillsMode,
   type SkillMode,
   type SkillPlace,
   type WaitingChange,
@@ -61,7 +63,7 @@ import {
   ONCE_ACCEPTED,
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
-  acceptingFollowsNotice,
+  acceptingStopsFollowingNotice,
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
@@ -98,6 +100,8 @@ export function SkillChangeReviewDialog(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  /** The mode new skills start on here. */
+  readonly newSkillsMode: NewSkillsMode;
   readonly steps: ReviewSteps | null;
   readonly onStep: (selection: OpenOverList) => void;
   /** The reviewer's Accept or Decline landed. */
@@ -142,12 +146,19 @@ export function SkillChangeReviewDialog(props: {
         skill={props.skill}
         changes={waitingChanges}
         initialVersion={props.change.version}
+        newSkillsMode={props.newSkillsMode}
         onDecided={props.onDecided}
         onClose={props.onClose}
       />
     );
   } else if (isNewSkill(props.skill)) {
-    reviewBody = <NewSkillReview key={changeKey} {...body} />;
+    reviewBody = (
+      <NewSkillReview
+        key={changeKey}
+        newSkillsMode={props.newSkillsMode}
+        {...body}
+      />
+    );
   } else {
     reviewBody = <ChangeReview key={changeKey} {...body} />;
   }
@@ -242,7 +253,7 @@ function ReviewDialogHeader(props: {
         ) : null}
         {showSourceChips && customized ? (
           <TooltipWrapper
-            label={customizedTooltipFor(displaySource)}
+            label={customizedTooltipFor(displaySource, props.skill.mode)}
             side="bottom"
             sideOffset={undefined}
             align="center"
@@ -389,6 +400,7 @@ function CompetingReview(props: {
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly initialVersion: string;
+  readonly newSkillsMode: NewSkillsMode;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -454,6 +466,7 @@ function CompetingReview(props: {
           changes={props.changes}
           reviewedChanges={reviewedChanges}
           change={activeChange}
+          newSkillsMode={props.newSkillsMode}
           writing={writing}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -591,11 +604,14 @@ function CompetingNewSkillReview(props: {
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly reviewedChanges: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
+  readonly newSkillsMode: NewSkillsMode;
   readonly writing: boolean;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [mode, setMode] = useState<SkillMode>("frozen");
+  const [mode, setMode] = useState<SkillMode>(() =>
+    modeOnceAccepted(props.skill, props.newSkillsMode),
+  );
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -634,7 +650,7 @@ function CompetingNewSkillReview(props: {
               change={props.change}
               inUseWhereMade={props.skill.mode === "self_evolving"}
               restores={false}
-              movesFollowsToFrozen={false}
+              stopsFollowing={false}
               personal={props.skill.owner.kind === "user"}
             />
           ) : null}
@@ -757,7 +773,6 @@ function CompetingFooter(props: {
           choose({
             choice: "accept",
             change: props.change,
-            frozen: props.mode === null ? null : props.mode !== "self_evolving",
             mode: props.mode,
           })
         }
@@ -1005,7 +1020,7 @@ function needsBuiltInClassification(
   skill: ListedSkill,
   change: WaitingChange,
 ): boolean {
-  return skill.builtIn !== null && isFollowsTextProposal(skill, change);
+  return skill.builtIn !== null && isTextProposalOverSource(skill, change);
 }
 
 function reviewClassificationReady(
@@ -1017,24 +1032,24 @@ function reviewClassificationReady(
   return restoresUntouched !== null;
 }
 
-function isFollowsTextProposal(
+function isTextProposalOverSource(
   skill: ListedSkill,
   change: WaitingChange,
 ): boolean {
   return (
-    skill.mode === "follows" &&
+    skill.mode === "auto_update" &&
     sourceUpdateName(change) === null &&
     change.changes.text &&
     !change.gone
   );
 }
 
-function changeMovesFollowsToFrozen(
+function acceptingStopsFollowing(
   skill: ListedSkill,
   change: WaitingChange,
   restoresUntouched: boolean | null,
 ): boolean {
-  if (!isFollowsTextProposal(skill, change)) return false;
+  if (!isTextProposalOverSource(skill, change)) return false;
   if (skill.builtIn !== null) return restoresUntouched === false;
   return true;
 }
@@ -1053,7 +1068,7 @@ function ChangeSummary(props: {
     !isSource &&
     props.compared !== null &&
     !movesOnly(props.compared);
-  const movesFollowsToFrozen = changeMovesFollowsToFrozen(
+  const stopsFollowing = acceptingStopsFollowing(
     props.skill,
     props.change,
     props.restoresUntouched,
@@ -1072,14 +1087,14 @@ function ChangeSummary(props: {
         />
       ) : null}
       {/* What a choice does, before the person makes it. Only the reviewer
-          has a choice. Source updates wait even on a skill that is not frozen:
-          they are only filed, and in use nowhere until accepted. */}
+          has a choice. Source updates wait even on a self-evolving skill: they
+          are only filed, and in use nowhere until accepted. */}
       {props.skill.reviewer ? (
         <DecisionNotes
           change={props.change}
           inUseWhereMade={inUseWhereMade}
           restores={props.compared?.restores === true}
-          movesFollowsToFrozen={movesFollowsToFrozen}
+          stopsFollowing={stopsFollowing}
           personal={props.skill.owner.kind === "user"}
         />
       ) : null}
@@ -1123,8 +1138,8 @@ function SourceCompare(props: {
 
 /**
  * A new skill is read, not compared: what it says, where it would apply, and
- * the lock it keeps once accepted, Frozen unless the reviewer chooses
- * otherwise. Nobody accepts a skill they have not been shown, so Accept and
+ * the mode it has once accepted, which starts as {@link modeOnceAccepted}
+ * says. Nobody accepts a skill they have not been shown, so Accept and
  * Decline wait for its files and its `SKILL.md`.
  */
 function NewSkillReview(props: {
@@ -1132,10 +1147,13 @@ function NewSkillReview(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly newSkillsMode: NewSkillsMode;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [mode, setMode] = useState<SkillMode>("frozen");
+  const [mode, setMode] = useState<SkillMode>(() =>
+    modeOnceAccepted(props.skill, props.newSkillsMode),
+  );
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -1230,14 +1248,14 @@ function NewSkillReviewSummary(props: {
       <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
         {whyLine(props.change.reason)}
       </p>
-      {/* A new skill that waits on no lock is already in use where it was
-          made, and reaches further once accepted. */}
+      {/* A new self-evolving skill is already in use where it was made, and
+          reaches further once accepted. */}
       {props.skill.reviewer ? (
         <DecisionNotes
           change={props.change}
           inUseWhereMade={props.skill.mode === "self_evolving"}
           restores={false}
-          movesFollowsToFrozen={false}
+          stopsFollowing={false}
           personal={props.skill.owner.kind === "user"}
         />
       ) : null}
@@ -1276,8 +1294,8 @@ function DecisionNotes(props: {
   readonly inUseWhereMade: boolean;
   /** Accepting it brings back a skill that was removed. */
   readonly restores: boolean;
-  /** Accepting a text change on a Follows skill moves it to Frozen. */
-  readonly movesFollowsToFrozen: boolean;
+  /** Accepting a text change on a skill that takes its source's updates moves it to Supervised. */
+  readonly stopsFollowing: boolean;
   readonly personal: boolean;
 }): ReactNode {
   return (
@@ -1292,9 +1310,9 @@ function DecisionNotes(props: {
       {props.restores ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
       ) : null}
-      {props.movesFollowsToFrozen ? (
+      {props.stopsFollowing ? (
         <p className="text-muted-foreground">
-          {acceptingFollowsNotice(props.personal)}
+          {acceptingStopsFollowingNotice(props.personal)}
         </p>
       ) : null}
     </>
@@ -1411,8 +1429,6 @@ function ReviewerFooter(props: {
             choose({
               choice: "accept",
               change: props.change,
-              frozen:
-                props.mode === null ? null : props.mode !== "self_evolving",
               mode: props.mode,
             })
           }

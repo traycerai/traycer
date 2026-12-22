@@ -26,10 +26,11 @@ import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
   READ_SKILL_FAILED,
-  RESTORE_MOVES_TO_FROZEN_TITLE,
+  RESTORE_STOPS_FOLLOWING_TITLE,
+  UNAVAILABLE_WHILE_FROZEN,
   UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
-  restoreMovesToFrozenDescription,
+  restoreStopsFollowingDescription,
 } from "./skill-dialog-words";
 import type {
   ListedSkill,
@@ -77,8 +78,9 @@ export function SkillHistoryTab(props: {
           : {
               skill: changeable,
               available: props.canRestore,
-              waiting: skill.waiting.length > 0,
-              confirmMovesToFrozen: skill.mode === "follows" && skill.reviewer,
+              unavailable: restoreUnavailable(skill),
+              confirmStopsFollowing:
+                skill.mode === "auto_update" && skill.reviewer,
               personal: skill.owner.kind === "user",
               markerVersion:
                 skill.builtIn?.settled ?? skill.source?.settled ?? null,
@@ -92,16 +94,22 @@ export function SkillHistoryTab(props: {
   );
 }
 
+/** Why "Restore this version" is off on the skill; null while it is offered. */
+function restoreUnavailable(skill: ListedSkill): string | null {
+  if (skill.mode === "frozen") return UNAVAILABLE_WHILE_FROZEN;
+  return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
+}
+
 /**
  * What "Restore this version" writes to: the skill as it can change, whether
- * the person may restore now, whether a change waits on the skill, which
- * draws it off and says so, and what follows a restore.
+ * the person may restore now, what about the skill turns it off, which draws
+ * it off and says so, and what follows a restore.
  */
 type RestoreTarget = {
   readonly skill: ChangeableSkill;
   readonly available: boolean;
-  readonly waiting: boolean;
-  readonly confirmMovesToFrozen: boolean;
+  readonly unavailable: string | null;
+  readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
   readonly markerVersion: string | null;
   readonly onRestored: (version: string) => void;
@@ -327,9 +335,9 @@ function ChosenEntry(props: {
         {HISTORY_EVENTS[entry.event].said}
       </p>
     );
-  const confirmMovesToFrozen =
+  const confirmStopsFollowing =
     props.restore !== null &&
-    props.restore.confirmMovesToFrozen &&
+    props.restore.confirmStopsFollowing &&
     (entry.customized ?? entry.version !== props.restore.markerVersion);
   return (
     <EntryComparison
@@ -346,8 +354,8 @@ function ChosenEntry(props: {
             skill={props.restore.skill}
             version={entry.version}
             available={props.restore.available}
-            waiting={props.restore.waiting}
-            confirmMovesToFrozen={confirmMovesToFrozen}
+            unavailable={props.restore.unavailable}
+            confirmStopsFollowing={confirmStopsFollowing}
             personal={props.restore.personal}
             onRestored={props.restore.onRestored}
           />
@@ -396,10 +404,10 @@ function EntryComparison(props: {
 
 /**
  * History stays on the version restored from; the new one lands on top.
- * While a change waits it is drawn off and says why (`unavailableAria`), and
- * restores nothing.
+ * Where the skill turns it off it is drawn off and says why
+ * (`unavailableAria`), and restores nothing.
  */
-function RestoreMovesToFrozenDialog(props: {
+function RestoreStopsFollowingDialog(props: {
   readonly personal: boolean;
   readonly pending: boolean;
   readonly confirmDisabled: boolean;
@@ -420,10 +428,10 @@ function RestoreMovesToFrozenDialog(props: {
       >
         <div className="flex flex-col gap-1.5 p-5">
           <DialogTitle className="wrap-anywhere">
-            {RESTORE_MOVES_TO_FROZEN_TITLE}
+            {RESTORE_STOPS_FOLLOWING_TITLE}
           </DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {restoreMovesToFrozenDescription(props.personal)}
+            {restoreStopsFollowingDescription(props.personal)}
           </DialogDescription>
         </div>
         <DialogFooter>
@@ -456,8 +464,8 @@ function RestoreThisVersion(props: {
   readonly skill: ChangeableSkill;
   readonly version: string;
   readonly available: boolean;
-  readonly waiting: boolean;
-  readonly confirmMovesToFrozen: boolean;
+  readonly unavailable: string | null;
+  readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
@@ -468,17 +476,17 @@ function RestoreThisVersion(props: {
     props.onRestored(request.version),
   );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
-  const canRestore = props.available && !props.waiting;
+  const reason = props.unavailable;
+  const canRestore = props.available && reason === null;
   // Keep the confirmation open across brief background list refreshes
   // (`props.available` temporarily false while `storeStatus === "reading"`),
-  // disabling only the Restore button meanwhile, and close it if a waiting
-  // change arrives or the skill stops requiring the moves-to-Frozen notice.
+  // disabling only the Restore button meanwhile, and close it if the skill
+  // turns restoring off or no longer needs the notice.
   const showConfirm =
     confirmTarget !== null &&
-    (restore.isPending || (props.confirmMovesToFrozen && !props.waiting));
+    (restore.isPending || (props.confirmStopsFollowing && reason === null));
   if (confirmTarget !== null && !showConfirm) setConfirmTarget(null);
   const activeConfirm = showConfirm ? confirmTarget : null;
-  const reason = props.waiting ? UNAVAILABLE_WHILE_WAITING : null;
   const runRestore = (base: string): void => {
     if (!canRestore) return;
     restore.mutate(
@@ -498,12 +506,12 @@ function RestoreThisVersion(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={!props.waiting && (writing || !props.available)}
+          disabled={reason === null && (writing || !props.available)}
           {...unavailableAria(reason)}
           className="aria-disabled:opacity-50"
           onClick={() => {
             if (!canRestore) return;
-            if (props.confirmMovesToFrozen)
+            if (props.confirmStopsFollowing)
               setConfirmTarget({ base: props.skill.base });
             else runRestore(props.skill.base);
           }}
@@ -513,7 +521,7 @@ function RestoreThisVersion(props: {
         </Button>
       </TooltipWrapper>
       {activeConfirm !== null ? (
-        <RestoreMovesToFrozenDialog
+        <RestoreStopsFollowingDialog
           personal={props.personal}
           pending={restore.isPending}
           confirmDisabled={writing || !canRestore}
