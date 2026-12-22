@@ -15,6 +15,10 @@ import {
   type LandingComposerActions,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import {
+  __resetTabNavigationHydrationForTesting,
+  tabNavigationController,
+} from "@/lib/tab-navigation";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -1268,7 +1272,7 @@ describe("useLandingComposerActions durable create intent", () => {
     },
   );
 
-  it.each(["the sent draft", "another task"] as const)(
+  it.each(["the sent draft", "newer typing", "another task"] as const)(
     "opens the task Retry confirms according to the tab on screen: %s",
     async (shown) => {
       recordNegotiatedHostManifest(TEST_HOST_ID, {
@@ -1279,7 +1283,7 @@ describe("useLandingComposerActions durable create intent", () => {
       const otherTabId = useEpicCanvasStore
         .getState()
         .openEpicTabInBackground("epic-other", "Other task");
-      const { result } = setupActionsHarness(draftId);
+      const { result, runtime } = setupActionsHarness(draftId);
       loseFirstAnswer();
       pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
       const completed = submitUntilSettled(result.current.actions, draftId);
@@ -1290,6 +1294,13 @@ describe("useLandingComposerActions durable create intent", () => {
       const { epicId } = sentIdsAt(0);
       const row = handoffOf(epicId);
       if (row === null) throw new Error("expected the saved opening");
+      const newer = jsonContentForPrompt("newer words");
+      if (shown === "newer typing") {
+        act(() => {
+          runtime.setSnapshot(newer, null);
+          runtime.flush();
+        });
+      }
       if (shown === "another task") {
         act(() => {
           const ref = { kind: "epic" as const, id: otherTabId };
@@ -1307,21 +1318,88 @@ describe("useLandingComposerActions durable create intent", () => {
       await act(() => locks.idle());
 
       expect(
-        useLandingDraftStore.getState().drafts.map(({ id }) => id),
-      ).not.toContain(draftId);
+        useLandingDraftStore
+          .getState()
+          .drafts.filter(({ id }) => id === draftId)
+          .map(({ content }) => content),
+      ).toEqual(shown === "newer typing" ? [newer] : []);
       expect(
         Object.values(useEpicCanvasStore.getState().tabsById).filter(
           (tab) => tab?.epicId === epicId,
         ),
       ).toHaveLength(1);
       expect(epicIdOnScreen()).toBe(
-        shown === "the sent draft" ? epicId : "epic-other",
+        {
+          "the sent draft": epicId,
+          "newer typing": null,
+          "another task": "epic-other",
+        }[shown],
       );
       expect(landingMocks.navigate).toHaveBeenCalledTimes(
         shown === "the sent draft" ? 1 : 0,
       );
     },
   );
+
+  it("leaves the starting route alone when a frame confirms the task before the window's tabs load", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    onTestFinished(resetDoorbellHosts);
+    const draftId = "draft-cold-start";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
+    landingMocks.request.mockImplementation((method, payload) =>
+      Promise.resolve(
+        method === "epic.create"
+          ? createIntentAnswer(payload, 2, () => ({
+              kind: "creating-task",
+              backend: "records",
+              retry: null,
+            }))
+          : {},
+      ),
+    );
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const completed = submitUntilSettled(result.current.actions, draftId);
+    await act(async () => {
+      await completed;
+      await locks.idle();
+    });
+    const { epicId } = sentIdsAt(0);
+
+    __resetTabNavigationHydrationForTesting();
+    render(<MountedOpeningIntentStreams />);
+    const session = doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
+    if (session === undefined) throw new Error("expected an open stream");
+    const { intent } = createIntentAnswer(epicCreateCalls()[0][1], 3, () => ({
+      kind: "chat-committed",
+      chatKind: "bot",
+      task: taskFixture(epicId),
+      permissionState: "verified",
+      retry: null,
+    }));
+    act(() => {
+      session.emit(
+        { kind: "transition", hasBinaryPayload: false, intent },
+        null,
+      );
+    });
+    await act(() => locks.idle());
+    const { result: navigate } = renderHook(() => useNavigate());
+    act(() => {
+      tabNavigationController.setHydrationReady(true, navigate.current, false);
+    });
+
+    expect(handoffOf(epicId)?.opening?.intent?.kind).toBe("chat-committed");
+    expect(
+      Object.values(useEpicCanvasStore.getState().tabsById).map(
+        (tab) => tab?.epicId,
+      ),
+    ).toEqual([epicId]);
+    expect(epicIdOnScreen()).toBeNull();
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+  });
 
   it("Retry releases the pick made before the draft existed and keeps newer typing", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {

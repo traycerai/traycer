@@ -93,6 +93,7 @@ import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-s
 import {
   consumeConfirmedLandingDraft,
   flushLandingDraftProjection,
+  placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -143,6 +144,7 @@ import {
   existingEpicTabIntent,
   navigateToTabIntent,
   openExactEpicTabIntent,
+  tabNavigationController,
 } from "@/lib/tab-navigation";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -863,15 +865,19 @@ function settleConfirmedOpening(
   draftRuntimeRegistry
     .getOrHydrate(opening.draftId)
     ?.pendingTask.settleOpening(epicId, []);
-  const released = releaseConfirmedOpening(row, opening, hostId, userId);
-  if (released && replaceShownDraft(opening.draftId, epicId, navigate)) return;
-  placeCreatedEpicInBackground(epicId, "");
-  if (released) useLandingDraftStore.getState().deleteDraft(opening.draftId);
+  const { draftId } = opening;
+  placeConfirmedLandingDraft(draftId, () => {
+    const released = releaseConfirmedOpening(row, opening, hostId, userId);
+    if (released && replaceShownDraft(draftId, epicId, navigate)) return;
+    placeCreatedEpicInBackground(epicId, "");
+    if (released) useLandingDraftStore.getState().deleteDraft(draftId);
+  });
 }
 
 /**
  * Opens the confirmed task in the tab of the draft it came from, as a Send
- * does. `false` when the person is on another tab or the task already has one.
+ * does. `false` when the person is on another tab, the task already has one, or
+ * the window has not settled which route it starts on.
  */
 function replaceShownDraft(
   draftId: string,
@@ -879,6 +885,7 @@ function replaceShownDraft(
   navigate: UseNavigateResult<string>,
 ): boolean {
   if (
+    !tabNavigationController.hasHydrated() ||
     !draftOwnsFocusedRoute(draftId) ||
     resolveTabIdForEpic(useEpicCanvasStore.getState(), epicId) !== null
   )
