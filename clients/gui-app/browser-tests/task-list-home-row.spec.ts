@@ -117,6 +117,20 @@ test.describe("desktop 1280", () => {
     expect(await background(home)).not.toBe(resting);
   });
 
+  test("the only section draws no line under its last task, and one once it is folded", async ({
+    page,
+  }) => {
+    await openStrip(page, true, 3, "host=1&listing=1");
+    const section = page.locator("[data-task-list-section]");
+    await expect(section).toHaveCount(1);
+    await expect(page.locator("[data-task-list-row]")).toHaveCount(3);
+    await expect(section).toHaveCSS("border-bottom-width", "0px");
+
+    await headingButtons(page).click();
+    await expect(page.locator("[data-task-list-row]")).toHaveCount(0);
+    await expect(section).toHaveCSS("border-bottom-width", "1px");
+  });
+
   test("collapsed rail: the divider, then Home's tile centred on the rail", async ({
     page,
   }) => {

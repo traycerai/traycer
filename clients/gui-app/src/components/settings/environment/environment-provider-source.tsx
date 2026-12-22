@@ -1177,7 +1177,7 @@ function EnvironmentProviderEnvSection(props: {
             <div className="flex flex-wrap items-center gap-2">
               <ProviderRowDetails
                 kind={item.kind}
-                itemKey={item.key}
+                itemKey={item.storedKey ?? item.key}
                 title={item.key}
               />
               <UsedByHostsLabel

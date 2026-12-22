@@ -12,6 +12,7 @@ import {
 import { ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
+import { canonicalEnvOverrideKey } from "@traycer/protocol/host/environment/env-override-key";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { Button } from "@/components/ui/button";
@@ -163,7 +164,7 @@ function resolveHostHasSaveAndNextField(input: {
   const projected =
     envItems !== null &&
     projectEnvItemsForHost(envItems, "env_override", targetOs, prefix).some(
-      (item) => item.key === fullKey,
+      (item) => canonicalEnvOverrideKey(item.key) === fullKey,
     );
   return (
     projected ||

@@ -23,6 +23,7 @@ import type {
 } from "@traycer-clients/shared/environment/host-overrides";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
+import { envOverrideVarNameForHarness } from "@traycer/protocol/host/environment/env-override-key";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -619,6 +620,17 @@ export type HostOverrideDrafts = Readonly<
   Partial<Record<string, HostOverrideDraft>>
 >;
 
+function inheritedEnvVarName(
+  itemKey: string,
+  harnessId: string,
+  prefix: string,
+): string {
+  return (
+    envOverrideVarNameForHarness(itemKey, harnessId) ??
+    stripPrefix(itemKey, prefix)
+  );
+}
+
 export function HostEnvSegment(props: {
   readonly environmentId: string;
   readonly hostId: string;
@@ -724,7 +736,7 @@ export function HostEnvSegment(props: {
   const rowRefs = useRef(new Map<string, HTMLInputElement>());
   const lastFocusedSignatureRef = useRef<string | null>(null);
   const targetFocusName =
-    focusKey === null ? null : stripPrefix(focusKey, prefix);
+    focusKey === null ? null : inheritedEnvVarName(focusKey, harnessId, prefix);
 
   useEffect(() => {
     if (targetFocusName === null) {
@@ -983,13 +995,14 @@ export function HostEnvSegment(props: {
 
         <ul className="divide-y divide-border/50">
           {envRows.map((item) => {
-            const varName = stripPrefix(item.key, prefix);
-            const overrideRow = overrideByKey.get(item.key) ?? null;
+            const varName = inheritedEnvVarName(item.key, harnessId, prefix);
+            const canonicalKey = `${prefix}${varName}`;
+            const overrideRow = overrideByKey.get(canonicalKey) ?? null;
             const effectiveValue =
               overrideRow !== null
                 ? readTextValue(overrideRow.value)
                 : readTextValue(item.value);
-            const draftKey = `env_override:${item.key}`;
+            const draftKey = `env_override:${canonicalKey}`;
             const effective = {
               value: effectiveValue,
               revision: overrideRow?.revision ?? null,
@@ -997,7 +1010,7 @@ export function HostEnvSegment(props: {
             const draft = drafts[draftKey] ?? effective;
             return (
               <HostInheritedEnvRow
-                key={item.key}
+                key={canonicalKey}
                 varName={varName}
                 providerId={providerId}
                 hostDisplayName={hostDisplayName}
@@ -1018,7 +1031,7 @@ export function HostEnvSegment(props: {
                 onSave={(action) =>
                   saveOverride({
                     kind: "env_override",
-                    fullKey: item.key,
+                    fullKey: canonicalKey,
                     varName,
                     ...draft,
                     issueKey: draftKey,
@@ -1027,7 +1040,7 @@ export function HostEnvSegment(props: {
                   })
                 }
                 onReset={(revision) => {
-                  void removeOverride("env_override", item.key, revision);
+                  void removeOverride("env_override", canonicalKey, revision);
                 }}
               />
             );

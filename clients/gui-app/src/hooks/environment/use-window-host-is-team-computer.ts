@@ -2,7 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
-import { useOptionalHostClient } from "@/lib/host";
+import { useHostClient } from "@/lib/host";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
@@ -31,7 +31,7 @@ export function usePhysicalHostOwnership(): WindowHostOwnership {
 
 /** Callers treat `unknown` as `team` until the registry answers. */
 export function useWindowHostOwnership(): WindowHostOwnership {
-  const client = useOptionalHostClient();
+  const client = useHostClient();
   const registered = useRegisteredHosts();
   const teamComputerIds = useMemo(
     () =>
@@ -45,7 +45,7 @@ export function useWindowHostOwnership(): WindowHostOwnership {
     [registered.data],
   );
   const read = useCallback((): WindowHostOwnership => {
-    const entry = client?.getActiveHost() ?? null;
+    const entry = client.getActiveHost();
     if (entry === null) return "not-team";
     if (isRemoteHostDirectoryEntry(entry)) {
       return entry.sandbox === null && entry.owner?.kind === "team"

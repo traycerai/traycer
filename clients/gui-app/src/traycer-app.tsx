@@ -394,7 +394,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               any host, a remote one included, rings that host's
                               own doorbell. */}
                     <CloudRecoveryDoorbellMount />
-                    <OpeningIntentStreams />
+                    <OpeningIntentStreams navigate={props.router.navigate} />
                     {/* Outside the default-host gate too: a list read from
                               another computer listens on that computer's
                               own provider changes. */}

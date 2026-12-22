@@ -8,7 +8,12 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { GITHUB_CONNECT_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentConfigurationItemPutRequest } from "@traycer/protocol/host/environment/configuration-contracts";
-import { ITEM_OS_VALUES } from "./authn-environment-schemas";
+import {
+  ITEM_OS_VALUES,
+  authnMcpServersResponseSchema,
+  hasMcpServerOwnCredential,
+  isMcpServerOAuthConnected,
+} from "./authn-environment-schemas";
 import {
   EnvironmentCloudError,
   NEEDS_PERMISSION_MESSAGE,
@@ -300,15 +305,10 @@ export async function deleteHostOverride(
   return writeRefusal(answer) ?? { outcome: "saved", row: null };
 }
 
-const mcpServerNamesSchema = lazySchema(() =>
-  z.object({
-    servers: z.array(z.object({ id: z.string().min(1), name: z.string() })),
-  }),
-);
-
 export interface McpServerName {
   readonly id: string;
   readonly name: string;
+  readonly oauthDisconnected: boolean;
 }
 
 /** The environment's connectors by id, for naming a host's connector switch. */
@@ -323,8 +323,14 @@ export async function listMcpServerNames(
     null,
   );
   throwIfNotReadable(answer);
-  return parseSettings(answer, mcpServerNamesSchema).servers.map((server) => ({
-    id: server.id,
-    name: server.name,
-  }));
+  return parseSettings(answer, authnMcpServersResponseSchema).servers.map(
+    (server) => ({
+      id: server.id,
+      name: server.name,
+      oauthDisconnected:
+        server.authType === "OAUTH" &&
+        !isMcpServerOAuthConnected(server) &&
+        !hasMcpServerOwnCredential(server),
+    }),
+  );
 }

@@ -1664,12 +1664,17 @@ it("replays a tap and typing held during wake with the same outcome as after ope
   for (const action of [
     {
       perform: tap,
-      outcome: ["down", "up"].map((type) => ({
-        kind: "pointer",
-        type,
-        castSequence: null,
-        viewportEpoch: null,
-      })),
+      // Nothing is painted to aim at, so a tap takes control and lands nothing.
+      outcome: [
+        {
+          kind: "pointer",
+          type: "wheel",
+          deltaX: 0,
+          deltaY: 0,
+          castSequence: null,
+          viewportEpoch: null,
+        },
+      ],
     },
     { perform: typeText, outcome: [{ kind: "insertText", text: "a" }] },
   ]) {

@@ -547,36 +547,28 @@ describe("canonical environment placement", () => {
     ]);
   });
 
-  it("holds pre-@1.6 ownerUnverified context-only rows in Shared unless an explicit owner or local home is known", () => {
-    const ambiguousTeam = row("unverified-team", {
-      ownerEnvironmentId: undefined,
-      ownerUnverified: true,
-      accessType: "organization",
-      permissionRole: "editor",
-      permissionUserId: OTHER,
-      organizationId: TEAM.ownerId,
-    });
-    const verifiedLegacyTeam = row("verified-legacy-team", {
-      ownerEnvironmentId: undefined,
-      ownerUnverified: false,
-      accessType: "organization",
-      permissionRole: "editor",
-      permissionUserId: OTHER,
-      organizationId: TEAM.ownerId,
-    });
-    const unverifiedLocal = {
-      ...onComputer("local-old"),
-      ownerUnverified: true,
-    };
-
+  it("files a row whose host named no owner by its permission", () => {
+    const unverified = { ownerEnvironmentId: undefined, ownerUnverified: true };
     const model = group(
-      [ambiguousTeam, verifiedLegacyTeam, unverifiedLocal],
+      [
+        row("own", unverified),
+        row("team", {
+          ...unverified,
+          accessType: "organization",
+          permissionRole: "editor",
+          permissionUserId: OTHER,
+          organizationId: TEAM.ownerId,
+        }),
+        row("invited", { ...unverified, permissionRole: "editor" }),
+        { ...onComputer("local-old"), ownerUnverified: true },
+      ],
       "environment",
     );
     expect(layout(model.sections)).toEqual([
-      [TEAM.environmentId, "acme", ["verified-legacy-team"]],
+      ["personal", "Personal", ["own"]],
+      [TEAM.environmentId, "acme", ["team"]],
       [`local:${HOST_A}`, "Ada's Mac", ["local-old"]],
-      ["shared", "Shared", ["unverified-team"]],
+      ["shared", "Shared", ["invited"]],
     ]);
   });
 });

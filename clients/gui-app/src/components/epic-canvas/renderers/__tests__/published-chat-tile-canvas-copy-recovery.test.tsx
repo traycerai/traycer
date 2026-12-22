@@ -12,7 +12,7 @@ import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-t
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 describe("TabGroupView with the live and published chat renderers", () => {
   const canvas = mountPublishedChatCanvas();

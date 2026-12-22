@@ -47,6 +47,8 @@ import {
   authnMcpServerResponseSchema,
   authnMcpServersResponseSchema,
   authnConnectorSecretsSchema,
+  hasMcpServerOwnCredential,
+  isMcpServerOAuthConnected,
   type AuthnHarnessConnection,
   type AuthnItemRow,
   type AuthnMcpServer,
@@ -583,15 +585,8 @@ export async function listConfigurationMcpServers(
           ? {}
           : { managedGithub: server.managedGithub }),
         oauthPresent: server.credentials.oauth.present,
-        oauthConnected:
-          server.status === "CONNECTED" &&
-          server.authType === "OAUTH" &&
-          server.credentials.oauth.present &&
-          server.credentials.pat.present &&
-          !server.credentials.customHeaders.present,
-        ownCredential:
-          server.credentials.customHeaders.present ||
-          (server.credentials.pat.present && !server.credentials.oauth.present),
+        oauthConnected: isMcpServerOAuthConnected(server),
+        ownCredential: hasMcpServerOwnCredential(server),
         credential: listedCredential(server),
         item:
           item === undefined

@@ -1,3 +1,5 @@
+import { taskAttention } from "@/components/task-bots/task-panel/task-attention";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
@@ -730,6 +732,42 @@ describe("cloud notification indicator derivation", () => {
       ).chats["chat-1"];
 
     expect(resultFor("long_turn")).toEqual(resultFor("provider_buffering"));
+  });
+
+  it("keeps an unread task reachable even when only an archived worker replied", () => {
+    const chat = {
+      id: "worker",
+      hostId: "host-b",
+      updatedAt: 2,
+      archivedAt: 3,
+      chatKind: "agent",
+    };
+    const result = selectCloudNotificationIndicators(
+      rowsById([
+        stoppedAt({
+          entryId: "worker-done",
+          severity: "done",
+          readAt: null,
+          updatedAt: 2,
+          chatId: chat.id,
+        }),
+      ]),
+      ["epic-1"],
+      [chat.id],
+    );
+    expect(result.epics["epic-1"].unreadDone).toBe(true);
+    const unread = new Map([
+      [chatFailureKey(chat.hostId, chat.id), result.chats[chat.id].unreadDone],
+    ]);
+    expect(
+      taskAttention({
+        chats: [chat],
+        needsYou: new Map(),
+        failures: new Map(),
+        unread,
+        artifacts: [],
+      }),
+    ).toEqual([{ kind: "chat", id: "worker", tone: "unread", updatedAt: 2 }]);
   });
 
   it("lets a later completion own the glyph while retaining the failure row", () => {

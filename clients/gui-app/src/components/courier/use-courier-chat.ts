@@ -122,7 +122,7 @@ export function useDrawnOldHistory(
 
 /**
  * Whether this chat draws as a conversation: a bot's chat or thread this
- * device does not keep in Detailed view, once its history is settled (`pending`
+ * device does not show in Detailed view, once its history is settled (`pending`
  * and `unavailable` select neither view).
  */
 export function useCourierChatSkin(chatId: string): boolean {
@@ -185,16 +185,26 @@ function viewSelectable(
 
 /**
  * Whether this is a bot's chat that, as loaded here, holds nothing yet: a
- * view picked in it is also the view the bots made after it start in.
+ * view picked in it is also this device's default view. A published copy whose
+ * record the task does not hold is a bot's when its summary says so.
  */
 export function useIsUnwrittenBot(
   chatId: string,
   loaded: boolean,
   hasMessages: boolean,
 ): boolean {
+  const cloudContext = use(PublishedCloudChatHistoryContext);
+  const cloudBot =
+    cloudContext !== null &&
+    cloudContext.chatId === chatId &&
+    cloudContext.chatKind === "bot" &&
+    cloudContext.threadOf === undefined;
   const bot = useMaybeEpicStore(
-    (s) => taskChatRole(s, chatId) === "bot",
-    false,
+    (s) =>
+      Object.hasOwn(s.chats.byId, chatId)
+        ? taskChatRole(s, chatId) === "bot"
+        : cloudBot,
+    cloudBot,
   );
   return bot && loaded && !hasMessages;
 }

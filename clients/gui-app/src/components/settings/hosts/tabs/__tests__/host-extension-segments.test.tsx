@@ -1,3 +1,4 @@
+import { useState } from "react";
 import "../../../../../../__tests__/test-browser-apis";
 import {
   act,
@@ -8,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { z } from "zod";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
@@ -24,6 +25,9 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
 import { listedSkill } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import { OVERRIDE_WRITE_FAILED } from "@/hooks/environment/use-host-override-mutations";
+import { useHostOverridesQuery } from "@/hooks/environment/use-host-overrides-query";
 import { providersMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import { hostOverrideMutationKeys } from "@/lib/query-keys/host-override-keys";
 import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
@@ -42,7 +46,19 @@ import {
   teamPageSignedIn,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import {
+  CONNECTOR_SERVICES_PATH,
+  SELECTED_TOOLS_SERVER_ID,
+  TOOLS_ACTION_SNAPSHOT,
+  githubAccount,
+  githubRow,
+  managedGithubServer,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
+import { authnMcpServer } from "@/components/settings/environment/__tests__/team-environment-cloud-handlers";
+import {
+  declaredServer,
   negotiateMethodsOn,
   providerState,
   reachableHost,
@@ -80,8 +96,10 @@ const removalMethods = {
   "providers.nativeMutate": SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.version,
 };
 const connectorPath = "GET /api/v3/environments/env-a/mcp-servers";
+const connectorServicesPath = `GET ${CONNECTOR_SERVICES_PATH}`;
 
-async function mountHostHarness(
+async function mountHostHarnessWithSource(
+  source: ConfigurationSource,
   extraHandlers: MockHandlerMap<HostRpcRegistry>,
 ) {
   negotiateMethodsOn(localHostId, {
@@ -89,7 +107,7 @@ async function mountHostHarness(
     "providers.nativeMutate":
       ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION.version,
   });
-  const harness = mountSignedInTeamPage(poolSource("editor"), {
+  const harness = mountSignedInTeamPage(source, {
     ...providerHandlers(() => []),
     "environment.host.list": () => ({
       hosts: [{ ...reachableHost, hostId: localHostId, hostLabel: "Mock Mac" }],
@@ -101,6 +119,9 @@ async function mountHostHarness(
   harness.cloudResponses.set(connectorPath, () =>
     jsonEnvironmentAnswer({ servers: [] }),
   );
+  harness.cloudResponses.set(connectorServicesPath, () =>
+    jsonEnvironmentAnswer({ connectors: [] }),
+  );
   const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
   skillsRequest.mockResolvedValue({
     kind: "answered",
@@ -110,6 +131,12 @@ async function mountHostHarness(
     }),
   });
   return { ...harness, skillsRequest };
+}
+
+async function mountHostHarness(
+  extraHandlers: MockHandlerMap<HostRpcRegistry>,
+) {
+  return mountHostHarnessWithSource(poolSource("editor"), extraHandlers);
 }
 
 function readiness() {
@@ -995,7 +1022,11 @@ describe("host extension segments", () => {
       updatedAt: "2026-12-18T00:00:00.000Z",
     };
     harness.cloudResponses.set(connectorPath, () =>
-      jsonEnvironmentAnswer({ servers: [{ id: "docs", name: "Docs" }] }),
+      jsonEnvironmentAnswer({
+        servers: [
+          authnMcpServer(declaredServer({ serverId: "docs", name: "Docs" })),
+        ],
+      }),
     );
     const path = `/api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`;
     harness.cloudResponses.set(`PUT ${path}`, () => ({
@@ -1042,7 +1073,11 @@ describe("host extension segments", () => {
     const path = `/api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`;
     const deletes: unknown[] = [];
     harness.cloudResponses.set(connectorPath, () =>
-      jsonEnvironmentAnswer({ servers: [{ id: "docs", name: "Docs" }] }),
+      jsonEnvironmentAnswer({
+        servers: [
+          authnMcpServer(declaredServer({ serverId: "docs", name: "Docs" })),
+        ],
+      }),
     );
     harness.cloudResponses.set(`DELETE ${path}`, (request) => {
       deletes.push(request.body);
@@ -1847,4 +1882,1176 @@ describe("host extension segments", () => {
       expect(listReads).toBe(2);
     },
   );
+});
+
+function oauthServerFixture(options: {
+  readonly id: string;
+  readonly name: string;
+  readonly url: string;
+  readonly status: "CONNECTED" | "DISCONNECTED";
+  readonly oauthPresent: boolean;
+  readonly patPresent: boolean;
+  readonly customHeadersPresent: boolean;
+}) {
+  return {
+    ...authnMcpServer(
+      declaredServer({
+        serverId: options.id,
+        name: options.name,
+        url: options.url,
+      }),
+    ),
+    status: options.status,
+    authType: "OAUTH" as const,
+    credentials: {
+      pat: {
+        present: options.patPresent,
+        secretId:
+          options.patPresent && options.oauthPresent ? "relay-key" : null,
+      },
+      customHeaders: { present: options.customHeadersPresent, secretId: null },
+      oauth: { present: options.oauthPresent },
+    },
+  };
+}
+
+function connectorRowByName(name: string): HTMLElement {
+  const row = screen.getByText(name, { exact: true }).closest("li");
+  if (!(row instanceof HTMLElement)) {
+    throw new Error(`Missing connector row for ${name}`);
+  }
+  return row;
+}
+
+function setTogglePutHandler(
+  harness: TeamPageHarness,
+  puts: Array<{
+    readonly key: string;
+    readonly value: unknown;
+    readonly revision: string | null;
+  }>,
+): void {
+  harness.cloudResponses.set(
+    `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`,
+    ({ body }) => {
+      const parsed = z
+        .object({
+          key: z.string(),
+          value: z.object({ enabled: z.boolean() }),
+          revision: z.string().nullable(),
+        })
+        .parse(body);
+      puts.push(parsed);
+      return jsonEnvironmentAnswer({
+        override: {
+          hostId: localHostId,
+          kind: "mcp_server_toggle",
+          key: parsed.key,
+          value: parsed.value,
+          revision: String(Number(parsed.revision ?? "0") + 1),
+          updatedAt: "2026-12-22T00:00:00.000Z",
+        },
+      });
+    },
+  );
+}
+
+describe("host connector status words", () => {
+  it("shows Not connected for a lapsed OAuth connector with an override and keeps switch and reset working", async () => {
+    const harness = await mountHostHarness({});
+    const gitlabId = SELECTED_TOOLS_SERVER_ID;
+    const gitlabServer = oauthServerFixture({
+      id: gitlabId,
+      name: "gitlab",
+      url: "https://gitlab.com/api/v4/mcp",
+      status: "DISCONNECTED",
+      oauthPresent: true,
+      patPresent: true,
+      customHeadersPresent: false,
+    });
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({ servers: [gitlabServer] }),
+    );
+    harness.cloudResponses.set(connectorServicesPath, () =>
+      jsonEnvironmentAnswer({
+        connectors: [
+          {
+            catalogueId: "gitlab",
+            tools: { status: "disconnected", serverId: gitlabId },
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    );
+    const initialOverride: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "mcp_server_toggle",
+      key: `claude:${gitlabId}`,
+      value: { enabled: true },
+      revision: "3",
+      updatedAt: "2026-12-22T00:00:00.000Z",
+    };
+    const puts: unknown[] = [];
+    const deletes: unknown[] = [];
+    let setOverrides: ((rows: readonly HostOverrideRow[]) => void) | null =
+      null;
+    harness.cloudResponses.set(
+      `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`,
+      ({ body }) => {
+        const parsed = z
+          .object({
+            key: z.string(),
+            value: z.object({ enabled: z.boolean() }),
+            revision: z.string().nullable(),
+          })
+          .parse(body);
+        puts.push(parsed);
+        const next: HostOverrideRow = {
+          hostId: localHostId,
+          kind: "mcp_server_toggle",
+          key: parsed.key,
+          value: parsed.value,
+          revision: "4",
+          updatedAt: "2026-12-22T00:00:00.000Z",
+        };
+        setOverrides?.([next]);
+        return jsonEnvironmentAnswer({ override: next });
+      },
+    );
+    harness.cloudResponses.set(
+      `DELETE /api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`,
+      ({ body }) => {
+        deletes.push(body);
+        setOverrides?.([]);
+        return jsonEnvironmentAnswer({});
+      },
+    );
+    const envItem = configurationItem({
+      kind: "mcp_server",
+      key: "gitlab",
+      value: { mcpServerId: gitlabId, toolToggles: {}, offFor: [] },
+    });
+    function Harness() {
+      const [overrides, setState] = useState<readonly HostOverrideRow[]>([
+        initialOverride,
+      ]);
+      setOverrides = setState;
+      return (
+        <HostConnectorsSegment
+          {...emptySegmentProps()}
+          envItems={[envItem]}
+          overrides={overrides}
+        />
+      );
+    }
+    render(<Harness />, { wrapper: harness.Wrapper });
+
+    const row = await waitFor(() => connectorRowByName("gitlab"));
+    await waitFor(() => {
+      expect(within(row).getByText("Not connected")).toBeTruthy();
+    });
+    expect(within(row).queryByText("Connected")).toBeNull();
+    expect(within(row).queryByText("Disabled")).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(
+      within(row).getByRole("switch", {
+        name: "gitlab for Claude Code on Mock Mac",
+      }),
+    );
+    await waitFor(() => {
+      expect(puts).toEqual([
+        {
+          key: `claude:${gitlabId}`,
+          value: { enabled: false },
+          revision: "3",
+        },
+      ]);
+    });
+    expect(await within(row).findByText("Disabled")).toBeTruthy();
+
+    await user.click(within(row).getByRole("button", { name: "Use default" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
+    );
+    await waitFor(() => {
+      expect(deletes).toEqual([{ key: `claude:${gitlabId}`, revision: "4" }]);
+    });
+    expect(await within(row).findByText("Not connected")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      title: "bot side is connected and tools are disconnected",
+      toolsStatus: "disconnected" as const,
+      eventsStatus: "connected" as const,
+      serverConnected: false,
+    },
+    {
+      title: "tools are connected and bot side is disconnected",
+      toolsStatus: "connected" as const,
+      eventsStatus: "disconnected" as const,
+      serverConnected: true,
+    },
+  ])(
+    "shows Connected when $title",
+    async ({ toolsStatus, eventsStatus, serverConnected }) => {
+      const harness = await mountHostHarness({});
+      const serverId = SELECTED_TOOLS_SERVER_ID;
+      const slackServer = oauthServerFixture({
+        id: serverId,
+        name: "slack",
+        url: "https://mcp.slack.com/mcp",
+        status: serverConnected ? "CONNECTED" : "DISCONNECTED",
+        oauthPresent: serverConnected,
+        patPresent: serverConnected,
+        customHeadersPresent: false,
+      });
+      harness.cloudResponses.set(connectorPath, () =>
+        jsonEnvironmentAnswer({ servers: [slackServer] }),
+      );
+      harness.cloudResponses.set(connectorServicesPath, () =>
+        jsonEnvironmentAnswer({
+          connectors: [
+            {
+              catalogueId: "slack",
+              tools: { status: toolsStatus, serverId },
+              events:
+                eventsStatus === "connected"
+                  ? {
+                      status: "connected",
+                      installs: [
+                        {
+                          id: "99999999-9999-4999-8999-999999999999",
+                          environmentId: "env-a",
+                          provider: "slack",
+                          vendorAccountId: "team-1",
+                          vendorAccountLabel: "Acme",
+                          botAddress: null,
+                          status: "connected",
+                          statusReason: null,
+                        },
+                      ],
+                    }
+                  : { status: "disconnected", installs: [] },
+              actionSnapshot: {
+                tools: { serverId, updatedAt: "2026-12-22T00:00:00.000Z" },
+                install:
+                  eventsStatus === "connected"
+                    ? {
+                        installKey: "99999999-9999-4999-8999-999999999999",
+                        ownershipGeneration:
+                          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        credentialRevision: 1,
+                      }
+                    : null,
+              },
+            },
+          ],
+        }),
+      );
+
+      render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+        wrapper: harness.Wrapper,
+      });
+
+      const row = await waitFor(() => connectorRowByName("slack"));
+      await waitFor(() => {
+        expect(within(row).getByText("Connected")).toBeTruthy();
+      });
+      expect(within(row).queryByText("Not connected")).toBeNull();
+    },
+  );
+
+  it("shows Connected for non-OAuth, own-credential OAuth, host-added, and no-team connectors", async () => {
+    const harness = await mountHostHarness({});
+    const noAuth = {
+      ...authnMcpServer(
+        declaredServer({ serverId: "no-auth", name: "no-auth" }),
+      ),
+      status: "CONNECTED",
+      authType: "NO_AUTH" as const,
+    };
+    const patOnly = {
+      ...authnMcpServer(
+        declaredServer({ serverId: "pat-only", name: "pat-only" }),
+      ),
+      status: "CONNECTED",
+      authType: "PAT" as const,
+      credentials: {
+        pat: { present: true, secretId: null },
+        customHeaders: { present: false, secretId: null },
+        oauth: { present: false },
+      },
+    };
+    const ownHeaders = oauthServerFixture({
+      id: "oauth-headers",
+      name: "oauth-headers",
+      url: "https://mcp.linear.app/mcp",
+      status: "DISCONNECTED",
+      oauthPresent: false,
+      patPresent: false,
+      customHeadersPresent: true,
+    });
+    const ownToken = oauthServerFixture({
+      id: "oauth-token",
+      name: "oauth-token",
+      url: "https://mcp.notion.com/mcp",
+      status: "DISCONNECTED",
+      oauthPresent: false,
+      patPresent: true,
+      customHeadersPresent: false,
+    });
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({
+        servers: [noAuth, patOnly, ownHeaders, ownToken],
+      }),
+    );
+    const hostAdded: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "host_mcp_server",
+      key: "claude:local-added",
+      value: { transport: "stdio", command: "local-cmd", enabled: true },
+      revision: "1",
+      updatedAt: "2026-12-22T00:00:00.000Z",
+    };
+
+    const view = render(
+      <HostConnectorsSegment
+        {...emptySegmentProps()}
+        overrides={[hostAdded]}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    for (const label of [
+      "no-auth",
+      "pat-only",
+      "oauth-headers",
+      "oauth-token",
+      "local-added",
+    ]) {
+      const row = await waitFor(() => connectorRowByName(label));
+      await waitFor(() => {
+        expect(within(row).getByText("Connected")).toBeTruthy();
+      });
+    }
+
+    view.rerender(
+      <HostConnectorsSegment
+        {...emptySegmentProps()}
+        environmentId={null}
+        overrides={[hostAdded]}
+      />,
+    );
+    const personalRow = connectorRowByName("local-added");
+    expect(within(personalRow).getByText("Connected")).toBeTruthy();
+  });
+
+  it("updates an unlisted-address browser sign-in connector on mcpServers configuration refreshes and ignores unrelated reads", async () => {
+    const harness = await mountHostHarness({});
+    let signedIn = false;
+    let serverReads = 0;
+    harness.cloudResponses.set(connectorPath, () => {
+      serverReads += 1;
+      return jsonEnvironmentAnswer({
+        servers: [
+          oauthServerFixture({
+            id: "custom-oauth",
+            name: "custom-oauth",
+            url: "https://custom-oauth.example.test/mcp",
+            status: signedIn ? "CONNECTED" : "DISCONNECTED",
+            oauthPresent: signedIn,
+            patPresent: signedIn,
+            customHeadersPresent: false,
+          }),
+        ],
+      });
+    });
+
+    render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+      wrapper: harness.Wrapper,
+    });
+
+    const row = await waitFor(() => connectorRowByName("custom-oauth"));
+    await waitFor(() => {
+      expect(within(row).getByText("Not connected")).toBeTruthy();
+    });
+    expect(serverReads).toBe(1);
+
+    await act(async () => {
+      invalidateConfigurationReads(harness.queryClient, "env-b", [
+        "environment.configuration.mcpServers.list",
+      ]);
+      await Promise.resolve();
+    });
+    expect(serverReads).toBe(1);
+    expect(within(row).getByText("Not connected")).toBeTruthy();
+
+    await act(async () => {
+      invalidateConfigurationReads(harness.queryClient, "env-a", [
+        "environment.configuration.items",
+      ]);
+      await Promise.resolve();
+    });
+    expect(serverReads).toBe(1);
+    expect(within(row).getByText("Not connected")).toBeTruthy();
+
+    signedIn = true;
+    await act(async () => {
+      invalidateConfigurationReads(harness.queryClient, "env-a", [
+        "environment.configuration.mcpServers.list",
+      ]);
+      await Promise.resolve();
+    });
+    expect(await within(row).findByText("Connected")).toBeTruthy();
+    expect(serverReads).toBe(2);
+
+    signedIn = false;
+    await act(async () => {
+      invalidateConfigurationReads(harness.queryClient, "env-a", [
+        "environment.configuration.mcpServers.list",
+      ]);
+      await Promise.resolve();
+    });
+    expect(await within(row).findByText("Not connected")).toBeTruthy();
+    expect(serverReads).toBe(3);
+  });
+
+  it("shows Connected for a connected GitHub account and Not connected for a disconnected GitHub account", async () => {
+    const harness = await mountHostHarness({});
+    const connectedAccount = githubAccount(1, { status: "connected" });
+    const disconnectedAccount = {
+      ...githubAccount(2, {
+        status: "disconnected",
+        statusReason: "github_installation_suspended",
+      }),
+      toolsServerId: null,
+    };
+    const suspendedEntry = {
+      ...managedGithubServer(disconnectedAccount),
+      id: disconnectedAccount.linkId,
+      url: "https://api.githubcopilot.com/mcp/",
+      status: "DISCONNECTED",
+      authType: "OAUTH",
+      credentials: {
+        pat: { present: true, secretId: null },
+        customHeaders: { present: false, secretId: null },
+        oauth: { present: false },
+      },
+    };
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({
+        servers: [managedGithubServer(connectedAccount), suspendedEntry],
+      }),
+    );
+    harness.cloudResponses.set(connectorServicesPath, () =>
+      jsonEnvironmentAnswer({
+        connectors: [githubRow([connectedAccount, disconnectedAccount], true)],
+      }),
+    );
+
+    render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+      wrapper: harness.Wrapper,
+    });
+
+    const connectedRow = await waitFor(() => connectorRowByName("github_1"));
+    const disconnectedRow = connectorRowByName("github_2");
+    await waitFor(() => {
+      expect(within(connectedRow).getByText("Connected")).toBeTruthy();
+      expect(within(disconnectedRow).getByText("Not connected")).toBeTruthy();
+    });
+  });
+
+  it.each(["pending", "failed", "refused", "failed-refresh"] as const)(
+    "shows neither word and keeps the switch working when connector-services is %s",
+    async (mode) => {
+      const harness = await mountHostHarness({});
+      harness.queryClient.setQueryDefaults(
+        ["environment", "connector-services"],
+        { retryDelay: 0 },
+      );
+      const gitlabId = SELECTED_TOOLS_SERVER_ID;
+      const gitlabServer = oauthServerFixture({
+        id: gitlabId,
+        name: "gitlab",
+        url: "https://gitlab.com/api/v4/mcp",
+        status: "DISCONNECTED",
+        oauthPresent: true,
+        patPresent: true,
+        customHeadersPresent: false,
+      });
+      harness.cloudResponses.set(connectorPath, () =>
+        jsonEnvironmentAnswer({ servers: [gitlabServer] }),
+      );
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      onTestFinished(() =>
+        held.resolve(jsonEnvironmentAnswer({ connectors: [] })),
+      );
+      let serviceReads = 0;
+      let failAfterSuccess = false;
+      harness.cloudResponses.set(connectorServicesPath, () => {
+        serviceReads += 1;
+        if (mode === "pending") return held.promise;
+        if (mode === "refused") {
+          return { status: 403, text: JSON.stringify({ code: "forbidden" }) };
+        }
+        if (mode === "failed" || failAfterSuccess) {
+          return {
+            status: 500,
+            text: JSON.stringify({ code: "server_error" }),
+          };
+        }
+        return jsonEnvironmentAnswer({
+          connectors: [
+            {
+              catalogueId: "gitlab",
+              tools: { status: "connected", serverId: gitlabId },
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: TOOLS_ACTION_SNAPSHOT,
+            },
+          ],
+        });
+      });
+      const puts: Array<{
+        readonly key: string;
+        readonly value: unknown;
+        readonly revision: string | null;
+      }> = [];
+      setTogglePutHandler(harness, puts);
+
+      render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+        wrapper: harness.Wrapper,
+      });
+
+      const row = await waitFor(() => connectorRowByName("gitlab"));
+      if (mode === "failed-refresh") {
+        await waitFor(() => {
+          expect(within(row).getByText("Connected")).toBeTruthy();
+        });
+        failAfterSuccess = true;
+        await harness.queryClient.refetchQueries({
+          queryKey: ["environment", "connector-services"],
+        });
+      }
+      let expectedReads = 3;
+      if (mode === "pending" || mode === "refused") expectedReads = 1;
+      else if (mode === "failed") expectedReads = 2;
+      await waitFor(() => {
+        expect(serviceReads).toBe(expectedReads);
+      });
+      await waitFor(() => {
+        expect(screen.queryByText("Connected")).toBeNull();
+        expect(screen.queryByText("Not connected")).toBeNull();
+        expect(screen.queryByText("Disabled")).toBeNull();
+      });
+
+      await userEvent.setup().click(
+        within(row).getByRole("switch", {
+          name: "gitlab for Claude Code on Mock Mac",
+        }),
+      );
+      await waitFor(() => {
+        expect(puts).toEqual([
+          {
+            key: `claude:${gitlabId}`,
+            value: { enabled: false },
+            revision: null,
+          },
+        ]);
+      });
+    },
+  );
+
+  it.each(["disconnected", "pending"] as const)(
+    "shows Disabled when a disconnected connector is switched off on the host while connector-services is %s",
+    async (serviceState) => {
+      const harness = await mountHostHarness({});
+      const gitlabId = SELECTED_TOOLS_SERVER_ID;
+      const gitlabServer = oauthServerFixture({
+        id: gitlabId,
+        name: "gitlab",
+        url: "https://gitlab.com/api/v4/mcp",
+        status: "DISCONNECTED",
+        oauthPresent: false,
+        patPresent: false,
+        customHeadersPresent: false,
+      });
+      harness.cloudResponses.set(connectorPath, () =>
+        jsonEnvironmentAnswer({ servers: [gitlabServer] }),
+      );
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      onTestFinished(() =>
+        held.resolve(jsonEnvironmentAnswer({ connectors: [] })),
+      );
+      harness.cloudResponses.set(connectorServicesPath, () =>
+        serviceState === "pending"
+          ? held.promise
+          : jsonEnvironmentAnswer({
+              connectors: [
+                {
+                  catalogueId: "gitlab",
+                  tools: { status: "disconnected", serverId: gitlabId },
+                  events: { status: "disconnected", installs: [] },
+                  actionSnapshot: TOOLS_ACTION_SNAPSHOT,
+                },
+              ],
+            }),
+      );
+      const disabledOverride: HostOverrideRow = {
+        hostId: localHostId,
+        kind: "mcp_server_toggle",
+        key: `claude:${gitlabId}`,
+        value: { enabled: false },
+        revision: "1",
+        updatedAt: "2026-12-22T00:00:00.000Z",
+      };
+
+      render(
+        <HostConnectorsSegment
+          {...emptySegmentProps()}
+          overrides={[disabledOverride]}
+        />,
+        { wrapper: harness.Wrapper },
+      );
+
+      const row = await waitFor(() => connectorRowByName("gitlab"));
+      await waitFor(() => {
+        expect(within(row).getByText("Disabled")).toBeTruthy();
+      });
+      expect(within(row).queryByText("Not connected")).toBeNull();
+      expect(within(row).queryByText("Connected")).toBeNull();
+    },
+  );
+
+  it("shows the right words with disabled switches for a read-only viewer", async () => {
+    const harness = await mountHostHarnessWithSource(poolSource("viewer"), {});
+    const slackId = SELECTED_TOOLS_SERVER_ID;
+    const gitlabId = "660e8400-e29b-41d4-a716-446655440020";
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({
+        servers: [
+          oauthServerFixture({
+            id: slackId,
+            name: "slack",
+            url: "https://mcp.slack.com/mcp",
+            status: "CONNECTED",
+            oauthPresent: true,
+            patPresent: true,
+            customHeadersPresent: false,
+          }),
+          oauthServerFixture({
+            id: gitlabId,
+            name: "gitlab",
+            url: "https://gitlab.com/api/v4/mcp",
+            status: "DISCONNECTED",
+            oauthPresent: false,
+            patPresent: false,
+            customHeadersPresent: false,
+          }),
+        ],
+      }),
+    );
+    harness.cloudResponses.set(connectorServicesPath, () =>
+      jsonEnvironmentAnswer({
+        connectors: [
+          {
+            catalogueId: "slack",
+            tools: { status: "connected", serverId: slackId },
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
+          },
+          {
+            catalogueId: "gitlab",
+            tools: { status: "disconnected", serverId: gitlabId },
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: {
+              tools: {
+                serverId: gitlabId,
+                updatedAt: "2026-12-22T00:00:00.000Z",
+              },
+              install: null,
+            },
+          },
+        ],
+      }),
+    );
+
+    render(<HostConnectorsSegment {...emptySegmentProps()} canEdit={false} />, {
+      wrapper: harness.Wrapper,
+    });
+
+    const slackRow = await waitFor(() => connectorRowByName("slack"));
+    const gitlabRow = connectorRowByName("gitlab");
+    await waitFor(() => {
+      expect(within(slackRow).getByText("Connected")).toBeTruthy();
+      expect(within(gitlabRow).getByText("Not connected")).toBeTruthy();
+    });
+    expect(
+      within(slackRow).getByRole("switch", {
+        name: "slack for Claude Code on Mock Mac",
+      }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      within(gitlabRow).getByRole("switch", {
+        name: "gitlab for Claude Code on Mock Mac",
+      }),
+    ).toHaveProperty("disabled", true);
+  });
+
+  it("shows Not connected for a revoked GitHub entry and a second disconnected entry for a listed service", async () => {
+    const harness = await mountHostHarness({});
+    const primaryId = SELECTED_TOOLS_SERVER_ID;
+    const secondaryId = "770e8400-e29b-41d4-a716-446655440030";
+    const revokedGithub = {
+      ...managedGithubServer(githubAccount(1, {})),
+      status: "DISCONNECTED",
+      credentials: {
+        pat: { present: true, secretId: null },
+        customHeaders: { present: false, secretId: null },
+        oauth: { present: false },
+      },
+    };
+    const primarySlack = oauthServerFixture({
+      id: primaryId,
+      name: "slack",
+      url: "https://mcp.slack.com/mcp",
+      status: "DISCONNECTED",
+      oauthPresent: false,
+      patPresent: false,
+      customHeadersPresent: false,
+    });
+    const secondSlack = oauthServerFixture({
+      id: secondaryId,
+      name: "slack-second",
+      url: "https://mcp.slack.com/mcp",
+      status: "DISCONNECTED",
+      oauthPresent: false,
+      patPresent: false,
+      customHeadersPresent: false,
+    });
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({
+        servers: [revokedGithub, primarySlack, secondSlack],
+      }),
+    );
+    harness.cloudResponses.set(connectorServicesPath, () =>
+      jsonEnvironmentAnswer({
+        connectors: [
+          githubRow([], false),
+          {
+            catalogueId: "slack",
+            tools: { status: "disconnected", serverId: primaryId },
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    );
+
+    render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+      wrapper: harness.Wrapper,
+    });
+
+    const revokedRow = await waitFor(() => connectorRowByName("github_1"));
+    const primaryRow = connectorRowByName("slack");
+    const secondaryRow = connectorRowByName("slack-second");
+    await waitFor(() => {
+      expect(within(revokedRow).getByText("Not connected")).toBeTruthy();
+      expect(within(primaryRow).getByText("Not connected")).toBeTruthy();
+      expect(within(secondaryRow).getByText("Not connected")).toBeTruthy();
+    });
+  });
+
+  it("shows Not connected for a suspended GitHub OAuth entry with a relay token when no GitHub row exists", async () => {
+    const harness = await mountHostHarness({});
+    const suspendedAccount = {
+      ...githubAccount(1, {
+        status: "disconnected",
+        statusReason: "github_installation_suspended",
+      }),
+      toolsServerId: null,
+    };
+    const suspendedEntry = {
+      ...managedGithubServer(suspendedAccount),
+      id: suspendedAccount.linkId,
+      url: "https://api.githubcopilot.com/mcp/",
+      status: "DISCONNECTED",
+      authType: "OAUTH",
+      credentials: {
+        pat: { present: true, secretId: null },
+        customHeaders: { present: false, secretId: null },
+        oauth: { present: false },
+      },
+    };
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({ servers: [suspendedEntry] }),
+    );
+    harness.cloudResponses.set(connectorServicesPath, () =>
+      jsonEnvironmentAnswer({ connectors: [] }),
+    );
+
+    render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+      wrapper: harness.Wrapper,
+    });
+
+    const row = await waitFor(() => connectorRowByName("github_1"));
+    await waitFor(() => {
+      expect(within(row).getByText("Not connected")).toBeTruthy();
+    });
+  });
+
+  it("uses actionSnapshot.tools.serverId and events.status when tools is null", async () => {
+    const harness = await mountHostHarness({});
+    const connectedId = "660e8400-e29b-41d4-a716-446655440021";
+    const installKey = "660e8400-e29b-41d4-a716-446655440023";
+    const ownershipGeneration = "660e8400-e29b-41d4-a716-446655440024";
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({
+        servers: [
+          oauthServerFixture({
+            id: connectedId,
+            name: "slack",
+            url: "https://mcp.slack.com/mcp",
+            status: "DISCONNECTED",
+            oauthPresent: false,
+            patPresent: false,
+            customHeadersPresent: false,
+          }),
+        ],
+      }),
+    );
+    harness.cloudResponses.set(connectorServicesPath, () =>
+      jsonEnvironmentAnswer({
+        connectors: [
+          {
+            catalogueId: "slack",
+            tools: null,
+            events: {
+              status: "connected",
+              installs: [
+                {
+                  id: installKey,
+                  environmentId: "env-a",
+                  provider: "slack",
+                  vendorAccountId: "T-slack",
+                  vendorAccountLabel: "Slack Team",
+                  botAddress: null,
+                  status: "connected",
+                  statusReason: null,
+                },
+              ],
+            },
+            actionSnapshot: {
+              tools: {
+                serverId: connectedId,
+                updatedAt: "2026-12-22T00:00:00.000Z",
+              },
+              install: {
+                installKey,
+                ownershipGeneration,
+                credentialRevision: 1,
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+      wrapper: harness.Wrapper,
+    });
+
+    const connectedRow = await waitFor(() => connectorRowByName("slack"));
+    await waitFor(() => {
+      expect(within(connectedRow).getByText("Connected")).toBeTruthy();
+    });
+  });
+
+  it.each([
+    { signedIn: true, expectedWord: "Connected" },
+    { signedIn: false, expectedWord: "Not connected" },
+  ] as const)(
+    "uses the entry state when Slack tools is null and bot side is disconnected (signedIn=$signedIn)",
+    async ({ signedIn, expectedWord }) => {
+      const harness = await mountHostHarness({});
+      const slackId = "660e8400-e29b-41d4-a716-446655440025";
+      harness.cloudResponses.set(connectorPath, () =>
+        jsonEnvironmentAnswer({
+          servers: [
+            oauthServerFixture({
+              id: slackId,
+              name: "slack",
+              url: "https://mcp.slack.com/mcp",
+              status: signedIn ? "CONNECTED" : "DISCONNECTED",
+              oauthPresent: signedIn,
+              patPresent: signedIn,
+              customHeadersPresent: false,
+            }),
+          ],
+        }),
+      );
+      harness.cloudResponses.set(connectorServicesPath, () =>
+        jsonEnvironmentAnswer({
+          connectors: [
+            {
+              catalogueId: "slack",
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: {
+                tools: {
+                  serverId: slackId,
+                  updatedAt: "2026-12-22T00:00:00.000Z",
+                },
+                install: null,
+              },
+            },
+          ],
+        }),
+      );
+
+      render(<HostConnectorsSegment {...emptySegmentProps()} />, {
+        wrapper: harness.Wrapper,
+      });
+
+      const row = await waitFor(() => connectorRowByName("slack"));
+      await waitFor(() => {
+        expect(within(row).getByText(expectedWord)).toBeTruthy();
+      });
+    },
+  );
+
+  it("drops the word for an unnamed entry when mcp-servers fails to refresh, while keeping service-named and Disabled words", async () => {
+    const harness = await mountHostHarness({});
+    const slackId = SELECTED_TOOLS_SERVER_ID;
+    const gitlabId = "660e8400-e29b-41d4-a716-446655440032";
+    const suspendedAccount = {
+      ...githubAccount(1, {
+        status: "disconnected",
+        statusReason: "github_installation_suspended",
+      }),
+      toolsServerId: null,
+    };
+    const suspendedGithub = {
+      ...managedGithubServer(suspendedAccount),
+      id: suspendedAccount.linkId,
+      url: "https://api.githubcopilot.com/mcp/",
+      status: "DISCONNECTED",
+      authType: "OAUTH",
+      credentials: {
+        pat: { present: true, secretId: null },
+        customHeaders: { present: false, secretId: null },
+        oauth: { present: false },
+      },
+    };
+    let serversFail = false;
+    harness.cloudResponses.set(connectorPath, () =>
+      serversFail
+        ? { status: 500, text: JSON.stringify({ code: "server_error" }) }
+        : jsonEnvironmentAnswer({
+            servers: [
+              oauthServerFixture({
+                id: "custom-oauth",
+                name: "custom-oauth",
+                url: "https://custom-oauth.example.test/mcp",
+                status: "DISCONNECTED",
+                oauthPresent: false,
+                patPresent: false,
+                customHeadersPresent: false,
+              }),
+              oauthServerFixture({
+                id: slackId,
+                name: "slack",
+                url: "https://mcp.slack.com/mcp",
+                status: "CONNECTED",
+                oauthPresent: true,
+                patPresent: true,
+                customHeadersPresent: false,
+              }),
+              suspendedGithub,
+              oauthServerFixture({
+                id: gitlabId,
+                name: "gitlab",
+                url: "https://gitlab.example.test/api/v4/mcp",
+                status: "DISCONNECTED",
+                oauthPresent: false,
+                patPresent: false,
+                customHeadersPresent: false,
+              }),
+            ],
+          }),
+    );
+    harness.cloudResponses.set(connectorServicesPath, () =>
+      jsonEnvironmentAnswer({
+        connectors: [
+          githubRow([suspendedAccount], true),
+          {
+            catalogueId: "slack",
+            tools: { status: "connected", serverId: slackId },
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: TOOLS_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    );
+    const disabledOverride: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "mcp_server_toggle",
+      key: `claude:${gitlabId}`,
+      value: { enabled: false },
+      revision: "1",
+      updatedAt: "2026-12-22T00:00:00.000Z",
+    };
+
+    render(
+      <HostConnectorsSegment
+        {...emptySegmentProps()}
+        overrides={[disabledOverride]}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const unnamedRow = await waitFor(() => connectorRowByName("custom-oauth"));
+    const slackRow = connectorRowByName("slack");
+    const githubRowEl = connectorRowByName("github_1");
+    const gitlabRow = connectorRowByName("gitlab");
+    await waitFor(() => {
+      expect(within(unnamedRow).getByText("Not connected")).toBeTruthy();
+      expect(within(slackRow).getByText("Connected")).toBeTruthy();
+      expect(within(githubRowEl).getByText("Not connected")).toBeTruthy();
+      expect(within(gitlabRow).getByText("Disabled")).toBeTruthy();
+    });
+
+    serversFail = true;
+    await act(async () => {
+      invalidateConfigurationReads(harness.queryClient, "env-a", [
+        "environment.configuration.mcpServers.list",
+      ]);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(within(unnamedRow).queryByText("Connected")).toBeNull();
+      expect(within(unnamedRow).queryByText("Not connected")).toBeNull();
+      expect(within(unnamedRow).queryByText("Disabled")).toBeNull();
+    });
+    expect(within(slackRow).getByText("Connected")).toBeTruthy();
+    expect(within(githubRowEl).getByText("Not connected")).toBeTruthy();
+    expect(within(gitlabRow).getByText("Disabled")).toBeTruthy();
+  });
+
+  it("succeeds, shows no error, and keeps the new switch value when another refresh restarts connector-names during save", async () => {
+    const harness = await mountHostHarness({});
+    const slackId = "660e8400-e29b-41d4-a716-446655440041";
+    const overridesPath = "GET /api/v3/environments/env-a/host-overrides";
+    let storedOverrides: HostOverrideRow[] = [];
+    const savedToggle: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "mcp_server_toggle",
+      key: `claude:${slackId}`,
+      value: { enabled: false },
+      revision: "1",
+      updatedAt: "2026-12-22T00:00:00.000Z",
+    };
+
+    const secondReadStarted = Promise.withResolvers<void>();
+    const secondReadAnswer =
+      Promise.withResolvers<EnvironmentTransportAnswer>();
+    const thirdReadStarted = Promise.withResolvers<void>();
+    const thirdReadAnswer = Promise.withResolvers<EnvironmentTransportAnswer>();
+    let connectorReads = 0;
+
+    const slackAnswer = () =>
+      jsonEnvironmentAnswer({
+        servers: [
+          oauthServerFixture({
+            id: slackId,
+            name: "slack",
+            url: "https://mcp.slack.com/mcp",
+            status: "CONNECTED",
+            oauthPresent: true,
+            patPresent: true,
+            customHeadersPresent: false,
+          }),
+        ],
+      });
+
+    harness.cloudResponses.set(overridesPath, () =>
+      jsonEnvironmentAnswer({ overrides: storedOverrides }),
+    );
+    harness.cloudResponses.set(
+      `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`,
+      () => {
+        storedOverrides = [savedToggle];
+        return jsonEnvironmentAnswer({ override: savedToggle });
+      },
+    );
+    harness.cloudResponses.set(connectorPath, () => {
+      connectorReads += 1;
+      if (connectorReads === 1) return slackAnswer();
+      if (connectorReads === 2) {
+        secondReadStarted.resolve();
+        return secondReadAnswer.promise;
+      }
+      thirdReadStarted.resolve();
+      return thirdReadAnswer.promise;
+    });
+
+    function Harness() {
+      const overridesQuery = useHostOverridesQuery({
+        environmentId: "env-a",
+        hostId: localHostId,
+        enabled: true,
+      });
+      return (
+        <HostConnectorsSegment
+          {...emptySegmentProps()}
+          overridesReady={!overridesQuery.isPending}
+          overrides={overridesQuery.data ?? []}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: harness.Wrapper });
+
+    const row = await waitFor(() => connectorRowByName("slack"));
+    const toggle = within(row).getByRole("switch", {
+      name: "slack for Claude Code on Mock Mac",
+    });
+    await waitFor(() => {
+      expect(within(row).getByText("Connected")).toBeTruthy();
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+    });
+
+    const user = userEvent.setup();
+    await user.click(toggle);
+
+    await secondReadStarted.promise;
+
+    await act(async () => {
+      invalidateConfigurationReads(harness.queryClient, "env-a", [
+        "environment.configuration.mcpServers.list",
+      ]);
+      await Promise.resolve();
+    });
+    await thirdReadStarted.promise;
+
+    await waitFor(() => {
+      const write = harness.queryClient
+        .getMutationCache()
+        .findAll({ mutationKey: hostOverrideMutationKeys.put() })
+        .at(-1);
+      expect(write?.state.status).toBe("success");
+    });
+
+    thirdReadAnswer.resolve(slackAnswer());
+    secondReadAnswer.resolve(slackAnswer());
+
+    await waitFor(() => {
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(within(row).getByText("Disabled")).toBeTruthy();
+    });
+    expect(screen.queryByText(OVERRIDE_WRITE_FAILED)).toBeNull();
+  });
 });

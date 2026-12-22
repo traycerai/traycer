@@ -18,6 +18,7 @@ const TASK_RECORD_TILE_KINDS: ReadonlySet<TileKindId> = new Set<TileKindId>([
   "html",
   "file",
   "canvas",
+  "dashboard",
   "deleted-artifacts",
 ]);
 

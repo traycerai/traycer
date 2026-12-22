@@ -66,11 +66,15 @@ export function appendQuoteToDraft(
   address: ChatDraftAddress,
   blockquoteNode: JsonContent,
 ): void {
+  appendBlocksToChatDraft(address, [blockquoteNode, { type: "paragraph" }]);
+}
+
+export function appendBlocksToChatDraft(
+  address: ChatDraftAddress,
+  blocks: ReadonlyArray<JsonContent>,
+): void {
   const draft = readComposerDraftSnapshot(address);
-  const next = appendBlocks(draft.content, [
-    blockquoteNode,
-    { type: "paragraph" },
-  ]);
+  const next = appendBlocks(draft.content, blocks);
   useComposerDraftStore.getState().replaceDraft(address, next, null);
 }
 
@@ -127,7 +131,7 @@ function withoutTrailingEmptyLines(lines: string[]): string[] {
   return lines.slice(0, end);
 }
 
-function quoteParagraphNode(line: string): JsonContent {
+export function quoteParagraphNode(line: string): JsonContent {
   return line.length === 0
     ? { type: "paragraph" }
     : { type: "paragraph", content: [{ type: "text", text: line }] };

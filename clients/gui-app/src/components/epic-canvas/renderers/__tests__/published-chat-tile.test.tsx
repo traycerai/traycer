@@ -116,7 +116,7 @@ import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 async function publishedListingForNode(): Promise<CloudChatSummary> {
   const state = await readyStateWithCreator(null);
