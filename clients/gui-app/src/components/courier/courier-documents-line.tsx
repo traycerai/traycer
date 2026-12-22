@@ -10,10 +10,10 @@ import {
   type CourierDocumentDisplayInput,
   type CourierDocuments,
 } from "@/components/courier/courier-documents";
+import { CourierDocumentOpenButton } from "@/components/courier/courier-document-open-button";
 import { CourierDocumentsList } from "@/components/courier/courier-documents-list";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
 import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
-import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import {
   sessionlessArtifactRowDisplay,
   type ArtifactRowDisplay,
@@ -203,9 +203,6 @@ function DocumentNameView(props: {
   readonly stacked: boolean;
 }): ReactNode {
   const { display, stacked } = props;
-  const press = useClickNotDrag(() => {
-    display.openArtifact();
-  });
   const mark =
     display.displayKind === "file" ? (
       <FileArtifactIcon viewer={display.fileViewer} className="size-3.5" />
@@ -226,15 +223,11 @@ function DocumentNameView(props: {
     );
   }
   return (
-    <Button
-      type="button"
-      variant="plain-link"
-      size="inline"
-      {...press}
-      aria-label={`Open ${display.title}`}
+    <CourierDocumentOpenButton
+      display={display}
       // Stacked on touch, a name's hit area fills its own 44px row: its 20px
       // line and 12px above and below, so no name reaches into the next row.
-      data-own-hit-area={stacked ? "" : undefined}
+      ownHitArea={stacked}
       className={cn(
         "pointer-events-auto relative max-w-80 min-w-0 shrink",
         stacked &&
@@ -243,6 +236,6 @@ function DocumentNameView(props: {
     >
       {mark}
       {title}
-    </Button>
+    </CourierDocumentOpenButton>
   );
 }
