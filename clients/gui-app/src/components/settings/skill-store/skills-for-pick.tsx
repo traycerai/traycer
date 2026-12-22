@@ -72,6 +72,7 @@ import {
   pickListing,
   skillListsForActions,
   type DeletedRow,
+  type DeletedSkillsView,
   type ListRow,
   type PickListing,
   type SkillListsStatus,
@@ -150,12 +151,7 @@ export function SkillsForPick(props: {
     setOpen(null);
   });
   const page = useNeedsApprovalFromTop(pageOpen);
-  const rowCount =
-    listing === undefined ? undefined : listedRows(listing.groups).length;
-  const deletedCount =
-    deletedView.rows === undefined
-      ? undefined
-      : deletedView.rows.length + deletedView.traycerSkills.length;
+  const rows = listing === undefined ? undefined : listedRows(listing.groups);
   return (
     <>
       <Tabs
@@ -171,11 +167,11 @@ export function SkillsForPick(props: {
         <TabsList variant="line" size="wrap" className="w-full">
           <TabsTrigger value="skills">
             Skills
-            <TabCount count={rowCount} />
+            <TabCount count={rows?.length} />
           </TabsTrigger>
           <TabsTrigger value="deleted">
             Deleted
-            <TabCount count={deletedCount} />
+            <TabCount count={deletedCount(deletedView)} />
           </TabsTrigger>
           <TabsTrigger value="activity">
             Activity
@@ -243,7 +239,7 @@ export function SkillsForPick(props: {
           openSource={(source) => {
             const opens = sourceOpens(
               list.data?.skills ?? [],
-              listing === undefined ? [] : listedRows(listing.groups),
+              rows ?? [],
               source,
             );
             return opens === null ? null : () => openManually(opens);
@@ -277,6 +273,14 @@ export function SkillsForPick(props: {
       ) : null}
     </>
   );
+}
+
+/** How many skills Deleted lists, once it is read. */
+function deletedCount({
+  rows,
+  traycerSkills,
+}: DeletedSkillsView): number | undefined {
+  return rows === undefined ? undefined : rows.length + traycerSkills.length;
 }
 
 /** A skill under Deleted belongs to the environment it was removed from. */
