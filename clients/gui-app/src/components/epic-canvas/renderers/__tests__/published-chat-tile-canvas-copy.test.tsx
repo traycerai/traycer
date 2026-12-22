@@ -12,6 +12,7 @@ import {
 import {
   act,
   fireEvent,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -42,9 +43,20 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  setDefaultDetailedView,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-installPublishedChatTileHooks();
+const UNWRITTEN_PUBLISHED_BOT_CASE =
+  "lets an unwritten published bot's eye change the device default";
+
+installPublishedChatTileHooks((testName) =>
+  testName.endsWith(UNWRITTEN_PUBLISHED_BOT_CASE)
+    ? { setDetailedChoice: false, seedOwnerRecord: false }
+    : {},
+);
 
 /** Count listeners still attached after a render replaces the prior body. */
 function trackClientSubscriptions(client: HostClient<HostRpcRegistry>) {
@@ -222,6 +234,54 @@ describe("TabGroupView with the live and published chat renderers", () => {
     const notice = await screen.findByTestId("chat-history-issue-notice");
     expect(notice.getAttribute("data-state")).toBe("unavailable");
     expect(notice.textContent).toContain("can't be forked or cloned");
+  });
+
+  it(UNWRITTEN_PUBLISHED_BOT_CASE, async () => {
+    mockUseHostReachability.mockImplementation((hostId) =>
+      hostId === OWNER_NODE.hostId
+        ? {
+            status: "unreachable",
+            hostLabel: "Owner's computer",
+            unavailability: "offline",
+            hostKind: "remote",
+          }
+        : {
+            status: "reachable",
+            hostLabel: "Pool",
+          },
+    );
+    const published = await publishCloudChat({
+      ...DEFAULT_PUBLISH,
+      cohorts: [],
+    });
+    fixtureState.cloudResolverFixture = {
+      ...published,
+      summary: {
+        ...published.summary,
+        chatKind: "bot",
+        oldHistory: { version: 1, state: "new" },
+      },
+    };
+    setDefaultDetailedView(true);
+    const publishedNode = {
+      ...publishedCanvasChat(POOL_ID),
+      instanceId: "published-unwritten-default-bot",
+    };
+    openCanvasChat(publishedNode);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    await screen.findByTestId("chat-tile");
+
+    const defaultView = renderHook(() => useDefaultDetailedView());
+    const eye = await screen.findByRole("button", {
+      name: "Leave detailed view",
+    });
+    fireEvent.click(eye);
+
+    expect.soft(defaultView.result.current).toBe(false);
+    const remainingEye = screen.queryByTestId("courier-detailed-view-toggle");
+    expect.soft(remainingEye).not.toBeNull();
+    expect.soft(remainingEye?.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("keeps the displayed published transcript readable while retrying a pending history read", async () => {

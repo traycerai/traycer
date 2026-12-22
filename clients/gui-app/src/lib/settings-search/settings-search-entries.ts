@@ -37,6 +37,7 @@ import { USAGE } from "@/components/settings/panels/usage-settings.definitions";
 import { CREDITS } from "@/components/settings/environment/credits-page.definitions";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { STORAGE } from "@/components/settings/environment/storage-page.definitions";
+import { MESSAGE_REVIEW } from "@/components/settings/environment/message-review.definitions";
 import { MEMBERS } from "@/components/settings/environment/members-page.definitions";
 import { ENVIRONMENTS } from "@/components/settings/environments/environments.definitions";
 import { WORKTREES } from "@/components/settings/panels/worktrees-settings.definitions";
@@ -64,6 +65,7 @@ export const SETTINGS_SEARCH_COLLECTIONS: ReadonlyArray<AnySettingsSectionCollec
     PROVIDERS,
     MCP_SERVERS,
     PERMISSIONS,
+    MESSAGE_REVIEW,
     FALLBACK,
     SHELL,
     AGENT_SELECTION,

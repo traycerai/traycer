@@ -140,6 +140,7 @@ export type AnalyticsSettingsSection =
   | "notifications"
   | "opening-behavior"
   | "permissions"
+  | "message-review"
   | "providers"
   | "sandboxes"
   | "secrets"
@@ -410,6 +411,7 @@ export type AnalyticsSetting =
   | "codeFontFamily"
   | "codeFontSize"
   | "contextIndicatorStyle"
+  | "defaultChatView"
   | "defaultEditor"
   | "defaultPermission"
   | "defaultReasoning"
@@ -1518,6 +1520,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     notifications: true,
     "opening-behavior": true,
     permissions: true,
+    "message-review": true,
     providers: true,
     sandboxes: true,
     members: true,
@@ -1557,6 +1560,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     codeFontFamily: true,
     codeFontSize: true,
     contextIndicatorStyle: true,
+    defaultChatView: true,
     defaultEditor: true,
     defaultPermission: true,
     defaultReasoning: true,

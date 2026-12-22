@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import {
   ComposerRowLead,
   ComposerWorkspaceRow,
 } from "@/components/home/composer/composer-workspace-mode-row";
-import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -20,7 +20,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 /**
  * THE VIEW EYE IN A COMPOSER FOOTER ROW (New task), in real Chrome.
  *
- * The real eye (`NewBotsDetailedViewToggle`) in the real composer footer row
+ * The real eye (`DefaultViewToggle`) in the real composer footer row
  * (`ComposerWorkspaceRow` with `ComposerRowLead` and its `ViewEyeSlot`), beside
  * a trailing stand-in. `?w=320`: the row in a box that wide, as in a narrow
  * surface. `?detailed=1`: Detailed view is selected. `?theme=dark`: dark theme.
@@ -36,7 +36,7 @@ const messengerFactory = createFixtureMessengerFactory({
 
 const PARAMS = new URLSearchParams(window.location.search);
 const WIDTH = PARAMS.get("w") === null ? null : Number(PARAMS.get("w"));
-setNewBotsDetailedView(PARAMS.get("detailed") === "1");
+setDefaultDetailedView(PARAMS.get("detailed") === "1");
 if (PARAMS.get("theme") === "dark") {
   useSettingsStore.getState().setTheme("dark");
 }
@@ -59,7 +59,7 @@ export function EyeFixture(): ReactNode {
           <ComposerWorkspaceRow
             workspaceControls={
               <>
-                <ComposerRowLead eye={<NewBotsDetailedViewToggle />}>
+                <ComposerRowLead eye={<DefaultViewToggle />}>
                   <span
                     data-testid="eye-host-slot"
                     className="truncate rounded border px-2 py-0.5 text-ui-sm"

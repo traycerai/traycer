@@ -7,16 +7,18 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
-import { useReservedChatDetailedView } from "@/stores/home/pending-task";
 
 /**
- * How this device shows each bot chat: the person's own choice of the
- * Detailed view (the full transcript) or the conversation, by chat id. A bot
- * chat the person never chose for opens as its conversation, which draws an
- * old chat's earlier part classic (`old-history-cut.ts`): whole until the
- * person writes again, folded from then on. `pending` and `unavailable`
- * histories select neither view. Only chosen chats are kept, so the record
- * grows with the chats a person switched.
+ * How this device shows each bot chat and thread: the person's own choice of
+ * the Detailed view (the full transcript) or the conversation, by chat id. A
+ * chat the person never chose for shows this device's default view
+ * (`useDefaultDetailedView`), on every open. The conversation draws an old
+ * chat's earlier part classic (`old-history-cut.ts`): whole until the person
+ * writes again, folded from then on. `pending` and `unavailable` histories
+ * select neither view. Only chosen chats are kept, so the record grows with
+ * the chats a person switched. Builds before the default covered every chat
+ * also wrote Detailed here for a bot made while new bots started in it; such
+ * an entry reads as the person's own choice.
  *
  * A write changes only its own chat, against the record as stored now: two
  * windows that write before either hears of the other keep both choices. A
@@ -210,24 +212,15 @@ installCrossWindowRehydrate(
 
 /**
  * Record `chatId`'s view against the record as stored now, so another
- * window's choices that this one has not heard of yet are kept. With
- * `onlyIfUnchosen`, a chat that already has a choice keeps it.
+ * window's choices that this one has not heard of yet are kept.
  */
-function writeChatView(
+export function setCourierDetailedView(
   chatId: string,
   detailed: boolean,
-  onlyIfUnchosen: boolean,
 ): void {
   const held = useCourierDetailedViewStore.getState();
   const stored = storedRecord(COURIER_DETAILED_VIEW_PERSIST_KEY);
   const fresh: ChatChoices = stored === null ? held : withUnsavedPicks(stored);
-  if (
-    onlyIfUnchosen &&
-    (viewChoiceOf(fresh, chatId) !== null ||
-      viewChoiceOf(held, chatId) !== null)
-  ) {
-    return;
-  }
   const choice: ViewChoice = detailed ? "detailed" : "conversation";
   // Unsaved until the write below lands, which retires it.
   unsavedPicks.set(chatId, {
@@ -239,23 +232,23 @@ function writeChatView(
 }
 
 /**
- * The view this device last picked for a bot before its first message, on
- * the New task screen or in an empty new bot. Its own record, so it and a
- * chat's choice never overwrite each other.
+ * This device's default view: what every bot chat and thread the person has
+ * not switched shows. Set in Settings, on the New task screen, and in a bot
+ * nothing has been written in yet. Its own record, so it and a chat's choice
+ * never overwrite each other. The stored name is from when it covered new
+ * bots only; it stays so that a pick made then is kept.
  */
-const COURIER_NEW_BOTS_VIEW_PERSIST_KEY = persistKey(
-  STORE_KEYS.courierNewBotsView,
-);
+const DEFAULT_VIEW_PERSIST_KEY = persistKey(STORE_KEYS.courierNewBotsView);
 
-interface NewBotsViewState {
+interface DefaultViewState {
   readonly detailed: boolean;
 }
 
-const useNewBotsViewStore = create<NewBotsViewState>()(
-  persist((): NewBotsViewState => ({ detailed: false }), {
-    ...basePersistOptions(COURIER_NEW_BOTS_VIEW_PERSIST_KEY),
+const useDefaultViewStore = create<DefaultViewState>()(
+  persist((): DefaultViewState => ({ detailed: false }), {
+    ...basePersistOptions(DEFAULT_VIEW_PERSIST_KEY),
     storage: createJSONStorage(() => bestEffortLocalStorage),
-    merge: (persistedState, currentState): NewBotsViewState => ({
+    merge: (persistedState, currentState): DefaultViewState => ({
       ...currentState,
       detailed:
         persistedState !== null &&
@@ -265,10 +258,8 @@ const useNewBotsViewStore = create<NewBotsViewState>()(
   }),
 );
 
-installCrossWindowRehydrate(
-  useNewBotsViewStore,
-  COURIER_NEW_BOTS_VIEW_PERSIST_KEY,
-);
+/** A default set in another window reaches this one live. */
+installCrossWindowRehydrate(useDefaultViewStore, DEFAULT_VIEW_PERSIST_KEY);
 
 function viewChoiceOf(
   state: Pick<
@@ -285,17 +276,19 @@ function viewChoiceOf(
 /**
  * Whether this chat shows the Detailed view on this device: the person's own
  * choice when they made one, even while its history is `pending`; else
- * neither view for a `pending` history; else the view its create reserved,
- * else the conversation. An `unavailable` history selects neither view.
+ * neither view for a `pending` history; else this device's default. An
+ * `unavailable` history selects neither view. It does not ask whether the
+ * chat is a bot's or a thread: only those draw the conversation at all
+ * (`useIsCourierChat`), so a worker's chat is the same whatever this says.
  */
 export function useCourierDetailedView(chatId: string): boolean {
   const choice = useCourierViewChoice(chatId);
-  const reserved = useReservedChatDetailedView(chatId);
+  const byDefault = useDefaultDetailedView();
   const history = useResolvedChatHistoryFact(chatId);
   if (history?.state === "unavailable") return false;
   if (choice !== null) return choice === "detailed";
   if (history?.state === "pending") return false;
-  return reserved ?? false;
+  return byDefault;
 }
 
 /** The view the person chose for this chat on this device, or `null` for none. */
@@ -305,48 +298,23 @@ export function useCourierViewChoice(
   return useCourierDetailedViewStore((state) => viewChoiceOf(state, chatId));
 }
 
-export function setCourierDetailedView(
-  chatId: string,
-  detailed: boolean,
-): void {
-  writeChatView(chatId, detailed, false);
+/** Whether this device's default view is the Detailed view. */
+export function useDefaultDetailedView(): boolean {
+  return useDefaultViewStore((state) => state.detailed);
 }
 
-/** Whether a bot made from here on starts in Detailed view on this device. */
-export function useNewBotsDetailedView(): boolean {
-  return useNewBotsViewStore((state) => state.detailed);
+export function setDefaultDetailedView(detailed: boolean): void {
+  useDefaultViewStore.setState({ detailed });
 }
 
 /**
- * The same, read once: what a New task Send or an Add a bot press takes with
- * it, so a pick made while that create waits applies to the next one.
- */
-export function readNewBotsDetailedView(): boolean {
-  return useNewBotsViewStore.getState().detailed;
-}
-
-export function setNewBotsDetailedView(detailed: boolean): void {
-  useNewBotsViewStore.setState({ detailed });
-}
-
-/**
- * A pick in a bot nothing has been written in yet: that bot switches, and
- * the bots made after it start in the same view.
+ * A pick in a bot nothing has been written in yet: that bot's own choice, and
+ * this device's default.
  */
 export function setUnwrittenBotDetailedView(
   chatId: string,
   detailed: boolean,
 ): void {
   setCourierDetailedView(chatId, detailed);
-  setNewBotsDetailedView(detailed);
-}
-
-/**
- * Start the bot `chatId`, which the person is making now, in the view read at
- * their press. Called once, by the call that makes it, before the chat
- * exists. A chat that already has a choice keeps it, and the conversation,
- * which a chat with no choice shows, writes nothing.
- */
-export function startNewBotInView(chatId: string, detailed: boolean): void {
-  if (detailed) writeChatView(chatId, true, true);
+  setDefaultDetailedView(detailed);
 }

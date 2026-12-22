@@ -16,6 +16,11 @@ import {
   isWorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  htmlArtifactVersionSelectionSchema,
+  type HtmlArtifactVersionSelection,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { resolveSplitDropPosition } from "@/components/epic-canvas/dnd/pane-drop-geometry";
@@ -254,6 +259,13 @@ export interface EpicCanvasChatArtifactDragData {
     readonly type: EpicArtifactKind;
     readonly name: string;
     readonly hostId: string;
+    /**
+     * The HTML version the source has on show, `null` for Latest. A drop shows
+     * it, also in a tile already open on another one. Absent from a source that
+     * shows no version: its drop leaves an open tile on the one its reader
+     * picked.
+     */
+    readonly shownHtmlVersion?: HtmlArtifactVersionSelection | null;
   };
 }
 
@@ -856,6 +868,10 @@ function readWorkspaceFolderSource(
   };
 }
 
+const shownHtmlVersionSchema = lazySchema(() =>
+  htmlArtifactVersionSelectionSchema.nullish(),
+);
+
 function readChatArtifactSource(
   value: Record<string, unknown>,
 ): EpicCanvasDragSourceData | null {
@@ -871,6 +887,10 @@ function readChatArtifactSource(
   ) {
     return null;
   }
+  const shownHtmlVersion = shownHtmlVersionSchema.safeParse(
+    artifact.shownHtmlVersion,
+  );
+  if (!shownHtmlVersion.success) return null;
   return {
     kind: CHAT_ARTIFACT_DND_TYPE,
     ...scope,
@@ -879,6 +899,7 @@ function readChatArtifactSource(
       type: artifact.type,
       name: artifact.name,
       hostId: artifact.hostId,
+      shownHtmlVersion: shownHtmlVersion.data,
     },
   };
 }

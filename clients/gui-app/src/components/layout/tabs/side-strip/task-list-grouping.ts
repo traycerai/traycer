@@ -120,7 +120,8 @@ export interface TaskListGroupInput {
   /**
    * True when this row came solely from a context peer that predates `@1.6`
    * (`ownerEnvironmentIdByTaskId` absent), so an omitted `ownerEnvironmentId`
-   * cannot distinguish a legacy grant from a stripped foreign owner.
+   * says nothing. The row is placed by its permission, as a listed one is,
+   * unless the task's pin names the owner (`withCloudPinPlacement`).
    */
   readonly ownerUnverified?: boolean;
   /** Display destination of a new task until its first cloud sync. */
@@ -915,12 +916,6 @@ function placementOf(
   if (row.syntheticPersonal === true) {
     return { environmentId: TASK_LIST_PERSONAL_ID, shared: false };
   }
-  if (
-    row.ownerUnverified === true &&
-    nonEmpty(row.ownerEnvironmentId) === null
-  ) {
-    return { environmentId: TASK_LIST_PERSONAL_ID, shared: true };
-  }
   const cloud = resolveCloudEnvironmentPlacement(
     {
       ownerEnvironmentId: row.ownerEnvironmentId,
@@ -982,12 +977,6 @@ function rowFields(task: ListTaskLight): {
   readonly kind: TaskKind | null;
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
-  /**
-   * True when this row came solely from a context peer that predates `@1.6`
-   * (`ownerEnvironmentIdByTaskId` absent), so an omitted `ownerEnvironmentId`
-   * cannot distinguish a legacy grant from a stripped foreign owner.
-   */
-  readonly ownerUnverified?: boolean;
   readonly homeLocal: boolean;
   readonly localHostId: string | null;
   readonly draft: boolean;

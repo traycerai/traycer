@@ -1967,7 +1967,7 @@ describe("TeamMessageReview", () => {
       );
       await screen.findByText("mounted");
       expect(
-        screen.queryByRole("heading", { name: "Message review" }),
+        screen.queryByRole("button", { name: "Open review queue" }),
       ).toBeNull();
       expect(authn.gets).toBe(0);
     }
@@ -1980,13 +1980,13 @@ describe("TeamMessageReview", () => {
     });
 
     it.each(["editor", "viewer"] as const)(
-      "does not show it to a team %s",
+      "does not offer the queue to a team %s",
       async (role) => {
         await expectNothingShown(teamSource(role));
       },
     );
 
-    it("does not show it in a Personal environment", async () => {
+    it("does not offer the queue in a Personal environment", async () => {
       await expectNothingShown(personalPoolSource());
     });
 

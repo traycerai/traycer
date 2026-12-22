@@ -58,7 +58,7 @@ import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -79,7 +79,7 @@ import "@/index.css";
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
  * - `?handoff=1`: the first message is the one Send saved.
- * - `?view=detailed`: Send started the chat in Detailed view.
+ * - `?view=detailed`: this device's default view is Detailed.
  * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
  *   the stable surface host from the press, as the create is sent;
  *   `acknowledgeCreate()` does what the create's acknowledgement does, and
@@ -389,10 +389,9 @@ function acknowledgeCreate(): void {
   }
 }
 
-// `?handoff=1`: the first message is the one Send saved at the press, with
-// the view Send started the chat in.
+// `?handoff=1`: the first message is the one Send saved at the press.
 if (HANDOFF) {
-  startNewBotInView(CHAT_ID, PARAMS.get("view") === "detailed");
+  setDefaultDetailedView(PARAMS.get("view") === "detailed");
   registerInitialChatHandoff({
     ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
