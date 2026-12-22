@@ -160,6 +160,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
     },
+  "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The local operator's approved code for an interrupted pin file save. Recovery compares the durable key pair and current registry offer with that code before reporting success.",
+  },
+  "shared/host-client/host-key-pin.ts::changedStaticKeys": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "A single directory read records which registry rows failed the local static pin check so Settings can offer verification. The next read computes a fresh set.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
     class: "NOT-AN-ANSWER",
     reason:
