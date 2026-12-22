@@ -72,6 +72,9 @@ export function SandboxGroupSegment(props: {
     segment,
     presence: presences[index],
   }));
+  const listed = presences.flatMap((presence) =>
+    presence.kind === "present" ? [presence.summary] : [],
+  );
   // The first sandbox names the group: later ones join it without closing it.
   const openId = segments[0].id;
   const openScope = useChatOpenStoreScope();
@@ -88,28 +91,29 @@ export function SandboxGroupSegment(props: {
       data-testid="sandbox-group-card"
       className="flex w-full flex-col gap-1"
     >
-      <SandboxAnchors sandboxes={sandboxes}>
-        <div className="flex items-center gap-3">
-          <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60" />
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() => setOpen(openScope, openId, !open)}
-            className="flex min-w-0 items-center gap-2 rounded-sm text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <Box aria-hidden className="size-3.5 shrink-0" />
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
-              <span className="text-foreground/85">
-                {sandboxCountLabel(sandboxes.length)}
-              </span>
-              <SandboxGroupStates sandboxes={sandboxes} />
-              <SandboxGroupCost sandboxes={sandboxes} />
+      <div className="relative isolate flex items-center gap-3">
+        <SandboxAnchors sandboxes={sandboxes} />
+        <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60" />
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(openScope, openId, !open)}
+          className="flex min-w-0 items-center gap-2 rounded-sm text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <Box aria-hidden className="size-3.5 shrink-0" />
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+            <span className="text-foreground/85">
+              {sandboxCountLabel(sandboxes.length)}
             </span>
-            <ChevronIcon aria-hidden className="size-3 shrink-0" />
-          </button>
-          <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60" />
-        </div>
-      </SandboxAnchors>
+            <SandboxGroupStates presences={presences} listed={listed} />
+            {listed.length < sandboxes.length ? null : (
+              <SandboxGroupCost sandboxIds={listed.map(({ id }) => id)} />
+            )}
+          </span>
+          <ChevronIcon aria-hidden className="size-3 shrink-0" />
+        </button>
+        <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60" />
+      </div>
       {open ? (
         // muted-fill-ok: the transcript is bg-background, and the border
         // survives a --muted/--background collapse anyway.
@@ -149,64 +153,66 @@ function Separator(): ReactNode {
  * is in none.
  */
 function SandboxGroupStates(props: {
-  readonly sandboxes: ReadonlyArray<GroupedSandbox>;
+  readonly presences: ReadonlyArray<SandboxPresence>;
+  readonly listed: ReadonlyArray<SandboxSummary>;
 }): ReactNode {
-  const total = props.sandboxes.length;
-  const listed = listedSummaries(props.sandboxes);
-  const ended = props.sandboxes.filter(
-    ({ presence }) => presence.kind === "ended",
-  ).length;
-  const frozen = listed.filter((summary) => summary.frozen).length;
+  const { presences, listed } = props;
+  // The list keeps a destroyed sandbox's row until it is next read.
+  const standing = listed.filter((summary) => summary.state !== "destroyed");
+  const ended = presences.filter(({ kind }) => kind === "ended").length;
   const states: ReadonlyArray<ChatAgentSandboxStateCount> = [
-    ...chatAgentSandboxStateCounts(listed),
-    ...(ended === 0 ? [] : [{ pill: SANDBOX_DESTROYED_PILL, count: ended }]),
-    ...(frozen === 0 ? [] : [{ pill: SANDBOX_FROZEN_PILL, count: frozen }]),
+    ...chatAgentSandboxStateCounts(standing),
+    {
+      pill: SANDBOX_DESTROYED_PILL,
+      count: ended + listed.length - standing.length,
+    },
+    {
+      pill: SANDBOX_FROZEN_PILL,
+      count: standing.filter((summary) => summary.frozen).length,
+    },
+    {
+      pill: SANDBOX_STATUS_UNAVAILABLE_PILL,
+      count: presences.filter(({ kind }) => kind === "stale").length,
+    },
   ];
-  return states.map(({ pill, count }) => (
-    <Fragment key={pill.word}>
-      <Separator />
-      <span
-        className={cn(
-          "flex items-center gap-1.5 tabular-nums",
-          SANDBOX_WORD_TONE[pill.tone],
-        )}
-      >
-        <span className={cn("flex", SANDBOX_DOT_TONE[pill.tone])}>
-          <SandboxStateDot dot={pill.dot} />
+  return states
+    .filter(({ count }) => count > 0)
+    .map(({ pill, count }) => (
+      <Fragment key={pill.word}>
+        <Separator />
+        <span
+          className={cn(
+            "flex items-center gap-1.5 tabular-nums",
+            SANDBOX_WORD_TONE[pill.tone],
+          )}
+        >
+          <span className={cn("flex", SANDBOX_DOT_TONE[pill.tone])}>
+            <SandboxStateDot dot={pill.dot} />
+          </span>
+          {count === presences.length
+            ? pill.word
+            : `${String(count)} ${pill.word.toLowerCase()}`}
         </span>
-        {count === total
-          ? pill.word
-          : `${String(count)} ${pill.word.toLowerCase()}`}
-      </span>
-    </Fragment>
-  ));
+      </Fragment>
+    ));
 }
 
 /**
- * What the sandboxes cost today. The cost list drops a destroyed sandbox, so
- * a group that lost one shows no total rather than one that leaves its cost
- * out.
+ * What the sandboxes cost today. Drawn only while every one of them is
+ * listed: the cost list drops a destroyed sandbox, so a total without it
+ * would leave its cost out.
  */
 function SandboxGroupCost(props: {
-  readonly sandboxes: ReadonlyArray<GroupedSandbox>;
+  readonly sandboxIds: ReadonlyArray<string>;
 }): ReactNode {
-  const listed = listedSummaries(props.sandboxes);
-  const cost = useSandboxesCostToday(listed.map((summary) => summary.id));
-  return cost === null || listed.length < props.sandboxes.length ? null : (
+  const cost = useSandboxesCostToday(props.sandboxIds);
+  return cost === null ? null : (
     <>
       <Separator />
       <span className="tabular-nums">
         {`${formatSandboxMillicredits(cost)} today`}
       </span>
     </>
-  );
-}
-
-function listedSummaries(
-  sandboxes: ReadonlyArray<GroupedSandbox>,
-): ReadonlyArray<SandboxSummary> {
-  return sandboxes.flatMap(({ presence }) =>
-    presence.kind === "present" ? [presence.summary] : [],
   );
 }
 
@@ -345,19 +351,24 @@ function DestroyedSandboxes(props: {
   );
 }
 
-/** Lands a jump to any of the sandboxes on the one thing drawn for them all. */
+/**
+ * Lands a jump to any of the sandboxes on the one line drawn for them all.
+ * They lie behind the line instead of wrapping it, so a sandbox that joins
+ * the group leaves the line's button, and the focus on it, in place.
+ */
 function SandboxAnchors(props: {
   readonly sandboxes: ReadonlyArray<GroupedSandbox>;
-  readonly children: ReactNode;
 }): ReactNode {
-  return props.sandboxes.reduce(
-    (inner, { segment }) => (
-      <ChatBlockNavigationAnchor blockId={segment.id}>
-        {inner}
+  return props.sandboxes.map(({ segment }) => (
+    <div
+      key={segment.id}
+      className="pointer-events-none absolute inset-0 -z-10"
+    >
+      <ChatBlockNavigationAnchor blockId={segment.id} className="h-full">
+        <span />
       </ChatBlockNavigationAnchor>
-    ),
-    props.children,
-  );
+    </div>
+  ));
 }
 
 /** A destroyed sandbox's name, which still opens what it cost. */

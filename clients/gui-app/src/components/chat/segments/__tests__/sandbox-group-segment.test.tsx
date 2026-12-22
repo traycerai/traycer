@@ -1074,10 +1074,9 @@ describe("the sandbox card", () => {
 
     await act(() => queryClient.refetchQueries());
 
-    expect(
-      await region("sbx-stale").findByText("Status unavailable"),
-    ).toBeDefined();
-    expect(statesOf("sbx-stale")).toEqual(["Status unavailable"]);
+    await waitFor(() =>
+      expect(statesOf("sbx-stale")).toEqual(["Status unavailable"]),
+    );
     expect(region("sbx-stale").getByText("kept-name")).toBeDefined();
     expect(buttonsOf("sbx-stale")).toEqual(["View usage for kept-name"]);
     await userEvent.click(
@@ -1851,6 +1850,18 @@ describe("a card of several sandboxes", () => {
   const cardRegion = (sandboxIds: readonly string[]) => (
     <section aria-label="card">{card(sandboxIds)}</section>
   );
+  /** A group that a second sandbox joins. */
+  function Growing(): ReactNode {
+    const [ids, setIds] = useState<readonly string[]>(["a"]);
+    return (
+      <>
+        <button type="button" onClick={() => setIds(["a", "b"])}>
+          Create another
+        </button>
+        {cardRegion(ids)}
+      </>
+    );
+  }
   const names = () =>
     region("card")
       .getAllByTestId("sandbox-status-row-name")
@@ -1898,6 +1909,55 @@ describe("a card of several sandboxes", () => {
         "3 sandboxes·1 suspended·1 failed·1 destroyed·1 out of credits",
       ),
     );
+  });
+
+  it("counts a destroyed sandbox once, whether or not the list still holds its row", async () => {
+    const getSandboxCosts = vi.fn(() =>
+      Promise.resolve(refusal(404, "sandbox_not_found")),
+    );
+    Object.assign(auth, { getSandboxCosts });
+    serveList([row("a", { state: "destroyed" })]);
+    useEndedSandboxHostsStore.setState({
+      byHostId: {
+        "host-b": {
+          name: "b",
+          at: NOW,
+          actor: { userId: "u1", displayName: "Ada" },
+        },
+      },
+    });
+    mountClosed(cardRegion(["a", "b"]));
+
+    await waitFor(() => expect(lineOf("card")).toBe("2 sandboxes·Destroyed"));
+    // The line has no total to show, so it asks for no costs.
+    expect(getSandboxCosts).not.toHaveBeenCalled();
+  });
+
+  it("says the status is unavailable for rows kept through a failed refresh", async () => {
+    serveList([row("a", {}), row("b", {})]);
+    mountClosed(cardRegion(["a", "b"]));
+    await waitFor(() => expect(lineOf("card")).toBe("2 sandboxes·Awake"));
+    auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "network-error", detail: "offline" }),
+    );
+
+    await act(() => queryClient.refetchQueries());
+
+    await waitFor(() =>
+      expect(lineOf("card")).toBe("2 sandboxes·Status unavailable"),
+    );
+  });
+
+  it("keeps the focus on the line when another sandbox joins it", () => {
+    serveList([row("a", {}), row("b", {})]);
+    mountClosed(<Growing />);
+    const line = region("card").getByRole("button", { name: GROUP_LINE });
+    line.focus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create another" }));
+
+    expect(lineOf("card")).toMatch(/^2 sandboxes/);
+    expect(document.activeElement).toBe(line);
   });
 
   it("counts them, states their shared size once, and totals what they cost", async () => {
@@ -1988,8 +2048,10 @@ describe("a card of several sandboxes", () => {
     await region("card").findByText("2 sandboxes");
     for (const blockId of ["block-a", "block-b"]) {
       expect(
-        queryMountedChatBlock(document.body, blockId)?.textContent,
-      ).toContain("2 sandboxes");
+        region("card")
+          .getByTestId("sandbox-group-card")
+          .contains(queryMountedChatBlock(document.body, blockId)),
+      ).toBe(true);
     }
     expect(await destroyedLinesOf("card")).toEqual([
       "stamped-aBy you",
@@ -2086,17 +2148,6 @@ describe("a card of several sandboxes", () => {
         Reflect.deleteProperty(HTMLElement.prototype, "animate");
       });
       serveList([row("a", {}), row("b", {})]);
-      function Growing(): ReactNode {
-        const [ids, setIds] = useState<readonly string[]>(["a"]);
-        return (
-          <>
-            <button type="button" onClick={() => setIds(["a", "b"])}>
-              Create another
-            </button>
-            {cardRegion(ids)}
-          </>
-        );
-      }
       mount(<Growing />);
       await region("card").findByRole("button", { name: "View usage for a" });
       expect(animated).toEqual([]);
