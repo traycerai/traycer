@@ -353,12 +353,18 @@ export function useSectionHeaderDrag(input: {
           }
         };
 
+        const scrollTarget = current.scroller;
+        const onScroll = (): void => {
+          recomputeTarget();
+        };
+
         window.addEventListener("pointermove", onPointerMove);
         window.addEventListener("pointerup", onPointerUp);
         window.addEventListener("pointercancel", onPointerCancel);
         window.addEventListener("blur", onWindowBlur);
         window.addEventListener("keydown", onKeyDown, true);
         targetElement.addEventListener("lostpointercapture", onLostCapture);
+        scrollTarget?.addEventListener("scroll", onScroll, { passive: true });
 
         cleanupListenersRef.current = () => {
           window.removeEventListener("pointermove", onPointerMove);
@@ -370,6 +376,7 @@ export function useSectionHeaderDrag(input: {
             "lostpointercapture",
             onLostCapture,
           );
+          scrollTarget?.removeEventListener("scroll", onScroll);
         };
       },
       onClickCapture: (event: ReactMouseEvent<HTMLElement>): void => {

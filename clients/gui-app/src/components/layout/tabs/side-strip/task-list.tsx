@@ -647,7 +647,7 @@ function selectedPositionKeyOf(input: {
   const layoutKey = sections
     .map(
       (section) =>
-        `${section.key}:${section.folded ? "0" : "1"}:${String(sectionWeightsByKey[section.key] ?? "")}`,
+        `${section.key}:${section.folded ? "0" : "1"}:${String(section.pinnedEntries.length)}:${String(section.rows.length)}:${String(sectionWeightsByKey[section.key] ?? "")}`,
     )
     .join(",");
   const orderKey = headedSectionKeys.join(",");
@@ -992,6 +992,35 @@ interface PinDragSnapshot {
   readonly sectionCloudIds: readonly string[];
 }
 
+interface PinLaneBounds {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/**
+ * Visible bounds of a section's pinned sortable container, clamped against its
+ * stacked scroll viewport (`[data-strip-section-scroll]`) when present so an
+ * overflowing pinned list cannot match drops below the visible section body.
+ */
+function visiblePinLaneRect(container: HTMLElement): PinLaneBounds | null {
+  const containerRect = container.getBoundingClientRect();
+  const scrollViewportRect =
+    container
+      .closest<HTMLElement>("[data-strip-section-scroll]")
+      ?.getBoundingClientRect() ?? null;
+  if (scrollViewportRect === null) {
+    return containerRect;
+  }
+  const left = Math.max(containerRect.left, scrollViewportRect.left);
+  const right = Math.min(containerRect.right, scrollViewportRect.right);
+  const top = Math.max(containerRect.top, scrollViewportRect.top);
+  const bottom = Math.min(containerRect.bottom, scrollViewportRect.bottom);
+  if (left > right || top > bottom) return null;
+  return { left, right, top, bottom };
+}
+
 /**
  * Pinned entries at the top of a single section. Mounts an isolated `@dnd-kit`
  * `DndContext` only when `>= 2` confirmed cloud pins exist in this section,
@@ -1026,12 +1055,13 @@ function SectionPinnedSlice(props: {
       const pointer = args.pointerCoordinates;
       const container = sortableContainerRef.current;
       if (pointer === null || container === null) return [];
-      const rect = container.getBoundingClientRect();
+      const bounds = visiblePinLaneRect(container);
       if (
-        pointer.x < rect.left ||
-        pointer.x > rect.right ||
-        pointer.y < rect.top ||
-        pointer.y > rect.bottom
+        bounds === null ||
+        pointer.x < bounds.left ||
+        pointer.x > bounds.right ||
+        pointer.y < bounds.top ||
+        pointer.y > bounds.bottom
       ) {
         return [];
       }

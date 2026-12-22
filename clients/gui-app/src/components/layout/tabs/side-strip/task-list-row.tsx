@@ -556,7 +556,16 @@ function RowPinButton(props: { readonly pin: TaskListRowPin }): ReactNode {
             : "cursor-pointer text-muted-foreground hover:bg-foreground/10 hover:text-foreground active:press-scrim",
         )}
       >
-        <Pin className="size-3 fill-current" aria-hidden />
+        {pin.pending ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant="dots"
+            tone="muted"
+          />
+        ) : (
+          <Pin className="size-3 fill-current" aria-hidden />
+        )}
       </button>
     </TooltipWrapper>
   );

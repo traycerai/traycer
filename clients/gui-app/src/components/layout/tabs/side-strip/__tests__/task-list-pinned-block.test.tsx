@@ -142,6 +142,12 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
       const live = actual.usePendingSetPinnedChanges();
       return pinnedState.pendingChangesOverride ?? live;
     },
+    usePendingSetPinnedEpicIds: () => {
+      const live = actual.usePendingSetPinnedEpicIds();
+      return pinnedState.pendingChangesOverride !== null
+        ? new Set(pinnedState.pendingChangesOverride.keys())
+        : live;
+    },
   };
 });
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
@@ -1013,6 +1019,100 @@ describe("TaskList section pins", () => {
     expect(
       within(sectionOf(TEAM.environmentId)).getByTestId("tab-epic-u-legacy"),
     ).toBeTruthy();
+  });
+
+  it("shows spinning dots and disables the pin button while a pin write is pending, keeping its label", async () => {
+    const pinnedTask = mine("p-pending");
+    openTabs([epicTab("p-pending")], [pinnedTask], "p-pending");
+    setPinned([pinnedTask], { isPlaceholderData: false, version: "1" });
+    pinnedState.pendingChangesOverride = new Map([["p-pending", true]]);
+
+    await renderList(createOrganization(() => undefined));
+
+    const pinRow = document.querySelector<HTMLElement>(
+      '[data-task-list-row="p-pending"][data-pinned="true"]',
+    );
+    if (pinRow === null) throw new Error("missing p-pending pinned row");
+    const pinButton = within(pinRow).getByTestId("task-list-row-pin");
+    expect(pinButton.hasAttribute("disabled")).toBe(true);
+    expect(pinButton.getAttribute("aria-label")).toBe(
+      "Unpin p-pending from top",
+    );
+    expect(pinButton.querySelector("svg")).toBeNull();
+    expect(pinButton.querySelector('[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  it("re-reveals the active unpinned row when a sibling is pinned above it or a preceding section grows", async () => {
+    const factory1 = mineFactory("f-1");
+    const factory2 = mineFactory("f-2");
+    const taskActive = mine("u-active");
+    const taskSibling = mine("u-sibling");
+    setGroupBy("kind");
+    openTabs(
+      [epicTab("f-1"), epicTab("u-active"), epicTab("u-sibling")],
+      [factory1, taskActive, taskSibling],
+      "u-active",
+    );
+    setPinned([], { isPlaceholderData: false, version: "1" });
+
+    const { rerender } = await renderList(createOrganization(() => undefined));
+
+    const activeRow = document.querySelector<HTMLElement>(
+      '[data-task-list-row="u-active"]',
+    );
+    const scroller =
+      activeRow?.closest<HTMLElement>("[data-strip-section-scroll]") ??
+      screen.getByTestId("header-tab-strip-scroll");
+    if (activeRow === null) throw new Error("missing u-active row");
+    const stripSection = activeRow.closest<HTMLElement>("[data-strip-section]");
+    let member: HTMLElement | null = activeRow;
+    while (member !== null && member.parentElement !== stripSection) {
+      member = member.parentElement;
+    }
+    if (member === null) throw new Error("missing strip member for u-active");
+
+    const makeRect = (top: number, height: number): DOMRect => ({
+      top,
+      bottom: top + height,
+      left: 0,
+      right: 220,
+      width: 220,
+      height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    });
+
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(
+      makeRect(0, 100),
+    );
+    const rowRectSpy = vi
+      .spyOn(member, "getBoundingClientRect")
+      .mockReturnValue(makeRect(20, 32));
+    scroller.scrollTop = 0;
+
+    // 1. Pin u-sibling above u-active: u-active's unpinned rowIndex stays 0,
+    //    while pinnedEntries.length grows 0 -> 1 and pushes u-active below the viewport.
+    rowRectSpy.mockReturnValue(makeRect(110, 32));
+    setPinned([taskSibling], { isPlaceholderData: false, version: "2" });
+    rerender();
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+
+    // 2. Grow the preceding Factories section from 1 -> 2 rows while active row is pushed down.
+    scroller.scrollTop = 0;
+    rowRectSpy.mockReturnValue(makeRect(120, 32));
+    openTabs(
+      [
+        epicTab("f-1"),
+        epicTab("f-2"),
+        epicTab("u-active"),
+        epicTab("u-sibling"),
+      ],
+      [factory1, factory2, taskActive, taskSibling],
+      "u-active",
+    );
+    rerender();
+    expect(scroller.scrollTop).toBeGreaterThan(0);
   });
 });
 

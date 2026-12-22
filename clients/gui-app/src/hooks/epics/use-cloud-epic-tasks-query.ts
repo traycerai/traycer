@@ -504,11 +504,33 @@ export function useCloudEpicTasksQueryForClient(
     [rawExtraPages, projectPoolPage, hostId],
   );
   const appendPage = useCloudEpicTasksPagesStore((state) => state.appendPage);
-  const [cursorRefusal, setCursorRefusal] =
-    useState<CursorFilterRefusal | null>(null);
+  const [cursorRefusalsByIdentity, setCursorRefusalsByIdentity] = useState<
+    Readonly<Record<string, CursorFilterRefusal | undefined>>
+  >({});
+  const recordCursorRefusal = useCallback(
+    (refusal: CursorFilterRefusal): void => {
+      setCursorRefusalsByIdentity((previous) => {
+        if (
+          refusal.generation !== cloudEpicTasksPageGeneration(refusal.identity)
+        ) {
+          return previous;
+        }
+        return { ...previous, [refusal.identity]: refusal };
+      });
+    },
+    [],
+  );
+  const clearCursorRefusal = useCallback((targetIdentity: string): void => {
+    setCursorRefusalsByIdentity((previous) => {
+      if (previous[targetIdentity] === undefined) return previous;
+      const next = { ...previous };
+      delete next[targetIdentity];
+      return next;
+    });
+  }, []);
   const filterUnsupported = resolveActiveFilterRefusal(
     query.error,
-    cursorRefusal,
+    cursorRefusalsByIdentity[identity] ?? null,
     identity,
   );
   // Next-page fetching flows through TanStack Query (host RPC must, per
@@ -565,7 +587,7 @@ export function useCloudEpicTasksQueryForClient(
     onError: (error, variables) => {
       if (variables.signal?.aborted) return;
       if (error instanceof UnsupportedHistoryFilterError) {
-        setCursorRefusal({
+        recordCursorRefusal({
           identity: variables.identity,
           generation: variables.generation,
           reason: error.reason,
@@ -943,7 +965,7 @@ export function useCloudEpicTasksQueryForClient(
         if (!isCurrent()) return null;
       } catch (error) {
         if (error instanceof UnsupportedHistoryFilterError) {
-          setCursorRefusal({ identity, generation, reason: error.reason });
+          recordCursorRefusal({ identity, generation, reason: error.reason });
         }
         return null;
       } finally {
@@ -995,7 +1017,7 @@ export function useCloudEpicTasksQueryForClient(
       mutateNextPageAsync,
       queryClient,
       queryData,
-      setCursorRefusal,
+      recordCursorRefusal,
       userId,
     ],
   );
@@ -1018,15 +1040,15 @@ export function useCloudEpicTasksQueryForClient(
     if (initialLegRefused || !mayDispatchInitialLegNow()) {
       return Promise.resolve(undefined);
     }
-    setCursorRefusal(null);
+    clearCursorRefusal(identity);
     endCloudEpicTasksKeptPagesRead(identity);
     return queryRefetch();
   }, [
+    clearCursorRefusal,
     identity,
     initialLegRefused,
     mayDispatchInitialLegNow,
     queryRefetch,
-    setCursorRefusal,
   ]);
 
   const keepsPages = cloudEpicTasksRequestKeepsPages(effectiveRequest);
@@ -1034,19 +1056,19 @@ export function useCloudEpicTasksQueryForClient(
     if (initialLegRefused || !mayDispatchInitialLegNow()) {
       return Promise.resolve(undefined);
     }
-    setCursorRefusal(null);
+    clearCursorRefusal(identity);
     if (!keepsPages) {
       endCloudEpicTasksKeptPagesRead(identity);
       return queryRefetch();
     }
     return readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch);
   }, [
+    clearCursorRefusal,
     identity,
     initialLegRefused,
     keepsPages,
     mayDispatchInitialLegNow,
     queryRefetch,
-    setCursorRefusal,
   ]);
 
   if (filterUnsupported !== null) {

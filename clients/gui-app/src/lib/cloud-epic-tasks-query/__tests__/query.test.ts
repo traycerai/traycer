@@ -1334,4 +1334,142 @@ describe("taskKinds filter admission on organization.history", () => {
       useAuthStore.getState().setSignedOut();
     }
   });
+
+  it("preserves a newly local-homed task on an unfiltered direct-host cursor page while suppressing it on filtered cursor pages", async () => {
+    const queryClient = new QueryClient();
+    const makeRow = (id: string, home: "cloud" | "local"): ListTaskLight => ({
+      epic: {
+        light: {
+          id,
+          title: `Task ${id}`,
+          initialUserPrompt: "",
+          ticketCount: 0,
+          specCount: 0,
+          storyCount: 0,
+          reviewCount: 0,
+          status: "active",
+          createdAt: 100,
+          updatedAt: 200,
+          createdBy: USER_ID,
+          version: "2.0.0",
+        },
+        permission: null,
+        repos: [],
+        workspaces: [],
+        roomInfo: null,
+      },
+      phase: null,
+      home,
+    });
+
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "direct-cursor-local-home",
+      handlers: {
+        "epic.localHistory.read": () => ({
+          complete: true,
+          willComplete: false,
+          localHomeRows: [
+            makeRow("local-p1", "local"),
+            makeRow("became-local-p2", "local"),
+          ],
+          preservedRows: [],
+          tombstonedEpicIds: [],
+          localRows: "present" as const,
+        }),
+        "epic.listTasks": () => ({
+          tasks: [
+            makeRow("local-p1", "cloud"),
+            makeRow("became-local-p2", "cloud"),
+            makeRow("cloud-p2", "cloud"),
+          ],
+          hasMore: false,
+        }),
+        "organization.history": () => ({
+          tasks: [
+            makeRow("became-local-p2", "cloud"),
+            makeRow("cloud-p2", "cloud"),
+          ],
+          hasMore: false,
+          appliedFilterContract: "v1.4" as const,
+        }),
+      },
+    });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger,
+    });
+    spine.setRequestContext(requestContextFor(USER_ID));
+    useAuthStore.getState().setSignedIn(USER_PROFILE, USER_CONTEXT, []);
+    __resetHistoryContributionsForTests();
+    __resetCloudEpicTasksClientsForTests();
+    registerCloudEpicTasksClient(
+      mockLocalHostEntry.hostId,
+      spine.createRequester(mockLocalHostEntry),
+    );
+    recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+      "epic.localHistory.read": { major: 1, minor: 0 },
+      "epic.listTasks": { major: 1, minor: 7 },
+      "organization.history": { major: 1, minor: 4 },
+    });
+
+    try {
+      const unfilteredReq = listCloudTasksRequestForHistorySearch(
+        DEFAULT_HISTORY_SEARCH,
+      );
+      // Seed cached first page containing only `local-p1` as local-home.
+      queryClient.setQueryData(
+        cloudEpicTasksQueryKey(
+          mockLocalHostEntry.hostId,
+          USER_ID,
+          unfilteredReq,
+        ),
+        {
+          tasks: [makeRow("local-p1", "local")],
+          hasMore: true,
+          nextCursor: "c-2",
+        },
+      );
+      const unfilteredPage2 = await fetchCloudEpicTasksCursorPageByHostId(
+        mockLocalHostEntry.hostId,
+        USER_ID,
+        {
+          request: unfilteredReq,
+          cursor: "c-2",
+          abortSignal: undefined,
+          queryClient,
+        },
+      );
+      expect(unfilteredPage2.tasks.map((task) => task.epic?.light?.id)).toEqual(
+        ["became-local-p2", "cloud-p2"],
+      );
+
+      // Organization-filtered cursor page still suppresses all local-home tasks.
+      const filteredReq = listCloudTasksRequestForHistorySearch(
+        patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+          environmentIds: ["env_TEAM_A"],
+        }),
+      );
+      const filteredPage2 = await fetchCloudEpicTasksCursorPageByHostId(
+        mockLocalHostEntry.hostId,
+        USER_ID,
+        {
+          request: filteredReq,
+          cursor: "c-2",
+          abortSignal: undefined,
+          queryClient,
+        },
+      );
+      expect(filteredPage2.tasks.map((task) => task.epic?.light?.id)).toEqual([
+        "cloud-p2",
+      ]);
+    } finally {
+      resetNegotiatedManifests();
+      __resetCloudEpicTasksClientsForTests();
+      useAuthStore.getState().setSignedOut();
+    }
+  });
 });

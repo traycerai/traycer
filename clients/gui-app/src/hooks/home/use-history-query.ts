@@ -676,6 +676,7 @@ export function useHistoryQuery(
         tasksQuery.isPlaceholderData,
         isCloudPagePending,
         isHydratingSearchMatches,
+        (effectiveSearch.environmentIds?.length ?? 0) > 0 && !directoryLoaded,
       ].some(Boolean),
     isFetching:
       tasksQuery.isFetching || isQueryDebouncing || isHydratingSearchMatches,

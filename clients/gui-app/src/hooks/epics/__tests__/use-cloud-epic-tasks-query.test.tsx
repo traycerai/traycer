@@ -34,6 +34,7 @@ import {
   cloudEpicTasksLastKnownQueryKey,
   cloudEpicTasksQueryKey,
   listCloudTasksRequestForHistorySearch,
+  type ListCloudTasksRequest,
 } from "@/lib/cloud-epic-tasks-query";
 import {
   DEFAULT_HISTORY_SEARCH,
@@ -2325,6 +2326,107 @@ describe("useCloudEpicTasksQuery", () => {
       await waitFor(() => {
         expect(result.current.filterUnsupported).toBe("environment");
       });
+      expect(result.current.tasks).toEqual([]);
+      unmount();
+    });
+
+    it("does not let a late cursor refusal from a previous identity overwrite the active identity's refusal", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "organization.history": { major: 1, minor: 4 },
+      });
+      const envARequest: ListCloudTasksRequest = {
+        ...envRequest,
+        filters: { environmentIds: ["env_TEAM_A"] },
+      };
+      const envBRequest: ListCloudTasksRequest = {
+        ...envRequest,
+        filters: {
+          taskKinds: ["factory"],
+          labelNames: ["Ops"],
+          labelMatchMode: "any",
+          taskKindsMatchSeparate: true,
+        },
+      };
+
+      let resolveStaleCursorA!: (value: ListTasksResponse) => void;
+      const staleCursorAPromise = new Promise<ListTasksResponse>((resolve) => {
+        resolveStaleCursorA = resolve;
+      });
+      mockHostClient.request.mockImplementation((_method, params) => {
+        const filters = "filters" in params ? params.filters : null;
+        const isEnvA =
+          filters !== null &&
+          "environmentIds" in filters &&
+          Array.isArray(filters.environmentIds) &&
+          filters.environmentIds.length > 0;
+        const cursor = "cursor" in params ? params.cursor : undefined;
+        if (isEnvA) {
+          return cursor === "cursor-a-2"
+            ? staleCursorAPromise
+            : Promise.resolve({
+                tasks: [taskLight("a-1", "Env A page 1")],
+                hasMore: true,
+                nextCursor: "cursor-a-2",
+                appliedFilterContract: "v1.4",
+              } as ListTasksResponse);
+        }
+        return cursor === undefined
+          ? Promise.resolve({
+              tasks: [taskLight("b-1", "Combined page 1")],
+              hasMore: true,
+              nextCursor: "cursor-b-2",
+              appliedFilterContract: "v1.4",
+            } as ListTasksResponse)
+          : Promise.resolve({
+              tasks: [taskLight("b-leaked", "Leaked page 2")],
+              hasMore: false,
+            });
+      });
+
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, rerender, unmount } = renderHook(
+        (props: { readonly req: ListCloudTasksRequest }) =>
+          useCloudEpicTasksQuery(props.req, { enabled: true }),
+        {
+          wrapper: makeWrapper(queryClient),
+          initialProps: { req: envARequest },
+        },
+      );
+
+      await waitFor(() => {
+        expect(taskLightIds(result.current.tasks)).toEqual(["a-1"]);
+      });
+      // Kick off cursor page 2 for A (will stay in flight).
+      act(() => {
+        result.current.fetchNextPage();
+      });
+
+      // Switch to B and trigger B's own cursor refusal.
+      rerender({ req: envBRequest });
+      await waitFor(() => {
+        expect(taskLightIds(result.current.tasks)).toEqual(["b-1"]);
+      });
+      act(() => {
+        result.current.fetchNextPage();
+      });
+      await waitFor(() => {
+        expect(result.current.filterUnsupported).toBe("combined-type-labels");
+      });
+
+      // Now settle A's late cursor page without ack: must NOT wipe B's refusal.
+      await act(async () => {
+        resolveStaleCursorA({
+          tasks: [taskLight("a-leaked", "Leaked A page 2")],
+          hasMore: false,
+        });
+        await staleCursorAPromise;
+      });
+      expect(result.current.filterUnsupported).toBe("combined-type-labels");
       expect(result.current.tasks).toEqual([]);
       unmount();
     });

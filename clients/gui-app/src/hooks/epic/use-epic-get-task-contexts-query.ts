@@ -86,6 +86,8 @@ export interface EpicTaskContexts {
    * from older peers that stripped explicit owner environment IDs.
    */
   readonly ownerEnvironmentAnsweredTaskIds: ReadonlySet<string>;
+  /** Highest `dataUpdatedAt` timestamp across mounted batches (`0` before any success). */
+  readonly latestSuccessAt: number;
   readonly isFetching: boolean;
   /**
    * Some batch has not answered yet. Unlike `isFetching`, a background
@@ -218,7 +220,9 @@ function combineTaskContextResults(
     const settled = await Promise.all(
       results.map((result) => result.refetch({ cancelRefetch: false })),
     );
-    return settled.every((outcome) => !outcome.isError);
+    return settled.every(
+      (outcome) => !outcome.isError || isUnservedMethodCode(outcome.error.code),
+    );
   };
   for (const [index, result] of results.entries()) {
     if (result.data === undefined) {
@@ -259,6 +263,10 @@ function combineTaskContextResults(
     homeAnsweredTaskIds,
     taskIdsWithHomeAnswer,
     ownerEnvironmentAnsweredTaskIds,
+    latestSuccessAt: results.reduce(
+      (max, result) => Math.max(max, result.dataUpdatedAt),
+      0,
+    ),
     isFetching: results.some((result) => result.isFetching),
     isPending: results.some((result) => result.isPending),
     // Older host: method unsupported → degrade silently to an empty map.

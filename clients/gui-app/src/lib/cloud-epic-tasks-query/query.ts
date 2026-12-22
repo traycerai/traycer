@@ -22,6 +22,7 @@ import {
 import { readHostServingDecision } from "@/lib/host/serving-decision";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type {
+  ListTaskLight,
   ListTasksRequest,
   ListTasksResponse,
   TaskOwnershipScope,
@@ -613,6 +614,12 @@ export function fetchCloudEpicTasksCursorPageByHostId(
     if (hostId === POOL_HOST_ID) {
       return admitCloudEpicTasksFirstPage(response, { hostId, userId });
     }
+    const hasOrgFilters = hasOrganizationFilters(options.request.filters);
+    const cachedFirstPage = hasOrgFilters
+      ? undefined
+      : options.queryClient.getQueryData<ListTasksResponse>(
+          cloudEpicTasksQueryKey(hostId, userId, options.request),
+        );
     return admitCloudEpicTasksFirstPage(
       composeHistoryPage({
         page: response,
@@ -620,11 +627,32 @@ export function fetchCloudEpicTasksCursorPageByHostId(
         contributingPeerId: localTarget?.hostId ?? null,
         sort: options.request.sort,
         query: options.request.filters?.query,
-        placement: "cursor-page",
+        placement: hasOrgFilters ? "unprovable-filter" : "cursor-page",
+        retainedFirstPageLocalHomeIds:
+          cachedFirstPage === undefined
+            ? undefined
+            : collectLocalHomeEpicIds(cachedFirstPage.tasks),
       }),
       { hostId, userId },
     );
   });
+}
+
+function collectLocalHomeEpicIds(
+  tasks: readonly ListTaskLight[],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const task of tasks) {
+    const epicId = task.epic?.light?.id;
+    if (
+      task.home === "local" &&
+      typeof epicId === "string" &&
+      epicId.length > 0
+    ) {
+      ids.add(epicId);
+    }
+  }
+  return ids;
 }
 
 /** The local contribution has its own query identity in a filtered pool listing. */

@@ -1854,6 +1854,24 @@ describe("useHistoryQuery", () => {
     );
     expect(allV15).toEqual([]);
   });
+
+  it("keeps isCountPending true while an environment filter is active and the directory has not answered", () => {
+    testState.environmentsAnswered = false;
+    const search = patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+      environmentIds: ["env_TEAM_A"],
+    });
+    const { result, rerender } = renderHook(
+      ({ nextSearch }: { readonly nextSearch: HistorySearchState }) =>
+        useHistoryQuery({ search: nextSearch, nowMs: Date.now() }),
+      { initialProps: { nextSearch: search } },
+    );
+
+    expect(result.current.isCountPending).toBe(true);
+
+    testState.environmentsAnswered = true;
+    rerender({ nextSearch: { ...search } });
+    expect(result.current.isCountPending).toBe(false);
+  });
 });
 
 /**

@@ -188,6 +188,9 @@ const TASK_2 = makeTask({
 
 const OVERFLOW_MODE =
   new URLSearchParams(window.location.search).get("overflow") === "1";
+const OVERFLOW_WITH_FACTORIES =
+  OVERFLOW_MODE &&
+  new URLSearchParams(window.location.search).get("withFactories") === "1";
 
 const OVERFLOW_PINNED: readonly ListTaskLight[] = Array.from(
   { length: 24 },
@@ -215,7 +218,11 @@ const INITIAL_PINNED: readonly ListTaskLight[] = OVERFLOW_MODE
     ];
 
 const ALL_TASKS: readonly ListTaskLight[] = OVERFLOW_MODE
-  ? [...OVERFLOW_PINNED, TASK_1]
+  ? [
+      ...OVERFLOW_PINNED,
+      TASK_1,
+      ...(OVERFLOW_WITH_FACTORIES ? [FACTORY_1] : []),
+    ]
   : [
       PIN_OPEN_A,
       PIN_OPEN_B,
@@ -238,6 +245,9 @@ const OPEN_TABS: ReadonlyArray<{
         title: task.epic?.light?.title ?? idOf(task),
       })),
       { id: "task-1", title: "Task One" },
+      ...(OVERFLOW_WITH_FACTORIES
+        ? [{ id: "factory-1", title: "Factory One" }]
+        : []),
     ]
   : [
       { id: "pin-open-a", title: "Pin Open A" },

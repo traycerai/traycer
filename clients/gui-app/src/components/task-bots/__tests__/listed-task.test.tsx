@@ -71,6 +71,7 @@ const state = vi.hoisted(() => ({
   homeAnsweredTaskIds: new Set<string>(),
   localHomedTaskIds: new Set<string>(),
   isFetching: false,
+  latestSuccessAt: 1000,
   error: null as Error | null,
   refetchSettledCalls: [] as Deferred<boolean>[],
 }));
@@ -102,6 +103,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
     homeAnsweredTaskIds: state.homeAnsweredTaskIds,
     localHomedTaskIds: state.localHomedTaskIds,
     isFetching: state.isFetching,
+    latestSuccessAt: state.latestSuccessAt,
     error: state.error,
     refetch: () => Promise.resolve(),
     refetchSettled: () => {
@@ -149,6 +151,7 @@ beforeEach(() => {
   state.homeAnsweredTaskIds = new Set();
   state.localHomedTaskIds = new Set();
   state.isFetching = false;
+  state.latestSuccessAt = 1000;
   state.error = null;
   state.refetchSettledCalls = [];
   useAuthStore.getState().setSignedIn(
@@ -376,5 +379,34 @@ describe("useListedTask", () => {
       expect(screen.getByTestId("probe").dataset.reading).toBe("false");
       expect(screen.getByTestId("probe").dataset.canEdit).toBe("true");
     });
+  });
+
+  it("clears refreshFailed once a later successful read advances latestSuccessAt, while keeping warm-cache failure locked until then", async () => {
+    seedCachedTask({ id: "task-1", role: "owner", home: "cloud" });
+    state.latestSuccessAt = 1000;
+    const view = render(<Probe taskId="task-1" />);
+
+    await act(async () => {
+      state.refetchSettledCalls[0].resolve(false);
+      await state.refetchSettledCalls[0].promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("probe").dataset.failed).toBe("true");
+      expect(screen.getByTestId("probe").dataset.canEdit).toBe("false");
+    });
+
+    // Without a newer successful fetch, warm cached data remains locked in failed state.
+    view.rerender(<Probe taskId="task-1" />);
+    expect(screen.getByTestId("probe").dataset.failed).toBe("true");
+    expect(screen.getByTestId("probe").dataset.canEdit).toBe("false");
+
+    // Once a subsequent context fetch succeeds cleanly, refreshFailed clears.
+    state.latestSuccessAt = 2000;
+    state.error = null;
+    view.rerender(<Probe taskId="task-1" />);
+    expect(screen.getByTestId("probe").dataset.failed).toBe("false");
+    expect(screen.getByTestId("probe").dataset.rightsUnknown).toBe("false");
+    expect(screen.getByTestId("probe").dataset.canEdit).toBe("true");
   });
 });

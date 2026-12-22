@@ -71,23 +71,33 @@ function useTaskSessionHostId(taskId: string): string | null {
   );
 }
 
-interface RefreshSettlement {
-  readonly token: number;
-  readonly status: "ok" | "error";
-}
+type RefreshSettlement =
+  | {
+      readonly token: number;
+      readonly status: "ok";
+    }
+  | {
+      readonly token: number;
+      readonly status: "error";
+      readonly failedAtSuccessAt: number;
+    };
 
 interface RefreshActivation {
   readonly key: string | null;
   readonly token: number;
 }
 
-function useTargetedContextRefresh(
-  currentTargetKey: string | null,
-  refetchSettled: () => Promise<boolean>,
-): {
+function useTargetedContextRefresh(input: {
+  readonly currentTargetKey: string | null;
+  readonly refetchSettled: () => Promise<boolean>;
+  readonly latestSuccessAt: number;
+  readonly readError: Error | null;
+}): {
   readonly waitingForRefresh: boolean;
   readonly refreshFailed: boolean;
 } {
+  const { currentTargetKey, refetchSettled, latestSuccessAt, readError } =
+    input;
   // Mint a unique monotonic token for every activation of `currentTargetKey`
   // (including A -> B -> A and auth drop -> restore) during render so first
   // paint is never unlocked by a previous activation's settlement.
@@ -105,8 +115,10 @@ function useTargetedContextRefresh(
 
   const [settlement, setSettlement] = useState<RefreshSettlement | null>(null);
   const refetchSettledRef = useRef(refetchSettled);
+  const latestSuccessAtRef = useRef(latestSuccessAt);
   useEffect(() => {
     refetchSettledRef.current = refetchSettled;
+    latestSuccessAtRef.current = latestSuccessAt;
   });
 
   useEffect(() => {
@@ -115,14 +127,23 @@ function useTargetedContextRefresh(
     void refetchSettledRef.current().then(
       (ok) => {
         if (!active) return;
-        setSettlement({
-          token: activeToken,
-          status: ok ? "ok" : "error",
-        });
+        setSettlement(
+          ok
+            ? { token: activeToken, status: "ok" }
+            : {
+                token: activeToken,
+                status: "error",
+                failedAtSuccessAt: latestSuccessAtRef.current,
+              },
+        );
       },
       () => {
         if (!active) return;
-        setSettlement({ token: activeToken, status: "error" });
+        setSettlement({
+          token: activeToken,
+          status: "error",
+          failedAtSuccessAt: latestSuccessAtRef.current,
+        });
       },
     );
     return () => {
@@ -132,9 +153,17 @@ function useTargetedContextRefresh(
 
   const settledForCurrent =
     activeToken !== 0 && settlement?.token === activeToken;
+  const recoveredAfterFailure =
+    settledForCurrent &&
+    settlement.status === "error" &&
+    readError === null &&
+    latestSuccessAt > settlement.failedAtSuccessAt;
   return {
     waitingForRefresh: activeToken !== 0 && !settledForCurrent,
-    refreshFailed: settledForCurrent && settlement.status === "error",
+    refreshFailed:
+      settledForCurrent &&
+      settlement.status === "error" &&
+      !recoveredAfterFailure,
   };
 }
 
@@ -216,10 +245,12 @@ export function useListedTask(taskId: string): ListedTask {
     cloudAuthorized && hostId !== null && viewerId !== null
       ? JSON.stringify([hostId, viewerId, taskId])
       : null;
-  const { waitingForRefresh, refreshFailed } = useTargetedContextRefresh(
+  const { waitingForRefresh, refreshFailed } = useTargetedContextRefresh({
     currentTargetKey,
-    read.refetchSettled,
-  );
+    refetchSettled: read.refetchSettled,
+    latestSuccessAt: read.latestSuccessAt,
+    readError: read.error,
+  });
   const reading =
     read.pendingTaskIds.has(taskId) || read.isFetching || waitingForRefresh;
   const failed = !reading && (refreshFailed || read.error !== null);

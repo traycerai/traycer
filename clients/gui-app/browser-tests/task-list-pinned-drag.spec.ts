@@ -756,3 +756,88 @@ test("stacked sections match task sidebar panel open/close docking and split res
     "true",
   );
 });
+
+test("clamps overflowing stacked pin drag containment to the section scrollport so drops over the next section commit no reorder", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 380 });
+  await page.goto(`${PAGE_URL}?overflow=1&withFactories=1`);
+  await page.waitForFunction("window.__pinnedDragProbe?.ready === true");
+  await page.locator('[data-task-list-section="tasks"]').waitFor();
+  await expect
+    .poll(async () => (await readProbe(page)).pinnedOrder.length)
+    .toBe(24);
+  await nextFrames(page, 4);
+
+  // Reorder Tasks above Factories so the overflowing 24-pin Tasks section sits
+  // directly above Factories and its unclipped sortable wrapper extends below
+  // its `[data-strip-section-scroll]` viewport over the Factories section.
+  const tasksHeader = page.locator('[data-section-fold="tasks"]');
+  const factoriesHeader = page.locator('[data-section-fold="factories"]');
+  const tasksHeaderCenter = await centreOf(tasksHeader);
+  const factoriesHeaderBox = await boxOf(factoriesHeader);
+  await dragByPointer(page, tasksHeaderCenter, {
+    x: tasksHeaderCenter.x,
+    y: factoriesHeaderBox.y + 4,
+  });
+  await expect
+    .poll(async () => (await readProbe(page)).sectionOrder)
+    .toEqual(["tasks", "factories"]);
+  // Scroll Tasks back to the top so pin-01 is visible and pin-02..pin-24
+  // genuinely overflow past `[data-strip-section-scroll]` into Factories' band.
+  await page.evaluate('window.__pinnedDragProbe.activate("pin-01")');
+  await expect(rowLocator(page, "pin-01")).toHaveAttribute(
+    "data-selected",
+    "true",
+  );
+  await nextFrames(page, 4);
+
+  // Confirm Tasks' sortable container genuinely overflows past its scrollport bottom
+  // into Factories' vertical band.
+  const geometry = await page.evaluate(() => {
+    const tasksSection = document.querySelector<HTMLElement>(
+      '[data-task-list-section="tasks"]',
+    );
+    const scrollport = tasksSection?.querySelector<HTMLElement>(
+      "[data-strip-section-scroll]",
+    );
+    const factoriesSection = document.querySelector<HTMLElement>(
+      '[data-task-list-section="factories"]',
+    );
+    const pinWrapper = tasksSection?.querySelector<HTMLElement>(
+      '[data-task-list-pinned-slice="tasks"] > [data-strip-section]',
+    );
+    if (
+      scrollport === null ||
+      scrollport === undefined ||
+      factoriesSection === null ||
+      pinWrapper === null ||
+      pinWrapper === undefined
+    ) {
+      throw new Error("missing stacked overflow geometry");
+    }
+    const scrollBox = scrollport.getBoundingClientRect();
+    const wrapperBox = pinWrapper.getBoundingClientRect();
+    const factoriesBox = factoriesSection.getBoundingClientRect();
+    return {
+      wrapperBottom: wrapperBox.bottom,
+      scrollBottom: scrollBox.bottom,
+      factoriesCenterX: factoriesBox.left + factoriesBox.width / 2,
+      factoriesCenterY: factoriesBox.top + factoriesBox.height / 2,
+    };
+  });
+  expect(geometry.wrapperBottom).toBeGreaterThan(geometry.factoriesCenterY);
+  expect(geometry.factoriesCenterY).toBeGreaterThan(geometry.scrollBottom);
+
+  const beforeOrder = (await readProbe(page)).pinnedOrder;
+  const pin01Center = await centreOf(rowLocator(page, "pin-01"));
+  await dragByPointer(page, pin01Center, {
+    x: Math.round(geometry.factoriesCenterX),
+    y: Math.round(geometry.factoriesCenterY),
+  });
+  await nextFrames(page, 4);
+
+  const after = await readProbe(page);
+  expect(after.reorderRequests).toEqual([]);
+  expect(after.pinnedOrder).toEqual(beforeOrder);
+});

@@ -657,4 +657,58 @@ describe("historyCoverageIsReduced", () => {
     expect(settled.completeness?.cloudPage).toBe("settled");
     expect(historyCoverageIsReduced(settled.completeness ?? null)).toBe(false);
   });
+
+  it("on cursor-page with retainedFirstPageLocalHomeIds, deduplicates only page-1 local homes and keeps newly local-homed tasks", () => {
+    const contribution = readOf({
+      localHomeRows: [
+        localRow({
+          id: "local-on-p1",
+          recentAt: 20,
+          updatedAt: 20,
+          pinned: false,
+          createdAt: 20,
+        }),
+        localRow({
+          id: "became-local-after-p1",
+          recentAt: 10,
+          updatedAt: 10,
+          pinned: false,
+          createdAt: 10,
+        }),
+      ],
+    });
+    const page2 = pageOf(
+      [
+        plain("local-on-p1", 20),
+        plain("became-local-after-p1", 10),
+        plain("cloud-p2", 5),
+      ],
+      { hasMore: false, nextCursor: undefined },
+    );
+
+    const unfilteredCursor = composeHistoryPage({
+      page: page2,
+      contribution,
+      contributingPeerId: "host-1",
+      sort: "recent",
+      query: undefined,
+      placement: "cursor-page",
+      retainedFirstPageLocalHomeIds: new Set(["local-on-p1"]),
+    });
+    expect(ids(unfilteredCursor)).toEqual([
+      "became-local-after-p1",
+      "cloud-p2",
+    ]);
+
+    const filteredCursor = composeHistoryPage({
+      page: page2,
+      contribution,
+      contributingPeerId: "host-1",
+      sort: "recent",
+      query: undefined,
+      placement: "unprovable-filter",
+      retainedFirstPageLocalHomeIds: new Set(["local-on-p1"]),
+    });
+    expect(ids(filteredCursor)).toEqual(["cloud-p2"]);
+  });
 });
