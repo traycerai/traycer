@@ -424,7 +424,7 @@ describe("TaskList section pins", () => {
         sectionOf(sectionKey).querySelector(
           `[data-testid="section-pinned-divider-${sectionKey}"]`,
         ),
-      ).toBeTruthy();
+      ).toBeNull();
     },
   );
 
@@ -500,13 +500,14 @@ describe("TaskList section pins", () => {
     expect(rowsOf("tasks")).toEqual([["tasks", "tab-epic-t1"]]);
   });
 
-  it("folds a section keeping only the active open pinned row visible, shows the fold mark for hidden working open pins, and counts only open rows", async () => {
+  it("collapses a section completely when another section stays open, shows the fold mark for hidden working open pins, and counts only open rows", async () => {
+    const factory = mineFactory("f-open");
     const activePin = mine("p-active");
     const workingPin = mine("p-working");
     const closedPin = mine("p-closed");
     openTabs(
-      [epicTab("p-active"), epicTab("p-working")],
-      [activePin, workingPin],
+      [epicTab("f-open"), epicTab("p-active"), epicTab("p-working")],
+      [factory, activePin, workingPin],
       "p-active",
     );
     setPinned([activePin, workingPin, closedPin], {
@@ -531,7 +532,15 @@ describe("TaskList section pins", () => {
     expect(document.getElementById(describedBy)?.textContent).toMatch(
       /working/i,
     );
-    expect(screen.getByTestId("tab-epic-p-active")).toBeTruthy();
+    // Collapsed panel hides its entire body while keeping remaining panels collapsible.
+    expect(screen.queryByTestId("tab-epic-p-active")).toBeNull();
+    expect(screen.queryByTestId("tab-epic-p-working")).toBeNull();
+    expect(screen.getByTestId("tab-epic-f-open")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Factories, 1" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 
   it("counts only open rows in the header (excluding drafts and closed History pins) and puts open pins before unpinned tabs in visualOrderOf", async () => {

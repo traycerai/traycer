@@ -7034,7 +7034,7 @@ describe("<SideTabStrip />", () => {
           it("keeps a focused row, and its node, as a second group comes and goes", async () => {
             await renderPersonalAlpha();
             expect(
-              screen.queryAllByRole("button", { name: /, \d+$/ }),
+              document.querySelectorAll("[data-task-list-section-headed]"),
             ).toHaveLength(headingsAlone);
             const alpha = screen.getByTestId("tab-epic-e-alpha");
             act(() => {

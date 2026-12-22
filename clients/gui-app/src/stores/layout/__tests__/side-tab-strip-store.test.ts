@@ -240,6 +240,39 @@ describe("rehydrate", () => {
     ]);
   });
 
+  it("persists positive finite section weights and ignores invalid entries on rehydrate", async () => {
+    useSideTabStripStore.getState().setSectionWeights([
+      { key: "factories", weight: 35 },
+      { key: "tasks", weight: 65 },
+      { key: "bad-zero", weight: 0 },
+      { key: "bad-neg", weight: -10 },
+      { key: "", weight: 50 },
+    ]);
+    expect(useSideTabStripStore.getState().sectionWeightsByKey).toEqual({
+      factories: 35,
+      tasks: 65,
+    });
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: { sectionWeightsByKey: { factories: 35, tasks: 65 } },
+    });
+
+    writeRecord({
+      widthPx: 280,
+      collapsed: false,
+      sectionWeightsByKey: {
+        factories: 40,
+        tasks: 60,
+        zero: 0,
+        junk: "wide",
+      },
+    });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().sectionWeightsByKey).toEqual({
+      factories: 40,
+      tasks: 60,
+    });
+  });
+
   it("picks up another window's write from a storage event", async () => {
     writeRecord({ widthPx: 280, collapsed: true });
     window.dispatchEvent(new StorageEvent("storage", { key: KEY }));

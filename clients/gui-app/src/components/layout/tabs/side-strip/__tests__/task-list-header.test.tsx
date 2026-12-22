@@ -261,6 +261,8 @@ describe("the view options", () => {
     redraw();
 
     expect(sectionKeys()).toEqual(["mine", "others"]);
+    expect(screen.getByRole("button", { name: "Mine, 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "By others, 1" })).toBeTruthy();
     expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
   });
 });

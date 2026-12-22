@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -30,6 +31,7 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { SplitResizeHandle } from "@/components/epic-canvas/canvas/resize-handle";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import {
@@ -134,6 +136,7 @@ import { useTaskListEnvironmentsRead } from "./use-task-list-environments";
 import {
   useSectionHeaderDrag,
   type SectionHeaderDragState,
+  type SectionHeaderPointerProps,
 } from "./use-section-header-drag";
 
 interface PinnedRowUnpinInput {
@@ -213,6 +216,12 @@ export function TaskList(props: {
   );
   const savedSectionOrder = useSideTabStripStore(
     (state) => state.sectionOrderByGroup[groupBy],
+  );
+  const sectionWeightsByKey = useSideTabStripStore(
+    (state) => state.sectionWeightsByKey,
+  );
+  const setSectionWeights = useSideTabStripStore(
+    (state) => state.setSectionWeights,
   );
   const items = useHeaderStripItems();
   const stripRows = useMemo(
@@ -330,9 +339,8 @@ export function TaskList(props: {
     return map;
   }, [openEpicIds, workingCounts]);
   const drawn = useMemo(
-    () =>
-      drawnSections(model.sections, foldedSectionKeys, controller.activeItemId),
-    [controller.activeItemId, foldedSectionKeys, model.sections],
+    () => drawnSections(model.sections, foldedSectionKeys),
+    [foldedSectionKeys, model.sections],
   );
   const headedSectionKeys = useMemo(
     () =>
@@ -351,6 +359,11 @@ export function TaskList(props: {
   const activeTabId = useActiveTabId();
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
   const inDrawer = useTaskListInDrawer();
+  const hasOpenHeadedSection = drawn.some(
+    (section) => section.heading !== null && !section.folded,
+  );
+  const stacked =
+    !inDrawer && headedSectionKeys.length >= 2 && hasOpenHeadedSection;
   const panelShown = !inDrawer && !panelCollapsed;
   const columnDrawn = !useIsMobileViewport() && !inDrawer;
   const onTogglePanel = useCallback(() => {
@@ -423,17 +436,25 @@ export function TaskList(props: {
     onReorder: commitSectionOrder,
   });
 
-  // Re-reveal the active row whenever its visual position changes (grouping,
-  // section reorder, pin/unpin, or Type change) without taking focus from outside.
+  // Re-reveal the active row whenever its visual position or panel split
+  // changes (grouping, section reorder, fold, split resize, pin/unpin, or Type
+  // change) without taking focus from outside.
   const selectedVisualPositionKey = useMemo(
     () =>
-      selectedPositionKeyOf(
+      selectedPositionKeyOf({
         groupBy,
         headedSectionKeys,
-        drawn,
-        controller.activeItemId,
-      ),
-    [controller.activeItemId, drawn, groupBy, headedSectionKeys],
+        sections: drawn,
+        activeItemId: controller.activeItemId,
+        sectionWeightsByKey,
+      }),
+    [
+      controller.activeItemId,
+      drawn,
+      groupBy,
+      headedSectionKeys,
+      sectionWeightsByKey,
+    ],
   );
   useLayoutEffect(() => {
     if (listNode !== null && selectedVisualPositionKey !== null) {
@@ -488,23 +509,20 @@ export function TaskList(props: {
         data-testid={HEADER_STRIP_SCROLL_TEST_ID}
         data-strip-axis="y"
         data-strip-edge={edge}
+        data-task-list-stacked={stacked ? "" : undefined}
         // Out of the Tab order: focus lands on its tabs, and the arrows move it.
         tabIndex={-1}
         onKeyDown={moveFocusByArrow}
-        className={cn(
-          SIDE_STRIP_LIST_CLASS.expanded,
-          "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
-        )}
+        className={taskListContainerClass(stacked, drawn.length === 0)}
       >
         <TaskListChatIndicatorScope epicIds={openEpicIds}>
-          {drawn.map((section, index) => (
-            <TaskListSectionBlock
-              key={section.key}
-              section={section}
-              first={index === 0}
-              context={context}
-            />
-          ))}
+          <TaskListSectionsLayout
+            stacked={stacked}
+            sections={drawn}
+            weightsByKey={sectionWeightsByKey}
+            onCommitWeights={setSectionWeights}
+            context={context}
+          />
         </TaskListChatIndicatorScope>
         <NewConversationActionsHost targets={newTargets} />
         <TaskCardDialogsHost />
@@ -570,10 +588,10 @@ interface PinnedEntry {
 }
 
 /**
- * A section as the list draws it: folded, only the active open tab's row (from
- * either its pinned or unpinned slice) stays drawn so the person sees where
- * they are, and hidden open rows from BOTH slices feed the header's Needs you
- * / Working mark.
+ * A section as the list draws it: unified collapsible panels matching the task
+ * sidebar's open/close layout while allowing every section (including the last
+ * open or lone section) to collapse to its header bar. All rows of a collapsed
+ * section feed its header's Needs you / Working attention mark.
  */
 interface DrawnSection {
   readonly key: string;
@@ -590,25 +608,12 @@ interface DrawnSection {
 function drawnSections(
   sections: readonly TaskListSection<TaskListTabRow, PinnedEntry>[],
   foldedKeys: readonly string[],
-  activeItemId: string | null,
 ): readonly DrawnSection[] {
   return sections.map((section) => {
-    const folded = section.heading !== null && foldedKeys.includes(section.key);
-    const visiblePinned = folded
-      ? section.pinnedEntries.filter(
-          (entry) => entry.row.itemId === activeItemId,
-        )
-      : section.pinnedEntries;
-    const visibleRows = folded
-      ? section.rows.filter((row) => row.itemId === activeItemId)
-      : section.rows;
-    const hiddenOpenPinned = folded
-      ? section.pinnedEntries.flatMap((entry) =>
-          entry.row.itemId !== activeItemId ? [entry.row] : [],
-        )
-      : [];
-    const hiddenOpenRows = folded
-      ? section.rows.filter((row) => row.itemId !== activeItemId)
+    const isHeaded = section.heading !== null;
+    const folded = isHeaded && foldedKeys.includes(section.key);
+    const hidden = folded
+      ? [...section.pinnedEntries.map((entry) => entry.row), ...section.rows]
       : [];
     return {
       key: section.key,
@@ -617,33 +622,47 @@ function drawnSections(
       count:
         section.pinnedEntries.length +
         section.rows.filter((row) => !row.draft).length,
-      pinnedEntries: visiblePinned,
-      rows: visibleRows,
-      hidden: [...hiddenOpenPinned, ...hiddenOpenRows],
+      pinnedEntries: folded ? [] : section.pinnedEntries,
+      rows: folded ? [] : section.rows,
+      hidden,
     };
   });
 }
 
-function selectedPositionKeyOf(
-  groupBy: TaskListGroupBy,
-  headedSectionKeys: readonly string[],
-  sections: readonly DrawnSection[],
-  activeItemId: string | null,
-): string | null {
+function selectedPositionKeyOf(input: {
+  readonly groupBy: TaskListGroupBy;
+  readonly headedSectionKeys: readonly string[];
+  readonly sections: readonly DrawnSection[];
+  readonly activeItemId: string | null;
+  readonly sectionWeightsByKey: Readonly<Record<string, number | undefined>>;
+}): string | null {
+  const {
+    groupBy,
+    headedSectionKeys,
+    sections,
+    activeItemId,
+    sectionWeightsByKey,
+  } = input;
   if (activeItemId === null) return null;
+  const layoutKey = sections
+    .map(
+      (section) =>
+        `${section.key}:${section.folded ? "0" : "1"}:${String(sectionWeightsByKey[section.key] ?? "")}`,
+    )
+    .join(",");
   const orderKey = headedSectionKeys.join(",");
   for (const section of sections) {
     const pinnedIndex = section.pinnedEntries.findIndex(
       (entry) => entry.row.itemId === activeItemId,
     );
     if (pinnedIndex >= 0) {
-      return `${groupBy}|${orderKey}|${section.key}|pinned|${pinnedIndex}`;
+      return `${groupBy}|${orderKey}|${layoutKey}|${section.key}|pinned|${pinnedIndex}`;
     }
     const rowIndex = section.rows.findIndex(
       (row) => row.itemId === activeItemId,
     );
     if (rowIndex >= 0) {
-      return `${groupBy}|${orderKey}|${section.key}|unpinned|${rowIndex}`;
+      return `${groupBy}|${orderKey}|${layoutKey}|${section.key}|unpinned|${rowIndex}`;
     }
   }
   return null;
@@ -1397,37 +1416,198 @@ function SectionDropIndicatorLine(props: {
   );
 }
 
+const TASK_LIST_SPLIT_GROUP_ID = "task-list-sections";
+const TASK_LIST_SECTION_MIN_PX = 36;
+
+function taskListContainerClass(stacked: boolean, empty: boolean): string {
+  if (stacked) {
+    return "relative flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border/60 [-webkit-app-region:no-drag]";
+  }
+  if (empty) {
+    return cn(
+      SIDE_STRIP_LIST_CLASS.expanded,
+      "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
+    );
+  }
+  return "no-scrollbar relative flex min-h-0 flex-[0_1_auto] flex-col overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
+}
+
+function sectionBlockFlexClass(stacked: boolean, folded: boolean): string {
+  if (!stacked) return "shrink-0";
+  return folded ? "flex-none" : "flex-1";
+}
+
+/**
+ * Task-list section layout matching the task sidebar's `StackedPanelSections`.
+ * Always keeps open headed sections inside the same keyed `groups` wrapper
+ * whether 1 section or 2+ sections are drawn, so adding/removing a sibling
+ * section never unmounts an open row or drops focus / an active rename input.
+ */
+function TaskListSectionsLayout(props: {
+  readonly stacked: boolean;
+  readonly sections: readonly DrawnSection[];
+  readonly weightsByKey: Readonly<Record<string, number | undefined>>;
+  readonly onCommitWeights: (
+    updates: ReadonlyArray<{ readonly key: string; readonly weight: number }>,
+  ) => void;
+  readonly context: RowContext;
+}): ReactNode {
+  const { stacked, sections, weightsByKey, onCommitWeights, context } = props;
+  const headed = sections.filter((section) => section.heading !== null);
+  const unheaded = sections.filter((section) => section.heading === null);
+
+  const { expanded, fractions, referenceSum } = useMemo(() => {
+    const open = headed.filter((section) => !section.folded);
+    const fallback = open.length > 0 ? 100 / open.length : 100;
+    const weights = open.map((section) => {
+      const stored = weightsByKey[section.key];
+      return stored !== undefined && stored > 0 ? stored : fallback;
+    });
+    const sum = weights.reduce((acc, weight) => acc + weight, 0);
+    return {
+      expanded: open,
+      fractions: sum > 0 ? weights.map((weight) => weight / sum) : [],
+      referenceSum: sum > 0 ? sum : 100,
+    };
+  }, [headed, weightsByKey]);
+
+  const handleCommitSizes = useCallback(
+    (_groupId: string, sizes: ReadonlyArray<number>) => {
+      onCommitWeights(
+        expanded.map((section, index) => ({
+          key: section.key,
+          weight: (sizes[index] ?? 0) * referenceSum,
+        })),
+      );
+    },
+    [expanded, onCommitWeights, referenceSum],
+  );
+
+  const leading: ReactNode[] = [];
+  const groups: { section: DrawnSection; trailing: ReactNode[] }[] = [];
+  for (const [index, section] of headed.entries()) {
+    const node = (
+      <TaskListSectionBlock
+        key={section.key}
+        section={section}
+        first={index === 0}
+        stacked={stacked}
+        context={context}
+      />
+    );
+    if (!section.folded) {
+      groups.push({ section, trailing: [node] });
+    } else if (groups.length === 0) {
+      leading.push(node);
+    } else {
+      groups[groups.length - 1].trailing.push(node);
+    }
+  }
+
+  return (
+    <div className={stacked ? "flex min-h-0 flex-1 flex-col" : "flex flex-col"}>
+      {leading}
+      {groups.map((group, groupIndex) => (
+        <Fragment key={group.section.key}>
+          {stacked && groupIndex > 0 ? (
+            <SplitResizeHandle
+              groupId={TASK_LIST_SPLIT_GROUP_ID}
+              index={groupIndex - 1}
+              direction="vertical"
+              sizes={fractions}
+              minChildPx={TASK_LIST_SECTION_MIN_PX}
+              className="bg-transparent before:bg-border/60"
+              onCommitSizes={handleCommitSizes}
+            />
+          ) : null}
+          <div
+            data-split-child={stacked ? "" : undefined}
+            className={stacked ? "relative min-h-0 min-w-0" : "flex flex-col"}
+            style={
+              stacked
+                ? {
+                    flexGrow: fractions[groupIndex],
+                    flexBasis: 0,
+                    flexShrink: 1,
+                  }
+                : undefined
+            }
+          >
+            <div
+              className={
+                stacked ? "flex h-full min-h-0 flex-col" : "flex flex-col"
+              }
+            >
+              {group.trailing}
+            </div>
+          </div>
+        </Fragment>
+      ))}
+      {unheaded.map((section) => (
+        <TaskListSectionBlock
+          key={section.key}
+          section={section}
+          first={headed.length === 0}
+          stacked={stacked}
+          context={context}
+        />
+      ))}
+    </div>
+  );
+}
+
 /**
  * One section of the task list: its fold/reorder header (unless unheaded), its
- * pinned slice at the top, a subtle divider when both slices are visible, and
- * its unpinned open rows as one drag lane under `RootDndProvider`.
+ * pinned slice at the top, and its unpinned open rows as one drag lane under
+ * `RootDndProvider`.
  */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
+  readonly stacked: boolean;
   readonly context: RowContext;
 }): ReactNode {
-  const { section, context } = props;
+  const { section, stacked, context } = props;
   const dropIndicator = context.sectionDrag.dropIndicator;
   const isDraggingSection = context.sectionDrag.draggingKey === section.key;
   const hasVisiblePinned = section.pinnedEntries.length > 0;
-  const hasBothSlices = hasVisiblePinned && section.rows.length > 0;
+  const isHeaded = section.heading !== null;
+  const showBody = !section.folded;
+
+  if (!isHeaded) {
+    return (
+      <div
+        data-task-list-section={section.key}
+        className={cn(
+          "relative flex shrink-0 flex-col gap-0.5 px-2 py-1.5",
+          !props.first && "border-t border-border/60",
+        )}
+      >
+        {hasVisiblePinned ? (
+          <SectionPinnedSlice
+            sectionKey={section.key}
+            entries={section.pinnedEntries}
+            context={context}
+          />
+        ) : null}
+        <TaskListLaneRows
+          rows={section.rows}
+          lane={section.key}
+          context={context}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div
+    <section
       data-task-list-section={section.key}
-      data-task-list-section-headed={
-        section.heading === null ? undefined : section.key
-      }
+      data-task-list-section-headed={section.key}
       data-section-dragging={isDraggingSection ? true : undefined}
       className={cn(
-        "relative flex flex-col gap-0.5",
-        !props.first && "mt-1",
-        // A run with no heading (the draft below the environments) keeps the
-        // separator and room a heading's row gives the others.
-        !props.first &&
-          section.heading === null &&
-          "border-t border-border/60 pt-1.5",
+        "group/panel-section relative flex min-h-0 flex-col border-b border-border/60",
+        !(section.folded && !stacked) && "last:border-b-0",
+        sectionBlockFlexClass(stacked, section.folded),
         isDraggingSection && "opacity-60",
       )}
     >
@@ -1440,37 +1620,40 @@ function TaskListSectionBlock(props: {
           dropIndicator.edge === "before"
         }
       />
-      {section.heading === null ? null : (
-        <TaskListSectionHeader
-          section={{
-            key: section.key,
-            heading: section.heading,
-            folded: section.folded,
-            count: section.count,
-            hidden: section.hidden,
-          }}
-          context={context}
-        />
-      )}
-      {hasVisiblePinned ? (
-        <SectionPinnedSlice
-          sectionKey={section.key}
-          entries={section.pinnedEntries}
-          context={context}
-        />
-      ) : null}
-      {hasBothSlices ? (
-        <div
-          role="presentation"
-          data-testid={`section-pinned-divider-${section.key}`}
-          className="mx-2 my-0.5 h-px bg-border/40"
-        />
-      ) : null}
-      <TaskListLaneRows
-        rows={section.rows}
-        lane={section.key}
+      <TaskListSectionHeader
+        section={{
+          key: section.key,
+          heading: section.heading,
+          folded: section.folded,
+          count: section.count,
+          hidden: section.hidden,
+        }}
         context={context}
       />
+      {showBody ? (
+        <div
+          data-strip-section-scroll={stacked ? "" : undefined}
+          data-task-list-section-body={section.key}
+          className={cn(
+            "flex flex-col gap-0.5 px-2 pt-0.5 pb-2",
+            stacked &&
+              "no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
+          )}
+        >
+          {hasVisiblePinned ? (
+            <SectionPinnedSlice
+              sectionKey={section.key}
+              entries={section.pinnedEntries}
+              context={context}
+            />
+          ) : null}
+          <TaskListLaneRows
+            rows={section.rows}
+            lane={section.key}
+            context={context}
+          />
+        </div>
+      ) : null}
       <SectionDropIndicatorLine
         sectionKey={section.key}
         edge="after"
@@ -1480,7 +1663,7 @@ function TaskListSectionBlock(props: {
           dropIndicator.edge === "after"
         }
       />
-    </div>
+    </section>
   );
 }
 
@@ -1492,9 +1675,106 @@ interface SectionHeaderModel {
   readonly hidden: readonly TaskListTabRow[];
 }
 
+function SectionDragGrip(props: {
+  readonly sectionKey: string;
+  readonly visible: boolean;
+}): ReactNode {
+  if (!props.visible) return null;
+  return (
+    <span
+      aria-hidden
+      data-testid={`section-drag-grip-${props.sectionKey}`}
+      className="ms-auto flex size-4 shrink-0 items-center justify-center text-muted-foreground/60 opacity-0 transition-opacity group-hover/section-header:opacity-100 group-focus-within/section-header:opacity-100"
+    >
+      <GripVertical className="size-3" />
+    </span>
+  );
+}
+
+function TaskListSectionHeaderControl(props: {
+  readonly section: SectionHeaderModel;
+  readonly canReorder: boolean;
+  readonly describedBy: string | undefined;
+  readonly dragProps: SectionHeaderPointerProps;
+  readonly onToggleFold: () => void;
+}): ReactNode {
+  const { section, canReorder, describedBy, dragProps, onToggleFold } = props;
+  return (
+    <button
+      type="button"
+      className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+      aria-expanded={!section.folded}
+      aria-describedby={describedBy}
+      data-section-fold={section.key}
+      onPointerDown={dragProps.onPointerDown}
+      onClickCapture={dragProps.onClickCapture}
+      onClick={onToggleFold}
+    >
+      <span className="-ms-1 flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            "size-3 transition-transform",
+            !section.folded && "rotate-90",
+          )}
+        />
+      </span>
+      <TaskListSectionHeading heading={section.heading} count={section.count} />
+      <SectionDragGrip sectionKey={section.key} visible={canReorder} />
+    </button>
+  );
+}
+
+function TaskListSectionMenuContent(props: {
+  readonly section: SectionHeaderModel;
+  readonly canReorder: boolean;
+  readonly canMoveUp: boolean;
+  readonly canMoveDown: boolean;
+  readonly onMove: (delta: -1 | 1) => void;
+  readonly onToggleFold: () => void;
+}): ReactNode {
+  const { section, canReorder, canMoveUp, canMoveDown, onMove, onToggleFold } =
+    props;
+  return (
+    <ContextMenuContent
+      className="max-w-(--radix-popper-available-width)"
+      onCloseAutoFocus={(event) => event.preventDefault()}
+    >
+      {canReorder ? (
+        <>
+          <ContextMenuItem
+            disabled={!canMoveUp}
+            data-testid={`section-move-up-${section.key}`}
+            onSelect={() => onMove(-1)}
+          >
+            <ArrowUp className="size-3.5" aria-hidden />
+            Move section up
+          </ContextMenuItem>
+          <ContextMenuItem
+            disabled={!canMoveDown}
+            data-testid={`section-move-down-${section.key}`}
+            onSelect={() => onMove(1)}
+          >
+            <ArrowDown className="size-3.5" aria-hidden />
+            Move section down
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      ) : null}
+      <ContextMenuItem
+        data-testid={`section-toggle-fold-${section.key}`}
+        onSelect={onToggleFold}
+      >
+        {section.folded ? "Expand section" : "Collapse section"}
+      </ContextMenuItem>
+    </ContextMenuContent>
+  );
+}
+
 /**
- * A section's header: fold toggle, drag handle (when `>= 2` headed sections),
- * right-click section move/fold menu, and folded attention mark.
+ * A section's header matching `LeftPanelSectionHeader`: unified chevron +
+ * collapse toggle on every headed section, drag handle when `>= 2` headed
+ * sections, right-click section move/fold menu, and folded attention mark.
  */
 function TaskListSectionHeader(props: {
   readonly section: SectionHeaderModel;
@@ -1531,45 +1811,19 @@ function TaskListSectionHeader(props: {
         <div
           data-testid={`task-list-section-header-${section.key}`}
           className={cn(
-            "group/section-header flex shrink-0 items-center gap-1 border-y border-border/60 ps-1.5 pe-1",
+            "group/section-header @container flex shrink-0 items-center justify-between gap-2 px-3",
             box,
           )}
         >
-          <button
-            type="button"
-            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            aria-expanded={!section.folded}
-            aria-describedby={marked ? markId : undefined}
-            data-section-fold={section.key}
-            onPointerDown={dragProps.onPointerDown}
-            onClickCapture={dragProps.onClickCapture}
-            onClick={toggleFold}
-          >
-            <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
-              <ChevronRight
-                aria-hidden
-                className={cn(
-                  "size-3 transition-transform",
-                  !section.folded && "rotate-90",
-                )}
-              />
-            </span>
-            <TaskListSectionHeading
-              heading={section.heading}
-              count={section.count}
-            />
-            {canReorder ? (
-              <span
-                aria-hidden
-                data-testid={`section-drag-grip-${section.key}`}
-                className="ms-auto flex size-4 shrink-0 items-center justify-center text-muted-foreground/60 opacity-0 transition-opacity group-hover/section-header:opacity-100 group-focus-within/section-header:opacity-100"
-              >
-                <GripVertical className="size-3" />
-              </span>
-            ) : null}
-          </button>
+          <TaskListSectionHeaderControl
+            section={section}
+            canReorder={canReorder}
+            describedBy={marked ? markId : undefined}
+            dragProps={dragProps}
+            onToggleFold={toggleFold}
+          />
           {marked ? (
-            <span className="flex shrink-0 items-center px-1">
+            <span className="flex shrink-0 items-center">
               <TaskListFoldMark needsYou={needsYou} working={working} />
               <TaskListFoldMarkWords
                 id={markId}
@@ -1580,38 +1834,14 @@ function TaskListSectionHeader(props: {
           ) : null}
         </div>
       </ContextMenuTrigger>
-      <ContextMenuContent
-        className="max-w-(--radix-popper-available-width)"
-        onCloseAutoFocus={(event) => event.preventDefault()}
-      >
-        {canReorder ? (
-          <>
-            <ContextMenuItem
-              disabled={!canMoveUp}
-              data-testid={`section-move-up-${section.key}`}
-              onSelect={() => context.onMoveSection(section.key, -1)}
-            >
-              <ArrowUp className="size-3.5" aria-hidden />
-              Move section up
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={!canMoveDown}
-              data-testid={`section-move-down-${section.key}`}
-              onSelect={() => context.onMoveSection(section.key, 1)}
-            >
-              <ArrowDown className="size-3.5" aria-hidden />
-              Move section down
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        ) : null}
-        <ContextMenuItem
-          data-testid={`section-toggle-fold-${section.key}`}
-          onSelect={toggleFold}
-        >
-          {section.folded ? "Expand section" : "Collapse section"}
-        </ContextMenuItem>
-      </ContextMenuContent>
+      <TaskListSectionMenuContent
+        section={section}
+        canReorder={canReorder}
+        canMoveUp={canMoveUp}
+        canMoveDown={canMoveDown}
+        onMove={(delta) => context.onMoveSection(section.key, delta)}
+        onToggleFold={toggleFold}
+      />
     </ContextMenu>
   );
 }

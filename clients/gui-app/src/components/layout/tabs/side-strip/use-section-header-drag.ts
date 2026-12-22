@@ -32,13 +32,17 @@ interface ActiveDragSession {
   targetIndex: number;
 }
 
+export interface SectionHeaderPointerProps {
+  readonly onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  readonly onClickCapture: (event: ReactMouseEvent<HTMLElement>) => void;
+}
+
 export interface SectionHeaderDragState {
   readonly draggingKey: string | null;
   readonly dropIndicator: SectionDropIndicator | null;
-  readonly headerPointerProps: (sectionKey: string) => {
-    readonly onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-    readonly onClickCapture: (event: ReactMouseEvent<HTMLElement>) => void;
-  };
+  readonly headerPointerProps: (
+    sectionKey: string,
+  ) => SectionHeaderPointerProps;
 }
 
 /**
@@ -144,19 +148,37 @@ export function useSectionHeaderDrag(input: {
         "[data-task-list-section-headed]",
       ),
     );
-    const rectsByKey = new Map<string, DOMRect>();
+    const rectsByKey = new Map<
+      string,
+      { readonly section: DOMRect; readonly header: DOMRect }
+    >();
     for (const node of nodes) {
       const key = node.dataset.taskListSectionHeaded;
-      if (key !== undefined) rectsByKey.set(key, node.getBoundingClientRect());
+      if (key === undefined) continue;
+      const sectionRect = node.getBoundingClientRect();
+      const headerNode = node.querySelector<HTMLElement>(
+        `[data-testid="task-list-section-header-${CSS.escape(key)}"]`,
+      );
+      rectsByKey.set(key, {
+        section: sectionRect,
+        header:
+          headerNode === null
+            ? sectionRect
+            : headerNode.getBoundingClientRect(),
+      });
     }
 
     const clientY = session.lastClientY;
     let insertBeforeSlot = keys.length;
     for (let index = 0; index < keys.length; index += 1) {
       const key = keys[index];
-      const rect = rectsByKey.get(key);
-      if (rect === undefined) continue;
-      const midpoint = rect.top + rect.height / 2;
+      const rects = rectsByKey.get(key);
+      if (rects === undefined) continue;
+      // In stacked split panels an open section below can span half the
+      // sidebar: trigger as soon as a downward drag reaches its header, while
+      // an upward drag triggers as soon as it crosses the upper section's center.
+      const pivotRect = index > fromIndex ? rects.header : rects.section;
+      const midpoint = pivotRect.top + pivotRect.height / 2;
       if (clientY < midpoint) {
         insertBeforeSlot = index;
         break;

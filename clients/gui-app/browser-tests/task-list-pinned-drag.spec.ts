@@ -519,12 +519,14 @@ test("selecting a pinned open tab keeps it in the section when the pin list over
   const readScrollState = async (epicId: string) =>
     scrollStateSchema.parse(
       await page.evaluate((id: string) => {
-        const scroller = document.querySelector<HTMLElement>(
-          '[data-testid="header-tab-strip-scroll"]',
-        );
         const row = document.querySelector<HTMLElement>(
           `[data-task-list-row="${id}"]`,
         );
+        const scroller =
+          row?.closest<HTMLElement>("[data-strip-section-scroll]") ??
+          document.querySelector<HTMLElement>(
+            '[data-testid="header-tab-strip-scroll"]',
+          );
         if (scroller === null || row === null) {
           throw new Error(`missing scroller or row ${id}`);
         }
@@ -662,4 +664,95 @@ test("unpinned factory and task reorder, Escape cancel, and tear-off stay intact
   await expect
     .poll(async () => (await readProbe(page)).detachRequests)
     .toEqual(["epic:task-1"]);
+});
+
+test("stacked sections match task sidebar panel open/close docking and split resize behavior", async ({
+  page,
+}) => {
+  await openFixture(page);
+  expect((await readProbe(page)).sectionOrder).toEqual(["factories", "tasks"]);
+  await expect(page.getByTestId("split-resize-handle")).toHaveCount(1);
+
+  const factoriesOpenBox = await boxOf(
+    page.locator('[data-task-list-section="factories"]'),
+  );
+  const tasksOpenBox = await boxOf(
+    page.locator('[data-task-list-section="tasks"]'),
+  );
+  expect(factoriesOpenBox.height).toBeGreaterThan(200);
+  expect(tasksOpenBox.height).toBeGreaterThan(200);
+
+  // 1. Collapsing the bottom section (Tasks) docks it at the bottom at header
+  // height, expands Factories to fill the column, and keeps Factories collapsible.
+  await page.locator('[data-section-fold="tasks"]').click();
+  await expect(page.getByTestId("split-resize-handle")).toHaveCount(0);
+  await expect(page.locator('[data-section-fold="factories"]')).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(page.locator('[data-section-fold="tasks"]')).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  const factoriesFullBox = await boxOf(
+    page.locator('[data-task-list-section="factories"]'),
+  );
+  const tasksDockedBottom = await boxOf(
+    page.locator('[data-task-list-section="tasks"]'),
+  );
+  expect(factoriesFullBox.height).toBeGreaterThan(
+    factoriesOpenBox.height + 150,
+  );
+  expect(tasksDockedBottom.height).toBeLessThanOrEqual(40);
+  expect(tasksDockedBottom.y).toBeGreaterThanOrEqual(
+    factoriesFullBox.y + factoriesFullBox.height - 1,
+  );
+
+  // 2. Collapsing Factories too docks both headers compactly at the top.
+  await page.locator('[data-section-fold="factories"]').click();
+  await expect(page.locator('[data-section-fold="factories"]')).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(page.locator('[data-section-fold="tasks"]')).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  const factoriesBothCollapsed = await boxOf(
+    page.locator('[data-task-list-section="factories"]'),
+  );
+  const tasksBothCollapsed = await boxOf(
+    page.locator('[data-task-list-section="tasks"]'),
+  );
+  expect(factoriesBothCollapsed.height).toBeLessThanOrEqual(40);
+  expect(tasksBothCollapsed.height).toBeLessThanOrEqual(40);
+  expect(tasksBothCollapsed.y).toBeLessThan(factoriesOpenBox.y + 100);
+
+  // 3. Expanding Tasks alone keeps Factories docked at the top and gives the
+  // rest of the column to Tasks while keeping Tasks collapsible.
+  await page.locator('[data-section-fold="tasks"]').click();
+  await expect(page.getByTestId("split-resize-handle")).toHaveCount(0);
+  await expect(page.locator('[data-section-fold="tasks"]')).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  const factoriesDockedTop = await boxOf(
+    page.locator('[data-task-list-section="factories"]'),
+  );
+  const tasksFullBox = await boxOf(
+    page.locator('[data-task-list-section="tasks"]'),
+  );
+  expect(factoriesDockedTop.height).toBeLessThanOrEqual(40);
+  expect(tasksFullBox.height).toBeGreaterThan(tasksOpenBox.height + 150);
+  expect(tasksFullBox.y).toBeGreaterThanOrEqual(
+    factoriesDockedTop.y + factoriesDockedTop.height - 1,
+  );
+
+  // 4. Re-expanding Factories restores both open panels and the resize handle.
+  await page.locator('[data-section-fold="factories"]').click();
+  await expect(page.getByTestId("split-resize-handle")).toHaveCount(1);
+  await expect(page.locator('[data-section-fold="factories"]')).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
 });

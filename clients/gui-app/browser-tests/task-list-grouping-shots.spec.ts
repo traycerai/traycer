@@ -101,7 +101,9 @@ async function openList(page: Page, shot: Shot): Promise<void> {
   await expect(page.getByTestId("task-list-row-people")).toHaveCount(
     shot.peopleIcons,
   );
-  await expect(page.locator("[data-section-fold]")).toHaveCount(shot.headings);
+  await expect(page.locator("[data-task-list-section-headed]")).toHaveCount(
+    shot.headings,
+  );
   await nextFrames(page, 4);
 }
 

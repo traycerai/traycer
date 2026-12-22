@@ -132,7 +132,7 @@ afterEach(() => {
 });
 
 describe("grouped by Task / Factory", () => {
-  it("draws tasks in a headed section that can be folded", async () => {
+  it("draws a lone Tasks section as collapsible and hides its rows when collapsed", async () => {
     openTabs(
       [epicTab("a"), epicTab("t1"), epicTab("s")],
       [mine("a"), inTeam("t1"), sharedWithMe("s")],
@@ -142,8 +142,42 @@ describe("grouped by Task / Factory", () => {
     await renderList();
 
     expect(sectionKeys()).toEqual(["tasks"]);
-    expect(screen.getByRole("button", { name: "Tasks, 3" })).toBeTruthy();
-    expect(rowsOf("tasks").map(([, id]) => id)).toEqual(["tab-epic-a"]);
+    const toggle = screen.getByRole("button", { name: "Tasks, 3" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(rowsOf("tasks")).toEqual([]);
+  });
+
+  it("stacks Factories and Tasks with a split resize handle and allows collapsing one or all sections", async () => {
+    openTabs(
+      [epicTab("t1"), epicTab("f1"), epicTab("t2"), epicTab("f2")],
+      [mine("t1"), mineFactory("f1"), mine("t2"), mineFactory("f2")],
+      "t1",
+    );
+    await renderList();
+
+    // Both open -> both collapsible with a vertical split resize handle between them.
+    expect(sectionKeys()).toEqual(["factories", "tasks"]);
+    expect(screen.getAllByTestId("split-resize-handle")).toHaveLength(1);
+    expect(toggleOf("Factories").getAttribute("aria-expanded")).toBe("true");
+    expect(toggleOf("Tasks").getAttribute("aria-expanded")).toBe("true");
+
+    // Collapsing Tasks hides its rows while keeping Factories collapsible too.
+    fireEvent.click(toggleOf("Tasks"));
+    expect(rowsOf("tasks")).toEqual([]);
+    expect(rowsOf("factories").map(([, id]) => id)).toEqual([
+      "tab-epic-f1",
+      "tab-epic-f2",
+    ]);
+    expect(toggleOf("Factories").getAttribute("aria-expanded")).toBe("true");
+    expect(toggleOf("Tasks").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryAllByTestId("split-resize-handle")).toHaveLength(0);
+
+    // Collapsing Factories too collapses all sections cleanly to their headers.
+    fireEvent.click(toggleOf("Factories"));
+    expect(rowsOf("factories")).toEqual([]);
+    expect(rowsOf("tasks")).toEqual([]);
+    expect(toggleOf("Factories").getAttribute("aria-expanded")).toBe("false");
+    expect(toggleOf("Tasks").getAttribute("aria-expanded")).toBe("false");
   });
 
   it("keeps factories and tasks in their own lanes", async () => {
@@ -364,8 +398,8 @@ describe("folding a heading", () => {
   ] as const;
 
   it.each(FOLDABLE)(
-    "remembers it by section key and draws only the open task's row, which the heading's count still includes, when grouped by $grouping",
-    async ({ grouping, first }) => {
+    "remembers it by section key, collapses the panel completely while keeping its count, and keeps the remaining open panel collapsible when grouped by $grouping",
+    async ({ grouping, first, second }) => {
       groupBy(grouping);
       openTabs(
         [epicTab("a"), epicTab("b"), epicTab("c"), epicTab("s")],
@@ -381,15 +415,16 @@ describe("folding a heading", () => {
       ]);
       expect(toggleOf(first.name).getAttribute("aria-expanded")).toBe("false");
       expect(within(toggleOf(first.name)).getByText("3")).toBeTruthy();
-      expect(rowsOf(first.key).map(([, id]) => id)).toEqual(["tab-epic-b"]);
+      expect(rowsOf(first.key)).toEqual([]);
+      expect(toggleOf(second.name).getAttribute("aria-expanded")).toBe("true");
       expect(useTabVisualOrderStore.getState().keys).toEqual(
-        ["b", "s"].map((id) => tabRefKey({ kind: "epic", id })),
+        ["s"].map((id) => tabRefKey({ kind: "epic", id })),
       );
     },
   );
 
   it.each(FOLDABLE)(
-    "folds each heading on its own, and draws a folded heading holding no open task as its header alone, when grouped by $grouping",
+    "folds each heading on its own, and draws a folded heading as its header alone, when grouped by $grouping",
     async ({ grouping, first, second }) => {
       groupBy(grouping);
       openTabs(
@@ -418,7 +453,7 @@ describe("folding a heading", () => {
     );
     useSideTabStripStore.setState({ foldedSectionKeys: ["personal"] });
     await renderList();
-    expect(rowsOf("personal").map(([, id]) => id)).toEqual(["tab-epic-a"]);
+    expect(rowsOf("personal")).toEqual([]);
 
     fireEvent.click(toggleOf("Personal"));
 

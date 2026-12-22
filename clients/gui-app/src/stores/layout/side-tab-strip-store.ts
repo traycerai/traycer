@@ -26,11 +26,17 @@ export type TaskListSectionOrderByGroup = Readonly<
   Record<TaskListGroupBy, readonly string[]>
 >;
 
+export type TaskListSectionWeightsByKey = Readonly<
+  Record<string, number | undefined>
+>;
+
 const DEFAULT_SECTION_ORDER_BY_GROUP: TaskListSectionOrderByGroup = {
   kind: [],
   ownership: [],
   environment: [],
 };
+
+const DEFAULT_SECTION_WEIGHTS_BY_KEY: TaskListSectionWeightsByKey = {};
 
 /**
  * The vertical tab strip's width, collapsed state, task list grouping, folded
@@ -50,6 +56,8 @@ export interface SideTabStripState {
   readonly foldedSectionKeys: readonly string[];
   /** Saved user order of section keys for each Group by mode. */
   readonly sectionOrderByGroup: TaskListSectionOrderByGroup;
+  /** Saved split height weights per section key (matches task sidebar panels). */
+  readonly sectionWeightsByKey: TaskListSectionWeightsByKey;
   /** Clamped to the strip's minimum and maximum. */
   readonly setWidthPx: (widthPx: number) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
@@ -58,6 +66,9 @@ export interface SideTabStripState {
   readonly setSectionOrder: (
     groupBy: TaskListGroupBy,
     order: readonly string[],
+  ) => void;
+  readonly setSectionWeights: (
+    updates: ReadonlyArray<{ readonly key: string; readonly weight: number }>,
   ) => void;
   /** Back to the default width. */
   readonly resetWidth: () => void;
@@ -120,6 +131,26 @@ function persistedSectionOrderByGroup(
   };
 }
 
+function persistedSectionWeightsByKey(
+  value: unknown,
+): TaskListSectionWeightsByKey {
+  if (value === null || typeof value !== "object") {
+    return DEFAULT_SECTION_WEIGHTS_BY_KEY;
+  }
+  const weights: Record<string, number> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (
+      key.length > 0 &&
+      typeof entry === "number" &&
+      Number.isFinite(entry) &&
+      entry > 0
+    ) {
+      weights[key] = entry;
+    }
+  }
+  return weights;
+}
+
 export const useSideTabStripStore = create<SideTabStripState>()(
   persistRouted(
     (set) => ({
@@ -128,6 +159,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       groupBy: DEFAULT_TASK_LIST_GROUP_BY,
       foldedSectionKeys: [],
       sectionOrderByGroup: DEFAULT_SECTION_ORDER_BY_GROUP,
+      sectionWeightsByKey: DEFAULT_SECTION_WEIGHTS_BY_KEY,
       setWidthPx: (widthPx) => {
         set({ widthPx: clampSideStripWidth(widthPx) });
       },
@@ -165,6 +197,27 @@ export const useSideTabStripStore = create<SideTabStripState>()(
           },
         }));
       },
+      setSectionWeights: (updates) => {
+        if (updates.length === 0) return;
+        set((state) => {
+          let changed = false;
+          const next: Record<string, number | undefined> = {
+            ...state.sectionWeightsByKey,
+          };
+          for (const { key, weight } of updates) {
+            if (
+              key.length > 0 &&
+              Number.isFinite(weight) &&
+              weight > 0 &&
+              next[key] !== weight
+            ) {
+              next[key] = weight;
+              changed = true;
+            }
+          }
+          return changed ? { sectionWeightsByKey: next } : state;
+        });
+      },
       resetWidth: () => {
         set({ widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX });
       },
@@ -182,6 +235,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
         groupBy: state.groupBy,
         foldedSectionKeys: state.foldedSectionKeys,
         sectionOrderByGroup: state.sectionOrderByGroup,
+        sectionWeightsByKey: state.sectionWeightsByKey,
       }),
       // Field by field: a record from another build, or hand-edited storage,
       // cannot put an out-of-range width, a non-boolean flag or an unknown
@@ -202,6 +256,9 @@ export const useSideTabStripStore = create<SideTabStripState>()(
           ),
           sectionOrderByGroup: persistedSectionOrderByGroup(
             persistedField(persistedState, "sectionOrderByGroup"),
+          ),
+          sectionWeightsByKey: persistedSectionWeightsByKey(
+            persistedField(persistedState, "sectionWeightsByKey"),
           ),
         };
       },
