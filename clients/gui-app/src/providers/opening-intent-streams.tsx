@@ -4,6 +4,7 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import type { UseNavigateResult } from "@tanstack/react-router";
 import {
   EPIC_CREATE_INTENT_STREAM_METHOD,
   epicCreateIntentServerFrameSchema,
@@ -19,7 +20,11 @@ import {
 import { settleOpeningAnswer } from "@/components/home/hooks/use-landing-composer-actions";
 
 /** A pre-chat intent has no tile to own its stream. Stay subscribed across placement. */
-export function OpeningIntentStreams(): ReactNode {
+export function OpeningIntentStreams({
+  navigate,
+}: {
+  readonly navigate: UseNavigateResult<string>;
+}): ReactNode {
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const rows = useInitialChatHandoffStore((state) => state.handoffs);
   if (userId === null) return null;
@@ -46,6 +51,7 @@ export function OpeningIntentStreams(): ReactNode {
         epicId={epicId}
         actionId={clientActionId}
         intentId={intent.intentId}
+        navigate={navigate}
       />
     );
   });
@@ -57,12 +63,14 @@ function OpeningIntentStream({
   epicId,
   actionId,
   intentId,
+  navigate,
 }: {
   readonly hostId: string;
   readonly userId: string;
   readonly epicId: string;
   readonly actionId: string;
   readonly intentId: string;
+  readonly navigate: UseNavigateResult<string>;
 }): ReactNode {
   const lifetime = useSyncExternalStore(
     subscribeDraftOwnerLifetime,
@@ -105,6 +113,7 @@ function OpeningIntentStream({
           active &&
           draftOwnerLifetimeCurrent(lifetime) &&
           useAuthStore.getState().profile?.userId === userId,
+        navigate,
       ).catch(() => {
         // Storage refused the answer. The saved intent remains subscribed.
       });
@@ -113,6 +122,6 @@ function OpeningIntentStream({
       active = false;
       session.close();
     };
-  }, [actionId, client, epicId, hostId, intentId, lifetime, userId]);
+  }, [actionId, client, epicId, hostId, intentId, lifetime, navigate, userId]);
   return null;
 }

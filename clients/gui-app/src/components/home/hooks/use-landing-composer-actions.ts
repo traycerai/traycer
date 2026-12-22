@@ -123,7 +123,10 @@ import {
   readNewBotsDetailedView,
   startNewBotInView,
 } from "@/stores/courier/courier-detailed-view-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  resolveTabIdForEpic,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
   useHostLocalTasksStore,
@@ -702,13 +705,16 @@ function submittedDraftUnchanged(
   );
 }
 
-/** A late confirmation owns the original submission only, never a later edit. */
-function retireConfirmedOpening(
+/**
+ * Whether the draft still holds only what this opening sent, so the confirmed
+ * task takes it over. A late confirmation never takes a later edit.
+ */
+function releaseConfirmedOpening(
   row: InitialChatHandoff,
   opening: TaskOpening,
   hostId: string,
   userId: string,
-): void {
+): boolean {
   const { source, draftId, confirmedSource } = opening;
   const live = openingSource(draftId, hostId);
   if (
@@ -717,7 +723,7 @@ function retireConfirmedOpening(
     source.epoch !== live.epoch ||
     !introDraftMarkedAs(draftId, source.intro)
   )
-    return;
+    return false;
   // Typing keeps the draft but the confirmed task used its pick. Compare
   // against the snapshot above because releasing the pick bumps its revision.
   if (
@@ -729,14 +735,14 @@ function retireConfirmedOpening(
     ) ||
     !submittedDraftUnchanged(draftId, source, live)
   )
-    return;
+    return false;
   const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
   if (
     !runtime ||
     runtime.workInFlight() ||
     !sameDraftHostContent(runtime.store.getState().content, row.content)
   )
-    return;
+    return false;
   const owner = landingDraftOwner(draftId);
   if (
     confirmedSource !== undefined &&
@@ -747,8 +753,8 @@ function retireConfirmedOpening(
       confirmedSource,
     )
   )
-    return;
-  useLandingDraftStore.getState().deleteDraft(draftId);
+    return false;
+  return true;
 }
 
 function returnUncommittedOpening(
@@ -821,6 +827,7 @@ export function settleOpeningAnswer(
   row: InitialChatHandoff,
   response: CreateEpicResponseV17,
   current: () => boolean,
+  navigate: UseNavigateResult<string>,
 ): Promise<boolean> {
   const actionId = row.clientActionId;
   if (!actionId) return Promise.resolve(false);
@@ -829,13 +836,14 @@ export function settleOpeningAnswer(
     actionId,
     response,
     current,
-    settle: (live) => settleConfirmedOpening(live, response),
+    settle: (live) => settleConfirmedOpening(live, response, navigate),
   });
 }
 
 function settleConfirmedOpening(
   row: InitialChatHandoff,
   response: CreateEpicResponseV17,
+  navigate: UseNavigateResult<string>,
 ): void {
   const { opening, hostId, userId, epicId, chatId } = row;
   if (!opening || !hostId || !userId || !chatId) return;
@@ -855,8 +863,57 @@ function settleConfirmedOpening(
   draftRuntimeRegistry
     .getOrHydrate(opening.draftId)
     ?.pendingTask.settleOpening(epicId, []);
+  const released = releaseConfirmedOpening(row, opening, hostId, userId);
+  if (released && replaceShownDraft(opening.draftId, epicId, navigate)) return;
   placeCreatedEpicInBackground(epicId, "");
-  retireConfirmedOpening(row, opening, hostId, userId);
+  if (released) useLandingDraftStore.getState().deleteDraft(opening.draftId);
+}
+
+/**
+ * Opens the confirmed task in the tab of the draft it came from, as a Send
+ * does. `false` when the person is on another tab or the task already has one.
+ */
+function replaceShownDraft(
+  draftId: string,
+  epicId: string,
+  navigate: UseNavigateResult<string>,
+): boolean {
+  if (
+    !draftOwnsFocusedRoute(draftId) ||
+    resolveTabIdForEpic(useEpicCanvasStore.getState(), epicId) !== null
+  )
+    return false;
+  const tabId = uuidv4();
+  if (
+    tabCommandCoordinator.replaceDraftWithEpic({
+      draftId,
+      epicId,
+      epicTabId: tabId,
+      epicName: "",
+    }) === null
+  )
+    return false;
+  markUntitledEpicTitlePending(epicId, "");
+  scheduleLandingImageReconcile();
+  activateCreatedEpicTab(navigate, epicId, tabId);
+  return true;
+}
+
+function activateCreatedEpicTab(
+  navigate: UseNavigateResult<string>,
+  epicId: string,
+  tabId: string,
+): void {
+  // A create can settle after the user opens Settings / History. Keep the
+  // normal underlying transition from draft to Epic, but carry that foreground
+  // overlay onto the Epic route so async completion cannot dismiss it.
+  const preserveSystemOverlay =
+    (getSystemTabModalApi()?.active ?? null) !== null;
+  activateTabIntent(
+    navigate,
+    existingEpicTabIntent({ epicId, tabId, focus: undefined }),
+    preserveSystemOverlay ? { search: (previous) => previous } : undefined,
+  );
 }
 
 function supportsOpeningIntent(hostId: string): boolean {
@@ -1617,23 +1674,7 @@ export function useLandingComposerActions(
 
         let taskEnvironmentAtDispatch: TaskSyncTarget | undefined;
         const activateCreatedEpic = (): void => {
-          // The create continuation can settle after the user opens
-          // Settings / History. Keep the normal underlying transition
-          // from draft to Epic, but carry that foreground overlay onto
-          // the Epic route so async completion cannot dismiss it.
-          const preserveSystemOverlay =
-            (getSystemTabModalApi()?.active ?? null) !== null;
-          activateTabIntent(
-            navigate,
-            existingEpicTabIntent({
-              epicId,
-              tabId,
-              focus: undefined,
-            }),
-            preserveSystemOverlay
-              ? { search: (previous) => previous }
-              : undefined,
-          );
+          activateCreatedEpicTab(navigate, epicId, tabId);
         };
         // Main's confirmed source is consumed only through the guarded replace.
         const placeConfirmedLandedEpic = (
@@ -3855,7 +3896,12 @@ export function useLandingComposerActions(
           });
           const live = held();
           if (live)
-            await settleOpeningAnswer(live, response, () => held() !== null);
+            await settleOpeningAnswer(
+              live,
+              response,
+              () => held() !== null,
+              navigate,
+            );
         })
         .catch(() => {
           if (current())
@@ -3868,7 +3914,7 @@ export function useLandingComposerActions(
           }
         });
     },
-    [createEpicMutateAsync, submitClient, takeWritePress],
+    [createEpicMutateAsync, navigate, submitClient, takeWritePress],
   );
 
   // The press, ahead of admission and of any upload: the task this Send
