@@ -5,6 +5,7 @@
 const sandboxState = vi.hoisted(
   (): {
     summaries: import("@traycer/protocol/host/sandbox-control").SandboxSummary[];
+    liveRegisteredStatuses: boolean;
     version: number;
     listeners: Set<() => void>;
     notify: () => void;
@@ -13,6 +14,7 @@ const sandboxState = vi.hoisted(
     const state = {
       summaries:
         [] as import("@traycer/protocol/host/sandbox-control").SandboxSummary[],
+      liveRegisteredStatuses: false,
       version: 0,
       listeners,
       notify() {
@@ -51,14 +53,26 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
 );
 vi.mock(
   "@/hooks/environment/use-registered-host-environment-statuses",
-  async (importOriginal) =>
-    (
-      await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
-    ).registeredStatusesModule(
+  async (importOriginal) => {
+    const actual =
       await importOriginal<
         typeof import("@/hooks/environment/use-registered-host-environment-statuses")
-      >(),
-    ),
+      >();
+    return {
+      ...actual,
+      useRegisteredHostEnvironmentStatuses: (
+        hosts: ReadonlyArray<{
+          readonly hostId: string;
+          readonly connectable: boolean;
+        }>,
+      ) => {
+        const live = actual.useRegisteredHostEnvironmentStatuses(
+          sandboxState.liveRegisteredStatuses ? hosts : [],
+        );
+        return sandboxState.liveRegisteredStatuses ? live : new Map();
+      },
+    };
+  },
 );
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -134,11 +148,51 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
       hostId === null ? null : (world.clients.get(hostId) ?? null),
   };
 });
-vi.mock("@/lib/host", async (importOriginal) =>
-  (
-    await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
-  ).libHostModule(await importOriginal<typeof import("@/lib/host")>()),
-);
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { libHostModule, world } =
+    await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks");
+  const wiredDirectories = new WeakSet<object>();
+  const wiredClients = new WeakSet<object>();
+  return {
+    ...libHostModule(actual),
+    useHostBinding: () => {
+      const binding = actual.useHostBinding();
+      if (
+        sandboxState.liveRegisteredStatuses &&
+        binding !== null &&
+        typeof binding.hostId !== "string"
+      ) {
+        const { directory, hostClient } = binding;
+        if (!wiredDirectories.has(directory)) {
+          wiredDirectories.add(directory);
+          const baseFindById = directory.findById.bind(directory);
+          directory.list = () => Promise.resolve(world.directory);
+          directory.findById = (id: string) =>
+            world.directory.find((entry) => entry.hostId === id) ??
+            baseFindById(id);
+        }
+        if (!wiredClients.has(hostClient)) {
+          wiredClients.add(hostClient);
+          const baseResolve = hostClient.resolveHostById.bind(hostClient);
+          const baseCreate =
+            hostClient.createRequesterForHostId.bind(hostClient);
+          hostClient.resolveHostById = (id: string) =>
+            world.directory.find((entry) => entry.hostId === id) ??
+            baseResolve(id);
+          hostClient.createRequesterForHostId = (id: string | null) => {
+            if (id !== null) {
+              const mapped = world.clients.get(id);
+              if (mapped !== undefined) return mapped;
+            }
+            return baseCreate(id);
+          };
+        }
+      }
+      return binding;
+    },
+  };
+});
 vi.mock("@/components/hosts/sandbox-card", () => ({
   SandboxCostsPanel: () => null,
   SandboxHeaderActions: () => null,
@@ -179,7 +233,11 @@ import {
   OTHER_HOST_NAME,
   PERSONAL_ENV,
   RELAY_BASE_URL,
+  TEAM_ID,
+  TEAM_KEY,
+  TEAM_PICK,
   WINDOW_HOST_ID,
+  answerMembers,
   answerPersonalMembers,
   chosenInside,
   listItem,
@@ -205,6 +263,10 @@ import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dial
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  armSettingsOpenIntent,
+  resetSettingsOpenIntentForTests,
+} from "@/stores/tabs/settings-open-intent-store";
 import { installListLayout } from "./hosts-list-layout";
 
 const VIEWER_ID = "user-me";
@@ -212,6 +274,12 @@ const OWNER_SANDBOX_ID = "host-owner-sandbox";
 const OWNER_SANDBOX_NAME = "Owner Sandbox";
 const FOREIGN_SANDBOX_ID = "host-foreign-sandbox";
 const FOREIGN_SANDBOX_NAME = "Foreign Sandbox";
+const DESTROYED_SANDBOX_ID = "host-destroyed-sandbox";
+const DESTROYED_SANDBOX_NAME = "Destroyed Sandbox";
+const LOCAL_COMPUTER_ID = "host-local-laptop";
+const LOCAL_COMPUTER_NAME = "Local Laptop";
+const TEAM_HOST_ID = "host-team-box";
+const TEAM_HOST_NAME = "Team Box";
 const ATTEMPT_ID = "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e";
 const ACCEPTANCE_ID = "e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b";
 const PLAN_HASH = "sandbox-rejoin-plan-hash";
@@ -408,21 +476,65 @@ function installMoveCloudRoutes(
   );
 }
 
+function installComputerClient(
+  hostId: string,
+  status: EnvironmentStatusResponseV14,
+  teamBinding: {
+    readonly environmentId: string;
+    readonly label: string;
+  } | null,
+): void {
+  const fixture = buildEnvironmentClient({
+    hostId,
+    handlers: {
+      "environment.status": () => status,
+      "providers.list": () => ({ providers: [], native: null }),
+      ...(teamBinding === null
+        ? {}
+        : {
+            "environment.host.read": () => ({
+              hostId,
+              explicit: true,
+              sharingGeneration: 1,
+              environment: {
+                environmentId: teamBinding.environmentId,
+                ownerKind: "organization" as const,
+                ownerId: `owner-${teamBinding.environmentId}`,
+                roomId: `room-${teamBinding.environmentId}`,
+                label: teamBinding.label,
+              },
+              enrolledByUserId: VIEWER_ID,
+              canUnbind: false,
+            }),
+          }),
+    },
+  });
+  world.clients.set(hostId, fixture.client);
+  recordNegotiatedHostManifest(hostId, {
+    ...SANDBOX_MANIFEST,
+    "environment.host.read": { major: 1, minor: 1 },
+  });
+}
+
 beforeEach(() => {
   restoreListLayout = installListLayout();
   sandboxState.summaries = [];
+  sandboxState.liveRegisteredStatuses = false;
   useHostsPageStore.getState().reset();
   useMoveSheetStore.setState({ target: null });
   useMoveProgressDialogStore.setState({ target: null });
+  resetSettingsOpenIntentForTests();
 });
 
 afterEach(() => {
   restoreListLayout?.();
   restoreListLayout = null;
   sandboxState.summaries = [];
+  sandboxState.liveRegisteredStatuses = false;
   useHostsPageStore.getState().reset();
   useMoveSheetStore.setState({ target: null });
   useMoveProgressDialogStore.setState({ target: null });
+  resetSettingsOpenIntentForTests();
   resetAwayFixture();
 });
 
@@ -652,5 +764,298 @@ describe("Personal HostsPage and unmocked useHostScope with owner Local sandbox"
     });
 
     expect(await screen.findByTestId("host-scope-vanished")).toBeTruthy();
+  });
+
+  it("settles a deep-link entry for an awake stopped owner sandbox onto Personal Local and rejoins without mistaking Local computers for Personal", async () => {
+    recordRegionManifests();
+    sandboxState.liveRegisteredStatuses = true;
+    const otherComputer = {
+      ...listItem(OTHER_HOST_ID, "connectable"),
+      displayName: OTHER_HOST_NAME,
+    };
+    const localComputer = {
+      ...listItem(LOCAL_COMPUTER_ID, "connectable"),
+      displayName: LOCAL_COMPUTER_NAME,
+    };
+    world.registry = [
+      listItem(WINDOW_HOST_ID, "connectable"),
+      otherComputer,
+      localComputer,
+    ];
+    world.directory = world.registry.map((item) =>
+      hostListItemToDirectoryEntry(item, RELAY_BASE_URL),
+    );
+    world.activeHostId = WINDOW_HOST_ID;
+
+    registerSandboxInWorld({
+      hostId: OWNER_SANDBOX_ID,
+      displayName: OWNER_SANDBOX_NAME,
+      ownerId: VIEWER_ID,
+    });
+
+    installComputerClient(OTHER_HOST_ID, sandboxPersonalStatus(), null);
+    installComputerClient(
+      LOCAL_COMPUTER_ID,
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", room: "local", broker: "local" },
+        stoppedAt: null,
+        move: null,
+        setup: null,
+      }),
+      null,
+    );
+    const controller = installSandboxClient(
+      OWNER_SANDBOX_ID,
+      sandboxLocalStatus(),
+      () => undefined,
+      () => {
+        answerPersonalMembers(OTHER_HOST_ID, OWNER_SANDBOX_ID);
+      },
+    );
+
+    // Stopped owner sandbox has hosts.environment_id = null, so Personal's host list omits it.
+    answerPersonalMembers(OTHER_HOST_ID);
+    useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: {
+        personal: { hostId: OTHER_HOST_ID, name: OTHER_HOST_NAME },
+      },
+    });
+
+    const { harness } = mountHostPage(false);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER_ID, username: "user" },
+      shareableTeams: [],
+    });
+    installMoveCloudRoutes(harness, OWNER_SANDBOX_ID);
+
+    render(
+      <harness.Wrapper>
+        <RunnerHostProvider runnerHost={harness.runnerHost}>
+          <TooltipProvider>
+            <SettingsPanelForSection section="host" />
+            <MoveSheet />
+            <MoveProgressDialog />
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </harness.Wrapper>,
+    );
+
+    await showsHost(OTHER_HOST_NAME);
+
+    // Control: an ordinary Local computer deep link settles onto its Local pick, never Personal.
+    act(() => {
+      useSettingsHostScopeStore.getState().requestHost(LOCAL_COMPUTER_ID);
+    });
+    await waitFor(() => {
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: LOCAL_COMPUTER_ID,
+      hostName: LOCAL_COMPUTER_NAME,
+    });
+    await showsHost(LOCAL_COMPUTER_NAME);
+
+    // Real open-intent deep link to the awake stopped owner sandbox leaves pending, reaches Local, and rejoins.
+    act(() => {
+      armSettingsOpenIntent({
+        section: "host",
+        tab: "overview",
+        draft: null,
+        hostId: OWNER_SANDBOX_ID,
+        resetToGeneral: false,
+      });
+    });
+    await waitFor(() => {
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(chosenInside()).toMatchObject({
+      personal: { hostId: OWNER_SANDBOX_ID, name: OWNER_SANDBOX_NAME },
+    });
+    await showsHost(OWNER_SANDBOX_NAME);
+    expect(
+      await screen.findByTestId("host-environment-move-personal"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("host-settings-source").textContent).toContain(
+      `Local · settings stay on ${OWNER_SANDBOX_NAME}`,
+    );
+    expect(screen.queryByTestId("host-settings-link-providers")).toBeNull();
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("host-environment-move-personal"));
+    const acceptButton = await screen.findByTestId("move-sheet-accept");
+    await waitFor(() => {
+      expect(acceptButton.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(acceptButton);
+
+    await waitFor(() => {
+      expect(controller.starts).toHaveLength(1);
+    });
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "environment.host.list",
+          ) ||
+          hostQueryKeys.matchesMethodOnAnyHost(
+            query.queryKey,
+            "environment.status",
+          ),
+      });
+    });
+    act(() => {
+      useMoveProgressDialogStore.getState().closeDialog();
+    });
+
+    expect(await screen.findByTestId("overview-stop-sharing")).toBeTruthy();
+    expect(
+      await screen.findByTestId("host-settings-link-providers"),
+    ).toBeTruthy();
+  });
+
+  it("abandons requestHost for non-owner stopped sandboxes and stale targets while preserving ordinary explicit team and Personal controls", async () => {
+    recordRegionManifests();
+    sandboxState.liveRegisteredStatuses = true;
+    const otherComputer = {
+      ...listItem(OTHER_HOST_ID, "connectable"),
+      displayName: OTHER_HOST_NAME,
+    };
+    const teamComputer = {
+      ...listItem(TEAM_HOST_ID, "connectable"),
+      displayName: TEAM_HOST_NAME,
+    };
+    world.registry = [
+      listItem(WINDOW_HOST_ID, "connectable"),
+      otherComputer,
+      teamComputer,
+    ];
+    world.directory = world.registry.map((item) =>
+      hostListItemToDirectoryEntry(item, RELAY_BASE_URL),
+    );
+    world.activeHostId = WINDOW_HOST_ID;
+
+    registerSandboxInWorld({
+      hostId: FOREIGN_SANDBOX_ID,
+      displayName: FOREIGN_SANDBOX_NAME,
+      ownerId: "another-user",
+    });
+    registerSandboxInWorld({
+      hostId: DESTROYED_SANDBOX_ID,
+      displayName: DESTROYED_SANDBOX_NAME,
+      ownerId: VIEWER_ID,
+    });
+    world.registry = world.registry.map((item) =>
+      item.hostId === DESTROYED_SANDBOX_ID
+        ? { ...item, sandboxState: "destroyed" as const }
+        : item,
+    );
+    world.directory = world.registry.map((item) =>
+      hostListItemToDirectoryEntry(item, RELAY_BASE_URL),
+    );
+    sandboxState.summaries = sandboxState.summaries.map((summary) =>
+      summary.hostId === DESTROYED_SANDBOX_ID
+        ? { ...summary, state: "destroyed" as const }
+        : summary,
+    );
+    world.options = null;
+
+    installComputerClient(OTHER_HOST_ID, sandboxPersonalStatus(), null);
+    installComputerClient(
+      TEAM_HOST_ID,
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Team T" },
+        planes: { records: "local", room: "local", broker: "local" },
+        stoppedAt: null,
+        move: null,
+        setup: null,
+      }),
+      { environmentId: TEAM_ID, label: "Team T" },
+    );
+    installSandboxClient(
+      FOREIGN_SANDBOX_ID,
+      sandboxLocalStatus(),
+      () => undefined,
+      () => undefined,
+    );
+    installSandboxClient(
+      DESTROYED_SANDBOX_ID,
+      sandboxLocalStatus(),
+      () => undefined,
+      () => undefined,
+    );
+
+    answerPersonalMembers(OTHER_HOST_ID);
+    answerMembers(TEAM_HOST_ID);
+    useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: {
+        personal: { hostId: OTHER_HOST_ID, name: OTHER_HOST_NAME },
+      },
+    });
+    useHostsPageStore.getState().selectListSegment("sandboxes");
+
+    const { tree } = mountHostPage(false);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER_ID, username: "user" },
+      shareableTeams: [],
+    });
+    render(tree());
+
+    await showsHost(OTHER_HOST_NAME);
+
+    // Non-owner awake stopped sandbox answers own_settings and is abandoned without granting access.
+    act(() => {
+      useSettingsHostScopeStore.getState().requestHost(FOREIGN_SANDBOX_ID);
+    });
+    await waitFor(() => {
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(chosenInside()).toEqual({
+      personal: { hostId: OTHER_HOST_ID, name: OTHER_HOST_NAME },
+    });
+    await showsHost(OTHER_HOST_NAME);
+    expect(
+      screen.queryByTestId(`hosts-list-row-${FOREIGN_SANDBOX_ID}`),
+    ).toBeNull();
+
+    // Stale targets (destroyed owner sandbox and unlisted ID) abandon cleanly without hanging.
+    for (const staleHostId of [DESTROYED_SANDBOX_ID, "missing-sandbox-id"]) {
+      act(() => {
+        useSettingsHostScopeStore.getState().requestHost(staleHostId);
+      });
+      await waitFor(() => {
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      });
+      expect(chosenInside()).toEqual({
+        personal: { hostId: OTHER_HOST_ID, name: OTHER_HOST_NAME },
+      });
+      await showsHost(OTHER_HOST_NAME);
+    }
+
+    // Ordinary explicit team binding still settles onto its team configuration.
+    act(() => {
+      useSettingsHostScopeStore.getState().requestHost(TEAM_HOST_ID);
+    });
+    await waitFor(() => {
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+    expect(chosenInside()[TEAM_KEY]).toEqual({
+      hostId: TEAM_HOST_ID,
+      name: TEAM_HOST_NAME,
+    });
+    await showsHost(TEAM_HOST_NAME);
   });
 });

@@ -1578,7 +1578,11 @@ selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
-the environment pick and its host selection.
+the environment pick and its host selection. An awake stopped personal agent
+sandbox reports own-settings status without a picker Local row or an active
+Personal membership row, so a named entry settles it onto Personal only for
+its verified owner once Personal's host list is ready, and abandons any other
+own-settings target that lacks a Local row.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
 

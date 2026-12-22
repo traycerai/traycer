@@ -21,7 +21,10 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
+import {
+  useHostEnvironmentBindings,
+  type HostEnvironmentBindings,
+} from "@/hooks/environment/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
@@ -102,34 +105,28 @@ export function useSettingsHostEntry(): {
       : [targetHostId],
     targetHostId !== null,
   );
-  const binding =
-    targetHostId === null ? undefined : bindings.byHostId.get(targetHostId);
-  const candidate: Exclude<EnvironmentPick, { readonly kind: "local" }> =
-    binding?.explicit === true
-      ? { kind: "team", environmentId: binding.environment.environmentId }
-      : { kind: "personal" };
+  const listsSettled = options.listsResolved && !options.listsFailed;
+  const placement = resolveHostBindingPlacement({
+    targetHostId,
+    target,
+    local,
+    unread,
+    listsSettled,
+    bindings,
+    viewerId,
+  });
   const { membership, refusalCount, refusalIdentity } =
     useHostsRunningConfigurationRead(
-      candidate,
-      targetHostId !== null &&
-        local === undefined &&
-        !unread &&
-        binding !== undefined,
+      placement.candidate,
+      placement.readsMembership,
     );
   const resolved = resolveSettingsHostEntry({
     targetHostId,
-    targetMissing:
-      target === undefined && options.listsResolved && !options.listsFailed,
+    targetMissing: target === undefined && listsSettled,
     unread,
     local,
-    candidate,
-    bindingResolved: binding !== undefined,
+    placement,
     membership,
-    ownerPersonalSandbox: ownerPersonalSandboxEntry(
-      target,
-      candidate,
-      viewerId,
-    ),
   });
   // Host status, binding and membership arrive independently. The target
   // stays pending until they identify its environment or prove it cannot be
@@ -171,7 +168,7 @@ export function useSettingsHostEntry(): {
     failed:
       targetHostId !== null &&
       (bindings.failedHostIds.includes(targetHostId) ||
-        (binding !== undefined && membership.state === "failed")),
+        (placement.readsMembership && membership.state === "failed")),
     retry: () => {
       bindings.retryFailed();
       membership.retry();
@@ -287,6 +284,29 @@ function settingsHostEntryUnread(
   );
 }
 
+type SettingsHostEntryResolution =
+  | {
+      readonly kind: "complete";
+      readonly pick: EnvironmentPick;
+      readonly host: { readonly hostId: string; readonly name: string };
+    }
+  | { readonly kind: "abandon"; readonly hostId: string }
+  | null;
+
+interface HostBindingPlacement {
+  readonly candidate:
+    | { readonly kind: "personal" }
+    | { readonly kind: "team"; readonly environmentId: string };
+  readonly bindingResolved: boolean;
+  readonly ownSettings: boolean;
+  readonly sandboxSummaryPending: boolean;
+  readonly ownerPersonalSandbox: {
+    readonly hostId: string;
+    readonly name: string;
+  } | null;
+  readonly readsMembership: boolean;
+}
+
 function ownerPersonalSandboxEntry(
   target: HostScopeOption | undefined,
   candidate: EnvironmentPick,
@@ -294,6 +314,8 @@ function ownerPersonalSandboxEntry(
 ): { readonly hostId: string; readonly name: string } | null {
   if (
     target === undefined ||
+    target.sandbox === null ||
+    target.sandbox.summary === null ||
     candidate.kind !== "personal" ||
     !isOwnerPersonalSandbox(target, viewerId)
   ) {
@@ -302,26 +324,78 @@ function ownerPersonalSandboxEntry(
   return { hostId: target.hostId, name: target.name };
 }
 
+function resolveHostBindingPlacement(input: {
+  readonly targetHostId: string | null;
+  readonly target: HostScopeOption | undefined;
+  readonly local: LocalPickerRow | undefined;
+  readonly unread: boolean;
+  readonly listsSettled: boolean;
+  readonly bindings: HostEnvironmentBindings;
+  readonly viewerId: string | null;
+}): HostBindingPlacement {
+  const { targetHostId, target, bindings, viewerId } = input;
+  const binding =
+    targetHostId === null ? undefined : bindings.byHostId.get(targetHostId);
+  const ownSettings =
+    targetHostId !== null && bindings.ownSettingsHostIds.includes(targetHostId);
+  const candidate: HostBindingPlacement["candidate"] =
+    binding?.explicit === true
+      ? { kind: "team", environmentId: binding.environment.environmentId }
+      : { kind: "personal" };
+  const sandboxSummaryPending =
+    target !== undefined &&
+    target.sandbox !== null &&
+    target.sandbox.summary === null &&
+    !input.listsSettled;
+  const ownerPersonalSandbox = ownerPersonalSandboxEntry(
+    target,
+    candidate,
+    viewerId,
+  );
+  const bindingResolved = binding !== undefined;
+  const settlesViaMembership =
+    bindingResolved ||
+    (ownSettings && !sandboxSummaryPending && ownerPersonalSandbox !== null);
+  return {
+    candidate,
+    bindingResolved,
+    ownSettings,
+    sandboxSummaryPending,
+    ownerPersonalSandbox,
+    readsMembership:
+      targetHostId !== null &&
+      input.local === undefined &&
+      !input.unread &&
+      settlesViaMembership,
+  };
+}
+
+function resolveOwnSettingsEntry(
+  targetHostId: string,
+  placement: HostBindingPlacement,
+  membership: HostsRunningConfiguration,
+): SettingsHostEntryResolution {
+  if (placement.sandboxSummaryPending) return null;
+  if (placement.ownerPersonalSandbox === null) {
+    return { kind: "abandon", hostId: targetHostId };
+  }
+  return membership.state === "ready"
+    ? {
+        kind: "complete",
+        pick: placement.candidate,
+        host: placement.ownerPersonalSandbox,
+      }
+    : null;
+}
+
 function resolveSettingsHostEntry(input: {
   readonly targetHostId: string | null;
   readonly targetMissing: boolean;
   readonly unread: boolean;
   readonly local: LocalPickerRow | undefined;
-  readonly candidate: EnvironmentPick;
-  readonly bindingResolved: boolean;
+  readonly placement: HostBindingPlacement;
   readonly membership: HostsRunningConfiguration;
-  readonly ownerPersonalSandbox: {
-    readonly hostId: string;
-    readonly name: string;
-  } | null;
-}):
-  | {
-      readonly kind: "complete";
-      readonly pick: EnvironmentPick;
-      readonly host: { readonly hostId: string; readonly name: string };
-    }
-  | { readonly kind: "abandon"; readonly hostId: string }
-  | null {
+}): SettingsHostEntryResolution {
   if (input.targetHostId === null) return null;
   if (input.targetMissing) {
     return { kind: "abandon", hostId: input.targetHostId };
@@ -338,15 +412,38 @@ function resolveSettingsHostEntry(input: {
       host: { hostId: input.local.hostId, name: input.local.name },
     };
   }
-  if (!input.bindingResolved || input.membership.state !== "ready") return null;
-  const member =
-    input.membership.hosts.find((host) => host.hostId === input.targetHostId) ??
-    input.ownerPersonalSandbox;
-  return member === null
+  const { placement } = input;
+  if (placement.ownSettings) {
+    return resolveOwnSettingsEntry(
+      input.targetHostId,
+      placement,
+      input.membership,
+    );
+  }
+  if (!placement.bindingResolved || input.membership.state !== "ready") {
+    return null;
+  }
+  const listedMember = input.membership.hosts.find(
+    (host) => host.hostId === input.targetHostId,
+  );
+  if (listedMember !== undefined) {
+    return {
+      kind: "complete",
+      pick: placement.candidate,
+      host: { hostId: listedMember.hostId, name: listedMember.name },
+    };
+  }
+  if (
+    placement.candidate.kind === "personal" &&
+    placement.sandboxSummaryPending
+  ) {
+    return null;
+  }
+  return placement.ownerPersonalSandbox === null
     ? { kind: "abandon", hostId: input.targetHostId }
     : {
         kind: "complete",
-        pick: input.candidate,
-        host: { hostId: member.hostId, name: member.name },
+        pick: placement.candidate,
+        host: placement.ownerPersonalSandbox,
       };
 }

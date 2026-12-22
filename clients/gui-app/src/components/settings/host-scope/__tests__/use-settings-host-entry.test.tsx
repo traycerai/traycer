@@ -37,12 +37,14 @@ const harness = vi.hoisted(() => ({
   answeredStatusHostIds: [] as string[],
   bindingHostId: null as string | null,
   resolvedBindingHostIds: [] as string[],
+  ownSettingsHostIds: [] as string[],
   listLoading: false,
   listsResolved: true,
   listsFailed: false,
   personalMembershipHostIds: [] as string[],
   teamMembershipHostIds: [] as string[],
   bindingRequests: [] as string[],
+  membershipReads: [] as string[],
   membershipState: "ready" as "ready" | "loading" | "failed",
   defaultPick: { kind: "personal" } as EnvironmentPick,
 }));
@@ -98,7 +100,11 @@ vi.mock(
         target:
           | { readonly kind: "personal" }
           | { readonly kind: "team"; readonly environmentId: string },
-      ) => ({ membership: membership(target), refusalCount: 0 }),
+        enabled: boolean,
+      ) => {
+        if (enabled) harness.membershipReads.push(target.kind);
+        return { membership: membership(target), refusalCount: 0 };
+      },
     };
   },
 );
@@ -166,7 +172,9 @@ vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
               ] as const,
           ),
       ]),
-      ownSettingsHostIds: [],
+      ownSettingsHostIds: harness.ownSettingsHostIds.filter((hostId) =>
+        hostIds.includes(hostId),
+      ),
       failedHostIds: [],
       retryFailed: () => undefined,
     };
@@ -256,6 +264,11 @@ import {
 } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -426,6 +439,7 @@ afterEach(() => {
   harness.answeredStatusHostIds = [];
   harness.bindingHostId = null;
   harness.resolvedBindingHostIds = [];
+  harness.ownSettingsHostIds = [];
   harness.listLoading = false;
   harness.listsResolved = true;
   harness.listsFailed = false;
@@ -434,6 +448,8 @@ afterEach(() => {
   harness.membershipState = "ready";
   harness.defaultPick = { kind: "personal" };
   harness.bindingRequests = [];
+  harness.membershipReads = [];
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
 describe("Settings entry host resolution", () => {
@@ -1129,6 +1145,169 @@ describe("Settings entry host resolution", () => {
         name: "Name sandbox-target",
       },
     });
+  });
+
+  it("settles an awake stopped owner personal sandbox from ownSettingsHostIds onto Personal once membership is ready", async () => {
+    entryClient = makeClient();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "owner-1", username: "owner" },
+    });
+    const hostId = "stopped-owner-sandbox";
+    const summary = sandboxSummaryFixture({
+      id: "sbx-stopped-owner",
+      hostId,
+      displayName: "Owner Stopped Sandbox",
+      kind: "agent",
+      state: "awake",
+    });
+    const baseSandbox = {
+      state: "awake" as const,
+      registryState: "awake" as const,
+      frozen: false,
+      summary: null,
+      ownerKind: "user" as const,
+      teamOwned: false,
+    };
+    const target = hostScopeOptionFixture({
+      hostId,
+      name: "Owner Stopped Sandbox",
+      isLocalMachine: false,
+      registered: true,
+      item: {
+        ...sandboxHostListItemFixture(hostId, "awake", false),
+        owner: { kind: "user", id: "owner-1" },
+      },
+      sandbox: baseSandbox,
+    });
+    harness.ownSettingsHostIds = [hostId];
+    harness.listLoading = true;
+    harness.listsResolved = false;
+    harness.membershipState = "loading";
+
+    const { rendered } = requestEntry(target);
+
+    // Holds pending while sandbox.list summary is unread and Personal membership is loading.
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
+    expect(rendered.result.current.hostId).toBeNull();
+    expect(harness.membershipReads).toEqual([]);
+
+    harness.hosts = [
+      {
+        ...target,
+        sandbox: {
+          ...baseSandbox,
+          summary,
+        },
+      },
+    ];
+    harness.listLoading = false;
+    harness.listsResolved = true;
+    harness.membershipState = "failed";
+    act(() => rendered.rerender());
+
+    // Surfaces failed Personal membership handling once sandbox summary settles.
+    expect(harness.membershipReads).toContain("personal");
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
+    expect(rendered.result.current.listsFailed).toBe(true);
+
+    // Completes onto Personal once Personal membership is ready, even though membership omits the stopped sandbox.
+    harness.membershipState = "ready";
+    act(() => rendered.rerender());
+
+    await waitFor(() => {
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    });
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({
+      personal: { hostId, name: "Owner Stopped Sandbox" },
+    });
+    expect(rendered.result.current.hostId).toBe(hostId);
+  });
+
+  it("abandons non-owner, burst, and ordinary-computer targets in ownSettingsHostIds without mistaking them for Personal", async () => {
+    entryClient = makeClient();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "owner-1", username: "owner" },
+    });
+
+    const foreignSandbox = hostScopeOptionFixture({
+      hostId: "foreign-stopped-sandbox",
+      name: "Foreign Stopped Sandbox",
+      isLocalMachine: false,
+      registered: true,
+      item: {
+        ...sandboxHostListItemFixture(
+          "foreign-stopped-sandbox",
+          "awake",
+          false,
+        ),
+        owner: { kind: "user", id: "someone-else" },
+      },
+      sandbox: {
+        state: "awake",
+        registryState: "awake",
+        frozen: false,
+        summary: sandboxSummaryFixture({
+          hostId: "foreign-stopped-sandbox",
+          kind: "agent",
+          state: "awake",
+        }),
+        ownerKind: "user",
+        teamOwned: false,
+      },
+    });
+    const burstSandbox = hostScopeOptionFixture({
+      hostId: "burst-stopped-sandbox",
+      name: "Burst Stopped Sandbox",
+      isLocalMachine: false,
+      registered: true,
+      item: {
+        ...sandboxHostListItemFixture("burst-stopped-sandbox", "awake", false),
+        owner: { kind: "user", id: "owner-1" },
+      },
+      sandbox: {
+        state: "awake",
+        registryState: "awake",
+        frozen: false,
+        summary: sandboxSummaryFixture({
+          hostId: "burst-stopped-sandbox",
+          kind: "agent",
+          burst: true,
+          state: "awake",
+        }),
+        ownerKind: "user",
+        teamOwned: false,
+      },
+    });
+    const unlistedLocalComputer = {
+      ...targetOption("unlisted-local-computer", "remote"),
+      isLocalMachine: false,
+      registered: false,
+    };
+
+    for (const excluded of [
+      foreignSandbox,
+      burstSandbox,
+      unlistedLocalComputer,
+    ]) {
+      harness.ownSettingsHostIds = [excluded.hostId];
+      harness.personalMembershipHostIds = [excluded.hostId];
+      harness.membershipReads = [];
+      const { rendered } = requestEntry(excluded);
+      await waitFor(() => {
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      });
+      expect(harness.membershipReads).toEqual([]);
+      expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual(
+        {},
+      );
+      rendered.unmount();
+      useSettingsHostScopeStore.getState().reset();
+    }
   });
 
   it("holds an entry pending while its environment cannot be resolved", async () => {
