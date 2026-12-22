@@ -757,6 +757,22 @@ test("stacked sections match task sidebar panel open/close docking and split res
   );
 });
 
+test("closing a section's menu returns focus to its header", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const factories = page.locator('[data-section-fold="factories"]');
+  await factories.focus();
+  await factories.click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(factories).toBeFocused();
+
+  await factories.click({ button: "right" });
+  await page.getByTestId("section-move-down-factories").click();
+  await expect(factories).toBeFocused();
+});
+
 test("a folded section below an open one stays reachable in a short window", async ({
   page,
 }) => {

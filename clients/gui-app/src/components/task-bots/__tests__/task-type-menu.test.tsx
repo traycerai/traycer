@@ -193,7 +193,18 @@ describe("TaskTypeMenu", () => {
     expect(screen.getByTestId("kind-control").hasAttribute("disabled")).toBe(
       true,
     );
-    finish?.();
+    // The write has settled, but the computer still answers "task".
+    await act(async () => {
+      finish?.();
+      await Promise.resolve();
+    });
+    view.rerender(<ControlProbe />);
+    expect(screen.getByTestId("kind-control").hasAttribute("disabled")).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByTestId("kind-control"));
+    expect(fixture.mutateAsync).toHaveBeenCalledOnce();
+
     const readBackRow = taskListed(undefined).row;
     if (readBackRow === null) throw new Error("task fixture has no row");
     fixture.listed = taskListed({

@@ -1775,10 +1775,7 @@ function TaskListSectionMenuContent(props: {
   const { section, canReorder, canMoveUp, canMoveDown, onMove, onToggleFold } =
     props;
   return (
-    <ContextMenuContent
-      className="max-w-(--radix-popper-available-width)"
-      onCloseAutoFocus={(event) => event.preventDefault()}
-    >
+    <ContextMenuContent className="max-w-(--radix-popper-available-width)">
       {canReorder ? (
         <>
           <ContextMenuItem

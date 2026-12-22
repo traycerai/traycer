@@ -142,7 +142,7 @@ export function TaskTypeMenu(props: {
         <span>Type</span>
         {trailingContent}
       </SubTrigger>
-      <SubContent className="min-w-44">{radioItems}</SubContent>
+      <SubContent>{radioItems}</SubContent>
     </Sub>
   );
 }

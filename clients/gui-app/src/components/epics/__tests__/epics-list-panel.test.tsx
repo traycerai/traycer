@@ -6243,10 +6243,12 @@ describe("<EpicsListPanel />", () => {
       });
       renderPanel("page", "/");
 
-      const checkboxes = await screen.findAllByTestId("epics-list-row-select");
-      fireEvent.click(checkboxes[0]);
+      const taskOne = await screen.findByRole("checkbox", {
+        name: "Select Task One",
+      });
+      fireEvent.click(taskOne);
       await waitFor(() => {
-        expect(checkboxes[0].getAttribute("aria-checked")).toBe("true");
+        expect(taskOne.getAttribute("aria-checked")).toBe("true");
         expect(screen.getByTestId("epics-list-delete-selected")).toBeTruthy();
       });
 
@@ -6262,7 +6264,7 @@ describe("<EpicsListPanel />", () => {
       });
       expect(
         screen
-          .getAllByTestId("epics-list-row-select")[0]
+          .getByRole("checkbox", { name: "Select Task One" })
           .getAttribute("aria-checked"),
       ).toBe("true");
 
