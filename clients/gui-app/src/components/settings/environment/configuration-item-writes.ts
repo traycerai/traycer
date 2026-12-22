@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   isAllOs,
@@ -6,11 +6,6 @@ import {
 } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  canonicalEnvOverrideKey,
-  chooseEnvOverrideRow,
-  envOverrideVarNameForHarness,
-} from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ConfigurationItemPutRefusal } from "@traycer-clients/shared/environment/configuration-settings";
@@ -41,6 +36,7 @@ export interface ConfigurationItemWriteFailure {
 
 interface AcceptedWrite {
   readonly revision: number | null;
+  readonly sentKey: string;
   readonly checking: boolean;
   readonly readSucceeded: boolean;
 }
@@ -119,10 +115,7 @@ export function textWriteScope(
   return (address) =>
     address.kind === kind &&
     (isAllOs(os) || address.os === os) &&
-    (providerId === null ||
-      (kind === "env_override"
-        ? envOverrideVarNameForHarness(address.key, providerId) !== null
-        : address.key.startsWith(`${providerId}:`)));
+    (providerId === null || address.key.startsWith(`${providerId}:`));
 }
 
 /** The one shell item of one OS. */
@@ -264,6 +257,29 @@ function acceptedValueMatches(
   );
 }
 
+/** The key the service stores the listed row under, else the write's own. */
+function storedKeyOf(
+  items: readonly ConfigurationItem[] | undefined,
+  write: ConfigurationItemWrite,
+): string {
+  const row = items?.find((item) => sameConfigurationItemAddress(item, write));
+  return row?.storedKey ?? write.key;
+}
+
+function reconcileRemoval(
+  receipt: AcceptedWrite,
+  row: ConfigurationItem | undefined,
+): "waiting" | "confirmed" | "changed" {
+  if (row === undefined) return receipt.readSucceeded ? "confirmed" : "waiting";
+  if (receipt.readSucceeded && (row.storedKey ?? row.key) !== receipt.sentKey) {
+    return "changed";
+  }
+  if (receipt.revision !== null && row.revision > receipt.revision) {
+    return "changed";
+  }
+  return "waiting";
+}
+
 function reconciliation(
   pending: PendingItemWrite,
   items: readonly ConfigurationItem[],
@@ -273,13 +289,12 @@ function reconciliation(
   const row = items.find((item) =>
     sameConfigurationItemAddress(item, pending.write),
   );
-  if (row === undefined)
-    return pending.write.action === "remove" && receipt.readSucceeded
-      ? "confirmed"
-      : "waiting";
+  if (pending.write.action === "remove") {
+    return reconcileRemoval(receipt, row);
+  }
+  if (row === undefined) return "waiting";
   if (receipt.revision === null) {
     if (
-      pending.write.action === "remove" ||
       !receipt.readSucceeded ||
       row.revision <= (pending.write.original?.revision ?? -1)
     )
@@ -287,34 +302,7 @@ function reconciliation(
     return acceptedValueMatches(pending.write, row) ? "confirmed" : "changed";
   }
   if (row.revision < receipt.revision) return "waiting";
-  if (pending.write.action === "remove")
-    return row.revision > receipt.revision ? "changed" : "waiting";
   return acceptedValueMatches(pending.write, row) ? "confirmed" : "changed";
-}
-
-/** The stored row that stands for this variable instead of the one the write addresses. */
-function conflictingEnvOverrideAlias(
-  items: readonly ConfigurationItem[] | undefined,
-  write: ConfigurationItemWrite,
-): ConfigurationItem | null {
-  if (
-    items === undefined ||
-    write.action !== "put" ||
-    write.kind !== "env_override"
-  ) {
-    return null;
-  }
-  const canonical = canonicalEnvOverrideKey(write.key);
-  const winner = chooseEnvOverrideRow(
-    items.filter(
-      (item) =>
-        item.kind === "env_override" &&
-        canonicalEnvOverrideKey(item.key) === canonical &&
-        sameConfigurationOs(item.os, write.os),
-    ),
-    "projected",
-  );
-  return winner !== null && winner.key !== write.key ? winner : null;
 }
 
 /** Submitted drafts survive reads; accepted receipts release only after authoritative readback. */
@@ -344,6 +332,14 @@ export function useConfigurationItemWrites(
     });
   }
   const pending = state.scope === scope ? state.pending : null;
+  const rendered = useMemo(
+    () => ({ scope, items: query.data, drafts: state.drafts }),
+    [scope, query.data, state.drafts],
+  );
+  const latest = useRef(rendered);
+  useLayoutEffect(() => {
+    latest.current = rendered;
+  }, [rendered]);
   if (
     pending?.accepted !== null &&
     pending !== null &&
@@ -454,51 +450,14 @@ export function useConfigurationItemWrites(
       (typedOn === null || !typedOn.onOriginSignIn())
     )
       return;
-    const basis = writeBasis(asked, trigger, state.drafts);
+    // A row saving as it unmounts still holds the render before it. Newer
+    // reads apply only while they are of the environment it was typed on.
+    const { items, drafts } =
+      latest.current.scope === scope ? latest.current : rendered;
+    const basis = writeBasis(asked, trigger, drafts);
     if (basis === null) return;
     const { write, revision } = basis;
-    const existingAlias = conflictingEnvOverrideAlias(query.data, write);
-    if (existingAlias !== null) {
-      const conflict: EnvironmentConfigurationItemWriteResponse &
-        ConfigurationItemPutRefusal = {
-        outcome: "conflict",
-        current: {
-          revision: existingAlias.revision,
-          changedBy: null,
-          changedAt: existingAlias.updatedAt,
-        },
-        refusedAt: "key",
-      };
-      onOutcome(conflict);
-      // The row it met may itself be out of date.
-      void query.refetch();
-      const draftWrite: ConfigurationItemWrite = {
-        ...write,
-        key: existingAlias.key,
-        os: existingAlias.os,
-        original: write.original === null ? null : existingAlias,
-      };
-      setState((current) =>
-        current.scope !== scope
-          ? current
-          : {
-              ...current,
-              pending: null,
-              changedAgain: null,
-              failure: null,
-              drafts: [
-                ...withoutHeld(withoutHeld(current.drafts, write), draftWrite),
-                {
-                  write: draftWrite,
-                  told: existingAlias.revision,
-                  typedAt: revision,
-                  submitted: write.value,
-                },
-              ],
-            },
-      );
-      return;
-    }
+    const requestKey = storedKeyOf(items, write);
     active.current = write;
     // Submitted drafts survive a failed or refused write and any read that
     // remounts its editor.
@@ -513,7 +472,7 @@ export function useConfigurationItemWrites(
     const request = {
       environmentId: source.environmentId,
       kind: write.kind,
-      key: write.key,
+      key: requestKey,
       os: write.os,
       revision,
     };
@@ -565,6 +524,7 @@ export function useConfigurationItemWrites(
         write,
         accepted: {
           revision: result.revision,
+          sentKey: requestKey,
           checking: true,
           readSucceeded: false,
         },

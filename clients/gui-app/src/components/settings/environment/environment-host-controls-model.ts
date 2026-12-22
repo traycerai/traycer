@@ -9,7 +9,6 @@ import {
 } from "@traycer-clients/shared/environment/host-overrides";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import { providerIdFromHarnessOrProviderName } from "@traycer-clients/shared/providers/provider-harness-ids";
-import { canonicalEnvOverrideKey } from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import {
   hostOsOfPlatform,
@@ -149,12 +148,8 @@ export function specificOsesOf(
   key: string,
 ): ReadonlySet<HostOs> {
   const oses = new Set<HostOs>();
-  const targetKey =
-    kind === "env_override" ? canonicalEnvOverrideKey(key) : key;
   for (const item of items) {
-    const itemKey =
-      kind === "env_override" ? canonicalEnvOverrideKey(item.key) : item.key;
-    if (item.kind === kind && itemKey === targetKey && !isAllOs(item.os)) {
+    if (item.kind === kind && item.key === key && !isAllOs(item.os)) {
       oses.add(item.os);
     }
   }
