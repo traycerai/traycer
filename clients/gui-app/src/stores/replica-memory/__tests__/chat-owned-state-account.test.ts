@@ -95,6 +95,18 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "one timer handle per send dispatched in the last 30 seconds",
   opened: "temporary copy of a charged state collection",
   seen: "ephemeral local Set in appendDistinctOrdinals while deduplicating hydration-protected ordinals for one call; released on return",
+  chargedRoundsByTurn:
+    "ephemeral local Map deduplicating per-request cold catch-up charges; at mint retained only on at most eight HydrationRequestMark entries",
+  incomingAssistantTurnIds:
+    "ephemeral local Set indexing incoming assistant turn IDs during drainBufferedDeltasBeforeSeat; released on return",
+  incomingMessageIds:
+    "ephemeral local Set indexing incoming assistant message IDs during drainBufferedDeltasBeforeSeat; released on return",
+  steers:
+    "ephemeral local Set collecting steer row IDs for one span during steerRowIdsForTurnInSpan; released on return",
+  unconfirmedColdMessages:
+    "scalar repair state per assistant message whose cold update was dropped before seating; retired on post-write settlement, rebase pruning or cap exhaustion, and cleared on downgrade or disposal",
+  unconfirmedColdTurns:
+    "scalar repair state per turn whose cold delta was dropped before seating; retired on post-write settlement, snapshot pruning or cap exhaustion, and cleared on downgrade or disposal",
 } as const;
 
 const IMAGE_WITNESS_COLLECTION_DECISIONS = {
