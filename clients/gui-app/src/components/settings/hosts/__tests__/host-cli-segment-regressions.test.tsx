@@ -591,7 +591,7 @@ describe("HostCliSegment regressions", () => {
       "providers.detectVersion": ({ candidatePath }) =>
         candidatePath === "/opt/old"
           ? old.promise
-          : { executable: true, version: "1.5.31", refusal: null },
+          : { executable: true, version: "1.6.2", refusal: null },
     });
     const path = "/opt/valid";
     harness.cloudResponses.set(PUT_PATH, () =>
@@ -624,7 +624,7 @@ describe("HostCliSegment regressions", () => {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(1);
         });
-        expect(screen.getByText("Detected version 1.5.31")).toBeTruthy();
+        expect(screen.getByText("Detected version 1.6.2")).toBeTruthy();
       });
     };
     fireEvent.change(input, { target: { value: "/opt/first" } });
@@ -642,7 +642,7 @@ describe("HostCliSegment regressions", () => {
     ]);
     expect(save).toHaveProperty("disabled", true);
     fireEvent.keyDown(input, { key: "Enter" });
-    old.resolve({ executable: true, version: "1.5.30", refusal: null });
+    old.resolve({ executable: true, version: "1.6.1", refusal: null });
     await vi.waitFor(async () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1);
@@ -669,7 +669,7 @@ describe("HostCliSegment regressions", () => {
     const candidate = {
       kind: "path",
       path: "/opt/old",
-      version: "1.5.30",
+      version: "1.6.1",
       available: true,
       versionPending: false,
     } as const;
@@ -678,7 +678,7 @@ describe("HostCliSegment regressions", () => {
       candidates: [
         candidate,
         { ...candidate, path: "/opt/checking", versionPending: true },
-        { ...candidate, path: "/opt/current", version: "1.5.31" },
+        { ...candidate, path: "/opt/current", version: "1.6.2" },
       ],
     };
     const user = userEvent.setup();
