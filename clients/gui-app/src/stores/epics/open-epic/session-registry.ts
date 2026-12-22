@@ -863,12 +863,20 @@ function handOnBodiesOnChain(
   if (onChain !== undefined) to.inheritBodiesOnChain?.(onChain);
 }
 
+interface CanvasDraft {
+  readonly tabId: string | null;
+  readonly scope: string | null;
+  readonly editor: { readonly discardPendingText: () => void };
+  readonly detached: () => boolean;
+}
+
 export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
   private readonly sessions: SessionRegistry<EpicRegistrySession>;
   /** Outstanding writes that hold a session, including uncommitted image bytes. */
   readonly owedWrites = new Map<string, number>();
+  private readonly canvasDrafts = new Map<string, Set<CanvasDraft>>();
   private capExemptionEpisodes = new Map<string, EpicCapExemptionReason>();
   private readonly capExemptionSeenReasons = new Map<
     string,
@@ -1083,6 +1091,40 @@ export class OpenEpicSessionRegistry {
 
   size(): number {
     return this.sessions.size();
+  }
+
+  // Only a unique, detached editor in the same view can hand over its draft.
+  detachedCanvasEditor(
+    epicId: string,
+    scope: string,
+  ): CanvasDraft["editor"] | null {
+    const candidates = [...(this.canvasDrafts.get(epicId) ?? [])].filter(
+      (entry) => entry.scope === scope,
+    );
+    return candidates.length === 1 && candidates[0].detached()
+      ? candidates[0].editor
+      : null;
+  }
+
+  holdCanvasDraft(epicId: string, entry: CanvasDraft): () => void {
+    const drafts = this.canvasDrafts.get(epicId) ?? new Set<CanvasDraft>();
+    drafts.add(entry);
+    this.canvasDrafts.set(epicId, drafts);
+    this.sessions.notify();
+    return () => {
+      if (!drafts.delete(entry)) return;
+      if (!drafts.size) this.canvasDrafts.delete(epicId);
+      this.sessions.notify();
+    };
+  }
+
+  discardCanvasDrafts(epicId: string, tabId: string | null): void {
+    const drafts = this.canvasDrafts.get(epicId);
+    if (!drafts) return;
+    for (const entry of [...drafts]) {
+      if (tabId === null || entry.tabId === tabId)
+        entry.editor.discardPendingText();
+    }
   }
 
   changeOwedWriteCount(epicId: string, delta: 1 | -1): void {
@@ -3018,6 +3060,7 @@ export class OpenEpicSessionRegistry {
    */
   drainUnsyncedEdits(epicId: string): void {
     this.sessions.transact(() => {
+      this.discardCanvasDrafts(epicId, null);
       this.discardEpicBodyProgress(epicId, () => {
         this.sessions
           .peek(epicId)
@@ -3047,6 +3090,8 @@ export class OpenEpicSessionRegistry {
         for (const epicId of this.bodyProgress.keys()) {
           this.repointBodyProgress(epicId, null);
         }
+        for (const id of [...this.canvasDrafts.keys()])
+          this.discardCanvasDrafts(id, null);
         this.disposeAllSessions();
       } finally {
         this.disposingBodyProgress = false;
@@ -3096,6 +3141,7 @@ export class OpenEpicSessionRegistry {
       ...this.sessions.list().map((session) => session.epicId),
       ...this.retained.keys(),
       ...this.bodyProgress.keys(),
+      ...this.canvasDrafts.keys(),
       ...(forExit ? this.owedWrites.keys() : []),
     ]);
     return Array.from(epics).flatMap((epicId) => {
@@ -3105,7 +3151,9 @@ export class OpenEpicSessionRegistry {
       const handles = retained.map((buffer) => buffer.handle);
       if (live) handles.unshift(live);
       const queueSize = sumRetainedQueueSize(retained) + work.queueSize;
-      const owesWrite = forExit && this.owedWrites.has(epicId);
+      const owesWrite =
+        this.canvasDrafts.has(epicId) ||
+        (forExit && this.owedWrites.has(epicId));
       if (!owesWrite) {
         if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
           return [];
