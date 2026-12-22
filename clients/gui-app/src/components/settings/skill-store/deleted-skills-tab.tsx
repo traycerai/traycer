@@ -58,7 +58,7 @@ export function DeletedSkillsTab(props: {
         />
       ),
     })),
-  ].sort((a, b) => b.at - a.at);
+  ].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
   if (removed.length === 0 && failure !== null) return failure;
   return (
     <>
@@ -89,8 +89,7 @@ function DeletedSkillRow(props: {
   return (
     <DeletedRowLayout
       name={skill.name}
-      by={skill.deleted.by}
-      at={skill.deleted.at}
+      removed={skill.deleted}
       builtIn={false}
     >
       {props.restore === null ? null : (
@@ -117,8 +116,14 @@ function DeletedTraycerSkillRow(props: {
   return (
     <DeletedRowLayout
       name={skill.name}
-      by={{ person: skill.by, bot: null, source: null, agent: null }}
-      at={skill.at}
+      removed={
+        skill.at === null
+          ? null
+          : {
+              by: { person: skill.by, bot: null, source: null, agent: null },
+              at: skill.at,
+            }
+      }
       builtIn
     >
       <Button
@@ -137,8 +142,8 @@ function DeletedTraycerSkillRow(props: {
 
 function DeletedRowLayout(props: {
   readonly name: string;
-  readonly by: Author;
-  readonly at: number;
+  /** Null for one of Traycer's skills that arrived off. */
+  readonly removed: { readonly by: Author; readonly at: number } | null;
   readonly builtIn: boolean;
   /** Restore, or why it is not offered. */
   readonly children: ReactNode;
@@ -159,7 +164,9 @@ function DeletedRowLayout(props: {
         )}
       </span>
       <span className="col-start-1 row-start-2 flex min-w-0 @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
-        <ChangedBy event="Removed" by={props.by} at={props.at} />
+        {props.removed === null ? null : (
+          <ChangedBy event="Removed" {...props.removed} />
+        )}
       </span>
       <span className="col-start-2 row-start-1 row-span-2 flex items-center justify-self-end empty:hidden @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
         {props.children}

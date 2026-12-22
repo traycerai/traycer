@@ -36,11 +36,11 @@ export interface DeletedRow {
   readonly waiting: boolean;
 }
 
-/** One of Traycer's skills under Deleted: who removed it here (null for an account that is gone) and when. */
+/** One of Traycer's skills under Deleted: who removed it here (null for an account that is gone) and when, or `at` null for one that arrived off. */
 export interface RemovedTraycerSkill {
   readonly name: string;
   readonly by: string | null;
-  readonly at: number;
+  readonly at: number | null;
 }
 
 export interface DeletedSkillsView {

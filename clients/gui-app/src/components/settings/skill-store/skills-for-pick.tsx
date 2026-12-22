@@ -352,7 +352,6 @@ function usePageSelection(input: {
   readonly deletedRead: boolean;
   readonly setTab: (tab: string) => void;
 }): {
-  readonly open: OpenOverList | null;
   readonly setOpen: Dispatch<SetStateAction<OpenOverList | null>>;
   readonly shown: ShownOverList | null;
   /** Where the open review stands among the changes Needs approval lists. */
@@ -413,12 +412,11 @@ function usePageSelection(input: {
     writing,
   });
   const { shown } = queue;
-  // The decided review's change has left the list, so the checks below would
-  // undo the move to the next one.
+  // The decided review's change has left the list, so its move to the next one
+  // comes before the check below.
   if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
-  else if (open !== null && list === null) setOpen(null);
   else if (goneFromLists(open, list, shown, deletedRead)) {
-    setOpen(writing ? null : { kind: "gone" });
+    setOpen(writing || list === null ? null : { kind: "gone" });
     // One of Traycer's skills leaves the list only for Deleted.
     if (writing && open?.kind === "traycer-skill") setTab("deleted");
   }
@@ -430,7 +428,6 @@ function usePageSelection(input: {
     setOpen(selection);
   };
   return {
-    open,
     setOpen,
     shown,
     steps: queue.steps,

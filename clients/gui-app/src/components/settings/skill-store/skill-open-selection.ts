@@ -228,10 +228,9 @@ export function shownFromConfirmed(
 }
 
 /**
- * The selection went from the page's reads without the person acting: the
- * list, once read, shows nothing for it. A skill asked for on its History
- * may be under Deleted instead, so that waits for Deleted to be read again
- * too (`deletedRead`).
+ * The selection went from the page's reads: the list was refused, or once read
+ * shows nothing for it. A skill asked for on its History may be under Deleted
+ * instead, so that waits for Deleted to be read again too (`deletedRead`).
  */
 export function goneFromLists(
   open: OpenOverList | null,
@@ -239,13 +238,10 @@ export function goneFromLists(
   shown: ShownOverList | null,
   deletedRead: boolean,
 ): boolean {
+  if (open === null || open.kind === "gone" || list === undefined) return false;
   return (
-    list !== undefined &&
-    list !== null &&
-    open !== null &&
-    open.kind !== "gone" &&
-    shown === null &&
-    (open.kind !== "history" || deletedRead)
+    list === null ||
+    (shown === null && (open.kind !== "history" || deletedRead))
   );
 }
 

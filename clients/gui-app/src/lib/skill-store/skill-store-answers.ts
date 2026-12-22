@@ -301,14 +301,18 @@ export type SkillVersionFile = z.infer<typeof versionFileSchema>;
 
 /**
  * One of Traycer's skills as this environment has it: always Traycer's latest
- * text, on or off for all of the environment. `off` says who removed it here
- * and when, `by` null once that person's account is gone; null while it is on.
+ * text, on or off for all of the environment. `off` is null while it is on.
+ * Otherwise it says who removed it here and when, `by` null once that person's
+ * account is gone; both are null for one that arrived off, as an environment
+ * can ask of the skills Traycer adds.
  */
 const traycerSkillSchema = z.object({
   name: z.string(),
   description: z.string(),
   files: z.array(versionFileSchema),
-  off: z.object({ by: z.string().nullable(), at: z.number() }).nullable(),
+  off: z
+    .object({ by: z.string().nullable(), at: z.number().nullable() })
+    .nullable(),
 });
 export type TraycerSkill = z.infer<typeof traycerSkillSchema>;
 
