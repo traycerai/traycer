@@ -823,6 +823,10 @@ class FakeHostWebContents extends EventEmitter {
     return this.destroyed;
   }
 
+  setVisualZoomLevelLimits(): Promise<void> {
+    return Promise.resolve();
+  }
+
   setIgnoreMenuShortcuts(ignore: boolean): void {
     this.menuShortcutsIgnored.push(ignore);
   }

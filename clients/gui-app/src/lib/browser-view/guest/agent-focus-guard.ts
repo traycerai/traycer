@@ -4,7 +4,6 @@ import type {
   BrowserViewBridge,
 } from "@traycer-clients/shared/platform/browser-view";
 import {
-  browserGuestBounds,
   browserGuestRegistrationOf,
   browserGuestScale,
   presentedGuestOf,
@@ -320,12 +319,10 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     }
     brackets.set(bracketId, signal.registrationId);
     const guestScale = browserGuestScale(signal.registrationId);
-    const guestBounds = browserGuestBounds(signal.registrationId);
     tell({
       kind: "bracketOpened",
       bracketId,
       ...(guestScale === 1 ? {} : { guestScale }),
-      ...(guestBounds === null ? {} : { guestBounds }),
     });
   };
   const end = (bracketId: string): void => {

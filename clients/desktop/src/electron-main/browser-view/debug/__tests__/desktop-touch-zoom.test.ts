@@ -1,0 +1,1269 @@
+import { runInNewContext } from "node:vm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
+import { BrowserDebugSession } from "../browser-debug-session";
+import {
+  DesktopTouchZoom,
+  type DesktopTouchZoomObserverSink,
+} from "../desktop-touch-zoom";
+import {
+  FakeWebContents,
+  type RecordedCommand,
+} from "./browser-debug-session-test-support";
+
+const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
+
+interface MockElement {
+  readonly nodeType: 1;
+  readonly localName: string;
+  readonly attributes: Record<string, string>;
+  readonly touchAction: string;
+  readonly display: string;
+  readonly rect: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly isContentEditable: boolean;
+  readonly shadowRoot: null;
+  parentElement: MockElement | null;
+  clientWidth: number;
+  scrollWidth: number;
+  getAttribute(name: string): string | null;
+  hasAttribute(name: string): boolean;
+  getBoundingClientRect(): {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
+}
+
+function makeElement(input: {
+  readonly localName: string;
+  readonly touchAction?: string | undefined;
+  readonly display?: string | undefined;
+  readonly rect?: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly attributes?: Record<string, string> | undefined;
+  readonly parentElement?: MockElement | null | undefined;
+  readonly clientWidth?: number | undefined;
+  readonly scrollWidth?: number | undefined;
+}): MockElement {
+  const attrs = input.attributes ?? {};
+  const rect = input.rect ?? { left: 0, top: 0, width: 390, height: 844 };
+  return {
+    nodeType: 1,
+    localName: input.localName,
+    attributes: attrs,
+    touchAction: input.touchAction ?? "auto",
+    display: input.display ?? "block",
+    rect,
+    isContentEditable: false,
+    shadowRoot: null,
+    parentElement: input.parentElement ?? null,
+    clientWidth: input.clientWidth ?? rect.width,
+    scrollWidth: input.scrollWidth ?? rect.width,
+    getAttribute: (name: string) => attrs[name] ?? null,
+    hasAttribute: (name: string) => name in attrs,
+    getBoundingClientRect: () => rect,
+  };
+}
+
+interface GuestPageConfig {
+  guestWidth: number;
+  guestHeight: number;
+  layoutWidth?: number | undefined;
+  layoutHeight?: number | undefined;
+  contentWidth: number;
+  contentHeight: number;
+  viewportMeta: string | null;
+  elementAt: (x: number, y: number) => MockElement;
+  onTouchEvent?: (type: "touchstart" | "touchmove", count: number) => boolean;
+}
+
+class TouchZoomVmHarness {
+  readonly webContents = new FakeWebContents();
+  readonly session: BrowserDebugSession;
+  readonly pageScaleEvents: Array<{
+    readonly pageScaleFactor: number;
+    readonly ended: boolean;
+  }> = [];
+  readonly scrollToCalls: Array<{
+    readonly left: number;
+    readonly top: number;
+  }> = [];
+  tapSettledCount = 0;
+  suppressScheduleTapSettledBinding = false;
+  pageConfig: GuestPageConfig;
+
+  pageScaleFactor = 1;
+  scrollX = 0;
+  scrollY = 0;
+  visualOffsetX = 0;
+  visualOffsetY = 0;
+  private bindingName: string | null = null;
+  private nextContextId = 10;
+  private activeContextId: number | null = null;
+  private vmScope: Record<string, unknown> | null = null;
+  private unsubZoom: (() => void) | null = null;
+  private activeTouchIds = new Set<number>();
+
+  constructor(config: GuestPageConfig) {
+    this.pageConfig = config;
+    this.session = new BrowserDebugSession({
+      webContents: this.webContents,
+      onDetached: () => undefined,
+      interceptFileChooser: () => false,
+    });
+    const sink: DesktopTouchZoomObserverSink = {
+      pageScale: (pageScaleFactor, ended) => {
+        this.pageScaleEvents.push({ pageScaleFactor, ended });
+      },
+      tapSettled: () => {
+        this.tapSettledCount += 1;
+      },
+    };
+    this.unsubZoom = this.session.subscribeTouchZoom(sink);
+    this.webContents.debugger.sendCommand = (method, params, sessionId) =>
+      this.handleSendCommand(method, params, sessionId);
+  }
+
+  async ready(): Promise<() => void> {
+    const lease = this.session.acquire();
+    await lease.ready();
+    await this.session.setTouchEmulation(true);
+    return () => {
+      this.unsubZoom?.();
+      lease.release();
+    };
+  }
+
+  touchEventsSent(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (cmd) => cmd.method === "Input.dispatchTouchEvent",
+    );
+  }
+
+  scaleCommandsSent(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (cmd) => cmd.method === "Emulation.setPageScaleFactor",
+    );
+  }
+
+  wheelCommandsSent(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (cmd) =>
+        cmd.method === "Input.dispatchMouseEvent" &&
+        cmd.params["type"] === "mouseWheel",
+    );
+  }
+
+  private ensureVm(): Record<string, unknown> {
+    if (this.vmScope !== null) return this.vmScope;
+    const listeners = new Map<
+      string,
+      Array<(event: Record<string, unknown>) => void>
+    >();
+    const self = this;
+    const lw = this.pageConfig.layoutWidth ?? this.pageConfig.guestWidth;
+    const html = makeElement({
+      localName: "html",
+      clientWidth: lw,
+      scrollWidth: this.pageConfig.contentWidth,
+    });
+    const body = makeElement({
+      localName: "body",
+      parentElement: html,
+      clientWidth: lw,
+      scrollWidth: this.pageConfig.contentWidth,
+    });
+
+    const scope: Record<string, unknown> = {
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: (cb: (t: number) => void) => {
+        cb(0);
+        return 1;
+      },
+      innerWidth: this.pageConfig.guestWidth,
+      innerHeight: this.pageConfig.guestHeight,
+      get scrollX() {
+        return self.scrollX;
+      },
+      get scrollY() {
+        return self.scrollY;
+      },
+      scrollTo: (opts: { readonly left: number; readonly top: number }) => {
+        const maxX = Math.max(
+          0,
+          self.pageConfig.contentWidth -
+            (self.pageConfig.layoutWidth ?? self.pageConfig.guestWidth),
+        );
+        const maxY = Math.max(
+          0,
+          self.pageConfig.contentHeight -
+            (self.pageConfig.layoutHeight ?? self.pageConfig.guestHeight),
+        );
+        self.scrollX = Math.max(0, Math.min(maxX, opts.left));
+        self.scrollY = Math.max(0, Math.min(maxY, opts.top));
+        self.scrollToCalls.push({ left: opts.left, top: opts.top });
+      },
+      visualViewport: {
+        get scale() {
+          return self.pageScaleFactor;
+        },
+        get offsetLeft() {
+          return self.visualOffsetX;
+        },
+        get offsetTop() {
+          return self.visualOffsetY;
+        },
+        get pageLeft() {
+          return self.scrollX + self.visualOffsetX;
+        },
+        get pageTop() {
+          return self.scrollY + self.visualOffsetY;
+        },
+        get width() {
+          return self.pageConfig.guestWidth / self.pageScaleFactor;
+        },
+        get height() {
+          return self.pageConfig.guestHeight / self.pageScaleFactor;
+        },
+      },
+      document: {
+        documentElement: html,
+        body,
+        querySelectorAll: (selector: string) => {
+          if (
+            selector.toLowerCase().includes("viewport") &&
+            self.pageConfig.viewportMeta !== null
+          ) {
+            const content = self.pageConfig.viewportMeta;
+            return [{ getAttribute: () => content }];
+          }
+          return [];
+        },
+        elementFromPoint: (x: number, y: number) =>
+          self.pageConfig.elementAt(x, y),
+      },
+      getComputedStyle: (el: MockElement) => ({
+        touchAction: el.touchAction,
+        display: el.display,
+      }),
+      addEventListener: (
+        type: string,
+        listener: (event: Record<string, unknown>) => void,
+      ) => {
+        const list = listeners.get(type) ?? [];
+        list.push(listener);
+        listeners.set(type, list);
+      },
+      __dispatchTouch: (type: "touchstart" | "touchmove", count: number) => {
+        let defaultPrevented = false;
+        const pagePrevented =
+          self.pageConfig.onTouchEvent?.(type, count) ?? false;
+        const eventObj: Record<string, unknown> = {
+          isTrusted: true,
+          touches: { length: count },
+          get defaultPrevented() {
+            return defaultPrevented;
+          },
+          preventDefault: () => {
+            defaultPrevented = true;
+          },
+        };
+        for (const fn of listeners.get(type) ?? []) {
+          fn(eventObj);
+        }
+        if (pagePrevented) defaultPrevented = true;
+      },
+    };
+    scope["window"] = scope;
+    scope["top"] = scope;
+    scope["globalThis"] = scope;
+    if (this.bindingName !== null) {
+      const name = this.bindingName;
+      scope[name] = (payload: string) => {
+        if (
+          this.suppressScheduleTapSettledBinding &&
+          payload.includes("tapSettled")
+        ) {
+          return;
+        }
+        this.webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          {
+            name,
+            payload,
+            executionContextId: this.activeContextId ?? this.nextContextId,
+          },
+          undefined,
+        );
+      };
+    }
+    this.vmScope = scope;
+    return scope;
+  }
+
+  private async handleSendCommand(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const command: RecordedCommand = { method, params, sessionId };
+    this.webContents.debugger.commands.push(command);
+    this.webContents.debugger.onSendCommand?.(command);
+
+    if (method === "Page.getFrameTree") {
+      return {
+        frameTree: { frame: { id: "root", url: "https://example.test/" } },
+      };
+    }
+    if (method === "Page.getLayoutMetrics") {
+      return {
+        cssLayoutViewport: {
+          pageX: this.scrollX,
+          pageY: this.scrollY,
+          clientWidth:
+            this.pageConfig.layoutWidth ?? this.pageConfig.guestWidth,
+          clientHeight:
+            this.pageConfig.layoutHeight ?? this.pageConfig.guestHeight,
+        },
+        cssVisualViewport: {
+          pageX: this.scrollX + this.visualOffsetX,
+          pageY: this.scrollY + this.visualOffsetY,
+          offsetX: this.visualOffsetX,
+          offsetY: this.visualOffsetY,
+          scale: this.pageScaleFactor,
+          clientWidth: this.pageConfig.guestWidth / this.pageScaleFactor,
+          clientHeight: this.pageConfig.guestHeight / this.pageScaleFactor,
+        },
+        cssContentSize: {
+          width: this.pageConfig.contentWidth,
+          height: this.pageConfig.contentHeight,
+        },
+      };
+    }
+    if (method === "Runtime.addBinding") {
+      const name = params["name"];
+      if (typeof name === "string" && name.includes("TouchZoom")) {
+        this.bindingName = name;
+        const scope = this.vmScope;
+        if (scope !== null) {
+          scope[name] = (payload: string) => {
+            if (
+              this.suppressScheduleTapSettledBinding &&
+              payload.includes("tapSettled")
+            ) {
+              return;
+            }
+            this.webContents.debugger.emitMessage(
+              "Runtime.bindingCalled",
+              {
+                name,
+                payload,
+                executionContextId: this.activeContextId ?? this.nextContextId,
+              },
+              undefined,
+            );
+          };
+        }
+      }
+      return {};
+    }
+    if (method === "Page.addScriptToEvaluateOnNewDocument") {
+      return { identifier: "zoom-script-1" };
+    }
+    if (method === "Page.createIsolatedWorld") {
+      this.activeContextId = this.nextContextId++;
+      return { executionContextId: this.activeContextId };
+    }
+    if (method === "Runtime.evaluate") {
+      const expression = params["expression"];
+      if (
+        typeof expression === "string" &&
+        (expression.includes("traycerDesktopTouchZoom") ||
+          expression.includes("traycerDesktopTouchZoomReport"))
+      ) {
+        const scope = this.ensureVm();
+        const raw = runInNewContext(expression, scope);
+        const value = params["awaitPromise"] === true ? await raw : raw;
+        return { result: { value } };
+      }
+      return { result: { value: null } };
+    }
+    if (method === "Emulation.setPageScaleFactor") {
+      const factor = params["pageScaleFactor"];
+      if (typeof factor === "number") {
+        this.pageScaleFactor = factor;
+        const lw = this.pageConfig.layoutWidth ?? this.pageConfig.guestWidth;
+        const lh = this.pageConfig.layoutHeight ?? this.pageConfig.guestHeight;
+        const maxVisualX = Math.max(
+          0,
+          lw - this.pageConfig.guestWidth / factor,
+        );
+        const maxVisualY = Math.max(
+          0,
+          lh - this.pageConfig.guestHeight / factor,
+        );
+        this.visualOffsetX = Math.min(this.visualOffsetX, maxVisualX);
+        this.visualOffsetY = Math.min(this.visualOffsetY, maxVisualY);
+      }
+      return {};
+    }
+    if (
+      method === "Input.dispatchMouseEvent" &&
+      params["type"] === "mouseWheel"
+    ) {
+      const dx = Number(params["deltaX"] ?? 0);
+      const dy = Number(params["deltaY"] ?? 0);
+      const lw = this.pageConfig.layoutWidth ?? this.pageConfig.guestWidth;
+      const lh = this.pageConfig.layoutHeight ?? this.pageConfig.guestHeight;
+      const maxVisualX = Math.max(
+        0,
+        lw - this.pageConfig.guestWidth / this.pageScaleFactor,
+      );
+      const maxVisualY = Math.max(
+        0,
+        lh - this.pageConfig.guestHeight / this.pageScaleFactor,
+      );
+      this.visualOffsetX = Math.max(
+        0,
+        Math.min(
+          maxVisualX,
+          this.visualOffsetX + dx / (this.pageScaleFactor || 1),
+        ),
+      );
+      this.visualOffsetY = Math.max(
+        0,
+        Math.min(
+          maxVisualY,
+          this.visualOffsetY + dy / (this.pageScaleFactor || 1),
+        ),
+      );
+      return {};
+    }
+    if (method === "Input.dispatchTouchEvent") {
+      const type = params["type"];
+      const pts = Array.isArray(params["touchPoints"])
+        ? (params["touchPoints"] as Array<{ readonly id: number }>)
+        : [];
+      if (type === "touchCancel") {
+        this.activeTouchIds.clear();
+      } else if (type === "touchEnd") {
+        this.activeTouchIds = new Set(pts.map((p) => p.id));
+      } else {
+        for (const p of pts) this.activeTouchIds.add(p.id);
+      }
+      if (
+        this.vmScope !== null &&
+        (type === "touchStart" || type === "touchMove")
+      ) {
+        const dispatch = this.vmScope["__dispatchTouch"] as (
+          ev: "touchstart" | "touchmove",
+          count: number,
+        ) => void;
+        dispatch(
+          type === "touchStart" ? "touchstart" : "touchmove",
+          this.activeTouchIds.size,
+        );
+      }
+      return {};
+    }
+    return {};
+  }
+}
+
+function dispatchTouch(
+  session: BrowserDebugSession,
+  type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+  touchPoints: ReadonlyArray<{
+    readonly id: number;
+    readonly x: number;
+    readonly y: number;
+  }>,
+  timestampSeconds: number | null,
+  guestScale: number,
+) {
+  return session.dispatchAround(
+    ROOT_TARGET,
+    {
+      kind: "cdpDispatchTouchEvent",
+      type,
+      touchPoints: [...touchPoints],
+      modifiers: null,
+      timestamp: timestampSeconds,
+      frameDocument: null,
+    },
+    session.inputResetCount(),
+    (send) => send(guestScale),
+    () => null,
+  );
+}
+
+describe("DesktopTouchZoom", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("takes over 2-finger pinch with touchCancel, clamps [1, 5], preserves focal point via window.scrollTo + off-viewport mouseWheel, and emits pageScale events", async () => {
+    const html = makeElement({ localName: "html" });
+    const body = makeElement({ localName: "body", parentElement: html });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 390,
+      guestHeight: 844,
+      contentWidth: 600,
+      contentHeight: 1200,
+      viewportMeta: "width=device-width, initial-scale=1",
+      elementAt: () => body,
+    });
+    const release = await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2.5,
+      scale: 2.5,
+    });
+    harness.webContents.debugger.commands.length = 0;
+
+    // 1st finger down at (150, 400), 2nd finger down at (250, 400) -> span 100, midpoint (200, 400).
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchStart",
+        [{ id: 1, x: 150, y: 400 }],
+        1.0,
+        0.4,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchStart",
+        [
+          { id: 1, x: 150, y: 400 },
+          { id: 2, x: 250, y: 400 },
+        ],
+        1.01,
+        0.4,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    // Move fingers apart near the bottom-right corner so both layout scroll and visual pan engage:
+    // Start a fresh pinch near bottom-right after scrolling? Wait: from (200, 400) at 2x -> wantPage = (100, 200).
+    // Span 100 -> 200 => scale 2.0.
+    const pinchMove = await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 1, x: 100, y: 400 },
+        { id: 2, x: 300, y: 400 },
+      ],
+      1.02,
+      0.4,
+    );
+    expect(pinchMove).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      pageScaleFactor: 2,
+    });
+
+    // First touchMove reaches the page so touchmove preventDefault() can run; taking over then sends touchCancel.
+    expect(harness.touchEventsSent().map((c) => c.params["type"])).toEqual([
+      "touchStart",
+      "touchStart",
+      "touchMove",
+      "touchCancel",
+    ]);
+    expect(harness.scrollToCalls).toContainEqual({ left: 100, top: 200 });
+
+    // Further pinch out past 5x (span 650 -> raw 6.5) clamps to 5.
+    const clampedHigh = await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 1, x: -125, y: 400 },
+        { id: 2, x: 525, y: 400 },
+      ],
+      1.03,
+      0.4,
+    );
+    expect(clampedHigh).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      pageScaleFactor: 5,
+    });
+    expect(harness.scaleCommandsSent().at(-1)?.params).toEqual({
+      pageScaleFactor: 5,
+    });
+    // Subsequent raw touchMove stays suppressed while pinch owns the gesture.
+    expect(harness.touchEventsSent().map((c) => c.params["type"])).toEqual([
+      "touchStart",
+      "touchStart",
+      "touchMove",
+      "touchCancel",
+    ]);
+
+    // Release both fingers -> emits ended=true pageScale event.
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchEnd",
+        [{ id: 1, x: -125, y: 400 }],
+        1.04,
+        0.4,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    await expect(
+      dispatchTouch(harness.session, "touchEnd", [], 1.05, 0.4),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.pageScaleEvents).toEqual([
+      { pageScaleFactor: 2, ended: false },
+      { pageScaleFactor: 5, ended: false },
+      { pageScaleFactor: 5, ended: true },
+    ]);
+
+    // Pinch below 1x clamps at 1, and off-viewport mouseWheel preserves visual viewport focal point when layout scroll is maxed.
+    harness.pageScaleEvents.length = 0;
+    harness.scrollX = 210;
+    harness.scrollY = 356;
+    harness.visualOffsetX = 120;
+    harness.visualOffsetY = 200;
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 3, x: 100, y: 400 }],
+      2.0,
+      0.4,
+    );
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [
+        { id: 3, x: 100, y: 400 },
+        { id: 4, x: 300, y: 400 },
+      ],
+      2.01,
+      0.4,
+    );
+    // Span 200 -> 20 at scale 5 => raw 0.5, clamped to the device-width page's resting scale of 1.
+    const clampedLow = await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 3, x: 190, y: 400 },
+        { id: 4, x: 210, y: 400 },
+      ],
+      2.02,
+      0.4,
+    );
+    expect(clampedLow).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      pageScaleFactor: 1,
+    });
+    await dispatchTouch(harness.session, "touchEnd", [], 2.025, 0.4);
+    harness.pageScaleFactor = 1;
+
+    // Now pinch back up on a page with no layout scroll so visual panning exercises off-viewport mouseWheel + integer remainder diffusion.
+    await dispatchTouch(harness.session, "touchEnd", [], 2.03, 0.4);
+    harness.pageConfig.contentWidth = 390;
+    harness.pageConfig.contentHeight = 844;
+    harness.scrollX = 0;
+    harness.scrollY = 0;
+    harness.visualOffsetX = 0;
+    harness.visualOffsetY = 0;
+    harness.webContents.debugger.commands.length = 0;
+
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 5, x: 100, y: 400 }],
+      3.0,
+      0.4,
+    );
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [
+        { id: 5, x: 100, y: 400 },
+        { id: 6, x: 200, y: 400 },
+      ],
+      3.01,
+      0.4,
+    );
+    // Anchor midpoint (150, 400) -> at scale 2.0, wantVisual = (75, 200);
+    // with guestScale=0.4, densityScale=2.5, wheelX = round((390+16)*2.5) = 1015, wheelY = round((844+16)*2.5) = 2150.
+    await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 5, x: 50, y: 400 },
+        { id: 6, x: 250, y: 400 },
+      ],
+      3.02,
+      0.4,
+    );
+    expect(harness.wheelCommandsSent()).toEqual([
+      {
+        method: "Input.dispatchMouseEvent",
+        params: {
+          type: "mouseWheel",
+          x: 1015,
+          y: 2150,
+          deltaX: 60,
+          deltaY: 160,
+        },
+        sessionId: undefined,
+      },
+    ]);
+
+    release();
+  });
+
+  it("accumulates sub-pixel mouseWheel remainders across small pinch steps without drift", async () => {
+    const commands: RecordedCommand[] = [];
+    let scale = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+    const zoom = new DesktopTouchZoom({
+      isReady: () => true,
+      isTouchApplied: () => true,
+      sendCommand: async (method, params, sessionId) => {
+        commands.push({ method, params, sessionId });
+        if (method === "Page.getFrameTree") {
+          return { frameTree: { frame: { id: "root" } } };
+        }
+        if (method === "Page.createIsolatedWorld") {
+          return { executionContextId: 1 };
+        }
+        if (method === "Runtime.evaluate") {
+          const expr = String(params["expression"] ?? "");
+          if (expr.includes("pinchPolicy")) {
+            return {
+              result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+            };
+          }
+          if (expr.includes("settledVisualOffset")) {
+            return { result: { value: { ox: offsetX, oy: offsetY, scale } } };
+          }
+        }
+        if (method === "Emulation.setPageScaleFactor") {
+          scale = Number(params["pageScaleFactor"]);
+        }
+        if (
+          method === "Input.dispatchMouseEvent" &&
+          params["type"] === "mouseWheel"
+        ) {
+          offsetX += Number(params["deltaX"]) / (0.4 * scale);
+          offsetY += Number(params["deltaY"]) / (0.4 * scale);
+        }
+        return {};
+      },
+      readViewportMetrics: async () => ({
+        pageX: offsetX,
+        pageY: offsetY,
+        offsetX,
+        offsetY,
+        scale,
+        clientWidth: 390 / scale,
+        clientHeight: 844 / scale,
+        layoutWidth: 390,
+        layoutHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+      }),
+      onBindingCalled: () => () => undefined,
+      onRenewed: () => () => undefined,
+      now: () => 1000,
+    });
+
+    const plan = {
+      recipient: { kind: "top" } as const,
+      sessionId: undefined,
+      localPoints: null,
+      pageScale: 1,
+      viewport: {
+        pageX: 0,
+        pageY: 0,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1,
+        clientWidth: 390,
+        clientHeight: 844,
+        layoutWidth: 390,
+        layoutHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+      },
+      previousContactCount: 1,
+      nextContactCount: 2,
+      commit: () => undefined,
+      rollback: () => undefined,
+    };
+
+    // Fixed midpoint (50, 100), span 80 -> 90 in 10 steps (+1px/step):
+    // each step produces ~0.24px wheel delta (< 0.5px), which would round to 0 every step
+    // without fractional remainder accumulation.
+    await zoom.afterTouchDispatched(
+      {
+        type: "touchStart",
+        touchPoints: [
+          { id: 1, x: 10, y: 100 },
+          { id: 2, x: 90, y: 100 },
+        ],
+      },
+      plan,
+      1.0,
+      0.4,
+      2.5,
+    );
+
+    for (let step = 1; step <= 10; step += 1) {
+      await zoom.afterTouchDispatched(
+        {
+          type: "touchMove",
+          touchPoints: [
+            { id: 1, x: 10 - step * 0.5, y: 100 },
+            { id: 2, x: 90 + step * 0.5, y: 100 },
+          ],
+        },
+        {
+          ...plan,
+          previousContactCount: 2,
+          nextContactCount: 2,
+          viewport: null,
+        },
+        1.0 + step * 0.01,
+        0.4,
+        2.5,
+      );
+    }
+
+    const totalDeltaX = commands
+      .filter(
+        (c) =>
+          c.method === "Input.dispatchMouseEvent" &&
+          c.params["type"] === "mouseWheel",
+      )
+      .reduce((sum, c) => sum + Number(c.params["deltaX"]), 0);
+    expect(totalDeltaX).toBe(2);
+    zoom.dispose();
+  });
+
+  it("refuses browser pinch when page policy denies it (touch-action, preventDefault, user-scalable=no) and keeps 2-finger touches flowing to the page at scale 1", async () => {
+    const html = makeElement({ localName: "html" });
+    const touchNone = makeElement({
+      localName: "div",
+      touchAction: "none",
+      parentElement: html,
+    });
+    const plain = makeElement({
+      localName: "div",
+      touchAction: "auto",
+      parentElement: html,
+    });
+
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly viewportMeta: string | null;
+      readonly element: MockElement;
+      readonly preventMulti: boolean;
+    }> = [
+      {
+        name: "touch-action: none",
+        viewportMeta: "width=device-width, initial-scale=1",
+        element: touchNone,
+        preventMulti: false,
+      },
+      {
+        name: "user-scalable=no",
+        viewportMeta: "width=device-width, initial-scale=1, user-scalable=no",
+        element: plain,
+        preventMulti: false,
+      },
+      {
+        name: "touchstart/touchmove preventDefault()",
+        viewportMeta: "width=device-width, initial-scale=1",
+        element: plain,
+        preventMulti: true,
+      },
+    ];
+
+    for (const scenario of cases) {
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 390,
+        guestHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+        viewportMeta: scenario.viewportMeta,
+        elementAt: () => scenario.element,
+        onTouchEvent: (_type, count) => scenario.preventMulti && count >= 2,
+      });
+      const release = await harness.ready();
+      harness.webContents.debugger.commands.length = 0;
+
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [{ id: 1, x: 100, y: 200 }],
+        1.0,
+        1,
+      );
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        [
+          { id: 1, x: 100, y: 200 },
+          { id: 2, x: 200, y: 200 },
+        ],
+        1.01,
+        1,
+      );
+      const firstMove = await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 50, y: 200 },
+          { id: 2, x: 250, y: 200 },
+        ],
+        1.02,
+        1,
+      );
+      const secondMove = await dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 30, y: 200 },
+          { id: 2, x: 270, y: 200 },
+        ],
+        1.03,
+        1,
+      );
+      await dispatchTouch(harness.session, "touchEnd", [], 1.04, 1);
+
+      expect(firstMove, scenario.name).toEqual({
+        kind: "cdpDispatchTouchEvent",
+        ok: true,
+      });
+      expect(secondMove, scenario.name).toEqual({
+        kind: "cdpDispatchTouchEvent",
+        ok: true,
+      });
+      expect(harness.scaleCommandsSent(), scenario.name).toEqual([]);
+      expect(harness.pageScaleEvents, scenario.name).toEqual([]);
+      expect(
+        harness.touchEventsSent().map((cmd) => cmd.params["type"]),
+        scenario.name,
+      ).toEqual([
+        "touchStart",
+        "touchStart",
+        "touchMove",
+        "touchMove",
+        "touchEnd",
+      ]);
+
+      release();
+    }
+  });
+
+  it("handles double-tap zoom (1 -> targetScale -> 1) on eligible elements vs refusal on <button>, single-tap tapDelayed + tapSettled, and resetTouchViewport restoring scale 1", async () => {
+    const html = makeElement({
+      localName: "html",
+      clientWidth: 980,
+      scrollWidth: 980,
+    });
+    const body = makeElement({
+      localName: "body",
+      parentElement: html,
+      clientWidth: 980,
+      scrollWidth: 980,
+    });
+    const card = makeElement({
+      localName: "div",
+      display: "block",
+      rect: { left: 20, top: 100, width: 460, height: 200 },
+      parentElement: body,
+    });
+    const button = makeElement({
+      localName: "button",
+      display: "inline-block",
+      rect: { left: 20, top: 400, width: 120, height: 40 },
+      parentElement: body,
+    });
+
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 980,
+      guestHeight: 1600,
+      contentWidth: 980,
+      contentHeight: 2400,
+      viewportMeta: null,
+      elementAt: (_x, y) => (y >= 380 ? button : card),
+    });
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+
+    // 1. Single tap on card -> returns tapDelayed: true and fires tapSettled callback.
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchStart",
+        [{ id: 1, x: 100, y: 150 }],
+        10.0,
+        1,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    await expect(
+      dispatchTouch(harness.session, "touchEnd", [], 10.05, 1),
+    ).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      tapDelayed: true,
+    });
+    await vi.waitFor(() => expect(harness.tapSettledCount).toBe(1));
+
+    // 2. Second tap within 300 ms on non-interactive card -> zooms 1 -> targetScale.
+    // fit = 980 / (460 + 24) ≈ 2.02479.
+    const expectedTargetScale = 980 / (460 + 24);
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 2, x: 105, y: 155 }],
+      10.15,
+      1,
+    );
+    const zoomedIn = await dispatchTouch(
+      harness.session,
+      "touchEnd",
+      [],
+      10.2,
+      1,
+    );
+    expect(zoomedIn.kind).toBe("cdpDispatchTouchEvent");
+    expect(zoomedIn.ok).toBe(true);
+    if (zoomedIn.kind === "cdpDispatchTouchEvent" && zoomedIn.ok) {
+      expect(zoomedIn.tapDelayed).toBe(true);
+      expect(zoomedIn.pageScaleFactor).toBeCloseTo(expectedTargetScale, 5);
+    }
+    expect(harness.pageScaleFactor).toBeCloseTo(expectedTargetScale, 5);
+
+    // 3. Double-tap again while zoomed -> restores 1.
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 3, x: 105, y: 155 }],
+      11.0,
+      1,
+    );
+    await dispatchTouch(harness.session, "touchEnd", [], 11.04, 1);
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 4, x: 105, y: 155 }],
+      11.12,
+      1,
+    );
+    const zoomedOut = await dispatchTouch(
+      harness.session,
+      "touchEnd",
+      [],
+      11.16,
+      1,
+    );
+    expect(zoomedOut).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      pageScaleFactor: 1,
+      tapDelayed: true,
+    });
+    expect(harness.pageScaleFactor).toBe(1);
+
+    // 4. Double-tap on <button> is refused (stays at scale 1).
+    const scalesBeforeButton = harness.scaleCommandsSent().length;
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 5, x: 60, y: 420 }],
+      12.0,
+      1,
+    );
+    await dispatchTouch(harness.session, "touchEnd", [], 12.04, 1);
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 6, x: 60, y: 420 }],
+      12.12,
+      1,
+    );
+    const buttonSecondTap = await dispatchTouch(
+      harness.session,
+      "touchEnd",
+      [],
+      12.16,
+      1,
+    );
+    expect(buttonSecondTap).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      tapDelayed: true,
+    });
+    expect(harness.scaleCommandsSent()).toHaveLength(scalesBeforeButton);
+    expect(harness.pageScaleFactor).toBe(1);
+
+    // 5. Zoom back in via double-tap, then resetTouchViewport restores pageScaleFactor: 1 and disables touch emulation.
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 7, x: 100, y: 150 }],
+      13.0,
+      1,
+    );
+    await dispatchTouch(harness.session, "touchEnd", [], 13.04, 1);
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 8, x: 100, y: 150 }],
+      13.12,
+      1,
+    );
+    await dispatchTouch(harness.session, "touchEnd", [], 13.16, 1);
+    expect(harness.pageScaleFactor).toBeGreaterThan(1.5);
+
+    await harness.session.resetTouchViewport();
+    expect(harness.pageScaleFactor).toBe(1);
+    expect(harness.session.isTouchApplied()).toBe(false);
+    expect(harness.scaleCommandsSent().at(-1)?.params).toEqual({
+      pageScaleFactor: 1,
+    });
+
+    // 6. Fallback timer fires tapSettled when page binding does not respond within 80 ms.
+    vi.useFakeTimers();
+    await harness.session.setTouchEmulation(true);
+    harness.suppressScheduleTapSettledBinding = true;
+    const settledBeforeFallback = harness.tapSettledCount;
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 9, x: 100, y: 150 }],
+      14.0,
+      1,
+    );
+    await dispatchTouch(harness.session, "touchEnd", [], 14.04, 1);
+    await vi.advanceTimersByTimeAsync(79);
+    expect(harness.tapSettledCount).toBe(settledBeforeFallback);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.tapSettledCount).toBe(settledBeforeFallback + 1);
+
+    release();
+  });
+
+  it("uses cssLayoutViewport and fitScale (visibleWidth / contentWidth) so a 980px no-viewport page on a 390px tile zooms into the right column and pinches back out to fit", async () => {
+    const fitScale = 390 / 980;
+    const html = makeElement({
+      localName: "html",
+      clientWidth: 980,
+      scrollWidth: 980,
+    });
+    const body = makeElement({
+      localName: "body",
+      parentElement: html,
+      clientWidth: 980,
+      scrollWidth: 980,
+    });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 390,
+      guestHeight: 600,
+      layoutWidth: 980,
+      layoutHeight: 1508,
+      contentWidth: 980,
+      contentHeight: 2000,
+      viewportMeta: null,
+      elementAt: () => body,
+    });
+    harness.pageScaleFactor = fitScale;
+    const release = await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      width: 390,
+      height: 600,
+      deviceScaleFactor: 2.5,
+      scale: 2.5,
+    });
+
+    const cx = 300;
+    const cy = 200;
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 1, x: cx / fitScale, y: (cy - 50) / fitScale }],
+      1.0,
+      1,
+    );
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [
+        { id: 1, x: cx / fitScale, y: (cy - 50) / fitScale },
+        { id: 2, x: cx / fitScale, y: (cy + 50) / fitScale },
+      ],
+      1.01,
+      1,
+    );
+    const zoomedIn = await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 1, x: cx / fitScale, y: (cy - 150) / fitScale },
+        { id: 2, x: cx / fitScale, y: (cy + 150) / fitScale },
+      ],
+      1.02,
+      1,
+    );
+    expect(zoomedIn.ok).toBe(true);
+    expect(harness.pageScaleFactor).toBeCloseTo(fitScale * 3, 4);
+    expect(harness.visualOffsetX).toBeGreaterThan(480);
+    const tileXAfterZoom =
+      (300 / fitScale - harness.visualOffsetX) * harness.pageScaleFactor;
+    expect(Math.abs(tileXAfterZoom - 300)).toBeLessThan(2);
+    await dispatchTouch(harness.session, "touchEnd", [], 1.03, 1);
+
+    const sNow = harness.pageScaleFactor;
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [{ id: 3, x: cx / sNow, y: (cy - 150) / sNow }],
+      2.0,
+      1,
+    );
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [
+        { id: 3, x: cx / sNow, y: (cy - 150) / sNow },
+        { id: 4, x: cx / sNow, y: (cy + 150) / sNow },
+      ],
+      2.01,
+      1,
+    );
+    await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 3, x: cx / sNow, y: (cy - 20) / sNow },
+        { id: 4, x: cx / sNow, y: (cy + 20) / sNow },
+      ],
+      2.02,
+      1,
+    );
+    expect(harness.pageScaleFactor).toBeCloseTo(fitScale, 4);
+    expect(harness.visualOffsetX).toBeCloseTo(0, 1);
+    release();
+  });
+});

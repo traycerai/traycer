@@ -23,7 +23,6 @@ import {
   BrowserFrameRoutes,
   type ResolvedTargetRoute,
 } from "./browser-frame-routes";
-import type { BrowserViewGuestDispatchLayout } from "@traycer-clients/shared/platform/browser-view";
 import {
   BrowserPointerFrames,
   type PointerFrameInput,
@@ -31,8 +30,7 @@ import {
 } from "./browser-pointer-frames";
 import {
   DesktopTouchFrames,
-  mapTouchPointsToWindow,
-  resolveGuestDispatchLayout,
+  mapTouchPointsForDispatch,
   type DesktopTouchInput,
 } from "./desktop-touch-frames";
 import {
@@ -616,9 +614,7 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
     issuedAt: number,
-    around: <T>(
-      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
-    ) => Promise<T>,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
     refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     if (issuedAt !== this.inputResets) {
@@ -732,8 +728,7 @@ export class BrowserDebugSession {
             refusal,
           );
         }
-        return around(async (layout) => {
-          const guestScale = resolveGuestDispatchLayout(layout).scale;
+        return around(async (guestScale) => {
           // `around` may wait first, and the route can change meanwhile.
           this.frameRoutes.requireCurrentTargetRoute(route, false);
           if (issuedAt !== this.inputResets) {
@@ -820,9 +815,7 @@ export class BrowserDebugSession {
     method: string,
     params: Record<string, unknown>,
     issuedAt: number,
-    around: <T>(
-      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
-    ) => Promise<T>,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
     refusal: () => string | null,
   ): Promise<DesktopTouchDispatchOutcome> {
     const ensureSendable = (): void => {
@@ -851,7 +844,7 @@ export class BrowserDebugSession {
     ensureSendable();
     let appliedGuestScale = 1;
     let appliedDensityScale = 1;
-    await around((layout) => {
+    await around((guestScale) => {
       try {
         ensureSendable();
         if (
@@ -860,15 +853,15 @@ export class BrowserDebugSession {
         ) {
           throw new Error("Touch target frame detached before dispatch.");
         }
-        appliedGuestScale = resolveGuestDispatchLayout(layout).scale;
+        appliedGuestScale = guestScale;
         appliedDensityScale = this.currentViewportDensityScale();
         if (zoomPre.suppressRawTouch) {
           plan.commit();
           return Promise.resolve({});
         }
-        const mappedPoints = mapTouchPointsToWindow(
+        const mappedPoints = mapTouchPointsForDispatch(
           touchInput.touchPoints,
-          layout,
+          plan.localPoints,
           plan.pageScale,
           appliedDensityScale,
         );
@@ -911,9 +904,7 @@ export class BrowserDebugSession {
     method: string,
     params: Record<string, unknown>,
     issuedAt: number,
-    around: <T>(
-      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
-    ) => Promise<T>,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
     refusal: () => string | null,
   ): Promise<unknown> {
     const ensureSendable = (): void => {
@@ -979,8 +970,7 @@ export class BrowserDebugSession {
         }
       }
       try {
-        return await around((layout) => {
-          const guestScale = resolveGuestDispatchLayout(layout).scale;
+        return await around((guestScale) => {
           try {
             ensureSendable();
             if (plan.inputSession !== null && !plan.inputSession.isLive()) {
@@ -1194,9 +1184,7 @@ export class BrowserDebugSession {
       }
     >,
     issuedAt: number,
-    around: <T>(
-      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
-    ) => Promise<T>,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
     refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     const canExecute = (): boolean => {
@@ -1242,12 +1230,11 @@ export class BrowserDebugSession {
         await this.touchGestures.refreshSelection();
         return { kind: command.kind, ok: true };
       case "cdpTouchMenuAction": {
-        const outcome = await around((layout) => {
+        const outcome = await around(() => {
           ensureAllowed();
           return this.touchGestures.menuAction(
             command.action,
             command.text,
-            layout,
             canExecute,
           );
         });

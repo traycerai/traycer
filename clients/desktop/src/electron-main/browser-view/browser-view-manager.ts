@@ -573,6 +573,9 @@ export class BrowserViewManager {
       displayScaleFactor: options.displayScaleFactor,
     });
     this.viewport.attachDebugSessions(this.debugSessions);
+    this.viewport.configureEmbedderZoomLock(
+      (windowId) => options.getFocusWindow(windowId)?.webContents ?? null,
+    );
     this.find = new BrowserViewFind({
       entries: this.entries,
       send: options.send,

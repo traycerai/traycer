@@ -1,0 +1,1419 @@
+import { runInNewContext } from "node:vm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
+import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
+import type { BrowserViewportGeometry } from "@traycer/protocol/host/browser/viewport";
+import type {
+  BrowserViewElectronViewport,
+  BrowserViewNativeTabCapability,
+} from "@traycer-clients/shared/platform/browser-view";
+import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
+import { isRecord } from "../../guards";
+import { BrowserViewAnnotationHost } from "../../manager/browser-view-annotation-host";
+import { BrowserViewDrawHolds } from "../../manager/browser-view-draw-holds";
+import type { BrowserViewEntry } from "../../manager/browser-view-entry";
+import { BrowserViewEntryRegistry } from "../../manager/browser-view-entry-registry";
+import { BrowserViewViewport } from "../../manager/browser-view-viewport";
+import { BrowserViewDebugSessions } from "../../manager/debug-session-for";
+import { NativeBrowserViewLifecycle } from "../../manager/native-browser-view-lifecycle";
+import { BrowserDebugSession } from "../browser-debug-session";
+import type { DesktopTouchGesturesObserverSink } from "../desktop-touch-gestures";
+import {
+  FakeWebContents,
+  type RecordedCommand,
+} from "./browser-debug-session-test-support";
+
+const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
+
+interface FakeRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+class FakeNode {
+  nodeType: 1 | 3 = 1;
+  localName = "div";
+  isConnected = true;
+  parentElement: FakeNode | null = null;
+  get parentNode(): FakeNode | null {
+    return this.parentElement;
+  }
+  shadowRoot: null = null;
+  isContentEditable = false;
+  nodeValue: string | null = null;
+  attributes: Record<string, string> = {};
+  style = { userSelect: "text" };
+  rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
+  href = "";
+  src = "";
+  currentSrc = "";
+  textContent = "";
+  innerText = "";
+  innerHTML = "";
+  type = "text";
+  value = "";
+  disabled = false;
+  readOnly = false;
+  selectionStart: number | null = 0;
+  selectionEnd: number | null = 0;
+  selectionDirection: "forward" | "backward" | "none" = "forward";
+  clientLeft = 0;
+  clientTop = 0;
+  clientWidth = 200;
+  clientHeight = 32;
+  offsetHeight = 32;
+  scrollLeft = 0;
+  scrollTop = 0;
+  firstChild: FakeNode | null = null;
+  private readonly listeners = new Map<
+    string,
+    Array<(event: Record<string, unknown>) => void>
+  >();
+
+  getAttribute(name: string): string | null {
+    return this.attributes[name] ?? null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return name in this.attributes;
+  }
+
+  getBoundingClientRect(): FakeRect {
+    return this.rect;
+  }
+
+  getClientRects(): readonly FakeRect[] {
+    return [this.rect];
+  }
+
+  scrollIntoView(): void {}
+
+  contains(other: FakeNode | null): boolean {
+    for (let cur: FakeNode | null = other; cur !== null; cur = cur.parentNode) {
+      if (cur === this) return true;
+    }
+    return false;
+  }
+
+  getRootNode(): unknown {
+    return { nodeType: 9, host: null };
+  }
+
+  focus(): void {
+    this.onFocus?.(this);
+  }
+
+  onFocus: ((node: FakeNode) => void) | null = null;
+
+  setSelectionRange(
+    start: number,
+    end: number,
+    direction: "forward" | "backward" | "none" | undefined,
+  ): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction ?? "forward";
+  }
+
+  addEventListener(
+    type: string,
+    fn: (event: Record<string, unknown>) => void,
+  ): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  dispatchEvent(event: Record<string, unknown>): boolean {
+    const type = String(event["type"] ?? "");
+    let cancelled = false;
+    event["preventDefault"] = () => {
+      cancelled = true;
+    };
+    Object.defineProperty(event, "defaultPrevented", {
+      configurable: true,
+      get: () => cancelled,
+    });
+    for (let cur: FakeNode | null = this; cur !== null; cur = cur.parentNode) {
+      for (const fn of cur.listeners.get(type) ?? []) {
+        fn(event);
+      }
+    }
+    return !cancelled;
+  }
+}
+
+class TouchGesturesVmHarness {
+  readonly webContents = new FakeWebContents();
+  readonly session: BrowserDebugSession;
+  readonly gestureEvents: NativeCaptureTouchGestureReport[] = [];
+  readonly glideEvents: boolean[] = [];
+  readonly contextMenuClicks: Array<{
+    readonly clientX: number;
+    readonly clientY: number;
+  }> = [];
+
+  readonly html = new FakeNode();
+  readonly body = new FakeNode();
+  readonly paragraph = new FakeNode();
+  readonly paragraphText = new FakeNode();
+  readonly input = new FakeNode();
+  readonly link = new FakeNode();
+  readonly linkTextNode = new FakeNode();
+  readonly image = new FakeNode();
+
+  activeElement: FakeNode | null = null;
+  private hitResolver: (x: number, y: number) => FakeNode;
+  private bindingName: string | null = null;
+  private nextContextId = 20;
+  private gestureContextId: number | null = null;
+  private vmScope: Record<string, unknown> | null = null;
+  private unsubGestures: (() => void) | null = null;
+
+  private selAnchorNode: FakeNode | null = null;
+  private selAnchorOffset = 0;
+  private selFocusNode: FakeNode | null = null;
+  private selFocusOffset = 0;
+
+  constructor() {
+    this.html.localName = "html";
+    this.body.localName = "body";
+    this.body.parentElement = this.html;
+
+    this.paragraph.localName = "p";
+    this.paragraph.parentElement = this.body;
+    this.paragraph.rect = { left: 20, top: 40, width: 260, height: 30 };
+    this.paragraphText.nodeType = 3;
+    this.paragraphText.parentElement = this.paragraph;
+    this.paragraphText.nodeValue = "hello world example";
+    this.paragraph.firstChild = this.paragraphText;
+
+    this.input.localName = "input";
+    this.input.type = "text";
+    this.input.value = "alpha beta";
+    this.input.selectionStart = 0;
+    this.input.selectionEnd = 0;
+    this.input.parentElement = this.body;
+    this.input.rect = { left: 20, top: 100, width: 240, height: 32 };
+    this.input.onFocus = (el) => {
+      this.activeElement = el;
+    };
+
+    this.link.localName = "a";
+    this.link.href = "https://example.com/article";
+    this.link.attributes = { href: "https://example.com/article" };
+    this.link.innerText = "Read Article";
+    this.link.textContent = "Read Article";
+    this.link.parentElement = this.body;
+    this.link.rect = { left: 20, top: 160, width: 160, height: 24 };
+    this.linkTextNode.nodeType = 3;
+    this.linkTextNode.parentElement = this.link;
+    this.linkTextNode.nodeValue = "Read Article";
+
+    this.image.localName = "img";
+    this.image.src = "https://example.com/pic.png";
+    this.image.currentSrc = "https://example.com/pic.png";
+    this.image.parentElement = this.body;
+    this.image.rect = { left: 20, top: 220, width: 120, height: 80 };
+
+    this.activeElement = this.body;
+    this.hitResolver = (_x, y) => {
+      if (y >= 220 && y <= 300) return this.image;
+      if (y >= 160 && y <= 184) return this.link;
+      if (y >= 100 && y <= 132) return this.input;
+      return this.paragraph;
+    };
+
+    this.session = new BrowserDebugSession({
+      webContents: this.webContents,
+      onDetached: () => undefined,
+      interceptFileChooser: () => false,
+    });
+    const sink: DesktopTouchGesturesObserverSink = {
+      touchGesture: (report) => {
+        this.gestureEvents.push(report);
+      },
+      touchGlide: (active) => {
+        this.glideEvents.push(active);
+      },
+    };
+    this.unsubGestures = this.session.subscribeTouchGestures(sink);
+    this.session.setLongPressContextMenuDispatcher(async (clientX, clientY) => {
+      this.contextMenuClicks.push({ clientX, clientY });
+      const target = this.hitResolver(clientX, clientY);
+      this.emitGuestEvent("contextmenu", {
+        target,
+        path: [target, this.body, this.html],
+      });
+    });
+    this.webContents.debugger.sendCommand = (method, params, sessionId) =>
+      this.handleSendCommand(method, params, sessionId);
+  }
+
+  async ready(): Promise<() => void> {
+    const lease = this.session.acquire();
+    await lease.ready();
+    await this.session.setTouchEmulation(true);
+    return () => {
+      this.unsubGestures?.();
+      lease.release();
+    };
+  }
+
+  touchEventsSent(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (cmd) => cmd.method === "Input.dispatchTouchEvent",
+    );
+  }
+
+  emitGuestEvent(
+    type: string,
+    options:
+      | {
+          readonly touchCount?: number;
+          readonly target?: FakeNode;
+          readonly path?: readonly FakeNode[];
+        }
+      | undefined,
+  ): void {
+    const scope = this.ensureVm();
+    const dispatch = scope["__emitGuestEvent"] as (
+      evType: string,
+      opts: {
+        readonly touchCount: number;
+        readonly target: FakeNode;
+        readonly path: readonly FakeNode[];
+      },
+    ) => void;
+    dispatch(type, {
+      touchCount: options?.touchCount ?? 0,
+      target: options?.target ?? this.body,
+      path: options?.path ?? [
+        options?.target ?? this.body,
+        this.body,
+        this.html,
+      ],
+    });
+  }
+
+  setRangeSelection(start: number, end: number): void {
+    this.activeElement = this.body;
+    this.selAnchorNode = this.paragraphText;
+    this.selAnchorOffset = start;
+    this.selFocusNode = this.paragraphText;
+    this.selFocusOffset = end;
+    this.emitGuestEvent("selectionchange", undefined);
+  }
+
+  clearRangeSelection(): void {
+    this.selAnchorNode = null;
+    this.selAnchorOffset = 0;
+    this.selFocusNode = null;
+    this.selFocusOffset = 0;
+    this.emitGuestEvent("selectionchange", undefined);
+  }
+
+  private buildSelectionObject(): {
+    readonly rangeCount: number;
+    readonly isCollapsed: boolean;
+    readonly anchorNode: FakeNode | null;
+    readonly focusNode: FakeNode | null;
+    readonly focusOffset: number;
+    readonly getRangeAt: () => unknown;
+    readonly setBaseAndExtent: (
+      aNode: FakeNode,
+      aOff: number,
+      fNode: FakeNode,
+      fOff: number,
+    ) => void;
+    readonly modify: (alter: string, direction: string) => void;
+    readonly collapse: (node: FakeNode, offset: number) => void;
+    readonly toString: () => string;
+  } {
+    const self = this;
+    const isCollapsed = (): boolean =>
+      self.selAnchorNode === null ||
+      self.selFocusNode === null ||
+      (self.selAnchorNode === self.selFocusNode &&
+        self.selAnchorOffset === self.selFocusOffset);
+    const orderedRange = () => {
+      const startNode = self.selAnchorNode ?? self.paragraphText;
+      const endNode = self.selFocusNode ?? startNode;
+      const startOffset = Math.min(self.selAnchorOffset, self.selFocusOffset);
+      const endOffset = Math.max(self.selAnchorOffset, self.selFocusOffset);
+      const makeRect = (offset: number): FakeRect => ({
+        left: 20 + offset * 8,
+        top: 44,
+        width: 8,
+        height: 18,
+      });
+      return {
+        startContainer: startNode,
+        startOffset,
+        endContainer: endNode,
+        endOffset,
+        commonAncestorContainer: startNode.parentElement ?? self.paragraph,
+        cloneRange: () => {
+          let collapsedOffset: number | null = null;
+          return {
+            startContainer: startNode,
+            startOffset,
+            collapse: (toStart: boolean) => {
+              collapsedOffset = toStart ? startOffset : endOffset;
+            },
+            getClientRects: () => {
+              if (collapsedOffset !== null) {
+                return [makeRect(collapsedOffset)];
+              }
+              return [
+                {
+                  left: 20 + startOffset * 8,
+                  top: 44,
+                  right: 20 + endOffset * 8,
+                  width: (endOffset - startOffset) * 8,
+                  height: 18,
+                },
+              ];
+            },
+          };
+        },
+        getClientRects: () => [
+          {
+            left: 20 + startOffset * 8,
+            top: 44,
+            right: 20 + endOffset * 8,
+            width: (endOffset - startOffset) * 8,
+            height: 18,
+          },
+        ],
+        getBoundingClientRect: (): FakeRect => ({
+          left: 20 + startOffset * 8,
+          top: 44,
+          width: Math.max(1, (endOffset - startOffset) * 8),
+          height: 18,
+        }),
+      };
+    };
+    return {
+      get rangeCount() {
+        return self.selAnchorNode !== null && self.selFocusNode !== null
+          ? 1
+          : 0;
+      },
+      get isCollapsed() {
+        return isCollapsed();
+      },
+      get anchorNode() {
+        return self.selAnchorNode;
+      },
+      get focusNode() {
+        return self.selFocusNode;
+      },
+      get focusOffset() {
+        return self.selFocusOffset;
+      },
+      getRangeAt: () => orderedRange(),
+      setBaseAndExtent: (
+        aNode: FakeNode,
+        aOff: number,
+        fNode: FakeNode,
+        fOff: number,
+      ) => {
+        self.selAnchorNode = aNode;
+        self.selAnchorOffset = aOff;
+        self.selFocusNode = fNode;
+        self.selFocusOffset = fOff;
+        self.emitGuestEvent("selectionchange", undefined);
+      },
+      modify: (alter: string, direction: string) => {
+        const text = self.selAnchorNode?.nodeValue ?? "";
+        if (alter === "move" && direction === "backward") {
+          let i = self.selAnchorOffset;
+          while (i > 0 && !/\s/.test(text[i - 1] ?? "")) i -= 1;
+          self.selAnchorOffset = i;
+          self.selFocusOffset = i;
+        } else if (alter === "extend" && direction === "forward") {
+          let i = self.selFocusOffset;
+          while (i < text.length && !/\s/.test(text[i] ?? "")) i += 1;
+          self.selFocusOffset = i;
+        }
+        self.emitGuestEvent("selectionchange", undefined);
+      },
+      collapse: (node: FakeNode, offset: number) => {
+        self.selAnchorNode = node;
+        self.selAnchorOffset = offset;
+        self.selFocusNode = node;
+        self.selFocusOffset = offset;
+        self.emitGuestEvent("selectionchange", undefined);
+      },
+      toString: () => {
+        if (isCollapsed()) return "";
+        const text = self.selAnchorNode?.nodeValue ?? "";
+        const s = Math.min(self.selAnchorOffset, self.selFocusOffset);
+        const e = Math.max(self.selAnchorOffset, self.selFocusOffset);
+        return text.slice(s, e);
+      },
+    };
+  }
+
+  private ensureVm(): Record<string, unknown> {
+    if (this.vmScope !== null) return this.vmScope;
+    const winListeners = new Map<
+      string,
+      Array<(event: Record<string, unknown>) => void>
+    >();
+    const docListeners = new Map<
+      string,
+      Array<(event: Record<string, unknown>) => void>
+    >();
+    const self = this;
+    const selectionObj = this.buildSelectionObject();
+
+    class FakeDataTransfer {
+      private readonly data = new Map<string, string>();
+      setData(format: string, value: string): void {
+        this.data.set(format, value);
+      }
+      getData(format: string): string {
+        return this.data.get(format) ?? "";
+      }
+    }
+
+    class FakeClipboardEvent {
+      readonly type: string;
+      readonly clipboardData: FakeDataTransfer | null;
+      defaultPrevented = false;
+      isTrusted = true;
+      constructor(
+        type: string,
+        init: { readonly clipboardData?: FakeDataTransfer | null } | undefined,
+      ) {
+        this.type = type;
+        this.clipboardData = init?.clipboardData ?? null;
+      }
+      preventDefault(): void {
+        this.defaultPrevented = true;
+      }
+    }
+
+    const scope: Record<string, unknown> = {
+      setTimeout: (fn: (...args: unknown[]) => void, ms: number | undefined) =>
+        setTimeout(fn, ms ?? 0),
+      clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
+      requestAnimationFrame: () => 1,
+      innerWidth: 390,
+      innerHeight: 844,
+      DataTransfer: FakeDataTransfer,
+      ClipboardEvent: FakeClipboardEvent,
+      OffscreenCanvas: class {
+        getContext() {
+          return {
+            font: "",
+            measureText: (text: string) => ({ width: text.length * 8 }),
+          };
+        }
+      },
+      visualViewport: {
+        scale: 1,
+        offsetLeft: 0,
+        offsetTop: 0,
+        width: 390,
+        height: 844,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      },
+      getSelection: () => selectionObj,
+      getComputedStyle: (el: FakeNode) => ({
+        userSelect: el.style.userSelect,
+        fontStyle: "normal",
+        fontWeight: "400",
+        fontSize: "16px",
+        fontFamily: "sans-serif",
+        paddingLeft: "0px",
+        paddingTop: "0px",
+        paddingRight: "0px",
+        paddingBottom: "0px",
+        lineHeight: "20px",
+      }),
+      addEventListener: (
+        type: string,
+        fn: (event: Record<string, unknown>) => void,
+      ) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      document: {
+        documentElement: this.html,
+        body: this.body,
+        designMode: "off",
+        get activeElement() {
+          return self.activeElement;
+        },
+        addEventListener: (
+          type: string,
+          fn: (event: Record<string, unknown>) => void,
+        ) => {
+          const list = docListeners.get(type) ?? [];
+          list.push(fn);
+          docListeners.set(type, list);
+        },
+        elementFromPoint: (x: number, y: number) => self.hitResolver(x, y),
+        caretPositionFromPoint: (x: number, y: number) => {
+          const hit = self.hitResolver(x, y);
+          if (hit === self.input) {
+            const offset = Math.max(
+              0,
+              Math.min(self.input.value.length, Math.round((x - 20) / 8)),
+            );
+            return { offsetNode: self.input, offset };
+          }
+          const text = self.paragraphText.nodeValue ?? "";
+          const offset = Math.max(
+            0,
+            Math.min(text.length, Math.round((x - 20) / 8)),
+          );
+          return { offsetNode: self.paragraphText, offset };
+        },
+        execCommand: (
+          cmd: string,
+          _ui: boolean | undefined,
+          arg: string | undefined,
+        ) => {
+          if (cmd === "selectAll") {
+            if (self.activeElement === self.input) {
+              self.input.setSelectionRange(
+                0,
+                self.input.value.length,
+                "forward",
+              );
+            } else {
+              const len = (self.paragraphText.nodeValue ?? "").length;
+              selectionObj.setBaseAndExtent(
+                self.paragraphText,
+                0,
+                self.paragraphText,
+                len,
+              );
+            }
+            return true;
+          }
+          if (cmd === "delete") {
+            if (self.activeElement === self.input) {
+              const s = self.input.selectionStart ?? 0;
+              const e = self.input.selectionEnd ?? 0;
+              if (s === e) return false;
+              self.input.value =
+                self.input.value.slice(0, s) + self.input.value.slice(e);
+              self.input.setSelectionRange(s, s, "forward");
+              return true;
+            }
+            return false;
+          }
+          if (cmd === "insertText" && typeof arg === "string") {
+            if (self.activeElement === self.input) {
+              const s = self.input.selectionStart ?? 0;
+              const e = self.input.selectionEnd ?? 0;
+              self.input.value =
+                self.input.value.slice(0, s) + arg + self.input.value.slice(e);
+              self.input.setSelectionRange(
+                s + arg.length,
+                s + arg.length,
+                "forward",
+              );
+              return true;
+            }
+            return false;
+          }
+          return false;
+        },
+      },
+      __emitGuestEvent: (
+        evType: string,
+        opts: {
+          readonly touchCount: number;
+          readonly target: FakeNode;
+          readonly path: readonly FakeNode[];
+        },
+      ) => {
+        let prevented = false;
+        const ev: Record<string, unknown> = {
+          type: evType,
+          isTrusted: true,
+          touches: { length: opts.touchCount },
+          target: opts.target,
+          composedPath: () => opts.path,
+          get defaultPrevented() {
+            return prevented;
+          },
+          preventDefault: () => {
+            prevented = true;
+          },
+        };
+        for (const fn of docListeners.get(evType) ?? []) fn(ev);
+        for (const fn of winListeners.get(evType) ?? []) fn(ev);
+      },
+    };
+    scope["window"] = scope;
+    scope["top"] = scope;
+    scope["globalThis"] = scope;
+    if (this.bindingName !== null) {
+      const name = this.bindingName;
+      scope[name] = (payload: string) => {
+        this.webContents.debugger.emitMessage(
+          "Runtime.bindingCalled",
+          {
+            name,
+            payload,
+            executionContextId: this.gestureContextId ?? this.nextContextId,
+          },
+          undefined,
+        );
+      };
+    }
+    this.vmScope = scope;
+    return scope;
+  }
+
+  private async handleSendCommand(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const command: RecordedCommand = { method, params, sessionId };
+    this.webContents.debugger.commands.push(command);
+    this.webContents.debugger.onSendCommand?.(command);
+
+    if (method === "Page.getFrameTree") {
+      return {
+        frameTree: { frame: { id: "root", url: "https://example.test/" } },
+      };
+    }
+    if (method === "Page.getLayoutMetrics") {
+      return {
+        cssVisualViewport: {
+          pageX: 0,
+          pageY: 0,
+          offsetX: 0,
+          offsetY: 0,
+          scale: 1,
+          clientWidth: 390,
+          clientHeight: 844,
+        },
+        cssContentSize: { width: 390, height: 844 },
+      };
+    }
+    if (method === "Runtime.addBinding") {
+      const name = params["name"];
+      if (typeof name === "string" && name.includes("TouchGesture")) {
+        this.bindingName = name;
+      }
+      return {};
+    }
+    if (method === "Page.addScriptToEvaluateOnNewDocument") {
+      return { identifier: "gesture-script-1" };
+    }
+    if (method === "Page.createIsolatedWorld") {
+      const id = this.nextContextId++;
+      if (params["worldName"] === "traycerTouchGesture") {
+        this.gestureContextId = id;
+      }
+      return { executionContextId: id };
+    }
+    if (method === "Runtime.evaluate") {
+      const expression = params["expression"];
+      if (
+        typeof expression === "string" &&
+        (expression.includes("traycerTouchGesture") ||
+          expression.includes("traycerTouchGestureReport"))
+      ) {
+        const scope = this.ensureVm();
+        if (
+          this.bindingName !== null &&
+          scope[this.bindingName] === undefined
+        ) {
+          const name = this.bindingName;
+          scope[name] = (payload: string) => {
+            this.webContents.debugger.emitMessage(
+              "Runtime.bindingCalled",
+              {
+                name,
+                payload,
+                executionContextId: this.gestureContextId ?? this.nextContextId,
+              },
+              undefined,
+            );
+          };
+        }
+        const raw = runInNewContext(expression, scope);
+        const value = params["awaitPromise"] === true ? await raw : raw;
+        return { result: { value } };
+      }
+      return { result: { value: null } };
+    }
+    if (method === "Input.dispatchTouchEvent") {
+      const type = String(params["type"] ?? "");
+      const pts = Array.isArray(params["touchPoints"])
+        ? params["touchPoints"]
+        : [];
+      if (type === "touchStart") {
+        this.emitGuestEvent("touchstart", { touchCount: pts.length });
+      } else if (type === "touchMove") {
+        this.emitGuestEvent("touchmove", { touchCount: pts.length });
+      } else if (type === "touchEnd") {
+        this.emitGuestEvent("touchend", { touchCount: pts.length });
+      } else if (type === "touchCancel") {
+        this.emitGuestEvent("touchcancel", { touchCount: 0 });
+      }
+      return {};
+    }
+    return {};
+  }
+}
+
+class TouchViewportWebContents extends FakeWebContents {
+  readonly visualZoomLimits: Array<readonly [number, number]> = [];
+  readonly embedderZoomLimits: Array<readonly [number, number]> = [];
+  readonly zoomFactorCalls: number[] = [];
+  rejectZoomLimits = false;
+  readonly windowWebContents = {
+    setVisualZoomLevelLimits: (min: number, max: number): Promise<void> => {
+      this.embedderZoomLimits.push([min, max]);
+      return Promise.resolve();
+    },
+  };
+  private zoomFactor = 1;
+  private geometry: BrowserViewportGeometry;
+
+  constructor(geometry: BrowserViewportGeometry) {
+    super();
+    this.geometry = geometry;
+  }
+
+  present(width: number, height: number, dpr: number): void {
+    this.geometry = { width, height, dpr };
+  }
+
+  executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
+    return Promise.resolve(this.geometry);
+  }
+
+  getZoomFactor(): number {
+    return this.zoomFactor;
+  }
+
+  setZoomFactor(factor: number): void {
+    this.zoomFactorCalls.push(factor);
+    this.zoomFactor = factor;
+  }
+
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void> {
+    this.visualZoomLimits.push([minimumLevel, maximumLevel]);
+    if (this.rejectZoomLimits) {
+      return Promise.reject(
+        new Error("RenderFrame replaced during setVisualZoomLevelLimits"),
+      );
+    }
+    return Promise.resolve();
+  }
+}
+
+function createViewportEntry(
+  webContents: TouchViewportWebContents,
+): BrowserViewEntry {
+  const capability: BrowserViewNativeTabCapability = {
+    hostId: "host-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    registrationId: "registration-1",
+  };
+  const lifecycle = new NativeBrowserViewLifecycle();
+  lifecycle.completeProvisioning(capability, null);
+  lifecycle.accept();
+  return {
+    surface: {
+      windowId: "window-1",
+      viewTabId: "view-tab-1",
+      paneId: "pane-1",
+      tileInstanceId: "tile-1",
+      pageSessionId: "page-1",
+    },
+    surfaceBindingId: "binding-1",
+    guestKey: "guest-1",
+    identity: {
+      key: capability,
+      ...capability,
+      lifecycleWindowId: "window-1",
+      ensuredOnConnectionId: null,
+      lifecycle,
+    },
+    profile: "primary",
+    partition: "persist:traycer-browser",
+    webContents,
+    listeners: {},
+    desiredVisible: true,
+    requestedUrl: "https://example.test/",
+    currentUrl: "https://example.test/",
+    currentTitle: "Example",
+    status: "ready",
+    statusReason: null,
+    navigationAttempt: 0,
+    findState: {
+      appRequestId: 0,
+      query: "",
+      matchCase: false,
+      sessionsByElectronRequestId: new Map(),
+    },
+    certificateError: null,
+    debugSession: null,
+    seedLease: null,
+    agentCdpLease: null,
+    annotationSession: null,
+    devToolsWindow: null,
+    rendererResetPending: false,
+    internalNavigation: false,
+    succeededByReplacement: false,
+    closePromise: null,
+  };
+}
+
+function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
+  const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+  });
+  const annotations = new BrowserViewAnnotationHost({
+    entries,
+    debugSessions,
+    send: () => false,
+    drawHolds: new BrowserViewDrawHolds(() => false),
+  });
+  const webContents = new TouchViewportWebContents(initialGeometry);
+  let viewport!: BrowserViewViewport;
+  viewport = new BrowserViewViewport(
+    entries,
+    annotations,
+    (windowId, channel, payload) => {
+      if (
+        channel === RunnerHostEvent.browserViewGuestViewportRequested &&
+        isRecord(payload) &&
+        typeof payload["requestId"] === "string" &&
+        typeof payload["registrationId"] === "string" &&
+        typeof payload["revision"] === "number" &&
+        typeof payload["width"] === "number" &&
+        typeof payload["height"] === "number"
+      ) {
+        const k =
+          typeof payload["densityScale"] === "number"
+            ? payload["densityScale"]
+            : 1;
+        webContents.present(
+          Math.round(payload["width"] / k),
+          Math.round(payload["height"] / k),
+          k > 1 ? 2.5 : initialGeometry.dpr,
+        );
+        const requestId = payload["requestId"];
+        const registrationId = payload["registrationId"];
+        const revision = payload["revision"];
+        queueMicrotask(() => {
+          viewport.reportPresentation(windowId, {
+            requestId,
+            registrationId,
+            revision,
+            applied: true,
+          });
+        });
+      }
+      return true;
+    },
+    () => false,
+    () => false,
+    () => ({ release: () => undefined }),
+  );
+  viewport.attachDebugSessions(debugSessions);
+  viewport.configureEmbedderZoomLock(() => webContents.windowWebContents);
+  const entry = createViewportEntry(webContents);
+  entries.register(entry);
+  return { entry, webContents, viewport, debugSessions };
+}
+
+function dispatchTouch(
+  session: BrowserDebugSession,
+  type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+  touchPoints: ReadonlyArray<{
+    readonly id: number;
+    readonly x: number;
+    readonly y: number;
+  }>,
+) {
+  return session.dispatch(ROOT_TARGET, {
+    kind: "cdpDispatchTouchEvent",
+    type,
+    touchPoints: [...touchPoints],
+    modifiers: null,
+    timestamp: null,
+    frameDocument: null,
+  });
+}
+
+describe("DesktopTouchGestures", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("triggers long-press context menu after 500 ms, cancels on >10 px move or 2nd finger, and sends synthetic touchCancel on lift after menu opens", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+
+    // 1. Move past 10 px slop (15 px) cancels long press before 500 ms.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 1, x: 55, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    // 2. Adding a 2nd finger cancels long press before 500 ms.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 170 },
+      { id: 3, x: 140, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    // 3. Hold with tiny jitter (4 px <= slop) fires at 500 ms, opens touchContextMenu, and converts lift to touchCancel.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 4, x: 40, y: 170 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 4, x: 44, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(harness.contextMenuClicks).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.contextMenuClicks).toEqual([{ clientX: 44, clientY: 170 }]);
+    expect(harness.gestureEvents).toContainEqual({
+      kind: "touchContextMenu",
+      menu: {
+        target: "link",
+        href: "https://example.com/article",
+        linkText: "Read Article",
+        src: null,
+        rect: { x: 20, y: 160, width: 160, height: 24 },
+      },
+    });
+
+    const eventsBeforeLift = harness.touchEventsSent().length;
+    await expect(
+      dispatchTouch(harness.session, "touchEnd", []),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(
+      harness
+        .touchEventsSent()
+        .slice(eventsBeforeLift)
+        .map((c) => c.params["type"]),
+    ).toEqual(["touchCancel"]);
+
+    // 4. Subsequent touchStart dismisses menu with null menu report.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 5, x: 10, y: 10 },
+    ]);
+    expect(harness.gestureEvents.at(-1)).toEqual({
+      kind: "touchContextMenu",
+      menu: null,
+    });
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    release();
+  });
+
+  it("supports isolated-world selection handles, drop handle, refresh selection, and copy/cut/paste/openInNewTab/openLink actions plus touchGlide", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+
+    // Long-press on paragraph text ("hello world example") opens text menu and shows selection handles.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 55 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    expect(harness.gestureEvents).toContainEqual({
+      kind: "touchContextMenu",
+      menu: {
+        target: "text",
+        href: null,
+        linkText: null,
+        src: null,
+        rect: expect.objectContaining({ y: 44, height: 18 }),
+      },
+    });
+    expect(
+      harness.gestureEvents.some((ev) => ev.kind === "touchSelection"),
+    ).toBe(true);
+
+    // Drag end handle -> selection widens from "hello" (0..5) to "hello world" (0..11) and emits touchSelection.
+    const countBeforeDrag = harness.gestureEvents.length;
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchSelectionHandle",
+        frameDocument: null,
+        which: "end",
+        phase: "start",
+        x: 60,
+        y: 53,
+        armEpoch: 1,
+        viewportEpoch: 1,
+      }),
+    ).resolves.toEqual({ kind: "cdpTouchSelectionHandle", ok: true });
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchSelectionHandle",
+        frameDocument: null,
+        which: "end",
+        phase: "move",
+        x: 108,
+        y: 53,
+        armEpoch: 1,
+        viewportEpoch: 1,
+      }),
+    ).resolves.toEqual({ kind: "cdpTouchSelectionHandle", ok: true });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(
+      harness.gestureEvents
+        .slice(countBeforeDrag)
+        .some((ev) => ev.kind === "touchSelection" && ev.selection !== null),
+    ).toBe(true);
+
+    // cdpDropTouchSelectionHandle cancels active drag so subsequent move does nothing.
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDropTouchSelectionHandle",
+      }),
+    ).resolves.toEqual({ kind: "cdpDropTouchSelectionHandle", ok: true });
+    const countBeforeDroppedMove = harness.gestureEvents.length;
+    await harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpTouchSelectionHandle",
+      frameDocument: null,
+      which: "end",
+      phase: "move",
+      x: 150,
+      y: 53,
+      armEpoch: 1,
+      viewportEpoch: 1,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(harness.gestureEvents.slice(countBeforeDroppedMove)).toEqual([]);
+
+    // copy reads current selection ("hello world").
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "copy",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: { kind: "clipboard", text: "hello world" },
+    });
+
+    // External selection change -> cdpRefreshTouchSelection re-reads and pushes updated rect.
+    harness.setRangeSelection(6, 11);
+    const beforeRefresh = harness.gestureEvents.length;
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpRefreshTouchSelection",
+      }),
+    ).resolves.toEqual({ kind: "cdpRefreshTouchSelection", ok: true });
+    expect(harness.gestureEvents.slice(beforeRefresh)).toEqual([
+      {
+        kind: "touchSelection",
+        selection: {
+          start: { x: 68, y: 44, width: 0, height: 18 },
+          end: { x: 108, y: 44, width: 0, height: 18 },
+          editable: false,
+        },
+      },
+    ]);
+
+    // Editable input ("alpha beta"): long-press -> cut + paste.
+    harness.input.focus();
+    harness.input.setSelectionRange(0, 5, "forward");
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 115 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "cut",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: { kind: "clipboard", text: "alpha" },
+    });
+    expect(harness.input.value).toBe(" beta");
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "paste",
+        text: "omega",
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: null,
+    });
+    expect(harness.input.value).toBe("omega beta");
+
+    // Link long-press -> openInNewTab returns openTab outcome; openLink dispatches touch tap on link point.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 3, x: 60, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openInNewTab",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: { kind: "openTab", url: "https://example.com/article" },
+    });
+
+    const touchCountBeforeOpenLink = harness.touchEventsSent().length;
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openLink",
+        text: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpTouchMenuAction",
+      ok: true,
+      outcome: null,
+    });
+    expect(
+      harness
+        .touchEventsSent()
+        .slice(touchCountBeforeOpenLink)
+        .map((c) => ({
+          type: c.params["type"],
+          touchPoints: c.params["touchPoints"],
+        })),
+    ).toEqual([
+      { type: "touchStart", touchPoints: [{ id: 0, x: 100, y: 172 }] },
+      { type: "touchEnd", touchPoints: [] },
+    ]);
+
+    // Momentum scroll after moving swipe emits touchGlide(true) then touchGlide(false) on scrollend.
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 4, x: 200, y: 400 },
+    ]);
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 4, x: 200, y: 300 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    harness.emitGuestEvent("scroll", undefined);
+    harness.emitGuestEvent("scroll", undefined);
+    expect(harness.glideEvents).toEqual([true]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+
+    release();
+  });
+
+  it("BrowserViewViewport touch lease confirms touch: true with bare lease when geometry does not resize, and restores mouse + scale 1 + zoom limits (1, 1) + desktop zoom without reloading on hand-back", async () => {
+    const geometry: BrowserViewportGeometry = {
+      width: 390,
+      height: 844,
+      dpr: 1,
+    };
+    const scenarios = [
+      { name: "remote release (touch: false)", remoteHolder: true },
+      { name: "desktop takeover", remoteHolder: false },
+    ] as const;
+
+    for (const scenario of scenarios) {
+      const h = createViewportHarness(geometry);
+      const baseInput: BrowserViewElectronViewport = {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        connectionId: "conn-1",
+        revision: 1,
+        intent: { mode: "fit" },
+        geometry,
+        touch: false,
+        remoteHolder: true,
+      };
+
+      // Initial non-touch viewport leaves debugger detached.
+      await expect(h.viewport.apply(h.entry, baseInput)).resolves.toEqual(
+        geometry,
+      );
+      expect(h.viewport.isTouchConfirmed(h.entry)).toBe(false);
+      expect(h.webContents.debugger.attached).toBe(false);
+
+      // Flipping touch: true at the EXACT SAME geometry acquires a bare lease,
+      // enables touch emulation + visual zoom limits (1, 5), and confirms touch: true.
+      await expect(
+        h.viewport.apply(h.entry, {
+          ...baseInput,
+          revision: 2,
+          touch: true,
+        }),
+      ).resolves.toEqual(geometry);
+      expect(h.webContents.debugger.attached).toBe(true);
+      expect(
+        h.webContents.debugger.commands.some(
+          (cmd) => cmd.method === "Page.enable",
+        ),
+      ).toBe(false);
+      expect(h.webContents.debugger.commands).toContainEqual({
+        method: "Emulation.setTouchEmulationEnabled",
+        params: { enabled: true, maxTouchPoints: 5 },
+        sessionId: undefined,
+      });
+      expect(h.webContents.visualZoomLimits).toEqual([[1, 5]]);
+      expect(h.viewport.isTouchConfirmed(h.entry)).toBe(true);
+
+      // Hand-back (touch: false or desktop takeover) resets scale 1, restores mouse emulation,
+      // restores zoom limits (1, 1), releases bare touch lease, and allows desktop zoom with zero reloads.
+      h.webContents.debugger.commands.length = 0;
+      await expect(
+        h.viewport.apply(h.entry, {
+          ...baseInput,
+          revision: 3,
+          touch: false,
+          remoteHolder: scenario.remoteHolder,
+        }),
+      ).resolves.toEqual(geometry);
+
+      expect(h.viewport.isTouchConfirmed(h.entry), scenario.name).toBe(false);
+      expect(h.webContents.debugger.commands, scenario.name).toContainEqual({
+        method: "Emulation.setPageScaleFactor",
+        params: { pageScaleFactor: 1 },
+        sessionId: undefined,
+      });
+      expect(h.webContents.debugger.commands, scenario.name).toContainEqual({
+        method: "Emulation.setTouchEmulationEnabled",
+        params: { enabled: false },
+        sessionId: undefined,
+      });
+      expect(h.webContents.visualZoomLimits, scenario.name).toEqual([
+        [1, 5],
+        [1, 1],
+      ]);
+      expect(h.webContents.debugger.attached, scenario.name).toBe(false);
+
+      await expect(
+        h.viewport.setZoom(h.entry, 1.5),
+        scenario.name,
+      ).resolves.toBeUndefined();
+      expect(h.webContents.getZoomFactor(), scenario.name).toBe(1.5);
+      expect(h.webContents.reloads, scenario.name).toEqual([]);
+    }
+  });
+
+  it("skips guest setVisualZoomLevelLimits when k > 1, re-locks the window to (1, 1) when k = 1, syncs across refreshDisplayScale, and tolerates frame-swap rejections", async () => {
+    const geometry: BrowserViewportGeometry = {
+      width: 390,
+      height: 844,
+      dpr: 2.5,
+    };
+    let embedderDpr = 1;
+    const h = createViewportHarness(geometry);
+    h.viewport.configurePhoneDensity({
+      ensureDebugSession: (e) => h.debugSessions.ensure(e),
+      displayScaleFactor: () => embedderDpr,
+    });
+
+    await h.viewport.apply(h.entry, {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      connectionId: "conn-1",
+      revision: 1,
+      intent: { mode: "fit" },
+      geometry,
+      touch: true,
+      remoteHolder: true,
+      phoneDensity: true,
+    });
+    expect(h.viewport.isTouchConfirmed(h.entry)).toBe(true);
+    expect(h.webContents.visualZoomLimits).toEqual([]);
+    expect(h.webContents.embedderZoomLimits).toEqual([]);
+
+    embedderDpr = 2.5;
+    h.viewport.refreshDisplayScale();
+    await vi.waitFor(() =>
+      expect(h.webContents.visualZoomLimits).toEqual([[1, 5]]),
+    );
+    expect(h.webContents.embedderZoomLimits).toEqual([[1, 1]]);
+
+    h.webContents.rejectZoomLimits = true;
+    await expect(
+      h.viewport.apply(h.entry, {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        connectionId: "conn-1",
+        revision: 2,
+        intent: { mode: "fit" },
+        geometry: { width: 390, height: 844, dpr: 1 },
+        touch: false,
+        remoteHolder: false,
+        phoneDensity: false,
+      }),
+    ).resolves.toEqual({ width: 390, height: 844, dpr: 2.5 });
+    expect(h.webContents.visualZoomLimits).toEqual([
+      [1, 5],
+      [1, 1],
+    ]);
+    expect(h.webContents.embedderZoomLimits).toEqual([
+      [1, 1],
+      [1, 1],
+    ]);
+  });
+});

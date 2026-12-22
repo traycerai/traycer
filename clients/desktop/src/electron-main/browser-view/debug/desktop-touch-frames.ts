@@ -1,7 +1,3 @@
-import type {
-  BrowserViewGuestBounds,
-  BrowserViewGuestDispatchLayout,
-} from "@traycer-clients/shared/platform/browser-view";
 import { recordValue, stringValue } from "../guards";
 import type {
   PointerFrameSession,
@@ -41,6 +37,8 @@ export interface DesktopTouchViewportMetrics {
   readonly scale: number;
   readonly clientWidth: number;
   readonly clientHeight: number;
+  readonly layoutWidth: number;
+  readonly layoutHeight: number;
   readonly contentWidth: number;
   readonly contentHeight: number;
 }
@@ -50,10 +48,28 @@ export interface DesktopTouchPlan {
   readonly sessionId: string | undefined;
   readonly pageScale: number;
   readonly viewport: DesktopTouchViewportMetrics | null;
+  /**
+   * Contact coordinates mapped into the pinned OOPIF's local client CSS space
+   * when `recipient.kind === "oopif"`, or `null` when targeting `top`.
+   */
+  readonly localPoints: readonly DesktopTouchPoint[] | null;
   readonly previousContactCount: number;
   readonly nextContactCount: number;
   readonly commit: () => void;
   readonly rollback: () => void;
+}
+
+interface TouchCoord {
+  readonly x: number;
+  readonly y: number;
+}
+
+type TouchBoxTransform = (layoutPoint: TouchCoord) => TouchCoord;
+
+interface TouchFrameHop {
+  readonly parentSessionId: string | undefined;
+  readonly ownerNodeId: number;
+  readonly session: PointerFrameSession;
 }
 
 const MAX_FRAME_DEPTH = 16;
@@ -65,16 +81,20 @@ const MAX_FRAME_DEPTH = 16;
  * if an OOPIF detaches mid-gesture or moving an active gesture to a sibling
  * frame when a second finger lands.
  *
- * `Input.dispatchTouchEvent` into an Electron `<webview>` (and into any child
- * OOPIF session inside it) reads coordinates in the outer `BrowserWindow`'s
- * space multiplied by `pageScaleFactor`. {@link mapTouchPointsToWindow}
- * transforms guest visual-viewport points into exact window coordinates for
- * both presented affine tiles (including `k > 1` phone-density surfaces) and
- * draw-held `matrix3d` guests.
+ * On Electron 45 / Chromium 156, `Input.dispatchTouchEvent` dispatches in the
+ * target widget's own coordinate space:
+ * - Root `<webview>` session (`sessionId === undefined`): guest visual-viewport
+ *   CSS coordinates multiplied by `densityScale` (`k`), matching
+ *   `Input.dispatchMouseEvent`.
+ * - Child OOPIF session (`sessionId !== undefined`): frame-local client CSS
+ *   coordinates divided by root `pageScaleFactor` (`Emulation.setDeviceMetricsOverride`
+ *   scales only the root widget, not out-of-process child frames).
  */
 export class DesktopTouchFrames {
   private readonly port: PointerFramesPort;
   private pinned: DesktopTouchRecipient | null = null;
+  private pinnedHops: readonly TouchFrameHop[] = [];
+  private pinnedLocalMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
   private activeIds = new Set<number>();
   private readonly touchEnabledSessions = new Set<string>();
 
@@ -96,6 +116,8 @@ export class DesktopTouchFrames {
 
   reset(): void {
     this.pinned = null;
+    this.pinnedHops = [];
+    this.pinnedLocalMapper = null;
     this.activeIds.clear();
     this.touchEnabledSessions.clear();
   }
@@ -109,6 +131,8 @@ export class DesktopTouchFrames {
     const recipient = this.pinned;
     const hadContacts = this.activeIds.size > 0;
     this.pinned = null;
+    this.pinnedHops = [];
+    this.pinnedLocalMapper = null;
     this.activeIds.clear();
     if (!hadContacts || recipient === null) return;
     if (recipient.kind === "oopif") {
@@ -135,6 +159,8 @@ export class DesktopTouchFrames {
     const rootMetrics = await this.readViewportMetrics(undefined);
     const pageScale = rootMetrics?.scale ?? 1;
     const previousPinned = this.pinned;
+    const previousHops = this.pinnedHops;
+    const previousMapper = this.pinnedLocalMapper;
     const previousIds = new Set(this.activeIds);
 
     const isFreshFirstFinger =
@@ -143,24 +169,38 @@ export class DesktopTouchFrames {
       input.touchPoints.length === 1;
 
     let recipient: DesktopTouchRecipient;
+    let hops: readonly TouchFrameHop[] = [];
+    let localMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
+
     if (isFreshFirstFinger) {
       const first = input.touchPoints[0];
-      recipient =
-        first === undefined || rootMetrics === null
-          ? { kind: "top" }
-          : await this.resolveRecipient(first, rootMetrics);
+      if (first === undefined || rootMetrics === null) {
+        recipient = { kind: "top" };
+      } else {
+        const resolved = await this.resolveRecipient(first, rootMetrics);
+        recipient = resolved.recipient;
+        hops = resolved.hops;
+        localMapper = resolved.localMapper;
+      }
     } else if (this.pinned !== null) {
       recipient = this.pinned;
+      hops = this.pinnedHops;
+      localMapper = this.pinnedLocalMapper;
     } else if (input.type === "touchStart" && input.touchPoints.length > 0) {
       const first = input.touchPoints[0];
-      recipient =
-        first === undefined || rootMetrics === null
-          ? { kind: "top" }
-          : await this.resolveRecipient(first, rootMetrics);
+      if (first === undefined || rootMetrics === null) {
+        recipient = { kind: "top" };
+      } else {
+        const resolved = await this.resolveRecipient(first, rootMetrics);
+        recipient = resolved.recipient;
+        hops = resolved.hops;
+        localMapper = resolved.localMapper;
+      }
     } else {
       recipient = { kind: "top" };
     }
 
+    let localPoints: readonly DesktopTouchPoint[] | null = null;
     if (recipient.kind === "oopif") {
       if (!recipient.session.isLive()) {
         if (
@@ -168,15 +208,40 @@ export class DesktopTouchFrames {
           (input.type === "touchEnd" && input.touchPoints.length === 0)
         ) {
           this.pinned = null;
+          this.pinnedHops = [];
+          this.pinnedLocalMapper = null;
           this.activeIds.clear();
         }
         throw new Error("Touch target frame detached during gesture.");
       }
       await this.ensureFrameTouchEmulation(recipient.session);
+      if (input.touchPoints.length === 0) {
+        localPoints = [];
+      } else {
+        if (!isFreshFirstFinger && hops.length > 0 && rootMetrics !== null) {
+          const refreshed = await this.buildPinnedLocalMapper(
+            hops,
+            rootMetrics,
+          );
+          if (refreshed !== null) {
+            localMapper = refreshed;
+          }
+        }
+        const mapCoord = localMapper;
+        localPoints =
+          mapCoord === null
+            ? input.touchPoints
+            : input.touchPoints.map((pt) => {
+                const mapped = mapCoord(pt);
+                return { id: pt.id, x: mapped.x, y: mapped.y };
+              });
+      }
     }
 
     const nextIds = computeNextIds(previousIds, input);
     const nextPinned = nextIds.size === 0 ? null : recipient;
+    const nextHops = nextIds.size === 0 ? [] : hops;
+    const nextMapper = nextIds.size === 0 ? null : localMapper;
     const sessionId =
       recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
 
@@ -185,15 +250,20 @@ export class DesktopTouchFrames {
       sessionId,
       pageScale,
       viewport: rootMetrics,
+      localPoints,
       previousContactCount: previousIds.size,
       nextContactCount: nextIds.size,
       commit: () => {
         this.activeIds = nextIds;
         this.pinned = nextPinned;
+        this.pinnedHops = nextHops;
+        this.pinnedLocalMapper = nextMapper;
       },
       rollback: () => {
         this.activeIds = previousIds;
         this.pinned = previousPinned;
+        this.pinnedHops = previousHops;
+        this.pinnedLocalMapper = previousMapper;
       },
     };
   }
@@ -211,26 +281,34 @@ export class DesktopTouchFrames {
   }
 
   private async resolveRecipient(
-    point: { readonly x: number; readonly y: number },
+    point: TouchCoord,
     rootViewport: DesktopTouchViewportMetrics,
-  ): Promise<DesktopTouchRecipient> {
+  ): Promise<{
+    readonly recipient: DesktopTouchRecipient;
+    readonly hops: readonly TouchFrameHop[];
+    readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
+  }> {
     let sessionId: string | undefined;
     let deepest: PointerFrameSession | null = null;
+    const hops: TouchFrameHop[] = [];
+    const stepMappers: Array<(pt: TouchCoord) => TouchCoord> = [];
     let at = point;
     let viewport: DesktopTouchViewportMetrics | null = rootViewport;
 
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
       if (viewport === null) break;
-      const unscaledX = depth === 0 ? at.x : at.x / (viewport.scale || 1);
-      const unscaledY = depth === 0 ? at.y : at.y / (viewport.scale || 1);
+      const vp = viewport;
+      const isRootDepth = depth === 0;
+      const unscaledX = isRootDepth ? at.x : at.x / (vp.scale || 1);
+      const unscaledY = isRootDepth ? at.y : at.y / (vp.scale || 1);
       let hit: Record<string, unknown> | null;
       try {
         hit = recordValue(
           await this.port.send(
             "DOM.getNodeForLocation",
             {
-              x: Math.round(viewport.pageX + unscaledX),
-              y: Math.round(viewport.pageY + unscaledY),
+              x: Math.round(vp.pageX + unscaledX),
+              y: Math.round(vp.pageY + unscaledY),
               includeUserAgentShadowDOM: true,
               ignorePointerEventsNone: false,
             },
@@ -259,15 +337,13 @@ export class DesktopTouchFrames {
       }
       const frameId = stringValue(node?.["frameId"]);
       if (frameId === null) break;
+      const box = await this.readBoxTransform(sessionId, ownerNodeId);
+      if (box === null) break;
       const layoutPoint = {
-        x: viewport.offsetX + unscaledX,
-        y: viewport.offsetY + unscaledY,
+        x: vp.offsetX + unscaledX,
+        y: vp.offsetY + unscaledY,
       };
-      const local = await this.contentPoint(
-        sessionId,
-        ownerNodeId,
-        layoutPoint,
-      );
+      const local = box.project(layoutPoint, true);
       if (local === null) break;
       const childSession = await this.port.frameSession(
         frameId,
@@ -275,15 +351,69 @@ export class DesktopTouchFrames {
         sessionId,
       );
       if (childSession === null) break;
+      hops.push({
+        parentSessionId: sessionId,
+        ownerNodeId,
+        session: childSession,
+      });
+      const stepScale = vp.scale || 1;
+      const stepOffsetX = vp.offsetX;
+      const stepOffsetY = vp.offsetY;
+      const unboundProject = box.transform;
+      stepMappers.push((incoming) =>
+        unboundProject({
+          x: stepOffsetX + (isRootDepth ? incoming.x : incoming.x / stepScale),
+          y: stepOffsetY + (isRootDepth ? incoming.y : incoming.y / stepScale),
+        }),
+      );
       deepest = childSession;
       sessionId = childSession.sessionId;
       at = local;
       viewport = await this.readViewportMetrics(sessionId);
     }
 
-    return deepest === null
-      ? { kind: "top" }
-      : { kind: "oopif", session: deepest };
+    if (deepest === null) {
+      return { recipient: { kind: "top" }, hops: [], localMapper: null };
+    }
+    return {
+      recipient: { kind: "oopif", session: deepest },
+      hops,
+      localMapper: composeStepMappers(stepMappers),
+    };
+  }
+
+  private async buildPinnedLocalMapper(
+    hops: readonly TouchFrameHop[],
+    rootViewport: DesktopTouchViewportMetrics,
+  ): Promise<((pt: TouchCoord) => TouchCoord) | null> {
+    const stepMappers: Array<(pt: TouchCoord) => TouchCoord> = [];
+    for (let index = 0; index < hops.length; index += 1) {
+      const hop = hops[index];
+      if (hop === undefined) break;
+      const isRootDepth = index === 0;
+      const vp = isRootDepth
+        ? rootViewport
+        : await this.readViewportMetrics(hop.parentSessionId);
+      if (vp === null) return null;
+      const box = await this.readBoxTransform(
+        hop.parentSessionId,
+        hop.ownerNodeId,
+      );
+      if (box === null) return null;
+      const stepScale = vp.scale || 1;
+      const stepOffsetX = vp.offsetX;
+      const stepOffsetY = vp.offsetY;
+      const unboundProject = box.transform;
+      stepMappers.push((incoming) =>
+        unboundProject({
+          x: stepOffsetX + (isRootDepth ? incoming.x : incoming.x / stepScale),
+          y: stepOffsetY + (isRootDepth ? incoming.y : incoming.y / stepScale),
+        }),
+      );
+    }
+    return stepMappers.length === hops.length
+      ? composeStepMappers(stepMappers)
+      : null;
   }
 
   async readViewportMetrics(
@@ -298,27 +428,48 @@ export class DesktopTouchFrames {
       return null;
     }
     const viewport = recordValue(metrics?.["cssVisualViewport"]);
+    const layoutViewport = recordValue(metrics?.["cssLayoutViewport"]);
     const content = recordValue(metrics?.["cssContentSize"]);
     const clientWidth = finiteOr(viewport?.["clientWidth"], 0);
     const clientHeight = finiteOr(viewport?.["clientHeight"], 0);
+    const scale = finiteOr(viewport?.["scale"], 1) || 1;
+    const fallbackWidth = Math.max(1, clientWidth * scale);
+    const fallbackHeight = Math.max(1, clientHeight * scale);
+    const rawLayoutWidth = finiteOr(
+      layoutViewport?.["clientWidth"],
+      fallbackWidth,
+    );
+    const rawLayoutHeight = finiteOr(
+      layoutViewport?.["clientHeight"],
+      fallbackHeight,
+    );
+    const layoutWidth = rawLayoutWidth > 0 ? rawLayoutWidth : fallbackWidth;
+    const layoutHeight = rawLayoutHeight > 0 ? rawLayoutHeight : fallbackHeight;
     return {
       pageX: finiteOr(viewport?.["pageX"], 0),
       pageY: finiteOr(viewport?.["pageY"], 0),
       offsetX: finiteOr(viewport?.["offsetX"], 0),
       offsetY: finiteOr(viewport?.["offsetY"], 0),
-      scale: finiteOr(viewport?.["scale"], 1) || 1,
+      scale,
       clientWidth,
       clientHeight,
-      contentWidth: finiteOr(content?.["width"], clientWidth),
-      contentHeight: finiteOr(content?.["height"], clientHeight),
+      layoutWidth,
+      layoutHeight,
+      contentWidth: finiteOr(content?.["width"], layoutWidth),
+      contentHeight: finiteOr(content?.["height"], layoutHeight),
     };
   }
 
-  private async contentPoint(
+  private async readBoxTransform(
     sessionId: string | undefined,
     ownerNodeId: number,
-    layoutPoint: { readonly x: number; readonly y: number },
-  ): Promise<{ readonly x: number; readonly y: number } | null> {
+  ): Promise<{
+    readonly transform: TouchBoxTransform;
+    readonly project: (
+      layoutPoint: TouchCoord,
+      inside: boolean,
+    ) => TouchCoord | null;
+  } | null> {
     let model: Record<string, unknown> | null;
     try {
       model = recordValue(
@@ -344,70 +495,98 @@ export class DesktopTouchFrames {
       typeof height !== "number" ||
       width <= 0 ||
       height <= 0
-    )
+    ) {
       return null;
+    }
     const across = { x: content[2] - content[0], y: content[3] - content[1] };
     const down = { x: content[6] - content[0], y: content[7] - content[1] };
     const determinant = across.x * down.y - across.y * down.x;
     if (determinant === 0) return null;
-    const offset = {
-      x: layoutPoint.x - content[0],
-      y: layoutPoint.y - content[1],
-    };
-    const u = (offset.x * down.y - offset.y * down.x) / determinant;
-    const v = (across.x * offset.y - across.y * offset.x) / determinant;
-    if (u < 0 || u >= 1 || v < 0 || v >= 1) return null;
     const scaleX =
       Math.hypot(border[2] - border[0], border[3] - border[1]) / width;
     const scaleY =
       Math.hypot(border[6] - border[0], border[7] - border[1]) / height;
     if (scaleX <= 0 || scaleY <= 0) return null;
+    const acrossLen = Math.hypot(across.x, across.y);
+    const downLen = Math.hypot(down.x, down.y);
+    const project = (
+      layoutPoint: TouchCoord,
+      inside: boolean,
+    ): TouchCoord | null => {
+      const offset = {
+        x: layoutPoint.x - content[0],
+        y: layoutPoint.y - content[1],
+      };
+      const u = (offset.x * down.y - offset.y * down.x) / determinant;
+      const v = (across.x * offset.y - across.y * offset.x) / determinant;
+      if (inside && (u < 0 || u >= 1 || v < 0 || v >= 1)) return null;
+      return {
+        x: (u * acrossLen) / scaleX,
+        y: (v * downLen) / scaleY,
+      };
+    };
     return {
-      x: (u * Math.hypot(across.x, across.y)) / scaleX,
-      y: (v * Math.hypot(down.x, down.y)) / scaleY,
+      transform: (layoutPoint) => {
+        const offset = {
+          x: layoutPoint.x - content[0],
+          y: layoutPoint.y - content[1],
+        };
+        const u = (offset.x * down.y - offset.y * down.x) / determinant;
+        const v = (across.x * offset.y - across.y * offset.x) / determinant;
+        return {
+          x: (u * acrossLen) / scaleX,
+          y: (v * downLen) / scaleY,
+        };
+      },
+      project,
     };
   }
 }
 
-export function resolveGuestDispatchLayout(
-  layout: BrowserViewGuestDispatchLayout,
-): {
-  readonly scale: number;
-  readonly bounds: BrowserViewGuestBounds | null;
-} {
-  return typeof layout === "number" ? { scale: layout, bounds: null } : layout;
+function composeStepMappers(
+  steps: ReadonlyArray<(pt: TouchCoord) => TouchCoord>,
+): (pt: TouchCoord) => TouchCoord {
+  return (initial) => {
+    let cur = initial;
+    for (const step of steps) {
+      cur = step(cur);
+    }
+    return cur;
+  };
 }
 
-export function mapTouchPointsToWindow(
+/**
+ * Maps guest visual-viewport touch points (`px = (normX * W) / pageScale`) into
+ * the coordinates `Input.dispatchTouchEvent` expects on Electron 45 / Chromium 156:
+ * - Root `<webview>` session (`localPoints === null`): scales by `densityScale`
+ *   (`k`), matching `scaleRootMouseParams` under `Emulation.setDeviceMetricsOverride`.
+ * - Child OOPIF session (`localPoints !== null`): divides frame-local CSS
+ *   coordinates by root `pageScaleFactor`.
+ */
+export function mapTouchPointsForDispatch(
   points: readonly DesktopTouchPoint[],
-  layout: BrowserViewGuestDispatchLayout,
+  localPoints: readonly DesktopTouchPoint[] | null,
   pageScaleFactor: number,
   densityScale: number,
 ): readonly DesktopTouchPoint[] {
-  const { scale, bounds } = resolveGuestDispatchLayout(layout);
+  if (localPoints !== null) {
+    const s =
+      pageScaleFactor > 0 && Number.isFinite(pageScaleFactor)
+        ? pageScaleFactor
+        : 1;
+    return localPoints.map((pt) => ({
+      id: pt.id,
+      x: pt.x / s,
+      y: pt.y / s,
+    }));
+  }
   const k =
     densityScale > 0 && Number.isFinite(densityScale) ? densityScale : 1;
-  // `browserGuestScale` divides `displayScale` by `k` for wheel travel; inside
-  // the guest, `Emulation.setDeviceMetricsOverride({ scale: k })` scales back
-  // up by `k`, so touch points in guest CSS space map to the window at `scale * k`.
-  const displayScale = scale * k;
-  const s =
-    pageScaleFactor > 0 && Number.isFinite(pageScaleFactor)
-      ? pageScaleFactor
-      : 1;
-  const left = bounds?.left ?? 0;
-  const top = bounds?.top ?? 0;
-  const h = bounds?.perspectiveX ?? 0;
-  const v = bounds?.perspectiveY ?? 0;
-  return points.map((pt) => {
-    const denom = 1 + h * (pt.x * s) + v * (pt.y * s);
-    const safeDenom = denom > 1e-6 ? denom : 1;
-    return {
-      id: pt.id,
-      x: left / s + (pt.x * displayScale) / safeDenom,
-      y: top / s + (pt.y * displayScale) / safeDenom,
-    };
-  });
+  return points.map((pt) => ({
+    id: pt.id,
+    x: pt.x * k,
+    y: pt.y * k,
+  }));
 }
 
 function computeNextIds(
