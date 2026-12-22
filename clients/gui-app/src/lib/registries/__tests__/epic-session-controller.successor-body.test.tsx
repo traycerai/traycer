@@ -338,7 +338,7 @@ describe("the successor holds what the old server confirmed", () => {
       await scenario.settle();
 
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
-      expect(scenario.shown()).toEqual([`${SEED} vq`, `${SEED} vb vc`]);
+      expect(scenario.shown()).toEqual([`${SEED} vq vb vc`]);
       expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
       expect(next.received()).toHaveLength(1);
       expect(scenario.unsynced()).toBe(false);

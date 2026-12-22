@@ -762,11 +762,17 @@ function prepareMarkdownPlacement({
       removeReplayedBlank(shadow.getXmlFragment(bodyName), priorBlank.id);
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const placement = placeAuthoredBodyChanges(original, edited, seed, {
-      previous: blocks?.previous,
-      later: blocks?.later,
-      served: blocks?.served,
-    });
+    const placement = placeAuthoredBodyChanges(
+      original,
+      edited,
+      seed,
+      blocks ?? {
+        previous: undefined,
+        later: undefined,
+        last: undefined,
+        served: undefined,
+      },
+    );
     shadow.transact(() => {
       writeBodyChildren(
         artifactReplaySchema,

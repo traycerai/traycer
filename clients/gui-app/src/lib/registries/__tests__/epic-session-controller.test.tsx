@@ -4964,7 +4964,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         artifactParagraphTexts(
           result.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
         ),
-      ).toEqual(["New Peer Alpha", "Alpha X"]);
+      ).toEqual(["New Peer Alpha X"]);
       deliverArtifactDocAck(
         destinationLane,
         targetEpoch,
@@ -9250,7 +9250,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceEditedParagraphs: ["left myword1 center right"],
       successorSeedParagraphs: ["left center right otherword1"],
       expectedFinalParagraphs: [
-        "left center right otherword1",
+        // The person's text was deleted and typed anew.
+        " otherword1",
         "left myword1 center right",
       ],
       sourceDocGuid: "changed-source-guid-3",

@@ -1,0 +1,417 @@
+import { diffArrays } from "diff";
+
+/**
+ * One character of the joined text, in order: kept from the saved text (with
+ * its places in the text both started from and in the writer's, where they
+ * have it), removed from the saved text, or added from the writer's.
+ */
+export type JoinStep =
+  | {
+      readonly kind: "keep";
+      readonly saved: number;
+      readonly base: number | null;
+      readonly local: number | null;
+    }
+  | { readonly kind: "remove"; readonly saved: number }
+  | { readonly kind: "add"; readonly local: number }
+  | { readonly kind: "space" };
+
+/** `side` holds `[from, to)` where the start held `[baseFrom, baseTo)`. */
+interface Hunk {
+  readonly baseFrom: number;
+  readonly baseTo: number;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** The changes of `side`. What both begin and end with is matched first: of
+ * several equal alignments that is the one a person's edit left. */
+export function textChanges(
+  base: readonly string[],
+  side: readonly string[],
+): Hunk[] {
+  const limit = Math.min(base.length, side.length);
+  let lead = 0;
+  while (lead < limit && base[lead] === side[lead]) lead++;
+  let tail = 0;
+  while (tail < limit - lead && base.at(-1 - tail) === side.at(-1 - tail))
+    tail++;
+  const hunks: Hunk[] = [];
+  let baseAt = lead;
+  let at = lead;
+  let open: Hunk | null = null;
+  for (const part of diffArrays(
+    base.slice(lead, base.length - tail),
+    side.slice(lead, side.length - tail),
+  )) {
+    const before: Hunk = open ?? {
+      baseFrom: baseAt,
+      baseTo: baseAt,
+      from: at,
+      to: at,
+    };
+    const count = part.value.length;
+    if (!part.added) baseAt += count;
+    if (!part.removed) at += count;
+    if (part.added || part.removed) {
+      open = { ...before, baseTo: baseAt, to: at };
+    } else if (open !== null) {
+      hunks.push(open);
+      open = null;
+    }
+  }
+  if (open !== null) hunks.push(open);
+  return hunks;
+}
+
+/** The text's words, each with the space before it. */
+function wordsOf(text: string): string[] {
+  return text.match(/\s*\S+|\s+$/gu) ?? [];
+}
+
+/** Each character of `[0, length)` the side left, or a change of it, in order. */
+function* walk(
+  length: number,
+  hunks: readonly Hunk[],
+): Generator<{ readonly base: number; readonly side: number } | Hunk> {
+  let base = 0;
+  let side = 0;
+  for (const hunk of [...hunks, null]) {
+    const until = hunk === null ? length : hunk.baseFrom;
+    while (base < until) yield { base: base++, side: side++ };
+    if (hunk === null) return;
+    yield hunk;
+    base = hunk.baseTo;
+    side = hunk.to;
+  }
+}
+
+const isSpace = (character: string | undefined): boolean =>
+  character === undefined || /\s/u.test(character);
+
+interface Range {
+  readonly from: number;
+  readonly to: number;
+}
+
+const lengthOf = (hunk: Hunk | undefined): number =>
+  hunk === undefined ? 0 : hunk.to - hunk.from;
+
+const removedBy = (hunk: Hunk | undefined): number =>
+  hunk === undefined ? 0 : hunk.baseTo - hunk.baseFrom;
+
+/** The three texts as characters, and the steps written so far. */
+class Join {
+  readonly steps: JoinStep[] = [];
+
+  constructor(
+    private readonly base: readonly string[],
+    private readonly local: readonly string[],
+    private readonly saved: readonly string[],
+  ) {}
+
+  /** The saved text, with what the writer changed in it where it is the same. */
+  private letters(base: Range, local: Range, saved: Range): boolean {
+    const before = this.base.slice(base.from, base.to);
+    const ours = this.local.slice(local.from, local.to);
+    const mine = textChanges(before, ours);
+    const theirs = textChanges(before, this.saved.slice(saved.from, saved.to));
+    const replaces = ({ baseFrom, baseTo, from, to }: Hunk): boolean =>
+      baseFrom < baseTo && from < to;
+    if (
+      ours.every(isSpace) ||
+      mine.some(replaces) ||
+      theirs.some(({ baseFrom, baseTo }) => baseFrom < baseTo)
+    )
+      return false;
+    const added = new Map(theirs.map((hunk) => [hunk.baseFrom, hunk]));
+    const edited = new Map(mine.map((hunk) => [hunk.baseFrom, hunk]));
+    let localAt = local.from;
+    let savedAt = saved.from;
+    let removed = 0;
+    for (let at = 0; at <= before.length; at++) {
+      const peer = lengthOf(added.get(at));
+      const own = lengthOf(edited.get(at));
+      this.additions(
+        { from: savedAt, to: savedAt + peer },
+        { from: localAt, to: localAt + own },
+        { previous: at === 0 ? null : before[at - 1], next: before[at] },
+      );
+      savedAt += peer;
+      localAt += own;
+      removed += removedBy(edited.get(at));
+      if (at === before.length) break;
+      if (removed > 0) {
+        this.steps.push({ kind: "remove", saved: savedAt });
+        removed--;
+      } else {
+        this.steps.push({
+          kind: "keep",
+          saved: savedAt,
+          base: base.from + at,
+          local: localAt,
+        });
+        localAt++;
+      }
+      savedAt++;
+    }
+    return true;
+  }
+
+  /**
+   * What both added at one place, the saved text first. At the end of a word,
+   * the letters both typed on in it come before the further words of either.
+   * After a space both began new words, and a space between them lets the
+   * writer's next character find its word.
+   */
+  private additions(
+    saved: Range,
+    local: Range,
+    place: {
+      readonly previous: string | null;
+      readonly next: string | undefined;
+    },
+  ): void {
+    const theirs = this.saved.slice(saved.from, saved.to);
+    const ours = this.local.slice(local.from, local.to);
+    // The saved text already has the start of what the writer added here.
+    const landed = theirs.every((character, index) => character === ours[index])
+      ? theirs.length
+      : 0;
+    for (let index = 0; index < landed; index++)
+      this.steps.push({
+        kind: "keep",
+        saved: saved.from + index,
+        base: null,
+        local: local.from + index,
+      });
+    if (landed > 0 || theirs.length === 0) {
+      this.add(local.from + landed, local.to);
+      return;
+    }
+    const newWords = place.previous !== null && isSpace(place.previous);
+    const lettersOf = (run: readonly string[]): number => {
+      const end = run.findIndex(isSpace);
+      return isSpace(place.next) && !newWords && end !== -1 ? end : run.length;
+    };
+    const theirLetters = lettersOf(theirs);
+    const ourLetters = lettersOf(ours);
+    this.keep(saved.from, theirLetters);
+    if (
+      newWords &&
+      isSpace(place.next) &&
+      !isSpace(theirs.at(-1)) &&
+      !isSpace(ours[0])
+    )
+      this.steps.push({ kind: "space" });
+    this.add(local.from, local.from + ourLetters);
+    this.keep(saved.from + theirLetters, theirs.length - theirLetters);
+    this.add(local.from + ourLetters, local.to);
+  }
+
+  private keep(from: number, count: number): void {
+    for (let saved = from; saved < from + count; saved++)
+      this.steps.push({ kind: "keep", saved, base: null, local: null });
+  }
+
+  add(from: number, to: number): void {
+    for (let local = from; local < to; local++)
+      this.steps.push({ kind: "add", local });
+  }
+
+  /** The saved words stay as they are; a mark change of the writer's follows. */
+  peer(base: Range, local: Range, saved: Range): void {
+    const before = this.base.slice(base.from, base.to);
+    const theirs = this.saved.slice(saved.from, saved.to);
+    for (const part of walk(before.length, textChanges(before, theirs))) {
+      if ("side" in part)
+        this.steps.push({
+          kind: "keep",
+          saved: saved.from + part.side,
+          base: base.from + part.base,
+          local: local.from + part.base,
+        });
+      else this.keep(saved.from + part.from, part.to - part.from);
+    }
+  }
+
+  /** The writer's change of words the saved text still has. */
+  own(base: Range, local: Range, saved: Range): void {
+    const before = this.base.slice(base.from, base.to);
+    const ours = this.local.slice(local.from, local.to);
+    for (const part of walk(before.length, textChanges(before, ours))) {
+      if ("side" in part) {
+        this.steps.push({
+          kind: "keep",
+          saved: saved.from + part.base,
+          base: base.from + part.base,
+          local: local.from + part.side,
+        });
+        continue;
+      }
+      for (let index = part.baseFrom; index < part.baseTo; index++)
+        this.steps.push({ kind: "remove", saved: saved.from + index });
+      this.add(local.from + part.from, local.from + part.to);
+    }
+  }
+
+  /** Words both changed: each once with both additions, or saved then ours. */
+  both(base: Range, local: Range, saved: Range, ours: readonly Range[]): void {
+    if (this.letters(base, local, saved)) return;
+    this.keep(saved.from, saved.to - saved.from);
+    const text = (side: readonly string[], range: Range): string =>
+      side.slice(range.from, range.to).join("");
+    if (text(this.local, local) === text(this.saved, saved)) return;
+    let last = this.saved[saved.to - 1];
+    for (const { from, to } of ours) {
+      if (from === to) continue;
+      if (!isSpace(last) && !isSpace(this.local[from]))
+        this.steps.push({ kind: "space" });
+      this.add(from, to);
+      last = this.local[to - 1];
+    }
+  }
+}
+
+/** Whether both changed the same words, or both added words at one place. */
+const overlap = (a: Hunk, b: Hunk): boolean =>
+  (a.baseFrom < b.baseTo && b.baseFrom < a.baseTo) ||
+  (a.baseFrom === b.baseFrom &&
+    a.baseTo === b.baseTo &&
+    a.baseFrom === a.baseTo);
+
+/** Whether the saved text's change comes before the writer's. */
+const comesFirst = (peer: Hunk, mine: Hunk): boolean =>
+  peer.baseFrom < mine.baseFrom ||
+  (peer.baseFrom === mine.baseFrom && peer.baseTo <= mine.baseTo);
+
+/** A text's words, and the characters a run of them takes up. */
+function readWords(text: readonly string[]) {
+  const words = wordsOf(text.join(""));
+  const starts = [0];
+  for (const word of words)
+    starts.push(starts[starts.length - 1] + Array.from(word).length);
+  const range = (from: number, to: number): Range => ({
+    from: starts[from],
+    to: starts[to],
+  });
+  return { words, range };
+}
+
+/**
+ * Joins what the writer changed with what the saved text changed since `base`,
+ * word by word, by the host's rules (`mergeEditorBodies`): different words
+ * both apply, a word both only added letters to stays once with both
+ * additions, saved ones first, and a word either replaced stays as saved with
+ * the writer's after it. Each text is given as its characters.
+ */
+export function joinTypedText(
+  base: readonly string[],
+  local: readonly string[],
+  saved: readonly string[],
+): JoinStep[] {
+  const join = new Join(base, local, saved);
+  const before = readWords(base);
+  const current = readWords(local);
+  const published = readWords(saved);
+  const ours = textChanges(before.words, current.words);
+  const theirs = textChanges(before.words, published.words);
+  let i = 0;
+  let j = 0;
+  let at = 0;
+  let localAt = 0;
+  let savedAt = 0;
+  const unchanged = (until: number): void => {
+    const count = until - at;
+    join.peer(
+      before.range(at, until),
+      current.range(localAt, localAt + count),
+      published.range(savedAt, savedAt + count),
+    );
+    at += count;
+    localAt += count;
+    savedAt += count;
+  };
+  while (i < ours.length || j < theirs.length) {
+    const mine = ours.at(i);
+    const peer = theirs.at(j);
+    if (mine !== undefined && peer !== undefined && overlap(mine, peer)) {
+      const from = Math.min(mine.baseFrom, peer.baseFrom);
+      let to = Math.max(mine.baseTo, peer.baseTo);
+      const first = i++;
+      j++;
+      unchanged(from);
+      const start = { local: localAt, saved: savedAt };
+      // An overlap can span several changes on either side.
+      for (;;) {
+        if (i < ours.length && ours[i].baseFrom < to)
+          to = Math.max(to, ours[i++].baseTo);
+        else if (j < theirs.length && theirs[j].baseFrom < to)
+          to = Math.max(to, theirs[j++].baseTo);
+        else break;
+      }
+      const lastOurs = ours[i - 1];
+      const lastTheirs = theirs[j - 1];
+      localAt = lastOurs.to + to - lastOurs.baseTo;
+      savedAt = lastTheirs.to + to - lastTheirs.baseTo;
+      at = to;
+      join.both(
+        before.range(from, to),
+        current.range(start.local, localAt),
+        published.range(start.saved, savedAt),
+        ours.slice(first, i).map((hunk) => current.range(hunk.from, hunk.to)),
+      );
+    } else if (
+      peer !== undefined &&
+      (mine === undefined || comesFirst(peer, mine))
+    ) {
+      unchanged(peer.baseFrom);
+      const count = peer.baseTo - peer.baseFrom;
+      join.peer(
+        before.range(peer.baseFrom, peer.baseTo),
+        current.range(localAt, localAt + count),
+        published.range(peer.from, peer.to),
+      );
+      at = peer.baseTo;
+      localAt += count;
+      savedAt = peer.to;
+      j++;
+    } else if (mine !== undefined) {
+      unchanged(mine.baseFrom);
+      const count = mine.baseTo - mine.baseFrom;
+      join.own(
+        before.range(mine.baseFrom, mine.baseTo),
+        current.range(mine.from, mine.to),
+        published.range(savedAt, savedAt + count),
+      );
+      at = mine.baseTo;
+      localAt = mine.to;
+      savedAt += count;
+      i++;
+    }
+  }
+  unchanged(before.words.length);
+  return join.steps;
+}
+
+/**
+ * Whether `text` still reads as an edit of `base`: words with at least half of
+ * the letters of `base` are in it, in order, as they were or typed on.
+ */
+export function keepsWordsOf(text: string, base: string): boolean {
+  const words = base.match(/\S+/gu) ?? [];
+  const kept = diffArrays(words, text.match(/\S+/gu) ?? [], {
+    comparator: (word, other) => typedOn(word, other) || typedOn(other, word),
+  })
+    .filter((part) => !part.added && !part.removed)
+    .flatMap((part) => part.value);
+  const letters = (list: readonly string[]): number => list.join("").length;
+  return words.length > 0 && letters(kept) * 2 >= letters(words);
+}
+
+/** Whether `longer` is `word`, or `word` with letters added in one place. */
+function typedOn(word: string, longer: string): boolean {
+  let lead = 0;
+  while (lead < word.length && word[lead] === longer[lead]) lead++;
+  return longer.length >= word.length && longer.endsWith(word.slice(lead));
+}
