@@ -829,6 +829,37 @@ describe("a selection handle held", () => {
 
     expect(handlePhases(mounted)).toEqual(["start"]);
   });
+
+  it("refuses a handle press while access is narrowed and leaves the next press free", () => {
+    const mounted = mountPhone();
+    const { controller } = mounted;
+    controller.noteTouchGestureFrame(selectionFrame(VIEW, SELECTION));
+
+    controller.setInputAccess("navigation");
+    controller.beginTouchSelectionHandle("start", 7, {
+      clientX: 101,
+      clientY: 210,
+    });
+
+    controller.setInputAccess("all");
+    controller.moveTouchSelectionHandle(7, { clientX: 120, clientY: 220 });
+    vi.advanceTimersToNextFrame();
+    controller.endTouchSelectionHandle(7);
+
+    expect(framesOf(mounted, "touchSelectionHandle")).toEqual([]);
+
+    controller.beginTouchSelectionHandle("start", 8, {
+      clientX: 101,
+      clientY: 210,
+    });
+    controller.endTouchSelectionHandle(8);
+    expect(handlePhases(mounted)).toEqual(["start", "end"]);
+
+    fingerDown(mounted, 32, { clientX: 200, clientY: 300 });
+    expect(framesOf(mounted, "pointer").map((frame) => frame.type)).toContain(
+      "touchStart",
+    );
+  });
 });
 
 describe("the count of touches the page has been sent", () => {

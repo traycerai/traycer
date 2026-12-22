@@ -2246,6 +2246,8 @@ export function createScreencastController(options: {
     // One finger holds one handle: another's press on a handle is ignored.
     if (
       !readTouchGestures() ||
+      activeArmEpoch === null ||
+      inputAccess !== "all" ||
       heldSelectionHandle !== null ||
       touchGestures.selection === null
     )
