@@ -107,7 +107,7 @@ function sameNeedsYou(
  * Keeping an equal map per consumer would carry separate empty maps into
  * the first render with chats.
  */
-function useTaskNeedsYou(
+export function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {

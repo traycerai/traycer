@@ -1,0 +1,296 @@
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { useRouter } from "@tanstack/react-router";
+import { routeNotificationForHost } from "@/lib/notifications/payload";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  use,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { v4 as uuidv4 } from "uuid";
+import { useActivePaneEffect } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  useChatFailures,
+  useChatUnreadReplies,
+} from "@/components/notifications/notification-indicator-context";
+import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
+import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
+import {
+  isOpenableEpicNodeKind,
+  makeOpenableNodeRef,
+} from "@/stores/epics/canvas/types";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { cn } from "@/lib/utils";
+import { useOpenTaskChatRows, useTaskNeedsYou } from "./use-task-bots";
+import { revealListedChat } from "./task-panel-reveal";
+import {
+  AttentionContext,
+  taskAttention,
+  orderAttention,
+  nextAttention,
+  type AttentionItem,
+  type AttentionFilter,
+  matchesAttention,
+} from "./task-attention";
+import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+
+function useTaskAttention(epicId: string) {
+  const rows = useOpenTaskChatRows();
+  const prompts = useTaskNeedsYou(epicId, rows);
+  // The host rolls up every chat, including archived records and workers.
+  const entities = useMemo(
+    () =>
+      rows.flatMap((chat) =>
+        chat.hostId === null
+          ? []
+          : [{ epicId, chatId: chat.id, originHostId: chat.hostId }],
+      ),
+    [epicId, rows],
+  );
+  const failures = useChatFailures(entities);
+  const unread = useChatUnreadReplies(entities);
+  const artifacts = useUnreadArtifactReadTargets(epicId);
+  const local = useAppLocalNotificationsStore((state) => state.byId);
+  return useMemo(() => {
+    const items = taskAttention({
+      chats: rows,
+      needsYou: prompts,
+      failures,
+      unread,
+      artifacts,
+    });
+    const terminals = new Map<string, AttentionItem>();
+    const converted = new Set(
+      entities.map((entity) =>
+        chatFailureKey(entity.originHostId, entity.chatId),
+      ),
+    );
+    for (const entry of Object.values(local)) {
+      const payload = entry.payload;
+      if (
+        entry.readAt !== null ||
+        payload?.kind !== "terminal" ||
+        payload.epicId !== epicId
+      )
+        continue;
+      const key = chatFailureKey(entry.originHostId ?? "", payload.terminalId);
+      if (
+        converted.has(key) ||
+        (terminals.get(key)?.updatedAt ?? -1) >= entry.updatedAt
+      )
+        continue;
+      terminals.set(key, {
+        kind: "terminal",
+        tone: "failed",
+        id: entry.id,
+        updatedAt: entry.updatedAt,
+      });
+    }
+    return terminals.size === 0
+      ? items
+      : orderAttention([...items, ...terminals.values()]);
+  }, [entities, epicId, local, rows, prompts, failures, unread, artifacts]);
+}
+
+interface Props {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly children: ReactNode;
+}
+export function TaskAttentionScope(props: Props) {
+  const handle = useMaybeOpenEpicHandle();
+  return handle === null ? (
+    props.children
+  ) : (
+    <ReadyAttention {...props} handle={handle} />
+  );
+}
+
+function ReadyAttention({
+  epicId,
+  tabId,
+  children,
+  handle,
+}: Props & { handle: OpenEpicStoreHandle }) {
+  const items = useTaskAttention(epicId);
+  const { counts, chats } = useMemo(() => {
+    const counts = { "needs-you": 0, failed: 0, unread: 0 };
+    const chats = new Map<string, AttentionItem>();
+    for (const item of items) {
+      if (item.kind !== "chat") continue;
+      chats.set(item.id, item);
+      counts[item.tone]++;
+    }
+    return { counts, chats };
+  }, [items]);
+  const [filter, setFilter] = useState<AttentionFilter>(null);
+  if (
+    filter !== null &&
+    (filter === "pending" ? chats.size : counts[filter]) === 0
+  )
+    setFilter(null);
+  const close = useTaskPanelDrawerClose();
+  const mobileTarget = use(MobileTileOpenTargetContext);
+  const router = useRouter({ warn: false });
+  const current = useRef<AttentionItem | null>(null);
+  const open = useCallback(
+    (item: AttentionItem) => {
+      const state = handle.store.getState();
+      const { id } = item;
+      if (item.kind === "terminal") {
+        if (openTerminal(id, router.navigate)) {
+          current.current = item;
+          close?.();
+        }
+        return;
+      }
+      let node;
+      if (item.kind === "artifact") {
+        const artifact = state.artifacts.byId[id];
+        if (
+          !Object.hasOwn(state.artifacts.byId, id) ||
+          !isOpenableEpicNodeKind(artifact.kind)
+        )
+          return;
+        node = makeOpenableNodeRef({
+          id,
+          instanceId: uuidv4(),
+          type: artifact.kind,
+          name: artifact.title,
+          hostId: handle.hostId,
+        });
+      } else {
+        const chat = state.chats.byId[id];
+        if (!Object.hasOwn(state.chats.byId, id) || chat.pendingMove) return;
+        node = taskChatTileRef({
+          taskId: epicId,
+          chatId: id,
+          name: chat.title,
+          ownerHostId: chat.hostId,
+          ownerUserId: chat.userId,
+          sessionHostId: handle.hostId,
+        });
+        if (isTaskBotOrThread(state, id)) revealListedChat(tabId, id);
+      }
+      const paneId =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+      openTileWithNavigation(
+        {
+          node,
+          target: { tabId },
+          gesture: "single",
+          modifiers: null,
+          placement: paneId ? { kind: "tab", paneId, index: null } : null,
+          dedupe: true,
+          source: "direct_ui",
+        },
+        readNestedFocusNavigation() ?? commitWithoutNavigation,
+        { ...MANUAL_TILE_OPEN, mobileTarget, provenance: "user" },
+      );
+      current.current = item;
+      close?.();
+    },
+    [close, epicId, handle, tabId, router, mobileTarget],
+  );
+  useActivePaneEffect(
+    useCallback(() => {
+      function move(direction: 1 | -1, tone: AttentionFilter) {
+        const match = nextAttention(
+          tone === null
+            ? items
+            : items.filter((item) => matchesAttention(item, tone)),
+          current.current,
+          direction,
+        );
+        if (!match) return;
+        if (
+          filter !== null &&
+          match.kind === "chat" &&
+          !matchesAttention(match, filter)
+        )
+          setFilter(match.tone);
+        open(match);
+      }
+      const cleanups = [
+        registerDynamicActionHandler("attention.next", () => move(1, filter)),
+        registerDynamicActionHandler("attention.prev", () => move(-1, filter)),
+        registerDynamicActionHandler("attention.unread", () =>
+          move(1, "unread"),
+        ),
+        registerDynamicActionHandler("attention.needsYou", () =>
+          move(1, "needs-you"),
+        ),
+      ];
+      return () => {
+        for (const cleanup of cleanups) cleanup();
+      };
+    }, [items, open, filter]),
+  );
+  const value = useMemo(
+    () => ({ filter, setFilter, items, open, chats, counts }),
+    [filter, items, open, chats, counts],
+  );
+  return <AttentionContext value={value}>{children}</AttentionContext>;
+}
+
+export function AttentionDot({ panelId }: { panelId: string }) {
+  const { items } = use(AttentionContext);
+  const panels = { chat: "bots", artifact: "artifacts", terminal: "terminals" };
+  const item = items.find((entry) => panels[entry.kind] === panelId);
+  if (!item) return null;
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "absolute -end-0.5 -top-0.5 size-1.5 rounded-full",
+        {
+          "needs-you": "bg-warning",
+          failed: "bg-destructive",
+          unread: "bg-info",
+        }[item.tone],
+      )}
+    />
+  );
+}
+
+export function ArtifactAttentionCount() {
+  const folded = use(PanelSectionFoldedContext);
+  const count = use(AttentionContext).items.filter(
+    (item) => item.kind === "artifact",
+  ).length;
+  return folded && count > 0 ? (
+    <span className="shrink-0 text-ui-xs text-info-foreground">
+      {count} new
+    </span>
+  ) : null;
+}
+
+function openTerminal(
+  id: string,
+  navigate: import("@tanstack/react-router").UseNavigateResult<string>,
+): boolean {
+  const { byId } = useAppLocalNotificationsStore.getState();
+  if (!Object.hasOwn(byId, id)) return false;
+  const entry = byId[id];
+  if (entry.payload?.kind !== "terminal") return false;
+  const host = entry.originHostId ?? null;
+  return routeNotificationForHost(navigate, entry.payload, Date.now(), {
+    originHostId: host,
+    effectiveHostId: host,
+  });
+}

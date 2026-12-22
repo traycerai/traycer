@@ -1,3 +1,4 @@
+import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
@@ -362,6 +363,10 @@ function TerminalRow(props: TerminalRowProps) {
   // Per-row boolean subscription so selecting a session re-renders only the two
   // rows whose active state flips, not every row.
   const isActive = useIsActiveTile(tabId, session.sessionId, hostId);
+  const indicator = useSurfaceNotificationIndicatorState(
+    { epicId, chatId: session.sessionId },
+    hostId,
+  );
   const actions = useEpicTerminalRowActions({
     epicId,
     tabId,
@@ -534,6 +539,11 @@ function TerminalRow(props: TerminalRowProps) {
                   <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate">{label}</span>
+                    {indicator.unreadTerminalFailure ? (
+                      <span className="text-ui-xs text-destructive">
+                        Failed
+                      </span>
+                    ) : null}
                     {runtimeStatus === "unknown" ? (
                       <span className="truncate text-ui-xs text-muted-foreground">
                         Runtime status unavailable

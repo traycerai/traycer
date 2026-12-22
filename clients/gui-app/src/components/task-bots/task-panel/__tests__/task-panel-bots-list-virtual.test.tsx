@@ -1,3 +1,5 @@
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   act,
@@ -238,6 +240,17 @@ function listenForFocus(element: HTMLElement) {
   return { whenFocused, dispose };
 }
 
+function previews() {
+  const canvas =
+    useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId];
+  if (!canvas) throw new Error("No canvas");
+  return collectPanes(canvas.root).flatMap((pane) =>
+    pane.previewTabId === null
+      ? []
+      : [canvas.tilesByInstanceId[pane.previewTabId]?.id],
+  );
+}
+
 describe("virtual Bots rows", () => {
   it("publishes the focused row pin and releases it on list unmount", () => {
     taskPanelLayout.setViewport(240);
@@ -441,6 +454,90 @@ describe("virtual Bots rows", () => {
     ).toBe(true);
   });
 
+  it("points to unread rows beyond the viewport even when overscan mounts them", () => {
+    taskPanelLayout.setViewport(240);
+    const bots = Array.from({ length: 30 }, (_, index) =>
+      bot(`edge-${String(index).padStart(2, "0")}`, 30 - index),
+    );
+    botsListState.unreadReplies = new Set(["edge-07"]);
+    mountBotsList(bots);
+    expect(screen.getByRole("button", { name: "↓ 1 unread" })).toBeTruthy();
+    taskPanelLayout.scrollTo(288);
+    expect(screen.queryByRole("button", { name: /[↑↓] 1 unread/ })).toBeNull();
+    taskPanelLayout.scrollTo(576);
+    expect(screen.getByRole("button", { name: "↑ 1 unread" })).toBeTruthy();
+  });
+
+  it("reuses the active preview for consecutive offscreen replies", () => {
+    taskPanelLayout.setViewport(240);
+    botsListState.unreadReplies = new Set(["edge-00", "edge-29"]);
+    mountBotsList(
+      Array.from({ length: 30 }, (_, index) =>
+        bot(`edge-${String(index).padStart(2, "0")}`, 30 - index),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "↓ 1 unread" }));
+    expect(previews()).toEqual(["edge-29"]);
+    taskPanelLayout.scrollTo(960);
+    fireEvent.click(screen.getByRole("button", { name: "↑ 1 unread" }));
+    expect(previews()).toEqual(["edge-00"]);
+  });
+
+  it("filters to every matching chat without changing archive visibility or losing parent context", () => {
+    botsListState.starters = { pending: "system", quiet: "system" };
+    botsListState.unreadReplies = new Set(["pending", "archived", "worker"]);
+    botsListState.unreadFailures = new Set(["failed"]);
+    mountBotsList([
+      bot("parent", 1),
+      bot("failed", 2),
+      bot("quiet-bot", 3),
+      thread("pending", "parent", 4),
+      thread("quiet", "parent", 5),
+      archived(bot("archived", 6)),
+      archived(bot("old", 2)),
+      { ...bot("worker", 3), chatKind: "agent", parentId: "parent" },
+    ]);
+    const initial = botRowIds();
+    const bell = screen.getByRole("button", {
+      name: "Show pending chats, 1 failed, 3 unread",
+    });
+    expect(bell.textContent).toBe("4");
+    expect(bell.className).toContain("text-destructive");
+    fireEvent.click(bell);
+    expect(botRowIds()).toEqual(initial.filter((id) => id !== "quiet-bot"));
+    expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+      "Thread pending",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Archived · Bot archived.*Open/ }),
+    );
+    expect(previews()).toEqual(["archived"]);
+    expect(
+      screen.getByRole("button", { name: /Worker · Bot worker.*Open/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Bot old/)).toBeNull();
+    fireEvent.click(bell);
+    expect(botRowIds()).toEqual(initial);
+    expect(screen.queryByText(/Bot old/)).toBeNull();
+  });
+
+  it("exposes a bot-started unread thread and an archived completion under My threads", () => {
+    botsListState.starters = { pending: "system", quiet: "system" };
+    botsListState.unreadReplies = new Set(["pending", "archived"]);
+    mountBotsList([
+      bot("parent", 1),
+      thread("pending", "parent", 4),
+      thread("quiet", "parent", 5),
+      archived(bot("archived", 2)),
+    ]);
+    expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+      "Thread pending",
+    );
+    expect(
+      screen.getByRole("button", { name: /Archived · Bot archived.*Open/ }),
+    ).toBeTruthy();
+  });
+
   it("bolds a bot and a thread only for their own unread replies", () => {
     botsListState.unreadReplies = new Set(["bot-unread", "thread-unread"]);
     mountBotsList([
@@ -478,7 +575,16 @@ describe("virtual Bots rows", () => {
     const readBotName = within(readBot).getByRole("button", {
       name: "Bot bot-read",
     });
+    expect(
+      screen.getByRole("button", { name: "Show pending chats, 2 unread" })
+        .className,
+    ).toContain("text-info-foreground");
     expect(unreadBotName.className).toContain("font-bold");
+    expect(within(unreadBot).getByTestId("bot-activity-word").textContent).toBe(
+      "Replied",
+    );
+    expect(unreadBot.querySelector(".bg-info")).not.toBeNull();
+    expect(readBot.querySelector(".bg-info")).toBeNull();
     expect(unreadBotName.className).not.toContain("font-semibold");
     expect(readBotName.className).not.toContain("font-bold");
     expect(readBotName.className).not.toContain("font-semibold");
@@ -522,7 +628,7 @@ describe("virtual Bots rows", () => {
         }));
       });
       const readCalls = clock.mock.calls.length;
-      expect(readCalls).toBeGreaterThan(0);
+      expect(readCalls).toBe(0);
       expect(readCalls).toBe(activity.mock.calls.length);
       expect(
         screen.getAllByTestId("task-panel-thread-row")[1]?.className,
@@ -544,7 +650,7 @@ describe("virtual Bots rows", () => {
       expect(clock.mock.calls.length).toBe(readCalls);
       expect(clock.mock.calls.length).toBe(activity.mock.calls.length);
       expect(drawnByTestId(own, "bot-activity-word")[0]?.textContent).toBe(
-        "Replied",
+        "Idle",
       );
       const updated = screen.getAllByTestId("task-panel-thread-row");
       expect(updated[0]?.textContent).toContain("Thread clock-1");

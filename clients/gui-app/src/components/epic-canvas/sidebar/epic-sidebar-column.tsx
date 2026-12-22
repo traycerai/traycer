@@ -218,13 +218,9 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         )}
         <SidebarKeybindingBridge tabId={tabId} />
         {showPanels ? (
-          <SidebarSnapshotScope>
-            <TaskRailScope key={epicId} epicId={epicId} tabId={tabId}>
-              <div className="min-h-0 flex-1">
-                <EpicLeftPanelHost epicId={epicId} tabId={tabId} />
-              </div>
-            </TaskRailScope>
-          </SidebarSnapshotScope>
+          <div className="min-h-0 flex-1">
+            <EpicLeftPanelHost epicId={epicId} tabId={tabId} />
+          </div>
         ) : (
           <div className="min-h-0 flex-1">
             <EpicLeftPanelLoadingHost
@@ -246,7 +242,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
     />
   );
 
-  return (
+  const column = (
     <ColumnEdgeContext.Provider value={side}>
       {/* Fragment order is DOM order, never CSS `order`: the collapsed
           vertical rail has to sit at the PANE's outer edge, and the handle
@@ -266,6 +262,15 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         </>
       )}
     </ColumnEdgeContext.Provider>
+  );
+  return showPanels ? (
+    <SidebarSnapshotScope>
+      <TaskRailScope key={epicId} epicId={epicId} tabId={tabId}>
+        {column}
+      </TaskRailScope>
+    </SidebarSnapshotScope>
+  ) : (
+    column
   );
 }
 
