@@ -28,12 +28,27 @@ export interface TeammateTaskBot {
 }
 
 /**
- * Whether a cloud row is a teammate's chat, on their computer or on a team's:
- * listed to the viewer, not theirs and not archived. The viewer's own rows are
- * the task's records, so each chat is in one of the two lists.
+ * Whether the task's records list the chat as the viewer's own. A team's
+ * computer that serves the task records every member's chats, which the cloud
+ * list still gives to the member who started each.
  */
-function isTeammateChat(chat: CloudChatSummaryV14): boolean {
-  return !chat.isOwnedByViewer && !chat.isArchived;
+function inOwnList(
+  chat: CloudChatSummaryV14,
+  recorded: ReadonlySet<string>,
+): boolean {
+  return chat.isOwnedByViewer || recorded.has(cloudChatRowKey(chat.identity));
+}
+
+/**
+ * Whether a cloud row is a teammate's chat, on their computer or on a team's:
+ * listed to the viewer, not in the own list and not archived, so each chat is
+ * in one of the two lists.
+ */
+function isTeammateChat(
+  chat: CloudChatSummaryV14,
+  recorded: ReadonlySet<string>,
+): boolean {
+  return !chat.isArchived && !inOwnList(chat, recorded);
 }
 
 function inOrderAdded(
@@ -89,13 +104,15 @@ export function teammateTaskBots(
     /** The task's artifacts, deleted ones included; `null` until known. */
     readonly artifactIds: ReadonlyArray<string> | null;
   },
+  /** The task's records, by {@link cloudChatRowKey}. */
+  recorded: ReadonlySet<string>,
 ): ReadonlyArray<TeammateTaskBot> {
   const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });
   const threadsByBot = cloudThreadsByBot(
     rows.filter((chat) => !chat.isArchived),
   );
   return rows
-    .filter(isTeammateChat)
+    .filter((chat) => isTeammateChat(chat, recorded))
     .filter((chat) => roles.get(cloudChatRowKey(chat.identity)) === "bot")
     .sort(inOrderAdded)
     .map((chat) => {
@@ -116,11 +133,14 @@ export function teammateTaskBots(
  */
 export function teammateThreadsOfOwnBots(
   rows: ReadonlyArray<CloudChatSummaryV14>,
+  recorded: ReadonlySet<string>,
 ): ReadonlyMap<string, ReadonlyArray<CloudChatSummaryV14>> {
-  const threadsByBot = cloudThreadsByBot(rows.filter(isTeammateChat));
+  const threadsByBot = cloudThreadsByBot(
+    rows.filter((chat) => isTeammateChat(chat, recorded)),
+  );
   const byBotId = new Map<string, ReadonlyArray<CloudChatSummaryV14>>();
   for (const chat of rows) {
-    if (!chat.isOwnedByViewer) continue;
+    if (!inOwnList(chat, recorded)) continue;
     const threads = threadsByBot.get(cloudChatRowKey(chat.identity));
     if (threads !== undefined)
       byBotId.set(chat.identity.chatId, threads.sort(newestStartedFirst));

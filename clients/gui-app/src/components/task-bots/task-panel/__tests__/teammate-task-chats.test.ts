@@ -16,14 +16,14 @@ interface TaskFacts {
 function listBots(
   rows: ReadonlyArray<CloudChatSummaryV14>,
 ): ReadonlyArray<TeammateTaskBot> {
-  return teammateTaskBots(rows, STATED);
+  return teammateTaskBots(rows, STATED, new Set());
 }
 
 function listBotsWith(
   rows: ReadonlyArray<CloudChatSummaryV14>,
   task: TaskFacts,
 ): ReadonlyArray<TeammateTaskBot> {
-  return teammateTaskBots(rows, task);
+  return teammateTaskBots(rows, task, new Set());
 }
 
 const TASK = "task-1";
@@ -546,7 +546,7 @@ describe("teammateTaskBots", () => {
 
     it("gives every bot and thread the records do not list, each once", () => {
       const bots = listBots(ROWS);
-      const underMine = teammateThreadsOfOwnBots(ROWS);
+      const underMine = teammateThreadsOfOwnBots(ROWS, new Set());
 
       expect(ids(bots)).toEqual(["their-bot"]);
       expect(bots[0]?.threads.map((thread) => thread.identity.chatId)).toEqual([
@@ -561,24 +561,32 @@ describe("teammateTaskBots", () => {
 
     it("gives no archived thread and none known never written in", () => {
       expect(
-        teammateThreadsOfOwnBots([
-          row({ ...team, chatId: "my-bot", kind: "bot", ownedByViewer: true }),
-          row({
-            ...team,
-            chatId: "archived",
-            kind: "thread",
-            threadOf: "my-bot",
-            archived: true,
-          }),
-          row({
-            ...team,
-            chatId: "unwritten",
-            kind: "thread",
-            threadOf: "my-bot",
-            firstMessageAt: null,
-            anchorMessageId: null,
-          }),
-        ]).size,
+        teammateThreadsOfOwnBots(
+          [
+            row({
+              ...team,
+              chatId: "my-bot",
+              kind: "bot",
+              ownedByViewer: true,
+            }),
+            row({
+              ...team,
+              chatId: "archived",
+              kind: "thread",
+              threadOf: "my-bot",
+              archived: true,
+            }),
+            row({
+              ...team,
+              chatId: "unwritten",
+              kind: "thread",
+              threadOf: "my-bot",
+              firstMessageAt: null,
+              anchorMessageId: null,
+            }),
+          ],
+          new Set(),
+        ).size,
       ).toBe(0);
     });
   });

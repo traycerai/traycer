@@ -337,12 +337,14 @@ function renderTabIn(
             value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
           >
             <TeammateTaskBotsContext
-              value={teammateTaskBots(teammates, {
-                artifactIds: [],
-              })}
+              value={teammateTaskBots(
+                teammates,
+                { artifactIds: [] },
+                new Set(),
+              )}
             >
               <TeammateThreadsOfOwnBotsContext
-                value={teammateThreadsOfOwnBots(teammates)}
+                value={teammateThreadsOfOwnBots(teammates, new Set())}
               >
                 <TaskPanelDrawerContext value={inDrawer}>
                   <BotsTab />
@@ -383,7 +385,7 @@ function renderThreadSurfaces(
           value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
         >
           <TeammateTaskBotsContext
-            value={teammateTaskBots([], { artifactIds: [] })}
+            value={teammateTaskBots([], { artifactIds: [] }, new Set())}
           >
             <ThreadSurfaces chatIds={chatIds} ownerUserIds={ownerUserIds} />
           </TeammateTaskBotsContext>
