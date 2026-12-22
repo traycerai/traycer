@@ -1523,6 +1523,9 @@ function TaskListSectionsLayout(props: {
         key={section.key}
         section={section}
         first={index === 0}
+        lineBelow={
+          index < headed.length - 1 || (section.folded && unheaded.length === 0)
+        }
         stacked={stacked}
         context={context}
       />
@@ -1587,6 +1590,7 @@ function TaskListSectionsLayout(props: {
           key={section.key}
           section={section}
           first={headed.length === 0}
+          lineBelow={false}
           stacked={stacked}
           context={context}
         />
@@ -1603,6 +1607,8 @@ function TaskListSectionsLayout(props: {
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
+  /** The line that parts a headed section from what follows it. */
+  readonly lineBelow: boolean;
   readonly stacked: boolean;
   readonly context: RowContext;
 }): ReactNode {
@@ -1644,7 +1650,8 @@ function TaskListSectionBlock(props: {
       data-task-list-section-headed={section.key}
       data-section-dragging={isDraggingSection ? true : undefined}
       className={cn(
-        "group/panel-section relative flex min-h-0 flex-col border-b border-border/60",
+        "group/panel-section relative flex min-h-0 flex-col",
+        props.lineBelow && "border-b border-border/60",
         stacked && "last:border-b-0",
         sectionBlockFlexClass(stacked, section.folded),
         isDraggingSection && "opacity-60",

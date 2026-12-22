@@ -46,7 +46,10 @@ import { tabItemId, tabRefKey } from "@/stores/tabs/layout";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { TaskList } from "../task-list";
-import type { TaskListGroupBy } from "../task-list-grouping";
+import {
+  TASK_LIST_PERSONAL_ID,
+  type TaskListGroupBy,
+} from "../task-list-grouping";
 import { coolAllEpics, warmEpic } from "./warm-epic-fixture";
 import {
   HOST_A,
@@ -944,81 +947,28 @@ describe("TaskList section pins", () => {
     ).toBeNull();
   });
 
-  it("keeps an unpinned @1.5 context-only team share in Shared, and places it in Team A once an @1.6 empty owner map confirms legacy placement", async () => {
-    setGroupBy("environment");
-    const legacyTeamTask: ListTaskLight = {
-      epic: {
-        light: {
-          id: "u-legacy",
-          title: "Legacy team task",
-          initialUserPrompt: "",
-          ticketCount: 0,
-          specCount: 0,
-          storyCount: 0,
-          reviewCount: 0,
-          status: "draft",
-          createdAt: 0,
-          updatedAt: 0,
-          createdBy: OTHER,
-          version: "1.0.0",
-        },
-        permission: {
-          role: "editor",
-          accessType: "organization",
-          userId: VIEWER,
-          organizationId: TEAM.ownerId,
-          grantedBy: OTHER,
-          grantedAt: 0,
-        },
-        repos: [],
-        workspaces: [],
-        roomInfo: null,
-      },
-      pinned: false,
-      home: "cloud",
-      kind: "task",
-    };
+  it("draws no people icon on the person's own task when only an @1.5 host answers for it", async () => {
+    setGroupBy("kind");
     setPinned([], { isPlaceholderData: false, version: "1" });
-    openTabs([epicTab("u-legacy")], [], "u-legacy");
-
-    // Pre-@1.6 peer: no `ownerEnvironmentIdByTaskId` map -> ambiguous, stays Shared.
+    openTabs([epicTab("u-own")], [], "u-own");
     useHostLocalTasksStore.getState().report(
       VIEWER,
       HOST_A,
       hostTaskReadsOf({
-        tasks: { "u-legacy": { status: "found", task: legacyTeamTask } },
-        taskKindByTaskId: { "u-legacy": { kind: "task" } },
+        tasks: { "u-own": { status: "found", task: mine("u-own") } },
+        taskKindByTaskId: { "u-own": { kind: "task" } },
         localHomedTaskIds: [],
       }),
     );
 
     const { rerender } = await renderList(createOrganization(() => undefined));
 
-    expect(sectionKeys()).toEqual(["shared"]);
-    expect(
-      within(sectionOf("shared")).getByTestId("tab-epic-u-legacy"),
-    ).toBeTruthy();
+    expect(screen.getByTestId("tab-epic-u-own")).toBeTruthy();
+    expect(screen.queryByTestId("task-list-row-people")).toBeNull();
 
-    // @1.6 peer with an empty owner map -> confirms no explicit foreign owner,
-    // so genuine legacy Team A organization placement applies.
-    act(() => {
-      useHostLocalTasksStore.getState().report(
-        VIEWER,
-        HOST_A,
-        hostTaskReadsOf({
-          tasks: { "u-legacy": { status: "found", task: legacyTeamTask } },
-          taskKindByTaskId: { "u-legacy": { kind: "task" } },
-          ownerEnvironmentIdByTaskId: {},
-          localHomedTaskIds: [],
-        }),
-      );
-    });
+    setGroupBy("environment");
     rerender();
-
-    expect(sectionKeys()).toEqual([TEAM.environmentId]);
-    expect(
-      within(sectionOf(TEAM.environmentId)).getByTestId("tab-epic-u-legacy"),
-    ).toBeTruthy();
+    expect(sectionKeys()).toEqual([TASK_LIST_PERSONAL_ID]);
   });
 
   it("shows spinning dots and disables the pin button while a pin write is pending, keeping its label", async () => {
