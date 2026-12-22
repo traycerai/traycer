@@ -16,7 +16,7 @@ function createSearchDraft(): TaskBotsSearchDraft {
 
 /**
  * Holds the Bots search's text above everything the opening session draws
- * anew, for as long as the task's own panel is on screen.
+ * anew.
  */
 export function TaskBotsSearchDraftScope(props: {
   readonly children: ReactNode;

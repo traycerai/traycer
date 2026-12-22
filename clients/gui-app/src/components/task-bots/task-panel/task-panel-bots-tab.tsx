@@ -320,9 +320,9 @@ function TaskBotsOrderSyncNote(props: { readonly epicId: string }): ReactNode {
 }
 
 /**
- * The search box's text. What is typed before a new task's session is open
- * starts the box of the panel drawn once it is; from then on the text goes
- * with the panel.
+ * The search box's text. Until the task's session is open it is also held
+ * above the panel, so the panel drawn in its place as the session opens starts
+ * from it. Leaving the panel drops what is held along with the box.
  */
 function useSearchText(
   epicId: string,
@@ -331,7 +331,9 @@ function useSearchText(
   const sessionOpen = useMaybeOpenEpicHandle() !== null;
   const [text, setText] = useState(() => draft?.read(epicId) ?? "");
   useEffect(() => {
-    draft?.write(epicId, sessionOpen ? "" : text);
+    if (draft === null || sessionOpen) return;
+    draft.write(epicId, text);
+    return () => draft.write(epicId, "");
   }, [draft, epicId, sessionOpen, text]);
   return [text, setText];
 }
