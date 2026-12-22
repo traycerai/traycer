@@ -483,7 +483,10 @@ function seedChatOwnedBy(ownerUserId: string): EpicHarnessSeed {
 // snapshot generation has moved on - and its installed role never lands.
 // Distinct ids make every test's session its own.
 let epicSeq = 0;
-let activeHarness: TestEpicHarness | null = null;
+let activeHarness: {
+  readonly epicId: string;
+  readonly harness: TestEpicHarness;
+} | null = null;
 let taskOnPool: {
   readonly epicId: string;
   readonly transport: PoolTaskTransportSpy;
@@ -566,8 +569,9 @@ function renderContainer(input: {
         __setEpicRuntimeWorkerFactoryForTests(previousWorker),
       );
     } else {
-      activeHarness = createEpicSessionTestHarness(epicId);
-      activeHarness.install(seedChatOwnedBy(input.ownerUserId), "editor");
+      const harness = createEpicSessionTestHarness(epicId);
+      harness.install(seedChatOwnedBy(input.ownerUserId), "editor");
+      activeHarness = { epicId, harness };
     }
   }
   const queryClient = new QueryClient({
@@ -629,16 +633,31 @@ function renderContainer(input: {
   return rendered;
 }
 
-/** The harness delivers its snapshot on a `setTimeout(0)`; flush it so the
- *  epic store holds the seeded chat and the installed role. */
+/** Wait until the epic store holds the seeded snapshot and installed role. */
 async function settleEpicSession(): Promise<void> {
   if (taskOnPool !== null) {
     await publishBannerTask(taskOnPool, POOL_HOST_ID, 0);
     expect(screen.getByTestId("banner-under-test")).toBeTruthy();
     return;
   }
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 1));
+  const harness = activeHarness;
+  if (harness !== null) {
+    await waitFor(() => {
+      const state = getEpicSessionController()
+        .readTabSnapshot(harness.epicId, harness.epicId)
+        .handle?.store.getState();
+      expect(state?.snapshotLoaded).toBe(true);
+      expect(state?.permissionRole).toBe("editor");
+      expect(state?.chatRecordListAuthoritative).toBe(true);
+    });
+    return;
+  }
+  const directSession = accountSwitchSession;
+  expect(directSession).not.toBeNull();
+  await waitFor(() => {
+    const state = directSession?.store.getState();
+    expect(state?.snapshotLoaded).toBe(true);
+    expect(state?.permissionRole).toBe("editor");
   });
 }
 
@@ -702,7 +721,7 @@ afterEach(() => {
   listedWire?.spine.dispose();
   listedWire = null;
   useSelectionAuthorityStore.getState().reset();
-  activeHarness?.teardown();
+  activeHarness?.harness.teardown();
   activeHarness = null;
   taskOnPool = null;
   accountSwitchSession?.dispose();
