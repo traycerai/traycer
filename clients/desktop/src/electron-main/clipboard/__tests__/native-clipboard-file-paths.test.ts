@@ -119,8 +119,10 @@ describe("native clipboard file paths", () => {
       read: async () => [
         {
           types: [
+            "text/plain",
             rawCodeFileList,
             rawPublicFileUrl,
+            "image/png",
             rawFilenameList,
             "text/uri-list",
           ],

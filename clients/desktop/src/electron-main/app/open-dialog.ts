@@ -5,6 +5,7 @@ import {
   type OpenDialogOptions,
   type OpenDialogReturnValue,
 } from "electron";
+import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { createJsonFileStore, type JsonFileStore } from "./json-file-store";
 
@@ -26,7 +27,16 @@ function parseFolders(value: unknown): Folders {
   return result;
 }
 
-// Electron defaults to Downloads on every invocation. Remember only the
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Electron opens every picker in Downloads unless it is given a folder, and it
+// reads a folder that no longer exists as a file name. Remember only the
 // containing directory, never the name of a selected login export.
 export async function showOpenDialog(
   kind: Picker,
@@ -39,9 +49,12 @@ export async function showOpenDialog(
     parseFolders,
   );
   const previous = await (folders ??= store.load());
-  const defaultPath = previous[kind];
-  const settings =
-    defaultPath === undefined ? options : { ...options, defaultPath };
+  const remembered = previous[kind];
+  const defaultPath =
+    remembered !== undefined && (await isDirectory(remembered))
+      ? remembered
+      : app.getPath(kind === "login" ? "downloads" : "home");
+  const settings = { ...options, defaultPath };
   const result =
     parent === undefined
       ? await dialog.showOpenDialog(settings)

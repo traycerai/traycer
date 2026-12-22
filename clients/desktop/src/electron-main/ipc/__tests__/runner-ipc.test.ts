@@ -2689,6 +2689,7 @@ describe("RunnerIpcBridge", () => {
     ]);
     expect(showOpenDialog).toHaveBeenCalledWith({
       properties: ["openDirectory", "multiSelections", "createDirectory"],
+      defaultPath: userData,
     });
     bridge.dispose();
   });

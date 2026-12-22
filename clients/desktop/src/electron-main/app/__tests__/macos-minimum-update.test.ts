@@ -36,7 +36,7 @@ const INSTALLERS = [
 ];
 // `os.release()` is the Darwin kernel version, not the macOS version.
 const MACOS_12_KERNEL = "21.6.0";
-const MACOS_13_KERNEL = "22.1.0";
+const MACOS_13_KERNEL = "22.0.0";
 
 interface UpdateInfoBuilder {
   createUpdateInfoTasks(
