@@ -2143,6 +2143,130 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(puts.at(-1)?.body).toMatchObject({ key: saved.key, revision: null });
   });
 
+  it("shows each Claude Code variable once whatever its stored key form and saves and removes it under claude:", async () => {
+    const hostId = mockLocalHostEntry.hostId;
+    const envItem = (
+      key: string,
+      value: string,
+      revision: number,
+      os: "any" | "macos",
+    ) =>
+      configurationItem({
+        kind: "env_override",
+        key,
+        os,
+        value: { value },
+        revision,
+      });
+    const envItems = [
+      envItem("claude-code:LEGACY_ONLY", "legacy-only", 1, "any"),
+      envItem("claude:REV_WINS", "canonical-old", 2, "any"),
+      envItem("claude-code:REV_WINS", "legacy-new", 5, "any"),
+      envItem("claude:TIE", "canonical", 3, "any"),
+      envItem("claude-code:TIE", "legacy", 3, "any"),
+      envItem("claude:OS_WINS", "any-os", 9, "any"),
+      envItem("claude-code:OS_WINS", "own-os", 1, "macos"),
+    ];
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      providerHandlers(() => []),
+    );
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    const path = `/api/v3/environments/env-a/host-overrides/${hostId}/env_override`;
+    harness.cloudResponses.set(`PUT ${path}`, () =>
+      jsonEnvironmentAnswer({
+        override: overrideRow({
+          hostId,
+          kind: "env_override",
+          key: "claude:LEGACY_ONLY",
+          value: { value: "host-value" },
+          revision: "1",
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`DELETE ${path}`, () =>
+      jsonEnvironmentAnswer({}),
+    );
+    render(
+      <HostEnvSegment
+        hostId={hostId}
+        hostDisplayName="Mock Mac"
+        hostOs="macos"
+        environmentId="env-a"
+        environmentName="Acme"
+        providerId="claude-code"
+        canEdit
+        focusKey={null}
+        envItems={envItems}
+        overrides={[
+          overrideRow({
+            hostId,
+            kind: "env_override",
+            key: "claude:REV_WINS",
+            value: { value: "host-rev" },
+            revision: "7",
+          }),
+        ]}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const value = (name: string): string =>
+      screen.getByLabelText<HTMLInputElement>(`Value for ${name} on Mock Mac`)
+        .value;
+    expect(
+      screen
+        .getAllByLabelText<HTMLInputElement>(/^Name for /)
+        .map((input) => input.value),
+    ).toEqual(["LEGACY_ONLY", "OS_WINS", "REV_WINS", "TIE"]);
+    expect(value("LEGACY_ONLY")).toBe("legacy-only");
+    expect(value("OS_WINS")).toBe("own-os");
+    expect(value("REV_WINS")).toBe("host-rev");
+    expect(value("TIE")).toBe("canonical");
+
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByLabelText("Value for LEGACY_ONLY on Mock Mac"),
+      "!",
+    );
+    await user.click(screen.getByRole("button", { name: "Save for Mock Mac" }));
+    await waitFor(() =>
+      expect(harness.cloudRequests.some((req) => req.method === "PUT")).toBe(
+        true,
+      ),
+    );
+    expect(
+      harness.cloudRequests.filter((req) => req.method === "PUT").at(-1)?.body,
+    ).toMatchObject({
+      key: "claude:LEGACY_ONLY",
+      revision: null,
+      value: { value: "legacy-only!" },
+    });
+
+    const revRow = screen
+      .getByLabelText("Value for REV_WINS on Mock Mac")
+      .closest("li");
+    if (revRow === null) throw new Error("expected REV_WINS list row");
+    await user.click(
+      within(revRow).getByRole("button", { name: "Use default" }),
+    );
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Use Acme’s value on Mock Mac",
+      }),
+    );
+    await waitFor(() =>
+      expect(harness.cloudRequests.some((req) => req.method === "DELETE")).toBe(
+        true,
+      ),
+    );
+    expect(
+      harness.cloudRequests.filter((req) => req.method === "DELETE").at(-1)
+        ?.body,
+    ).toEqual({ key: "claude:REV_WINS", revision: "7" });
+  });
+
   it("preserves transferred focus through deferred menu close on HostProvidersTab", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const harness = mountSignedInTeamPage(poolSource("editor"), {

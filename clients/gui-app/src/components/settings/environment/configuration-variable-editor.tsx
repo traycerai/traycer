@@ -1,5 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
+import {
+  canonicalEnvOverrideKey,
+  chooseEnvOverrideRow,
+  envOverrideVarNameForHarness,
+} from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { configurationVariableValueSchema } from "@/hooks/environment/team/configuration-item-values";
@@ -39,8 +44,44 @@ function identity(item: Pick<ConfigurationItem, "key" | "os">): string {
 }
 
 function visibleName(key: string, providerId: string | null): string {
-  const prefix = providerId === null ? "" : `${providerId}:`;
-  return key.startsWith(prefix) ? key.slice(prefix.length) : key;
+  if (providerId === null) return key;
+  return envOverrideVarNameForHarness(key, providerId) ?? key;
+}
+
+function sameVariableAddress(
+  left: Pick<ConfigurationItem, "kind" | "key" | "os">,
+  right: Pick<ConfigurationItem, "kind" | "key" | "os">,
+): boolean {
+  if (left.kind !== right.kind) return false;
+  const sameOs =
+    left.os === right.os || (isAllOs(left.os) && isAllOs(right.os));
+  if (!sameOs) return false;
+  return left.kind === "env_override"
+    ? canonicalEnvOverrideKey(left.key) === canonicalEnvOverrideKey(right.key)
+    : left.key === right.key;
+}
+
+function deduplicateVariableRows(
+  rows: readonly ConfigurationItem[],
+  kind: "variable" | "env_override",
+): readonly ConfigurationItem[] {
+  if (kind !== "env_override") return rows;
+  const groups = new Map<string, ConfigurationItem[]>();
+  for (const row of rows) {
+    const bucketKey = JSON.stringify([
+      canonicalEnvOverrideKey(row.key),
+      isAllOs(row.os) ? "any" : row.os,
+    ]);
+    const group = groups.get(bucketKey) ?? [];
+    group.push(row);
+    groups.set(bucketKey, group);
+  }
+  const items: ConfigurationItem[] = [];
+  for (const group of groups.values()) {
+    const winner = chooseEnvOverrideRow(group, "projected");
+    if (winner !== null) items.push(winner);
+  }
+  return items;
 }
 
 function pendingForRow(
@@ -71,7 +112,7 @@ function acceptedNewRow(
     pending.accepted === null ||
     pending.write.original !== null ||
     pending.write.action !== "put" ||
-    items.some((item) => sameConfigurationItemAddress(item, pending.write))
+    items.some((item) => sameVariableAddress(item, pending.write))
   )
     return null;
   return {
@@ -101,7 +142,7 @@ function useCreateDraftSelection(
       draft.original === null &&
       scope(draft) &&
       draft.os === props.os &&
-      !props.items.some((item) => sameConfigurationItemAddress(item, draft)),
+      !props.items.some((item) => sameVariableAddress(item, draft)),
   );
   const draftIdentity = (draft: ConfigurationItemWrite): string =>
     JSON.stringify([props.kind, props.os, props.providerId, identity(draft)]);
@@ -148,7 +189,7 @@ export function ConfigurationVariableEditor(
     )
       inventory.push(original);
   }
-  const items = inventory.filter(scope);
+  const items = deduplicateVariableRows(inventory.filter(scope), props.kind);
   const [freshAddOpen, setFreshAddOpen] = useState(false);
   const {
     draft: visibleNewDraft,
@@ -164,9 +205,17 @@ export function ConfigurationVariableEditor(
     action: "put" | "remove",
   ): ConfigurationItemWrite => {
     const original = findItem(entry);
+    const canonicalKey =
+      props.providerId === null ? key : `${props.providerId}:${key}`;
+    const storedKey =
+      original !== null &&
+      (action === "remove" ||
+        key === visibleName(original.key, props.providerId))
+        ? original.key
+        : canonicalKey;
     return {
       kind: props.kind,
-      key: props.providerId === null ? key : `${props.providerId}:${key}`,
+      key: storedKey,
       os: original === null ? props.os : original.os,
       action,
       value: { value },

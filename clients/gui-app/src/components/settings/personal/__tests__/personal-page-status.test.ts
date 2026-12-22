@@ -77,6 +77,14 @@ describe("moveRowLabel", () => {
       },
       "ANTHROPIC_BASE_URL (Claude Code)",
     ],
+    [
+      {
+        kind: "env_override",
+        key: "claude:ANTHROPIC_BASE_URL",
+        label: "ANTHROPIC_BASE_URL",
+      },
+      "ANTHROPIC_BASE_URL (Claude Code)",
+    ],
   ])("names the row %j as %s", (row, label) => {
     expect(moveRowLabel(row)).toBe(label);
   });
@@ -85,6 +93,7 @@ describe("moveRowLabel", () => {
 describe("envOverrideProviderName", () => {
   it.each([
     ["claude-code:ANTHROPIC_BASE_URL", "Claude Code"],
+    ["claude:ANTHROPIC_BASE_URL", "Claude Code"],
     ["no-such-provider:X", null],
     ["NO_SEPARATOR", null],
   ])("reads %s as %s", (key, name) => {

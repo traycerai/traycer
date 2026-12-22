@@ -6,6 +6,11 @@ import {
 } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  canonicalEnvOverrideKey,
+  chooseEnvOverrideRow,
+  envOverrideVarNameForHarness,
+} from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ConfigurationItemPutRefusal } from "@traycer-clients/shared/environment/configuration-settings";
@@ -114,7 +119,10 @@ export function textWriteScope(
   return (address) =>
     address.kind === kind &&
     (isAllOs(os) || address.os === os) &&
-    (providerId === null || address.key.startsWith(`${providerId}:`));
+    (providerId === null ||
+      (kind === "env_override"
+        ? envOverrideVarNameForHarness(address.key, providerId) !== null
+        : address.key.startsWith(`${providerId}:`)));
 }
 
 /** The one shell item of one OS. */
@@ -284,6 +292,34 @@ function reconciliation(
   return acceptedValueMatches(pending.write, row) ? "confirmed" : "changed";
 }
 
+function conflictingEnvOverrideAlias(
+  items: readonly ConfigurationItem[] | undefined,
+  write: ConfigurationItemWrite,
+): ConfigurationItem | null {
+  if (
+    items === undefined ||
+    write.action !== "put" ||
+    write.kind !== "env_override"
+  ) {
+    return null;
+  }
+  const isCreateOrRenameTarget =
+    write.original === null ||
+    !sameConfigurationItemAddress(write, write.original);
+  if (!isCreateOrRenameTarget) return null;
+  const canonical = canonicalEnvOverrideKey(write.key);
+  const matches = items.filter(
+    (item) =>
+      item.kind === "env_override" &&
+      canonicalEnvOverrideKey(item.key) === canonical &&
+      sameConfigurationOs(item.os, write.os) &&
+      (write.original === null ||
+        !sameConfigurationItemAddress(item, write.original)),
+  );
+  const winner = chooseEnvOverrideRow(matches, "projected");
+  return winner !== null && winner.key !== write.key ? winner : null;
+}
+
 /** Submitted drafts survive reads; accepted receipts release only after authoritative readback. */
 export function useConfigurationItemWrites(
   query: ItemsRead,
@@ -424,6 +460,46 @@ export function useConfigurationItemWrites(
     const basis = writeBasis(asked, trigger, state.drafts);
     if (basis === null) return;
     const { write, revision } = basis;
+    const existingAlias = conflictingEnvOverrideAlias(query.data, write);
+    if (existingAlias !== null) {
+      const conflict: EnvironmentConfigurationItemWriteResponse &
+        ConfigurationItemPutRefusal = {
+        outcome: "conflict",
+        current: {
+          revision: existingAlias.revision,
+          changedBy: null,
+          changedAt: existingAlias.updatedAt,
+        },
+        refusedAt: "key",
+      };
+      onOutcome(conflict);
+      // The row it met may itself be out of date.
+      void query.refetch();
+      const draftWrite: ConfigurationItemWrite =
+        write.original === null
+          ? { ...write, key: existingAlias.key, os: existingAlias.os }
+          : write;
+      setState((current) =>
+        current.scope !== scope
+          ? current
+          : {
+              ...current,
+              pending: null,
+              changedAgain: null,
+              failure: null,
+              drafts: [
+                ...withoutHeld(withoutHeld(current.drafts, write), draftWrite),
+                {
+                  write: draftWrite,
+                  told: existingAlias.revision,
+                  typedAt: revision,
+                  submitted: write.value,
+                },
+              ],
+            },
+      );
+      return;
+    }
     active.current = write;
     // Submitted drafts survive a failed or refused write and any read that
     // remounts its editor.

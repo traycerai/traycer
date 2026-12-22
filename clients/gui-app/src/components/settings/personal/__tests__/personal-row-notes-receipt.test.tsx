@@ -59,12 +59,23 @@ afterEach(() => {
 
 function RowNotesProbe(): ReactNode {
   const notes = usePersonalRowNotes({ kind: "variable" });
+  const claudeEnvNotes = usePersonalRowNotes({
+    kind: "env_override",
+    keyPrefix: "claude:",
+  });
   return (
-    <ul data-testid="row-notes">
-      {[...notes.entries()].map(([key, note]) => (
-        <li key={key}>{`${key}: ${note.kind}`}</li>
-      ))}
-    </ul>
+    <>
+      <ul data-testid="row-notes">
+        {[...notes.entries()].map(([key, note]) => (
+          <li key={key}>{`${key}: ${note.kind}`}</li>
+        ))}
+      </ul>
+      <ul data-testid="claude-env-row-notes">
+        {[...claudeEnvNotes.entries()].map(([key, note]) => (
+          <li key={key}>{`${key}: ${note.kind}`}</li>
+        ))}
+      </ul>
+    </>
   );
 }
 
@@ -187,11 +198,15 @@ function mountPageOver(first: EnvironmentStatusResponseV14): MountedPage {
   };
 }
 
-function notes(): string[] {
-  return within(screen.getByTestId("row-notes"))
+function notesIn(testId: string): string[] {
+  return within(screen.getByTestId(testId))
     .queryAllByRole("listitem")
     .map((item) => item.textContent)
     .sort();
+}
+
+function notes(): string[] {
+  return notesIn("row-notes");
 }
 
 function waitingEdit(
@@ -204,6 +219,31 @@ function waitingEdit(
 }
 
 describe("an edit made while the host is out of reach", () => {
+  it("is Pending under the bare name for a Claude Code variable stored under either key", async () => {
+    mountPageOver(
+      environmentStatusFixture({
+        reachability: "reconnecting",
+        pendingUploads: [
+          pendingUploadFixture({
+            kind: "env_override",
+            key: "claude:CANONICAL",
+          }),
+          pendingUploadFixture({
+            kind: "env_override",
+            key: "claude-code:LEGACY",
+          }),
+          pendingUploadFixture({ kind: "env_override", key: "codex:OTHER" }),
+        ],
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(notesIn("claude-env-row-notes")).toEqual([
+        "CANONICAL: pending",
+        "LEGACY: pending",
+      ]);
+    });
+  });
+
   it("is Pending, with no delivery line on the page, until the receipt is accepted", async () => {
     const page = mountPageOver(waitingEdit("reconnecting"));
     await vi.waitFor(() => {

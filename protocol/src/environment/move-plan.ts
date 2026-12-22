@@ -18,6 +18,12 @@ import {
   type HostOs,
 } from "@traycer/protocol/host/environment/host-os";
 import {
+  canonicalEnvOverrideKey,
+  canonicalEnvOverridePrefix,
+  chooseEnvOverrideRow,
+  parseEnvOverrideKey,
+} from "@traycer/protocol/host/environment/env-override-key";
+import {
   harnessIdOfProvider,
   providerIdOfHarness,
 } from "@traycer/protocol/host/environment/item-identity";
@@ -130,6 +136,7 @@ export const moveEnvironmentItemSchema = lazySchema(() =>
     key: z.string().min(1).max(3072),
     os: moveEnvironmentOsSchema,
     value: z.json(),
+    revision: z.string().min(1).optional(),
   }),
 );
 export type MoveEnvironmentItem = z.infer<typeof moveEnvironmentItemSchema>;
@@ -1178,18 +1185,42 @@ function projectCloudSnapshot(
     projectPerOsItems(snapshot.items, "shell", hostOs).get("shell"),
   );
   const providerEnv = new Map<string, Map<string, string>>();
-  for (const [k, raw] of projectPerOsItems(
-    snapshot.items,
-    "env_override",
-    hostOs,
+  const envOverrideGroups = new Map<
+    string,
+    {
+      readonly key: string;
+      readonly os: MoveEnvironmentOs;
+      readonly revision: string | null;
+      readonly value: string;
+    }[]
+  >();
+  for (const item of snapshot.items) {
+    if (item.kind !== "env_override") continue;
+    const val = isRec(item.value) ? readStr(item.value, "value") : null;
+    if (val === null) continue;
+    const canonicalKey = canonicalEnvOverrideKey(item.key);
+    const group = envOverrideGroups.get(canonicalKey) ?? [];
+    group.push({
+      key: item.key,
+      os: item.os,
+      revision: item.revision ?? null,
+      value: val,
+    });
+    envOverrideGroups.set(canonicalKey, group);
+  }
+  for (const canonicalKey of [...envOverrideGroups.keys()].sort(
+    compareCodeUnits,
   )) {
-    const parts = splitColon(k);
-    const val = isRec(raw) ? readStr(raw, "value") : null;
-    if (parts === null || val === null) continue;
-    harnessesWithArtifacts.add(parts[0]);
-    const map = providerEnv.get(parts[0]) ?? new Map<string, string>();
-    map.set(parts[1], val);
-    providerEnv.set(parts[0], map);
+    const group = envOverrideGroups.get(canonicalKey);
+    if (group === undefined) continue;
+    const winner = chooseEnvOverrideRow(group, hostOs);
+    if (winner === null) continue;
+    const parts = parseEnvOverrideKey(canonicalKey);
+    if (parts === null) continue;
+    harnessesWithArtifacts.add(parts.prefix);
+    const map = providerEnv.get(parts.prefix) ?? new Map<string, string>();
+    map.set(parts.name, winner.value);
+    providerEnv.set(parts.prefix, map);
   }
 
   return {
@@ -1233,6 +1264,33 @@ function allHarnessesOrdered(extraKeys: Iterable<string>): readonly string[] {
   return [...CANONICAL_HARNESS_IDS, ...extras.sort(compareCodeUnits)];
 }
 
+function sourceProviderEnvForHarness(
+  providerEnvOverrides: Readonly<
+    Record<string, Readonly<Record<string, string | null>>>
+  >,
+  harnessId: string,
+): Readonly<Record<string, string | null>> {
+  const merged: Record<string, string | null> = {};
+  for (const [prefix, map] of Object.entries(providerEnvOverrides)) {
+    if (
+      canonicalEnvOverridePrefix(prefix) !== harnessId ||
+      prefix === harnessId
+    ) {
+      continue;
+    }
+    for (const [name, value] of Object.entries(map)) {
+      merged[name] = value;
+    }
+  }
+  const canonical = providerEnvOverrides[harnessId];
+  if (canonical !== undefined) {
+    for (const [name, value] of Object.entries(canonical)) {
+      merged[name] = value;
+    }
+  }
+  return merged;
+}
+
 function collectDeclarativeHarnessKeys(
   d: HostEffectiveDeclarativeSettings,
 ): readonly string[] {
@@ -1241,7 +1299,7 @@ function collectDeclarativeHarnessKeys(
     ...Object.keys(d.cliSelections),
     ...Object.keys(d.autoJudge),
     ...Object.keys(d.providerOptions),
-    ...Object.keys(d.providerEnvOverrides),
+    ...Object.keys(d.providerEnvOverrides).map(canonicalEnvOverridePrefix),
     ...(d.providerAccounts ?? []).map((e) => e.harnessId),
     ...d.modelProviders.map((e) => e.harnessId),
     ...d.mcpServers.flatMap((e) =>
@@ -1264,7 +1322,8 @@ function hasSourceArtifactsForHarness(
       (cli.selection !== "bundled" || cli.pinnedVersion !== null)) ||
     d.autoJudge[id] !== undefined ||
     !isOptsEmpty(normalizeProviderOptions(d.providerOptions[id])) ||
-    Object.keys(d.providerEnvOverrides[id] ?? {}).length > 0 ||
+    Object.keys(sourceProviderEnvForHarness(d.providerEnvOverrides, id))
+      .length > 0 ||
     d.modelProviders.some((mp) => mp.harnessId === id) ||
     d.mcpServers.some(
       (e) => e.scope === "machine_only" && e.harnessId === id,
@@ -1413,6 +1472,11 @@ function synthesizeStoredTeamDeclarative(
   hostOs: HostOs,
 ): HostEffectiveDeclarativeSettings {
   const overrideItems: MoveEnvironmentItem[] = [];
+  const envOverrideHostOverrides: {
+    readonly harnessId: string;
+    readonly name: string;
+    readonly value: string;
+  }[] = [];
   const cliOverrides: Record<string, HostEffectiveCliSelection> = {};
   const mcpToggles = new Map<string, boolean>();
   const hostMcps: HostEffectiveMcpServer[] = [];
@@ -1431,12 +1495,15 @@ function synthesizeStoredTeamDeclarative(
         value: v,
       });
     } else if (ov.kind === "host_env_override" || ov.kind === "env_override") {
-      overrideItems.push({
-        kind: "env_override",
-        key: ov.key,
-        os: hostOs,
-        value: v,
-      });
+      const envParts = parseEnvOverrideKey(canonicalEnvOverrideKey(ov.key));
+      const val = readStr(v, "value");
+      if (envParts !== null && val !== null) {
+        envOverrideHostOverrides.push({
+          harnessId: envParts.prefix,
+          name: envParts.name,
+          value: val,
+        });
+      }
     } else if (ov.kind === "shell") {
       if (readShellValue(v) !== null) {
         overrideItems.push({
@@ -1497,6 +1564,19 @@ function synthesizeStoredTeamDeclarative(
     },
     hostOs,
   );
+  const mergedProviderEnv = new Map<string, Map<string, string>>(
+    [...projected.providerEnv].map(([k, m]) => [k, new Map(m)]),
+  );
+  const harnessesWithArtifacts = new Set<string>(
+    projected.harnessesWithArtifacts,
+  );
+  for (const ov of envOverrideHostOverrides) {
+    harnessesWithArtifacts.add(ov.harnessId);
+    const map =
+      mergedProviderEnv.get(ov.harnessId) ?? new Map<string, string>();
+    map.set(ov.name, ov.value);
+    mergedProviderEnv.set(ov.harnessId, map);
+  }
   const providerAccounts = [...projected.accountsByHarness].flatMap(
     ([harnessId, labels]) =>
       labels.map((label) => ({ harnessId, label, shared: true })),
@@ -1510,7 +1590,7 @@ function synthesizeStoredTeamDeclarative(
         ? true
         : OPT_IN_ONLY_HARNESS_IDS.has(id)
           ? false
-          : projected.harnessesWithArtifacts.has(id));
+          : harnessesWithArtifacts.has(id));
     const packId = resolvePackId(id, "team");
     const pin =
       (packId ? projected.packPolicies.get(packId) : undefined)
@@ -1535,7 +1615,7 @@ function synthesizeStoredTeamDeclarative(
     autoJudge: Object.fromEntries(projected.autoJudge),
     variables: Object.fromEntries(projected.variables),
     providerEnvOverrides: Object.fromEntries(
-      [...projected.providerEnv].map(([k, m]) => [k, Object.fromEntries(m)]),
+      [...mergedProviderEnv].map(([k, m]) => [k, Object.fromEntries(m)]),
     ),
     shell: projected.shell,
     mcpServers: hostMcps,
@@ -1779,7 +1859,7 @@ function collectSourceSnapshotRows(
       );
     }
 
-    const envMap = d.providerEnvOverrides[id] ?? {};
+    const envMap = sourceProviderEnvForHarness(d.providerEnvOverrides, id);
     for (const k of Object.keys(envMap).sort(compareCodeUnits)) {
       const val = envMap[k];
       if (val !== undefined) {
@@ -2122,6 +2202,20 @@ function planPersonalToLocal(
     }
   }
 
+  const providerEnvOverrides: Record<
+    string,
+    Readonly<Record<string, string | null>>
+  > = {};
+  for (const id of harnesses) {
+    const envMap = sourceProviderEnvForHarness(
+      sourceDeclarative.providerEnvOverrides,
+      id,
+    );
+    if (Object.keys(envMap).length > 0) {
+      providerEnvOverrides[id] = envMap;
+    }
+  }
+
   return finishMovePlan({
     context,
     sourceEnvId: context.sourceEnvironmentId,
@@ -2155,6 +2249,7 @@ function planPersonalToLocal(
               }
             : {}),
           cliSelections,
+          providerEnvOverrides,
           mcpServers: [...sourceDeclarative.mcpServers].sort(
             compareMcpServerByName,
           ),
@@ -2582,7 +2677,10 @@ function planToCloudEnvironment(
       });
     }
 
-    const sEnv = sourceDeclarative.providerEnvOverrides[id] ?? {};
+    const sEnv = sourceProviderEnvForHarness(
+      sourceDeclarative.providerEnvOverrides,
+      id,
+    );
     const dEnv = dest.providerEnv.get(id) ?? new Map<string, string>();
     for (const k of [...new Set([...Object.keys(sEnv), ...dEnv.keys()])].sort(
       compareCodeUnits,

@@ -24,6 +24,7 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { packIdForProviderInEnvironment } from "@traycer/protocol/host/provider-pack-map";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import { envOverrideVarNameForHarness } from "@traycer/protocol/host/environment/env-override-key";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type {
@@ -1163,9 +1164,8 @@ function EnvironmentProviderEnvSection(props: {
         providerId={props.harness}
         writes={props.writes}
         renderDetails={(item) => {
-          const varName = item.key.startsWith(`${props.harness}:`)
-            ? item.key.slice(props.harness.length + 1)
-            : item.key;
+          const varName =
+            envOverrideVarNameForHarness(item.key, props.harness) ?? item.key;
           const rowDiffingIds = diffingHostIdsFor(props.overrideSummary, {
             kinds: ["env_override"],
             exactKey: `${props.canonicalHarnessId}:${varName}`,

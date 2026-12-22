@@ -10,7 +10,11 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItem,
+  EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
+import { canonicalEnvOverrideKey } from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
@@ -114,18 +118,26 @@ function ControlledVariableEditorContents(props: {
   );
 }
 
-function ProviderVariableEditor(): ReactNode {
+function ProviderVariableEditor(props: {
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
+}): ReactNode {
+  const [os, setOs] = useState<EnvironmentOs>("any");
   const query = useConfigurationProviderItemsQuery();
-  const writes = useConfigurationItemWrites(query, () => undefined);
+  const writes = useConfigurationItemWrites(query, props.onOutcome);
   return (
-    <ConfigurationVariableEditor
-      items={query.data ?? []}
-      kind="env_override"
-      os="any"
-      providerId="claude"
-      writes={writes}
-      renderDetails={() => null}
-    />
+    <>
+      <ConfigurationOsPicker value={os} onChange={setOs} />
+      <ConfigurationVariableEditor
+        items={query.data ?? []}
+        kind="env_override"
+        os={os}
+        providerId="claude"
+        writes={writes}
+        renderDetails={() => null}
+      />
+    </>
   );
 }
 
@@ -143,12 +155,17 @@ function renderEditor(
   return harness;
 }
 
-function renderProviderEditor(handlers: Parameters<typeof mountTeamPage>[1]) {
+function renderProviderEditor(
+  handlers: Parameters<typeof mountTeamPage>[1],
+  onOutcome:
+    | ((result: EnvironmentConfigurationItemWriteResponse) => void)
+    | undefined,
+) {
   const source = poolSource("editor");
   const harness = mountTeamPage(source, handlers);
   render(
     <ConfigurationSourceContext.Provider value={source}>
-      <ProviderVariableEditor />
+      <ProviderVariableEditor onOutcome={onOutcome ?? (() => undefined)} />
     </ConfigurationSourceContext.Provider>,
     { wrapper: harness.Wrapper },
   );
@@ -1320,13 +1337,16 @@ describe("Variables and shells service variables", () => {
       value: { value: "https://old.example" },
       revision: 7,
     });
-    const harness = renderProviderEditor({
-      "environment.configuration.items": () => ({ items: [item] }),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 8,
-      }),
-    });
+    const harness = renderProviderEditor(
+      {
+        "environment.configuration.items": () => ({ items: [item] }),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 8,
+        }),
+      },
+      undefined,
+    );
 
     const value = await screen.findByRole("textbox", {
       name: "Value for ANTHROPIC_BASE_URL",
@@ -1347,6 +1367,318 @@ describe("Variables and shells service variables", () => {
           from: null,
         },
       ]);
+    });
+  });
+
+  describe("a Claude Code variable under the old claude-code key form", () => {
+    const BASE_URL = "ANTHROPIC_BASE_URL";
+    const canonicalRow = configurationItem({
+      kind: "env_override",
+      key: `claude:${BASE_URL}`,
+      os: "any",
+      value: { value: "https://shadowed.example" },
+      revision: 4,
+    });
+    const oldFormRow = configurationItem({
+      kind: "env_override",
+      key: `claude-code:${BASE_URL}`,
+      os: "any",
+      value: { value: "https://winner.example" },
+      revision: 9,
+    });
+
+    it("shows an old-form variable once and edits it at its stored key and revision", async () => {
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({ items: [oldFormRow] }),
+          "environment.configuration.items.put": () => ({
+            outcome: "saved",
+            revision: 10,
+          }),
+        },
+        undefined,
+      );
+
+      const value = await screen.findByRole("textbox", {
+        name: `Value for ${BASE_URL}`,
+      });
+      await userEvent.clear(value);
+      await userEvent.type(value, "https://new.example");
+      fireEvent.blur(value);
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            expect.objectContaining({
+              key: `claude-code:${BASE_URL}`,
+              revision: 9,
+              value: { value: "https://new.example" },
+            }),
+          ],
+        );
+      });
+    });
+
+    it("shows both key forms at one OS once, as the higher revision, and edits that row", async () => {
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({
+            items: [canonicalRow, oldFormRow],
+          }),
+          "environment.configuration.items.put": () => ({
+            outcome: "saved",
+            revision: 10,
+          }),
+        },
+        undefined,
+      );
+
+      const value = await screen.findByRole("textbox", {
+        name: `Value for ${BASE_URL}`,
+      });
+      expect(value).toHaveProperty("value", "https://winner.example");
+      await userEvent.clear(value);
+      await userEvent.type(value, "https://new.example");
+      fireEvent.blur(value);
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            expect.objectContaining({
+              key: `claude-code:${BASE_URL}`,
+              revision: 9,
+            }),
+          ],
+        );
+      });
+    });
+
+    it("sends one delete for the winning row when both key forms exist", async () => {
+      let items = [canonicalRow, oldFormRow];
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({ items }),
+          "environment.configuration.items.delete": (params) => {
+            const target = canonicalEnvOverrideKey(params.key);
+            items = items.filter(
+              (item) => canonicalEnvOverrideKey(item.key) !== target,
+            );
+            return { outcome: "saved", revision: 10 };
+          },
+        },
+        undefined,
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: `Remove ${BASE_URL}` }),
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("textbox", { name: `Value for ${BASE_URL}` }),
+        ).toBeNull();
+      });
+      expect(
+        harness.paramsOf("environment.configuration.items.delete"),
+      ).toEqual([
+        expect.objectContaining({
+          key: `claude-code:${BASE_URL}`,
+          os: "any",
+          revision: 9,
+        }),
+      ]);
+      expect(items).toEqual([]);
+    });
+
+    it("refuses adding a Claude Code variable already present under the old form at the same OS and attaches the draft to it", async () => {
+      const existingRow = configurationItem({
+        kind: "env_override",
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://old.example" },
+        revision: 7,
+      });
+      let items = [existingRow];
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({ items }),
+          "environment.configuration.items.put": (params) => {
+            items = [{ ...existingRow, value: params.value, revision: 8 }];
+            return { outcome: "saved", revision: 8 };
+          },
+        },
+        onOutcome,
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a variable" }),
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable name"),
+        BASE_URL,
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable value"),
+        "https://draft.example",
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Apply variable" }),
+      );
+
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+        [],
+      );
+      expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+        outcome: "conflict",
+        current: {
+          revision: 7,
+          changedBy: null,
+          changedAt: existingRow.updatedAt,
+        },
+        refusedAt: "key",
+      });
+      expect(screen.queryByLabelText("New variable name")).toBeNull();
+      const rowValue = screen.getByRole("textbox", {
+        name: `Value for ${BASE_URL}`,
+      });
+      expect(rowValue).toHaveProperty("value", "https://draft.example");
+
+      fireEvent.blur(rowValue);
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            {
+              environmentId: "env-a",
+              kind: "env_override",
+              key: `claude-code:${BASE_URL}`,
+              os: "any",
+              value: { value: "https://draft.example" },
+              revision: 7,
+              from: null,
+            },
+          ],
+        );
+      });
+    });
+
+    it("attaches the refusal draft to the visible old-form winner when both forms exist", async () => {
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({
+            items: [canonicalRow, oldFormRow],
+          }),
+        },
+        onOutcome,
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a variable" }),
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable name"),
+        BASE_URL,
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable value"),
+        "https://draft.example",
+      );
+      const readsBefore = harness.paramsOf(
+        "environment.configuration.items",
+      ).length;
+      await userEvent.click(
+        screen.getByRole("button", { name: "Apply variable" }),
+      );
+
+      await waitFor(() => {
+        expect(
+          harness.paramsOf("environment.configuration.items").length,
+        ).toBeGreaterThan(readsBefore);
+      });
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+        [],
+      );
+      expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+        outcome: "conflict",
+        current: {
+          revision: 9,
+          changedBy: null,
+          changedAt: oldFormRow.updatedAt,
+        },
+        refusedAt: "key",
+      });
+      expect(
+        screen.getByRole("textbox", { name: `Value for ${BASE_URL}` }),
+      ).toHaveProperty("value", "https://draft.example");
+    });
+
+    it("allows adding the same Claude Code variable name at a different OS under claude:", async () => {
+      const existingRow = configurationItem({
+        kind: "env_override",
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://any.example" },
+        revision: 7,
+      });
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({ items: [existingRow] }),
+          "environment.configuration.items.put": () => ({
+            outcome: "saved",
+            revision: 8,
+          }),
+        },
+        onOutcome,
+      );
+
+      await screen.findByRole("textbox", { name: `Value for ${BASE_URL}` });
+      await userEvent.click(
+        screen.getByRole("combobox", { name: "Operating system" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("option", { name: "Linux" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a variable" }),
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable name"),
+        BASE_URL,
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable value"),
+        "https://linux.example",
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Apply variable" }),
+      );
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            {
+              environmentId: "env-a",
+              kind: "env_override",
+              key: `claude:${BASE_URL}`,
+              os: "linux",
+              value: { value: "https://linux.example" },
+              revision: null,
+              from: null,
+            },
+          ],
+        );
+      });
+      expect(onOutcome).toHaveBeenCalledWith({
+        outcome: "saved",
+        revision: 8,
+        refusedAt: null,
+      });
     });
   });
 
