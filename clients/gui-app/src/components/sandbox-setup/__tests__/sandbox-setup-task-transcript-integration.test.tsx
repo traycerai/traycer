@@ -38,6 +38,8 @@ import {
   transcriptListRows,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
+import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -138,6 +140,7 @@ const state = vi.hoisted(() => ({
   } | null,
   // Non-null: `useChatSandboxTarget` is the real hook reading this list.
   listedSandboxes: null as SandboxSummary[] | null,
+  visible: true,
   offerRenders: 0,
   sandboxState: "none" as "none" | "released",
   versionRead: null as SandboxSetupProposalRead | null,
@@ -429,7 +432,15 @@ function setupSettingsReply() {
   };
 }
 
+const listSandboxes = vi.fn<() => Promise<SandboxListFetchResult>>();
+
 function makeSetupAuth() {
+  listSandboxes.mockReset().mockImplementation(() =>
+    Promise.resolve({
+      kind: "ok",
+      response: { sandboxes: state.listedSandboxes ?? [] },
+    }),
+  );
   const cloud: EnvironmentCloud = {
     authnBaseUrl: "https://auth.example.test",
     bearer: { kind: "cloud", getBearerToken: () => "setup-test-token" },
@@ -484,11 +495,7 @@ function makeSetupAuth() {
   };
   return {
     environmentCloud: () => cloud,
-    listSandboxes: () =>
-      Promise.resolve({
-        kind: "ok" as const,
-        response: { sandboxes: state.listedSandboxes ?? [] },
-      }),
+    listSandboxes,
     listSandboxSetupBuilds: (_environmentId: string) => {
       state.buildListReads.push(_environmentId);
       return Promise.resolve({
@@ -551,7 +558,7 @@ function transcriptTreeOf(
             hostId="task-host"
             epicId={sandboxSetupEpicId}
             chatId={chatId}
-            visible
+            visible={state.visible}
             canAct={canAct}
             worktreeBinding={null}
           >
@@ -622,6 +629,7 @@ beforeEach(() => {
   }
   state.recordMutations.length = 0;
   state.listedSandboxes = null;
+  state.visible = true;
   state.offerRenders = 0;
   state.streamSupport = "supported";
   state.chatTarget = {
@@ -941,6 +949,39 @@ describe("sandbox setup build failure in Settings", () => {
 });
 
 describe("sandbox setup task transcript projection", () => {
+  it.each([true, false])(
+    "keeps setup quiet through equal replies (visible %s)",
+    async (visible) => {
+      state.visible = visible;
+      state.listedSandboxes = [
+        sandboxSummaryFixture({
+          hostId: "task-host",
+          environmentId: sandboxSetupEnvironmentId,
+          os: "linux",
+        }),
+      ];
+      const client = makeQueryClient();
+      const probe = sandboxReplyProbe(listSandboxes, state.listedSandboxes);
+      const transcript = transcriptTree(true, "creator-chat", client);
+      if (!visible) {
+        const hidden = render(transcript);
+        expect(listSandboxes).not.toHaveBeenCalled();
+        hidden.unmount();
+      }
+      const ready = visible ? nextSession() : null;
+      render(
+        <QueryClientProvider client={client}>
+          {probe.measure(transcript)}
+        </QueryClientProvider>,
+      );
+      const session = await ready;
+      await probe.equalReply();
+      await probe.changeRows([]);
+      if (session) expect(session.closed).toBe(true);
+      else expect(state.sessions).toHaveLength(0);
+    },
+  );
+
   it("restores the offer origin with its draft, then reloads the linked task for the same viewer and another eligible viewer", async () => {
     const firstSessionReady = nextSession();
     const firstQueryClient = makeQueryClient();

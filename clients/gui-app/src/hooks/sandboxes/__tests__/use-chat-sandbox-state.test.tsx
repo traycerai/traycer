@@ -44,10 +44,8 @@ vi.mock("@/hooks/epic/use-task-sandbox-end", () => ({
   useTaskSandboxHost: () => sources.task,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data:
-      sources.sandboxes === null ? undefined : { sandboxes: sources.sandboxes },
-  }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+    sources.sandboxes?.find((row) => row[field] === id),
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-configurations",
