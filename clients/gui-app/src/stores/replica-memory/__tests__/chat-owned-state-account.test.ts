@@ -4,12 +4,16 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import type {
   ChatSessionState,
+  ChatSessionStoreHandle,
   LiveAssistantMessage,
 } from "@/stores/chats/chat-session-store";
 import { retainedValueSize } from "../retained-value-size";
@@ -104,9 +108,9 @@ const PRIVATE_COLLECTION_DECISIONS = {
   steers:
     "temporary Set returned by steerRowIdsForTurnInSpan and consumed during one span pass of knownFreshRowOrdinalsForTurn; released on return",
   unconfirmedColdMessages:
-    "bounded at 64 entries per store (evicting oldest non-active, non-in-flight entry first); each entry holds scalar repair state and optional fresh-span ordinals, retired on post-write settlement, rebased hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
+    "charged incrementally to ownedStateAccount via updateUnconfirmedColdWriteSize (keys, scalar metadata and pendingOrdinals); retired on post-write settlement, rebased hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
   unconfirmedColdTurns:
-    "bounded at 64 entries per store (evicting oldest non-active, non-in-flight entry first); each entry holds scalar repair state and optional fresh-span ordinals, retired on post-write settlement, hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
+    "charged incrementally to ownedStateAccount via updateUnconfirmedColdWriteSize (keys, scalar metadata and pendingOrdinals); retired on post-write settlement, hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
 } as const;
 
 const IMAGE_WITNESS_COLLECTION_DECISIONS = {
@@ -172,6 +176,104 @@ function chatWindowUsage(): {
     throw new Error("chat-windows plane was not registered");
   }
   return { settledBytes: plane.settledBytes, holders: plane.holderCount };
+}
+
+function openStoreWithCallbacks(): {
+  readonly handle: ChatSessionStoreHandle;
+  readonly callbacks: ChatStreamCallbacks;
+} {
+  const callbackBox: { current: ChatStreamCallbacks | null } = {
+    current: null,
+  };
+  const handle = createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: "host-owned-state-test",
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    userId: null,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
+      callbackBox.current = nextCallbacks;
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => true,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
+        close: () => undefined,
+      };
+    },
+  });
+  if (callbackBox.current === null) throw new Error("missing stream callbacks");
+  return { handle, callbacks: callbackBox.current };
+}
+
+function coldWritesSnapshot(input: {
+  readonly epoch: number;
+  readonly indexRevision: number | null;
+  readonly rowCount: number;
+  readonly tailFromOrdinal: number;
+  readonly tailMessages: readonly OpenMessage[];
+}): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: {
+      chat: {
+        id: CHAT_ID,
+        parentId: null,
+        userId: "owner-1",
+        hostId: "host-owned-state-test",
+        title: "Chat",
+        createdAt: 1,
+        updatedAt: 1,
+        isTitleEditedByUser: false,
+        settings: null,
+        archivedAt: null,
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        pinnedUserProviderHandle: null,
+      },
+      access: { role: "owner", ownerUserId: "owner-1", canAct: true },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      pendingRequests: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChangeCount: 0,
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+      transcriptEpoch: input.epoch,
+      rowCount: input.rowCount,
+      indexRevision: input.indexRevision,
+      tail: {
+        fromOrdinal: input.tailFromOrdinal,
+        messages: [...input.tailMessages],
+        events: [],
+      },
+      derived: {
+        latestAssistantUsage: null,
+        pinnedTodo: null,
+        pinnedTaskTodoItems: [],
+        latestForkableAssistantMessageId: null,
+        restorableSetupInterruption: null,
+        interviewAnswerability: [],
+        latestAssistantAuthFailureTurnKey: null,
+        setupCardWindows: [],
+      },
+    },
+  };
 }
 
 beforeEach(() => {
@@ -322,6 +424,130 @@ describe("chat owned-state memory accounting", () => {
       expect(chatWindowUsage().settledBytes).toBeGreaterThan(afterNotice);
       handle.deliveredRestoreCompletionKeys.delete("restore-completion");
       expect(chatWindowUsage().settledBytes).toBe(afterNotice);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("charges unconfirmed cold writes incrementally and releases them when pruned", () => {
+    const account = createChatOwnedStateAccount();
+    const emptySize = account.size();
+    expect(
+      account.updateUnconfirmedColdWriteSize({
+        rawBytes: 64,
+        estimatedHeapBytes: 128,
+      }),
+    ).toBe(true);
+    expect(account.size()).toEqual({
+      rawBytes: emptySize.rawBytes + 64,
+      estimatedHeapBytes: emptySize.estimatedHeapBytes + 128,
+    });
+    expect(
+      account.updateUnconfirmedColdWriteSize({
+        rawBytes: 0,
+        estimatedHeapBytes: 0,
+      }),
+    ).toBe(true);
+    expect(account.size()).toEqual(emptySize);
+
+    const { handle, callbacks } = openStoreWithCallbacks();
+    const userRow: OpenMessage = {
+      role: "user",
+      messageId: "u-0",
+      sender: { type: "user", userId: "owner-1" },
+      message: {
+        kind: "user",
+        content: {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "hi" }] },
+          ],
+        },
+        browserAnnotations: [],
+      },
+      timestamp: 1,
+      sessionAnchor: null,
+    };
+    const imageResolution = {
+      source: "chart.png",
+      canonicalSource: "chart.png",
+      state: "resolved" as const,
+      attachmentHash: "cold-image-hash",
+      mediaType: "image/png" as const,
+      width: null,
+      height: null,
+    };
+    try {
+      callbacks.onWindowedSnapshot(
+        coldWritesSnapshot({
+          epoch: 1,
+          indexRevision: 1,
+          rowCount: 1,
+          tailFromOrdinal: 0,
+          tailMessages: [userRow],
+        }),
+      );
+      const baseline = chatWindowUsage().settledBytes;
+
+      callbacks.onWindowedSnapshot(
+        coldWritesSnapshot({
+          epoch: 2,
+          indexRevision: null,
+          rowCount: 11,
+          tailFromOrdinal: 11,
+          tailMessages: [],
+        }),
+      );
+      for (let index = 0; index < 10; index += 1) {
+        callbacks.onBlockDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "turn.completed",
+            blockId: `turn-absent-${index}`,
+            timestamp: 12 + index,
+            turnId: `t-absent-${index}`,
+          },
+        });
+        callbacks.onBlockDelta(
+          createImageResolutionUpdatedFrame({
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            event: {
+              type: "image_resolution.updated",
+              blockId: `assistant-absent-${index}`,
+              messageId: `assistant-absent-${index}`,
+              timestamp: 100 + index,
+              turnId: `t-absent-${index}`,
+              entry: imageResolution,
+            },
+          }),
+        );
+      }
+      callbacks.onWindowedSnapshot(
+        coldWritesSnapshot({
+          epoch: 2,
+          indexRevision: null,
+          rowCount: 11,
+          tailFromOrdinal: 11,
+          tailMessages: [],
+        }),
+      );
+      const chargedColdWrites = chatWindowUsage().settledBytes;
+      expect(chargedColdWrites).toBeGreaterThan(baseline + 1024);
+
+      callbacks.onWindowedSnapshot(
+        coldWritesSnapshot({
+          epoch: 3,
+          indexRevision: 1,
+          rowCount: 1,
+          tailFromOrdinal: 0,
+          tailMessages: [userRow],
+        }),
+      );
+      expect(chatWindowUsage().settledBytes).toBe(baseline);
     } finally {
       handle.dispose();
     }

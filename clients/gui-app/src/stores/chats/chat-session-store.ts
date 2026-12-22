@@ -259,7 +259,10 @@ import {
   createChatOwnedStateAccount,
   noteLiveTextAppend,
 } from "@/stores/replica-memory/chat-owned-state-account";
-import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
+import {
+  retainedValueSize,
+  type RetainedValueSize,
+} from "@/stores/replica-memory/retained-value-size";
 import {
   CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES,
   CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
@@ -5947,7 +5950,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly writeMark: number;
     }
 
-    interface UnconfirmedColdWrite {
+    interface UnconfirmedColdWriteData {
       readonly writeMark: number;
       readonly rounds: number;
       /** Exact row ordinals retired for this target, or `null` when unknown. */
@@ -5969,7 +5972,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly lastChargedRequestId: string | null;
     }
 
-    const MAX_UNCONFIRMED_COLD_WRITES = 64;
+    interface UnconfirmedColdWrite extends UnconfirmedColdWriteData {
+      readonly measuredSize: RetainedValueSize;
+    }
 
     // Cold writes dropped before seating a replacement body (deferred cold-turn
     // deltas or cold image-resolution updates). Retained across rebased and
@@ -5977,42 +5982,115 @@ export function createChatSessionStoreWithNotificationDependencies(
     // body current, the turn/message genuinely disappears, or the bounded
     // repair cap is reached. Rounds are charged ONLY when an actual covering
     // range request is minted (or, for unnamed mixed spans, when a post-demotion
-    // response proves ownership), never on deduplicated span demotions.
+    // response proves ownership), never on deduplicated span demotions. Every
+    // retained key, metadata object and `pendingOrdinals` array is charged
+    // incrementally to `ownedStateAccount` so unconfirmed writes are never
+    // silently dropped to bound memory.
     const unconfirmedColdTurns = new Map<string, UnconfirmedColdWrite>();
     const unconfirmedColdMessages = new Map<string, UnconfirmedColdWrite>();
+    let unconfirmedColdWriteBytes = { rawBytes: 0, estimatedHeapBytes: 0 };
+
+    const measureUnconfirmedColdEntry = (
+      id: string,
+      data: UnconfirmedColdWriteData,
+    ): RetainedValueSize => {
+      const keySize = retainedValueSize(id);
+      const valueSize = retainedValueSize(data);
+      return {
+        rawBytes: keySize.rawBytes + valueSize.rawBytes + 2,
+        estimatedHeapBytes:
+          keySize.estimatedHeapBytes + valueSize.estimatedHeapBytes + 32,
+      };
+    };
+
+    const settleUnconfirmedColdWriteSize = (): void => {
+      const nonEmptyMaps =
+        (unconfirmedColdTurns.size > 0 ? 1 : 0) +
+        (unconfirmedColdMessages.size > 0 ? 1 : 0);
+      const next: RetainedValueSize = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + nonEmptyMaps * 2,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes + nonEmptyMaps * 48,
+      };
+      if (
+        !ownedStateAccount.updateUnconfirmedColdWriteSize(next) ||
+        disposed ||
+        !storeReady
+      ) {
+        return;
+      }
+      const total = ownedStateAccount.size();
+      memory.chatWindows.recordOwnedStateSize(
+        holderId,
+        total.rawBytes,
+        total.estimatedHeapBytes,
+      );
+      settleOwnedStateBudget();
+    };
+
+    const writeUnconfirmedColdEntry = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      data: UnconfirmedColdWriteData,
+    ): void => {
+      const previous = target.get(id);
+      if (previous !== undefined) {
+        unconfirmedColdWriteBytes = {
+          rawBytes:
+            unconfirmedColdWriteBytes.rawBytes - previous.measuredSize.rawBytes,
+          estimatedHeapBytes:
+            unconfirmedColdWriteBytes.estimatedHeapBytes -
+            previous.measuredSize.estimatedHeapBytes,
+        };
+      }
+      const measuredSize = measureUnconfirmedColdEntry(id, data);
+      target.set(id, { ...data, measuredSize });
+      unconfirmedColdWriteBytes = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + measuredSize.rawBytes,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes +
+          measuredSize.estimatedHeapBytes,
+      };
+    };
+
+    const removeUnconfirmedColdEntry = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+    ): boolean => {
+      const previous = target.get(id);
+      if (previous === undefined) return false;
+      target.delete(id);
+      unconfirmedColdWriteBytes = {
+        rawBytes:
+          unconfirmedColdWriteBytes.rawBytes - previous.measuredSize.rawBytes,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes -
+          previous.measuredSize.estimatedHeapBytes,
+      };
+      return true;
+    };
+
+    const setUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      data: UnconfirmedColdWriteData,
+    ): void => {
+      writeUnconfirmedColdEntry(target, id, data);
+      settleUnconfirmedColdWriteSize();
+    };
+
+    const deleteUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+    ): void => {
+      if (removeUnconfirmedColdEntry(target, id)) {
+        settleUnconfirmedColdWriteSize();
+      }
+    };
 
     const hasInFlightColdRepair = (entry: UnconfirmedColdWrite): boolean =>
       entry.lastChargedRequestId !== null &&
       hydrationRequestMarks.has(entry.lastChargedRequestId);
-
-    const isProtectedColdWrite = (
-      target: Map<string, UnconfirmedColdWrite>,
-      key: string,
-      candidate: UnconfirmedColdWrite,
-      activeTurnId: string | null,
-    ): boolean => {
-      if (hasInFlightColdRepair(candidate)) return true;
-      if (activeTurnId === null) return false;
-      if (target === unconfirmedColdTurns) return key === activeTurnId;
-      const record = get().transcriptWindow.records.messages.get(key)?.record;
-      return record?.role === "assistant" && record.turnId === activeTurnId;
-    };
-
-    const evictOldestUnconfirmedColdWrite = (
-      target: Map<string, UnconfirmedColdWrite>,
-    ): void => {
-      const activeTurnId = writingTurnId();
-      let fallbackKey: string | null = null;
-      for (const [key, candidate] of target) {
-        fallbackKey ??= key;
-        if (isProtectedColdWrite(target, key, candidate, activeTurnId)) {
-          continue;
-        }
-        target.delete(key);
-        return;
-      }
-      if (fallbackKey !== null) target.delete(fallbackKey);
-    };
 
     const recordUnconfirmedColdWrite = (
       target: Map<string, UnconfirmedColdWrite>,
@@ -6025,14 +6103,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         (writeMark > existing.writeMark &&
           existing.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS)
       ) {
-        if (
-          existing === undefined &&
-          target.size >= MAX_UNCONFIRMED_COLD_WRITES
-        ) {
-          evictOldestUnconfirmedColdWrite(target);
-        }
-        target.delete(id);
-        target.set(id, {
+        setUnconfirmedColdWrite(target, id, {
           writeMark,
           rounds: 0,
           pendingOrdinals: null,
@@ -6040,19 +6111,38 @@ export function createChatSessionStoreWithNotificationDependencies(
           lastChargedRequestId: null,
         });
       } else if (writeMark > existing.writeMark) {
-        target.delete(id);
-        target.set(id, { ...existing, writeMark });
+        setUnconfirmedColdWrite(target, id, {
+          writeMark,
+          rounds: existing.rounds,
+          pendingOrdinals: existing.pendingOrdinals,
+          deferredChargeAfterSeq: existing.deferredChargeAfterSeq,
+          lastChargedRequestId: existing.lastChargedRequestId,
+        });
       }
     };
 
     const clearUnconfirmedColdWrites = (): void => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return;
+      }
       unconfirmedColdTurns.clear();
       unconfirmedColdMessages.clear();
+      unconfirmedColdWriteBytes = { rawBytes: 0, estimatedHeapBytes: 0 };
+      settleUnconfirmedColdWriteSize();
     };
 
     const invalidateUnconfirmedColdOrdinals = (): void => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return;
+      }
       for (const [turnId, entry] of [...unconfirmedColdTurns]) {
-        unconfirmedColdTurns.set(turnId, {
+        writeUnconfirmedColdEntry(unconfirmedColdTurns, turnId, {
           writeMark: entry.writeMark,
           rounds: entry.rounds,
           pendingOrdinals: null,
@@ -6062,7 +6152,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
       }
       for (const [messageId, entry] of [...unconfirmedColdMessages]) {
-        unconfirmedColdMessages.set(messageId, {
+        writeUnconfirmedColdEntry(unconfirmedColdMessages, messageId, {
           writeMark: entry.writeMark,
           rounds: entry.rounds,
           pendingOrdinals: null,
@@ -6071,6 +6161,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           lastChargedRequestId: null,
         });
       }
+      settleUnconfirmedColdWriteSize();
     };
 
     // `blockDelta` coalescing. Deltas accumulate here and are folded into a
@@ -6313,20 +6404,29 @@ export function createChatSessionStoreWithNotificationDependencies(
       rebased: boolean,
     ): void => {
       if (!isTailHydrated(window)) return;
+      let removed = false;
       for (const turnId of [...unconfirmedColdTurns.keys()]) {
         if (
           turnId !== activeTurnId &&
           !hasAssistantMessageForTurn(window, turnId)
         ) {
-          unconfirmedColdTurns.delete(turnId);
+          if (removeUnconfirmedColdEntry(unconfirmedColdTurns, turnId)) {
+            removed = true;
+          }
         }
       }
-      if (!rebased) return;
-      for (const messageId of [...unconfirmedColdMessages.keys()]) {
-        if (!window.records.messages.has(messageId)) {
-          unconfirmedColdMessages.delete(messageId);
+      if (rebased) {
+        for (const messageId of [...unconfirmedColdMessages.keys()]) {
+          if (!window.records.messages.has(messageId)) {
+            if (
+              removeUnconfirmedColdEntry(unconfirmedColdMessages, messageId)
+            ) {
+              removed = true;
+            }
+          }
         }
       }
+      if (removed) settleUnconfirmedColdWriteSize();
     };
 
     const retireUnconfirmedColdTurnSpan = (
@@ -6338,7 +6438,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       const rounds = Math.max(entry.rounds, budgetForTurn(turnId).rounds);
       if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
         if (!hasInFlightColdRepair(entry)) {
-          unconfirmedColdTurns.delete(turnId);
+          deleteUnconfirmedColdWrite(unconfirmedColdTurns, turnId);
         }
         return window;
       }
@@ -6354,7 +6454,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         pendingOrdinals === null
           ? (entry.deferredChargeAfterSeq ?? mintedRangeSeq)
           : null;
-      unconfirmedColdTurns.set(turnId, {
+      setUnconfirmedColdWrite(unconfirmedColdTurns, turnId, {
         writeMark: entry.writeMark,
         rounds,
         pendingOrdinals,
@@ -6385,7 +6485,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           : entry.rounds;
       if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
         if (!hasInFlightColdRepair(entry)) {
-          unconfirmedColdMessages.delete(messageId);
+          deleteUnconfirmedColdWrite(unconfirmedColdMessages, messageId);
         }
         return window;
       }
@@ -6403,7 +6503,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         pendingOrdinals === null
           ? (entry.deferredChargeAfterSeq ?? mintedRangeSeq)
           : null;
-      unconfirmedColdMessages.set(messageId, {
+      setUnconfirmedColdWrite(unconfirmedColdMessages, messageId, {
         writeMark: entry.writeMark,
         rounds,
         pendingOrdinals,
@@ -6436,7 +6536,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly turnId: string | null;
       readonly chargedCatchUpTurnId: string | null;
       readonly chargedCatchUpRounds: number | null;
-    }): UnconfirmedColdWrite | null => {
+    }): UnconfirmedColdWriteData | null => {
       const overlapped = rangeOverlapsOrdinals(
         input.range,
         input.entry.pendingOrdinals,
@@ -6475,6 +6575,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         chargedCatchUpRounds,
         chargedRoundsByTurn,
       } = input;
+      let mutated = false;
       for (const [turnId, entry] of [...unconfirmedColdTurns]) {
         const updated = chargedColdWriteEntry({
           requestId,
@@ -6485,7 +6586,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           chargedCatchUpRounds,
         });
         if (updated !== null) {
-          unconfirmedColdTurns.set(turnId, updated);
+          writeUnconfirmedColdEntry(unconfirmedColdTurns, turnId, updated);
+          mutated = true;
           chargedRoundsByTurn.set(
             turnId,
             Math.max(chargedRoundsByTurn.get(turnId) ?? 0, updated.rounds),
@@ -6505,7 +6607,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           chargedCatchUpRounds,
         });
         if (updated !== null) {
-          unconfirmedColdMessages.set(messageId, updated);
+          writeUnconfirmedColdEntry(
+            unconfirmedColdMessages,
+            messageId,
+            updated,
+          );
+          mutated = true;
           if (turnId !== null) {
             chargedRoundsByTurn.set(
               turnId,
@@ -6514,6 +6621,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
         }
       }
+      if (mutated) settleUnconfirmedColdWriteSize();
     };
 
     const syncDeferredChargeBudget = (
@@ -6532,21 +6640,21 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly requestSeq: number;
       readonly activeTurnId: string | null;
       readonly chargedRoundsByTurn: Map<string, number>;
-    }): void => {
+    }): boolean => {
       const entry = unconfirmedColdTurns.get(input.turnId);
       if (
         entry === undefined ||
         entry.deferredChargeAfterSeq === null ||
         input.requestSeq <= entry.deferredChargeAfterSeq
       ) {
-        return;
+        return false;
       }
       const alreadyCharged = input.chargedRoundsByTurn.get(input.turnId);
       const nextRounds =
         alreadyCharged !== undefined
           ? Math.max(entry.rounds + 1, alreadyCharged)
           : Math.max(entry.rounds, budgetForTurn(input.turnId).rounds) + 1;
-      unconfirmedColdTurns.set(input.turnId, {
+      writeUnconfirmedColdEntry(unconfirmedColdTurns, input.turnId, {
         writeMark: entry.writeMark,
         rounds: nextRounds,
         pendingOrdinals: null,
@@ -6557,6 +6665,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         input.chargedRoundsByTurn.set(input.turnId, nextRounds);
         syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
       }
+      return true;
     };
 
     const chargeDeferredColdMessageWrite = (input: {
@@ -6565,14 +6674,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly requestSeq: number;
       readonly activeTurnId: string | null;
       readonly chargedRoundsByTurn: Map<string, number>;
-    }): void => {
+    }): boolean => {
       const entry = unconfirmedColdMessages.get(input.messageId);
       if (
         entry === undefined ||
         entry.deferredChargeAfterSeq === null ||
         input.requestSeq <= entry.deferredChargeAfterSeq
       ) {
-        return;
+        return false;
       }
       const alreadyChargedTurnRounds =
         input.turnId === null
@@ -6584,7 +6693,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           : (input.turnId !== null
               ? Math.max(entry.rounds, budgetForTurn(input.turnId).rounds)
               : entry.rounds) + 1;
-      unconfirmedColdMessages.set(input.messageId, {
+      writeUnconfirmedColdEntry(unconfirmedColdMessages, input.messageId, {
         writeMark: entry.writeMark,
         rounds: nextRounds,
         pendingOrdinals: null,
@@ -6595,6 +6704,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         input.chargedRoundsByTurn.set(input.turnId, nextRounds);
         syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
       }
+      return true;
     };
 
     const chargeDeferredUnconfirmedColdWrites = (
@@ -6611,24 +6721,33 @@ export function createChatSessionStoreWithNotificationDependencies(
       const chargedRoundsByTurn = new Map<string, number>(
         sentUnderMark.chargedTurnRounds ?? undefined,
       );
+      let mutated = false;
       for (const message of response.messages) {
         if (message.role !== "assistant") continue;
-        if (message.turnId !== null) {
+        if (
+          message.turnId !== null &&
           chargeDeferredColdTurnWrite({
             turnId: message.turnId,
             requestSeq: sentUnderMark.seq,
             activeTurnId,
             chargedRoundsByTurn,
-          });
+          })
+        ) {
+          mutated = true;
         }
-        chargeDeferredColdMessageWrite({
-          messageId: message.messageId,
-          turnId: message.turnId,
-          requestSeq: sentUnderMark.seq,
-          activeTurnId,
-          chargedRoundsByTurn,
-        });
+        if (
+          chargeDeferredColdMessageWrite({
+            messageId: message.messageId,
+            turnId: message.turnId,
+            requestSeq: sentUnderMark.seq,
+            activeTurnId,
+            chargedRoundsByTurn,
+          })
+        ) {
+          mutated = true;
+        }
       }
+      if (mutated) settleUnconfirmedColdWriteSize();
     };
 
     // A bulk replacement snapshot (same-epoch or rebased) can arrive sliced
@@ -6732,7 +6851,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         input.sentUnderMark.body >= msgEntry.writeMark &&
         installed
       ) {
-        unconfirmedColdMessages.delete(input.message.messageId);
+        deleteUnconfirmedColdWrite(
+          unconfirmedColdMessages,
+          input.message.messageId,
+        );
         return input.next;
       }
       return retireUnconfirmedColdMessageSpan(
@@ -6775,7 +6897,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               sentUnderMark.body >= turnEntry.writeMark &&
               (message.turnId !== activeTurnId || markIsCurrent);
             if (turnMarkCurrent && installed) {
-              unconfirmedColdTurns.delete(message.turnId);
+              deleteUnconfirmedColdWrite(unconfirmedColdTurns, message.turnId);
             } else {
               next = retireUnconfirmedColdTurnSpan(
                 next,
@@ -8324,7 +8446,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       const previousCold = unconfirmedColdTurns.get(previousTurnId);
       if (previousCold !== undefined) {
-        unconfirmedColdTurns.delete(previousTurnId);
+        deleteUnconfirmedColdWrite(unconfirmedColdTurns, previousTurnId);
         recordUnconfirmedColdWrite(
           unconfirmedColdTurns,
           nextTurnId,

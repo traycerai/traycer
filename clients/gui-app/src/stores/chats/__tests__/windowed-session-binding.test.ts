@@ -7237,7 +7237,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
-  it("bounds unconfirmed cold turn tracking while preserving the active turn", () => {
+  it("retains cold turn and image repair entries across many absent turns without dropping repairs", () => {
     const harness = createDeferredFlushHarness();
     try {
       const initial = windowedSnapshot({
@@ -7257,6 +7257,29 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         },
       });
       streamTextDelta(harness, " latest");
+      const updatedResolution = {
+        source: "chart.png",
+        canonicalSource: "chart.png",
+        state: "resolved" as const,
+        attachmentHash: "hash-1",
+        mediaType: "image/png" as const,
+        width: null,
+        height: null,
+      };
+      harness.callbacks().onBlockDelta(
+        createImageResolutionUpdatedFrame({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "image_resolution.updated",
+            blockId: "assistant-10",
+            messageId: "assistant-10",
+            timestamp: 12,
+            turnId: "t-9",
+            entry: updatedResolution,
+          },
+        }),
+      );
       for (let index = 0; index < 70; index += 1) {
         harness.callbacks().onBlockDelta({
           kind: "blockDelta",
@@ -7314,15 +7337,45 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           activeTurn: runningTurn("t-9"),
         },
       });
-      expect(harness.rangeRequests).toHaveLength(beforeAbsentSnapshot);
+      expect(harness.rangeRequests.length).toBeGreaterThan(
+        beforeAbsentSnapshot,
+      );
+      const absentRepairRequestId = harness.lastRangeRequestId();
+      const requestsBeforeAbsentRepair = harness.rangeRequests.length;
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: absentRepairRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-absent-0")],
+          messages: [
+            assistantWithBlocks("assistant-absent-0", 10, "t-absent-0", [
+              { ...textBlock("b-0", "working"), status: "completed" },
+            ]),
+          ],
+        }),
+      );
+      harness.flushDeltas();
+      const absentMessage = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-absent-0");
+      expect(blockOf(absentMessage, "b-0")).toMatchObject({
+        status: "completed",
+      });
+      expect(harness.rangeRequests).toHaveLength(requestsBeforeAbsentRepair);
 
       const beforeActiveSnapshot = harness.rangeRequests.length;
+      const activeBody = turnBodyAt("before", 1);
+      const staleWithoutResolution =
+        activeBody.role === "assistant"
+          ? { ...activeBody, imageResolutions: [] }
+          : activeBody;
       const activeTurnSnapshot = windowedSnapshot({
         epoch: 1,
         indexRevision: null,
         rowCount: 11,
         tailFromOrdinal: 10,
-        tailMessages: [turnBodyAt("before", 1)],
+        tailMessages: [staleWithoutResolution],
         accumulatedFileChangeCount: 0,
       });
       harness.callbacks().onWindowedSnapshot({
@@ -7342,17 +7395,28 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       );
       expect(harness.rangeRequests.at(-1)?.toOrdinal).toBe(10);
       const requestsBeforeRepair = harness.rangeRequests.length;
+      const repairedTurnBody = turnBodyAt("before latest", 2);
+      const repairedBodyWithResolution =
+        repairedTurnBody.role === "assistant"
+          ? { ...repairedTurnBody, imageResolutions: [updatedResolution] }
+          : repairedTurnBody;
       harness.callbacks().onRange(
         rangeFrame({
           requestId: harness.lastRangeRequestId(),
           epoch: 1,
           fromOrdinal: 10,
           rowIds: [assistantRowId("t-9")],
-          messages: [turnBodyAt("before latest", 2)],
+          messages: [repairedBodyWithResolution],
         }),
       );
       harness.flushDeltas();
       expect(publishedTurnText(harness)).toBe("before latest");
+      const activeMessage = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-10");
+      expect(activeMessage).toMatchObject({
+        imageResolutions: [updatedResolution],
+      });
       expect(harness.rangeRequests).toHaveLength(requestsBeforeRepair);
     } finally {
       harness.handle.dispose();
