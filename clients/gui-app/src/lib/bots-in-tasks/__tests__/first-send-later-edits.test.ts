@@ -77,6 +77,7 @@ describe("an edit made while the first Send is out", () => {
     const sending = r.send.sendChatDraft(draft, {
       settings: null,
       workspaceMode: null,
+      worktreeIntent: null,
       flushLocalDraft: async () => {
         flushing.resolve();
         await allowFlush.promise;
@@ -109,6 +110,7 @@ describe("an edit made while the first Send is out", () => {
     await r.send.sendChatDraft(draftMidFlush, {
       settings: null,
       workspaceMode: null,
+      worktreeIntent: null,
       flushLocalDraft: () => Promise.resolve(),
       readPendingEdit: () => ({
         content: doc("typed during flush"),
@@ -134,6 +136,7 @@ describe("an edit made while the first Send is out", () => {
     await r.send.sendChatDraft(draftRejectedWithEdit, {
       settings: null,
       workspaceMode: null,
+      worktreeIntent: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),
       readPendingEdit: () => ({
         content: doc("unsaved after flush error"),
@@ -163,6 +166,7 @@ describe("an edit made while the first Send is out", () => {
     await r.send.sendChatDraft(draftRejectedEmpty, {
       settings: null,
       workspaceMode: null,
+      worktreeIntent: null,
       flushLocalDraft: () => Promise.reject(new Error("save failed")),
       readPendingEdit: () => null,
       onFlushError: onFlushErrorEmpty,

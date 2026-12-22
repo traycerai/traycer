@@ -64,12 +64,17 @@ export const PENDING_FORK_CHAT_OWNER_ID = "__pending_fork_chat__";
 // `<prefix><chatId>:<queueItemId>`.
 export const QUEUE_EDIT_OWNER_PREFIX = "__queue_edit__:";
 
+// A new bot's unsent draft, whose own record keeps its folders across a reload.
+export const CHAT_DRAFT_OWNER_PREFIX = "chat-draft:";
+
 // "This owner id backs a one-shot scratch slot and must never persist": the
-// fixed fork id (exact) plus any queued-message edit slot (prefix).
+// fixed fork id (exact) plus any queued-message edit or chat draft slot
+// (prefix).
 function isTransientStagingOwnerId(ownerId: string): boolean {
   return (
     ownerId === PENDING_FORK_CHAT_OWNER_ID ||
-    ownerId.startsWith(QUEUE_EDIT_OWNER_PREFIX)
+    ownerId.startsWith(QUEUE_EDIT_OWNER_PREFIX) ||
+    ownerId.startsWith(CHAT_DRAFT_OWNER_PREFIX)
   );
 }
 

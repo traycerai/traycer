@@ -255,7 +255,8 @@ async function unusedDraftTab(input: {
       (await readChatDraft(input.userId, ref.id));
     if (
       draft !== undefined &&
-      draft.hostId === ref.hostId &&
+      // A new bot's draft may since have been given another computer.
+      (draft.thread === null || draft.hostId === ref.hostId) &&
       unusedDraftFor(draft, input)
     )
       return ref;

@@ -59,6 +59,7 @@ function openTask(): void {
 function draft(): ChatDraft {
   return {
     windowId: "window-1",
+    foldersByHost: {},
     id: DRAFT_ID,
     chatId: "draft-chat",
     messageId: "draft-message",

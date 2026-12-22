@@ -3,7 +3,10 @@ import type {
   CreateChatRequestV18,
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBindingWorkspaceMode,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
@@ -35,6 +38,7 @@ import {
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import { shouldDeferWorktreeProvisioning } from "@/lib/worktree/defer-worktree-provisioning";
 import { prefixedThreadTitle } from "./thread-title";
 
 export class FirstSendValidationError extends Error {
@@ -58,7 +62,9 @@ export interface RecoverChatDraftOptions {
 
 interface FirstSend {
   settings: ChatRunSettings | null;
+  /** A new bot's folders. A thread takes its bot's, so both are `null` there. */
   workspaceMode: WorktreeBindingWorkspaceMode | null;
+  worktreeIntent: WorktreeIntent | null;
   content?: JsonContent;
   flushLocalDraft: (() => Promise<void> | void) | null;
   readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
@@ -98,6 +104,29 @@ function openingSettings(
     picks.model = input.settings.model;
   }
   return Object.keys(picks).length > 0 ? { settings: picks } : {};
+}
+
+function botWorkspace(
+  hostId: string,
+  input: FirstSend,
+): Pick<
+  CreateChatRequestV18,
+  "workspaceMode" | "worktreeIntent" | "deferWorktreeProvisioning"
+> {
+  const { workspaceMode, worktreeIntent } = input;
+  if (workspaceMode === null) return {};
+  const deferred = shouldDeferWorktreeProvisioning({
+    hostId,
+    method: "epic.createChat",
+    hasInitialMessage: true,
+    workspaceMode,
+    worktreeIntent,
+  });
+  return {
+    workspaceMode,
+    ...(worktreeIntent === null ? {} : { worktreeIntent }),
+    ...(deferred ? { deferWorktreeProvisioning: true } : {}),
+  };
 }
 
 function draftTitle(draft: ChatDraft, content: JsonContent): string {
@@ -140,7 +169,7 @@ function freeze(
       parentId: thread?.botChatId ?? null,
       ...opening,
       ...(thread === null
-        ? { workspaceMode: input.workspaceMode ?? undefined }
+        ? botWorkspace(hostId, input)
         : { thread, overrideMask }),
       ...(draft.fork === null
         ? {}

@@ -51,7 +51,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   useMutationStateOf,
   selectMutationVariables,
@@ -241,8 +241,8 @@ import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-conten
 import { deriveFolderlessAllowedWorkspaceAvailability } from "@/lib/composer/workspace-composer-availability";
 import { effectiveWorktreeIntent } from "@/lib/worktree/effective-worktree-intent";
 import { shouldDeferWorktreeProvisioning } from "@/lib/worktree/defer-worktree-provisioning";
-import { markEpicCreateSeedPending } from "@/lib/worktree/pending-epic-create-seeds";
-import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
+import { registerDeferredChatWorkspace } from "@/lib/worktree/register-deferred-chat-workspace";
+import { epicMutationKeys } from "@/lib/query-keys";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { cn } from "@/lib/utils";
 import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
@@ -684,33 +684,6 @@ function sharesCapture(
       "annotationId" in record &&
       capture.some(({ annotationId }) => annotationId === record.annotationId),
   );
-}
-
-function registerDeferredChatWorkspace(input: {
-  readonly deferred: boolean;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly messageId: string;
-  readonly queryClient: QueryClient;
-}): void {
-  const { deferred, epicId, chatId, hostId, messageId, queryClient } = input;
-  if (!deferred) return;
-  // The tile may open before the deferred create publishes its workspace.
-  markEpicCreateSeedPending(epicId, chatId, {
-    hostId,
-    seededMessageId: messageId,
-    seedRows: false,
-    heldForDeferredCreate: false,
-    release: () => {
-      void queryClient.invalidateQueries({
-        queryKey: hostQueryKeys.method<
-          HostRpcRegistry,
-          "worktree.listBindingsForEpic"
-        >(hostId, "worktree.listBindingsForEpic", { epicId }),
-      });
-    },
-  });
 }
 
 /** A card alone is a message, as it is in a chat composer. */

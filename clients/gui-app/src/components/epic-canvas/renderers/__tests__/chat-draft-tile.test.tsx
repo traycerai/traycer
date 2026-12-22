@@ -64,6 +64,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
           },
           "Send",
         ),
+        props.workspaceControls,
       );
     },
   };
@@ -120,6 +121,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useRemoteFolderPickerStore } from "@/stores/workspace/remote-folder-picker-store";
 import {
   changeChatDraft,
   createChatDraft,
@@ -146,10 +148,47 @@ const CLAUDE_SETTINGS: ChatRunSettings = {
   ultracode: false,
 };
 
+const CLAUDE_HARNESS: GuiHarnessOption = {
+  id: "claude",
+  label: "Claude",
+  enabled: true,
+  available: true,
+  error: null,
+  modes: ["gui"],
+  requiresApiKey: false,
+  supportedPermissionModes: ["supervised", "full_access"],
+  nativeAutoJudge: false,
+  availabilityPending: false,
+};
+
+function modelOption(slug: string): GuiAgentModelOption {
+  return {
+    harnessId: "claude",
+    slug,
+    label: slug,
+    description: null,
+    contextWindow: null,
+    maxOutputTokens: null,
+    defaultReasoningEffort: null,
+    supportedReasoningEfforts: [],
+    defaultServiceTier: null,
+    supportedServiceTiers: [],
+    metadata: {},
+  };
+}
+
 const HOST_ENTRY: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   hostId: HOST,
   version: MINIMUM_HOST_VERSION,
+};
+
+const OTHER_HOST = "host-other";
+const OTHER_ENTRY: HostDirectoryEntry = {
+  ...HOST_ENTRY,
+  hostId: OTHER_HOST,
+  label: "Other computer",
+  kind: "remote",
 };
 
 function doc(text: string): JsonContent {
@@ -216,7 +255,7 @@ async function mountDraftTile(
       displayName: "Test Host",
       availability: "available",
     },
-    hosts: [HOST_ENTRY],
+    hosts: [HOST_ENTRY, OTHER_ENTRY],
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: true,
     traycerCli: null,
@@ -231,13 +270,14 @@ async function mountDraftTile(
   const directory = new HostDirectoryService({
     runnerHost,
     remoteFetcher: () =>
-      Promise.resolve({ kind: "hosts", entries: [HOST_ENTRY] }),
+      Promise.resolve({ kind: "hosts", entries: [HOST_ENTRY, OTHER_ENTRY] }),
     onRegistryPollTick: null,
     authContextId: () => auth.currentAuthEra().identity,
     credentialGeneration: () => auth.getCredentialGeneration(),
     localHostIdSeeder: () => Promise.resolve(HOST),
   });
   await directory.startSeeded();
+  await untilClockless(() => directory.findById(OTHER_HOST) !== null);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -283,10 +323,11 @@ async function mountDraftTile(
     },
   });
   runtime.start();
-  recordNegotiatedHostManifest(HOST, {
-    "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
-    "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
-  });
+  for (const hostId of [HOST, OTHER_HOST])
+    recordNegotiatedHostManifest(hostId, {
+      "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
+      "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
+    });
   const binding: HostRuntimeBinding<HostRpcRegistry> = {
     runtime,
     hostClient: runtime.hostClient,
@@ -377,6 +418,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   mountedRig?.dispose();
   mountedRig = null;
   locks?.releaseAll();
@@ -521,31 +563,6 @@ describe("ChatDraftTile DraftEditor sending", () => {
   });
 
   it("preserves a post-mount explicit model pick when the bot's settings refresh updates unmasked fields", async () => {
-    const claudeHarness: GuiHarnessOption = {
-      id: "claude",
-      label: "Claude",
-      enabled: true,
-      available: true,
-      error: null,
-      modes: ["gui"],
-      requiresApiKey: false,
-      supportedPermissionModes: ["supervised", "full_access"],
-      nativeAutoJudge: false,
-      availabilityPending: false,
-    };
-    const modelOption = (slug: string): GuiAgentModelOption => ({
-      harnessId: "claude",
-      slug,
-      label: slug,
-      description: null,
-      contextWindow: null,
-      maxOutputTokens: null,
-      defaultReasoningEffort: null,
-      supportedReasoningEfforts: [],
-      defaultServiceTier: null,
-      supportedServiceTiers: [],
-      metadata: {},
-    });
     let currentBotSettings: ChatRunSettings = CLAUDE_SETTINGS;
 
     const { draft, messenger, queryClient } = await mountDraftTile(
@@ -553,7 +570,7 @@ describe("ChatDraftTile DraftEditor sending", () => {
       [],
       {
         "epic.getChatRunSettings": () => ({ settings: currentBotSettings }),
-        "agent.gui.listHarnesses": () => ({ harnesses: [claudeHarness] }),
+        "agent.gui.listHarnesses": () => ({ harnesses: [CLAUDE_HARNESS] }),
         "agent.gui.listModels": (params) => ({
           harnessId: params.harnessId,
           models:
@@ -1158,6 +1175,85 @@ describe("ChatDraftTile DraftEditor sending", () => {
     expect(afterRetry?.issue).toMatchObject({
       code: "unsent",
       retryable: false,
+    });
+  });
+});
+
+describe("ChatDraftTile new bot computer and folders", () => {
+  it("creates the bot on the computer and in the folder picked before the first Send", async () => {
+    const createStarted = Promise.withResolvers<CreateChatRequestV18>();
+    vi.spyOn(
+      useRemoteFolderPickerStore.getState(),
+      "requestPick",
+    ).mockResolvedValue({ kind: "prepare", folderPaths: ["/repo/app"] });
+    const { draft } = await mountDraftTile(
+      async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          thread: null,
+          settings: CLAUDE_SETTINGS,
+          content: doc("build it"),
+        }));
+      },
+      [],
+      {
+        "agent.gui.listHarnesses": () => ({ harnesses: [CLAUDE_HARNESS] }),
+        "agent.gui.listModels": (params) => ({
+          harnessId: params.harnessId,
+          models: [modelOption(CLAUDE_SETTINGS.model)],
+        }),
+        "workspace.prepareFolders": (request) => ({
+          operation: request.operation,
+          homeDir: null,
+          validation: null,
+          recentWorkspaces: null,
+          folders: [
+            {
+              workspacePath: "/repo/app",
+              workspaceName: "app",
+              repoUrl: null,
+              repoIdentifier: null,
+            },
+          ],
+          repoIdentifiers: [],
+        }),
+        "epic.createChat": (request) => {
+          createStarted.resolve(request);
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      },
+    );
+
+    fireEvent.click(await screen.findByTestId("settings-host-switcher"));
+    fireEvent.click(await screen.findByText("Browse all hosts"));
+    fireEvent.click(await screen.findByText("Other computer"));
+    await untilClockless(
+      () => useChatDrafts.getState().get(draft.id)?.hostId === OTHER_HOST,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+    await untilClockless(
+      () =>
+        useChatDrafts.getState().get(draft.id)?.foldersByHost?.[OTHER_HOST]
+          ?.workspace.folders.length === 1,
+    );
+
+    await untilClockless(() => {
+      const toolbar = bodySeam.latestProps?.toolbarStore.getState();
+      return (
+        toolbar !== undefined &&
+        buildChatRunSettings(toolbar).model === CLAUDE_SETTINGS.model
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await createStarted.promise).toMatchObject({
+      hostId: OTHER_HOST,
+      workspaceMode: "inherit",
+      worktreeIntent: {
+        entries: [
+          { kind: "local", workspacePath: "/repo/app", isPrimary: true },
+        ],
+      },
     });
   });
 });

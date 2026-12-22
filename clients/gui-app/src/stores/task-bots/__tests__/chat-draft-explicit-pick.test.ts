@@ -183,6 +183,7 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
   await sendChatDraft(stored, {
     settings: null,
     workspaceMode: null,
+    worktreeIntent: null,
     flushLocalDraft: null,
     readPendingEdit: null,
     onFlushError: null,

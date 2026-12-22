@@ -121,6 +121,7 @@ export function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
   return rig.send.sendChatDraft(draft, {
     settings: bot ? SETTINGS : null,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
+    worktreeIntent: null,
     flushLocalDraft: null,
     readPendingEdit: null,
     onFlushError: null,

@@ -4,7 +4,9 @@
  * `first-send-test-support.ts`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import type { ChatDraftFolders } from "@/stores/task-bots/chat-draft-store";
 import {
   BOT,
   BOT_TARGET,
@@ -327,6 +329,7 @@ describe("the first Send of a bot draft", () => {
       r.send.sendChatDraft(draft, {
         settings: null,
         workspaceMode: null,
+        worktreeIntent: null,
         flushLocalDraft: null,
         readPendingEdit: null,
         onFlushError: null,
@@ -372,6 +375,7 @@ describe("the first Send of a bot draft", () => {
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
         workspaceMode: deriveWorkspaceMode(folders, null),
+        worktreeIntent: null,
         flushLocalDraft: null,
         readPendingEdit: null,
         onFlushError: null,
@@ -381,6 +385,84 @@ describe("the first Send of a bot draft", () => {
       expect(dispatch.mock.calls[0][0].workspaceMode).toBe(mode);
     },
   );
+});
+
+describe("the computer and folders of a bot draft", () => {
+  const FOLDERS: ChatDraftFolders = {
+    workspace: {
+      folders: ["/repo/app"],
+      folderInfoByPath: {},
+      primaryPath: "/repo/app",
+    },
+    intent: null,
+  };
+
+  it("sends the folders chosen for it, to the computer chosen for it", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    await r.store.moveChatDraftToHost(draft, "other-host");
+    const moved = await stored(r, draft);
+    const worktreeIntent: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo/app",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    const dispatch = vi.fn<Dispatch>(created(moved));
+
+    await r.send.sendChatDraft(moved, {
+      settings: SETTINGS,
+      workspaceMode: deriveWorkspaceMode(1, worktreeIntent),
+      worktreeIntent,
+      flushLocalDraft: null,
+      readPendingEdit: null,
+      onFlushError: null,
+      dispatch,
+    });
+
+    expect(dispatch.mock.calls[0][0]).toMatchObject({
+      hostId: "other-host",
+      workspaceMode: "inherit",
+      worktreeIntent,
+    });
+  });
+
+  it("stay as they were sent once the first Send has left", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    await sendOf(r, draft, () => Promise.reject(rpcError(r, "RPC_ERROR")));
+    const sent = await stored(r, draft);
+
+    await r.store.moveChatDraftToHost(sent, "other-host");
+    await r.store.saveChatDraftFolders(sent, HOST, FOLDERS);
+
+    expect(await stored(r, draft)).toEqual(sent);
+  });
+
+  it("keep each computer's own folders", async () => {
+    const r = await rig();
+    const draft = await typed(r, BOT_TARGET, "hello");
+    await r.store.saveChatDraftFolders(draft, HOST, FOLDERS);
+    await r.store.moveChatDraftToHost(draft, "other-host");
+
+    expect(await stored(r, draft)).toMatchObject({
+      hostId: "other-host",
+      foldersByHost: { [HOST]: FOLDERS },
+    });
+  });
+
+  it("leave a thread on its bot's computer", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "hello");
+
+    await r.store.moveChatDraftToHost(draft, "other-host");
+
+    expect((await stored(r, draft)).hostId).toBe(HOST);
+  });
 });
 
 describe("Retry", () => {

@@ -11,11 +11,13 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 
@@ -30,9 +32,16 @@ interface DraftBody {
   overrideMask: ChatSettingsOverrideMask;
 }
 
+/** The folders a new bot starts in, and the branch or worktree of each. */
+export interface ChatDraftFolders {
+  readonly workspace: LandingDraftWorkspaceSnapshot;
+  readonly intent: WorktreeIntent | null;
+}
+
 interface DraftTarget {
   userId: string;
   epicId: string;
+  /** The computer the chat is created on. A bot's can change until its Send. */
   hostId: string;
   thread: CreateChatThread | null;
   fork: ThreadFork | null;
@@ -46,6 +55,12 @@ interface DraftTarget {
 
 export interface ChatDraft extends DraftTarget, DraftBody {
   windowId: string;
+  /**
+   * The folders the person chose for a new bot, by computer: a path names a
+   * folder on one computer only. A computer with none here starts in the task's
+   * folders there. `undefined` in a draft saved by an earlier build.
+   */
+  foldersByHost: Readonly<Record<string, ChatDraftFolders>> | undefined;
   id: string;
   chatId: string;
   messageId: string;
@@ -91,6 +106,7 @@ export async function createChatDraft(
   const draft: ChatDraft = {
     ...target,
     windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
+    foldersByHost: {},
     id: `chat-draft:${uuid()}`,
     chatId: uuid(),
     messageId: uuid(),
@@ -201,6 +217,36 @@ export async function recordDraftPick(
       overrides: { ...current.overrides, ...pick },
     };
   });
+}
+
+/** Only a new bot chooses its computer, and only until its first Send. */
+export async function moveChatDraftToHost(
+  draft: ChatDraft,
+  hostId: string,
+): Promise<void> {
+  await changeChatDraft(draft, (current) =>
+    current.thread !== null ||
+    current.submission !== null ||
+    current.hostId === hostId
+      ? current
+      : { ...current, hostId, revision: current.revision + 1 },
+  );
+}
+
+/** The submission carries its own copy, so this is no edit of the message. */
+export async function saveChatDraftFolders(
+  draft: ChatDraft,
+  hostId: string,
+  folders: ChatDraftFolders,
+): Promise<void> {
+  await changeChatDraft(draft, (current) =>
+    current.submission !== null
+      ? current
+      : {
+          ...current,
+          foldersByHost: { ...current.foldersByHost, [hostId]: folders },
+        },
+  );
 }
 
 export async function closeChatDraft(

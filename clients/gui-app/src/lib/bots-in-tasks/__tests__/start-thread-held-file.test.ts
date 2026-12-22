@@ -337,6 +337,7 @@ async function refusedThreadDraftSend() {
   const sending = sendChatDraft(draft, {
     settings: SETTINGS,
     workspaceMode: null,
+    worktreeIntent: null,
     flushLocalDraft: null,
     readPendingEdit: null,
     onFlushError: null,
