@@ -11224,41 +11224,47 @@ describe("<ChatTile />", () => {
     ]);
   });
 
-  it("drags a resting copy's changed file as the tile a click on it opens", async () => {
-    const tabId = "tab-resting-copy-test";
-    const handle = await chatWithChangedFile(tabId);
-    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
-    render(
-      <DragSurface onDrag={onDrag}>
-        {restingCopyTestTree(handle, {
-          tabHostId: POOL_HOST_ID,
-          ownerHostId: HOST_ID,
-        })}
-      </DragSurface>,
-    );
-    fireEvent.click(await screen.findByTestId("accumulated-changes-summary"));
-    const path = screen.getByRole("button", { name: "src/a.ts" });
+  it.each([
+    { control: "changed file", name: "src/a.ts" },
+    { control: "Review all", name: "Review all changes" },
+  ])(
+    "drags a resting copy's $control as the tile a click on it opens",
+    async ({ name }) => {
+      const tabId = "tab-resting-copy-test";
+      const handle = await chatWithChangedFile(tabId);
+      const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+      render(
+        <DragSurface onDrag={onDrag}>
+          {restingCopyTestTree(handle, {
+            tabHostId: POOL_HOST_ID,
+            ownerHostId: HOST_ID,
+          })}
+        </DragSurface>,
+      );
+      fireEvent.click(await screen.findByTestId("accumulated-changes-summary"));
+      const control = screen.getByRole("button", { name });
 
-    dragWithMouse(path, document.body);
-    fireEvent.click(path);
+      dragWithMouse(control, document.body);
+      fireEvent.click(control);
 
-    const opened = openedSnapshotDiffs(tabId);
-    expect(opened).toMatchObject([
-      { hostId: POOL_HOST_ID, chatHostId: HOST_ID },
-    ]);
-    // Opening mints the tab's own instance id, so only that may differ.
-    const anyInstanceId: unknown = expect.any(String);
-    expect(onDrag.mock.calls).toEqual([
-      [
-        {
-          kind: DIFF_TILE_DND_TYPE,
-          epicId: EPIC_ID,
-          viewTabId: tabId,
-          tile: { ...opened[0], instanceId: anyInstanceId },
-        },
-      ],
-    ]);
-  });
+      const opened = openedSnapshotDiffs(tabId);
+      expect(opened).toMatchObject([
+        { hostId: POOL_HOST_ID, chatHostId: HOST_ID },
+      ]);
+      // Opening mints the tab's own instance id, so only that may differ.
+      const anyInstanceId: unknown = expect.any(String);
+      expect(onDrag.mock.calls).toEqual([
+        [
+          {
+            kind: DIFF_TILE_DND_TYPE,
+            epicId: EPIC_ID,
+            viewTabId: tabId,
+            tile: { ...opened[0], instanceId: anyInstanceId },
+          },
+        ],
+      ]);
+    },
+  );
 
   it.each([
     { role: "owner", ownsChat: true, rest: "suspended" },

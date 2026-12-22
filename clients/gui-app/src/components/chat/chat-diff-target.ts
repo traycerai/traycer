@@ -3,14 +3,19 @@ import type { EpicCanvasDiffTileDragData } from "@/components/epic-canvas/dnd/dn
 import type { SnapshotSourceBlockIds } from "@/lib/chat/snapshot-source-block-ids";
 
 /**
- * What a chat file-change row opens, clicked or dragged. The chat package owns
- * the interaction contract; canvas renderers decide which tile that is.
+ * What a control of a chat's changed files opens, clicked or dragged. The chat
+ * package owns the interaction contract; canvas renderers decide which tile
+ * that is.
  */
-export interface DiffRowTarget {
+export interface DiffTarget {
   readonly onClick: () => void;
-  readonly onDoubleClick: () => void;
-  /** `null` in a sample of a chat, whose rows open nothing. */
+  /** `null` in a sample of a chat, whose controls open nothing. */
   readonly dragData: EpicCanvasDiffTileDragData | null;
+}
+
+/** A file's row, whose click opens a preview that a double click pins. */
+export interface DiffRowTarget extends DiffTarget {
+  readonly onDoubleClick: () => void;
 }
 
 export interface ChatSnapshotSegmentDiffRequest {
@@ -49,7 +54,7 @@ export interface ChatSnapshotDiffOpener {
   /** Open the chat-level cumulative change for a file. */
   readonly cumulative: (filePath: string) => DiffRowTarget;
   /** Open all currently-listed chat-level cumulative changes. */
-  readonly cumulativeBundle: (filePaths: ReadonlyArray<string>) => () => void;
+  readonly cumulativeBundle: (filePaths: ReadonlyArray<string>) => DiffTarget;
   /**
    * Open a diff addressed directly by a before/after hash pair (artifact
    * `index.md` edits, which have no `file_change` block to resolve from).

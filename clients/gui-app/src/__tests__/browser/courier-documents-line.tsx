@@ -184,7 +184,7 @@ const DOCUMENT_DIFF_OPENER: ChatSnapshotDiffOpener = {
     onDoubleClick: () => undefined,
     dragData: null,
   }),
-  cumulativeBundle: () => () => undefined,
+  cumulativeBundle: () => ({ onClick: () => undefined, dragData: null }),
   hash: (request) => ({
     onClick: () => {
       window.__documentsLineProbe?.recordFullDiffRequest(request);

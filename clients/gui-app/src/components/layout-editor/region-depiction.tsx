@@ -421,7 +421,7 @@ const INERT_DIFF_ROW: DiffRowTarget = {
 const INERT_DIFF_OPENER: ChatSnapshotDiffOpener = {
   segment: () => INERT_DIFF_ROW,
   cumulative: () => INERT_DIFF_ROW,
-  cumulativeBundle: () => noop,
+  cumulativeBundle: () => INERT_DIFF_ROW,
   hash: () => INERT_DIFF_ROW,
 };
 

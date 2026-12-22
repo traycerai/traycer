@@ -144,7 +144,7 @@ function renderRow(row: ReactNode, draggable: boolean) {
   const diffOpener: ChatSnapshotDiffOpener = {
     segment: () => target(SEGMENT_DRAG),
     cumulative: () => target(null),
-    cumulativeBundle: () => vi.fn(),
+    cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
     hash: () => target(HASH_DRAG),
   };
   render(

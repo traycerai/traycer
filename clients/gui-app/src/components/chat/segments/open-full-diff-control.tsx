@@ -4,7 +4,7 @@ import {
   useChatSnapshotDiffOpener,
   type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
-import { useDiffTileDragSource } from "@/components/epic-canvas/dnd/use-diff-tile-drag-source";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import { cn } from "@/lib/utils";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -46,8 +46,9 @@ export function OpenFullDiffControl(props: {
           }),
     [opener, props.filePath, props.beforeHash, props.afterHash, props.title],
   );
-  const { isDraggable, setNodeRef, listeners, isDragging } =
-    useDiffTileDragSource(target === null ? null : target.dragData);
+  const { isDraggable, setNodeRef, listeners, isDragging } = useTileDragSource(
+    target === null ? null : target.dragData,
+  );
   if (target === null) return null;
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
