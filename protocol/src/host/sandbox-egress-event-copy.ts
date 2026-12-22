@@ -89,6 +89,7 @@ const EVENT_KINDS: readonly EventKind[] = [
       "signing_operation_excluded",
       "signing_operation_unknown",
       "signing_scope_not_granted",
+      "ssh_bind_missing",
       "ssh_flow_grant_mismatch",
       "ssh_flow_unknown",
       "ssh_host_key_mismatch",
@@ -140,7 +141,6 @@ const EVENT_KINDS: readonly EventKind[] = [
       "signing_canonicalisation_divergent",
       "signing_chunk_oversized",
       "ssh_agent_forwarding_refused",
-      "ssh_bind_missing",
       "ssh_client_unsupported",
       "ssh_hostkey_algorithm_unsupported",
       "ssh_kex_unsupported",
@@ -178,7 +178,7 @@ const KIND_BY_CODE: ReadonlyMap<string, EventKind> = new Map(
  * What a host reports when the gateway's answer named no code. Only a status
  * that a retry can clear has a kind.
  */
-const RETRYABLE_STATUS_CODE = /^http_(?:408|429|5\d\d)$/;
+const RETRYABLE_STATUS_CODE = /^http_(?:408|429|500|502|503|504)$/;
 
 /**
  * The copy for `code`, or `null` for one this build does not know, such as a

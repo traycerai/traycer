@@ -201,7 +201,7 @@ describe("sandboxEgressEventLine: egress.refused", () => {
 
   it("names no destination for a signing refusal worded by its kind", () => {
     const line = sandboxEgressEventLine({
-      ...refused("ssh_flow_unknown", "ssh-agent", false),
+      ...refused("ssh_bind_missing", "ssh-agent", false),
       route: null,
       protocol: "ssh",
       secret: null,

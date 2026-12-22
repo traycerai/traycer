@@ -81,7 +81,10 @@ describe("sandboxEgressEventCopyFor", () => {
     ).toBe("A connection to a destination was refused.");
   });
 
-  it.each(["from_a_newer_host", "http_404"])("has no copy for %s", (code) => {
-    expect(sandboxEgressEventCopyFor(code, SUBJECT)).toBeNull();
-  });
+  it.each(["from_a_newer_host", "http_404", "http_501"])(
+    "has no copy for %s",
+    (code) => {
+      expect(sandboxEgressEventCopyFor(code, SUBJECT)).toBeNull();
+    },
+  );
 });
