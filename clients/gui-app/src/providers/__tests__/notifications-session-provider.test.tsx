@@ -1125,19 +1125,22 @@ function cloudRow(
   };
 }
 
-function cloudRequestRow(
-  entryId: string,
-  requestId: string,
-  updatedAt: number,
-): Omit<HostNotificationsCloudFeedRowV112, "entry"> & {
+function cloudRequestRow(input: {
+  readonly entryId: string;
+  readonly requestId: string;
+  readonly updatedAt: number;
+  readonly originHostId: string;
+  readonly chatId: string;
+}): Omit<HostNotificationsCloudFeedRowV112, "entry"> & {
   readonly entry: Extract<HostNotificationEntryV28, { kind: "request.opened" }>;
 } {
+  const { entryId, requestId, updatedAt, originHostId, chatId } = input;
   return {
     entryId,
-    originHostId: "host-a",
-    coalesceKey: `request.opened:chat-${requestId}:${requestId}`,
+    originHostId,
+    coalesceKey: `request.opened:${chatId}:${requestId}`,
     entry: {
-      id: `request.opened:chat-${requestId}:${requestId}`,
+      id: `request.opened:${chatId}:${requestId}`,
       updatedAt,
       readAt: null,
       kind: "request.opened",
@@ -1146,11 +1149,11 @@ function cloudRequestRow(
       outcome: null,
       resolvedAt: null,
       epicId: "epic-cloud",
-      chatId: "chat-cloud",
+      chatId,
       payload: {
         kind: "agent_request",
         epicId: "epic-cloud",
-        chatId: "chat-cloud",
+        chatId,
         chatTitle: "Cloud chat",
         taskTitle: "Cloud epic",
         requestId,
@@ -3073,12 +3076,16 @@ describe("<NotificationsSessionProvider />", () => {
     };
     const awaitToastDisplayed = async (
       expectedCalls: number,
+      expectedToastId: string,
     ): Promise<void> => {
       await waitFor(() =>
         expect(showNotificationMock).toHaveBeenCalledTimes(expectedCalls),
       );
-      await act(async () => {
-        await Promise.resolve();
+      const { toast } = await import("sonner");
+      await waitFor(() => {
+        expect(
+          toast.getToasts().some((entry) => entry.id === expectedToastId),
+        ).toBe(true);
       });
     };
     const reportAndApplyDelta = (input: {
@@ -3101,9 +3108,15 @@ describe("<NotificationsSessionProvider />", () => {
     };
 
     publishRows(6, []);
-    const patched = cloudRequestRow("entry-patch", "req-patch", 10);
+    const patched = cloudRequestRow({
+      entryId: "entry-patch",
+      requestId: "req-patch",
+      updatedAt: 10,
+      originHostId: "host-a",
+      chatId: "chat-patch",
+    });
     publishRows(7, [patched]);
-    await awaitToastDisplayed(1);
+    await awaitToastDisplayed(1, 'host:chat:["epic-cloud","chat-patch"]');
     expect(useCloudNotificationsStore.getState().rows).toHaveProperty(
       cloudNotificationFeedId("entry-patch"),
     );
@@ -3113,22 +3126,42 @@ describe("<NotificationsSessionProvider />", () => {
       patches: [{ entryId: "entry-patch", readAt: 11, resolvedAt: 12 }],
       hiddenIds: [],
     });
-    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-patch"]',
+      ),
+    );
 
-    const hidden = cloudRequestRow("entry-hidden", "req-hidden", 20);
+    const hidden = cloudRequestRow({
+      entryId: "entry-hidden",
+      requestId: "req-hidden",
+      updatedAt: 20,
+      originHostId: "host-a",
+      chatId: "chat-hidden",
+    });
     publishRows(8, [hidden]);
-    await awaitToastDisplayed(2);
+    await awaitToastDisplayed(2, 'host:chat:["epic-cloud","chat-hidden"]');
     reportAndApplyDelta({
       copyVersion: 8,
       rows: [],
       patches: [],
       hiddenIds: ["entry-hidden"],
     });
-    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-hidden"]',
+      ),
+    );
 
-    const replaced = cloudRequestRow("entry-replaced", "req-replaced", 30);
+    const replaced = cloudRequestRow({
+      entryId: "entry-replaced",
+      requestId: "req-replaced",
+      updatedAt: 30,
+      originHostId: "host-a",
+      chatId: "chat-replaced",
+    });
     publishRows(9, [replaced]);
-    await awaitToastDisplayed(3);
+    await awaitToastDisplayed(3, 'host:chat:["epic-cloud","chat-replaced"]');
     reportAndApplyDelta({
       copyVersion: 9,
       rows: [
@@ -3141,7 +3174,9 @@ describe("<NotificationsSessionProvider />", () => {
       patches: [],
       hiddenIds: ["entry-replaced"],
     });
-    expect(dismissSpy).toHaveBeenCalledTimes(2);
+    expect(dismissSpy).not.toHaveBeenCalledWith(
+      'host:chat:["epic-cloud","chat-replaced"]',
+    );
     reportAndApplyDelta({
       copyVersion: 9,
       rows: [
@@ -3155,19 +3190,30 @@ describe("<NotificationsSessionProvider />", () => {
       patches: [],
       hiddenIds: ["entry-replaced"],
     });
-    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(3));
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-replaced"]',
+      ),
+    );
 
-    const stale = cloudRequestRow("entry-stale", "req-stale", 40);
+    const stale = cloudRequestRow({
+      entryId: "entry-stale",
+      requestId: "req-stale",
+      updatedAt: 40,
+      originHostId: "host-a",
+      chatId: "chat-stale",
+    });
     publishRows(10, [stale]);
-    await awaitToastDisplayed(4);
-    const dismissCallsBeforeStaleDelta = dismissSpy.mock.calls.length;
+    await awaitToastDisplayed(4, 'host:chat:["epic-cloud","chat-stale"]');
     reportAndApplyDelta({
       copyVersion: 9,
       rows: [],
       patches: [{ entryId: "entry-stale", readAt: 41, resolvedAt: 42 }],
       hiddenIds: [],
     });
-    expect(dismissSpy).toHaveBeenCalledTimes(dismissCallsBeforeStaleDelta);
+    expect(dismissSpy).not.toHaveBeenCalledWith(
+      'host:chat:["epic-cloud","chat-stale"]',
+    );
     reportAndApplyDelta({
       copyVersion: 10,
       rows: [],
@@ -3175,15 +3221,20 @@ describe("<NotificationsSessionProvider />", () => {
       hiddenIds: [],
     });
     await waitFor(() =>
-      expect(dismissSpy).toHaveBeenCalledTimes(
-        dismissCallsBeforeStaleDelta + 1,
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-stale"]',
       ),
     );
 
-    const otherOrigin = cloudRequestRow("entry-other-origin", "req-other", 50);
+    const otherOrigin = cloudRequestRow({
+      entryId: "entry-other-origin",
+      requestId: "req-other",
+      updatedAt: 50,
+      originHostId: "host-b",
+      chatId: "chat-other",
+    });
     publishRows(11, [otherOrigin]);
-    await awaitToastDisplayed(5);
-    const dismissCallsBeforeOtherOrigin = dismissSpy.mock.calls.length;
+    await awaitToastDisplayed(5, 'host:chat:["epic-cloud","chat-other"]');
     useHostNotificationsStore.getState().noteDeltaOrigin("host-b");
     useHostNotificationsStore.getState().setOriginReport("host-b", 11);
     useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
@@ -3193,10 +3244,180 @@ describe("<NotificationsSessionProvider />", () => {
       hiddenIds: [],
     });
     await waitFor(() =>
-      expect(dismissSpy).toHaveBeenCalledTimes(
-        dismissCallsBeforeOtherOrigin + 1,
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-other"]',
       ),
     );
+  });
+
+  it("dismisses cloud E1 and displays E2 when a replacement shares its coalesceKey", async () => {
+    const { resetNotificationFeedDisplayReceiptsForTests } =
+      await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    streamState.cloudFeedSupport = "supported";
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const publishRows = (
+      version: number,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+    ): void => {
+      act(() => {
+        cloudSession.emitServerFrame({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows: [...rows],
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: rows.length,
+          },
+        });
+      });
+    };
+    const toastId = 'host:chat:["epic-cloud","chat-shared"]';
+    const e1 = {
+      ...cloudRequestRow({
+        entryId: "e1",
+        requestId: "req-1",
+        updatedAt: 10,
+        originHostId: "host-a",
+        chatId: "chat-shared",
+      }),
+      coalesceKey: "request.opened:chat-shared",
+    };
+    const e2 = {
+      ...cloudRequestRow({
+        entryId: "e2",
+        requestId: "req-2",
+        updatedAt: 20,
+        originHostId: "host-a",
+        chatId: "chat-shared",
+      }),
+      coalesceKey: "request.opened:chat-shared",
+    };
+
+    publishRows(0, []);
+    publishRows(1, [e1]);
+    await waitFor(() => expect(showNotificationMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+    publishRows(2, [e2]);
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(1));
+    expect(dismissSpy).toHaveBeenCalledWith(toastId);
+    await waitFor(() => expect(showNotificationMock).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+    publishRows(3, []);
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it("dismisses a host request.opened toast resolved with a null sourceRef", async () => {
+    const {
+      displayNotificationRows,
+      notificationReplaceKey,
+      resetNotificationFeedDisplayReceiptsForTests,
+    } = await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
+    const hostSession = streamClient.sessionFor(
+      "host.notifications.feed.subscribe",
+    );
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    const requestRow = {
+      feedId: "host:request.opened:request.opened:null-ref",
+      source: "host" as const,
+      sourceId: "request.opened:null-ref",
+      originHostId: mockLocalHostEntry.hostId,
+      createdAt: 10,
+      readAt: null,
+      title: "Needs you",
+      body: "Question waiting",
+      payload: {
+        kind: "chat" as const,
+        epicId: "epic-null",
+        chatId: "chat-null",
+      },
+      hostKind: "request.opened" as const,
+      appLocalKind: null,
+      globalEntry: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      sourceRef: null,
+      category: "task" as const,
+    };
+    const request = {
+      id: "request.opened:null-ref",
+      updatedAt: 10,
+      readAt: null,
+      kind: "request.opened" as const,
+      sourceRef: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-null",
+      chatId: "chat-null",
+      payload: {
+        kind: "agent_request" as const,
+        epicId: "epic-null",
+        chatId: "chat-null",
+        chatTitle: "Chat",
+        taskTitle: "Task",
+        requestId: "request.opened:null-ref",
+        requestKind: "input" as const,
+      },
+    };
+    displayNotificationRows(
+      [requestRow],
+      {
+        showNotification: showNotificationMock,
+        playChime: vi.fn(),
+        onToastClick: vi.fn(),
+        notifies: () => true,
+      },
+      mockLocalHostEntry.hostId,
+    );
+    const toastId = 'host:chat:["epic-null","chat-null"]';
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+    act(() => {
+      hostSession.emitServerFrame({
+        kind: "upserted",
+        hasBinaryPayload: false,
+        entry: { ...request, updatedAt: 20, resolvedAt: 20 },
+        removedIds: [],
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledWith(toastId));
+    expect(notificationReplaceKey(requestRow)).toBe(toastId);
   });
 
   it("clears tracked request toasts when the account signs out", async () => {
@@ -3255,7 +3476,8 @@ describe("<NotificationsSessionProvider />", () => {
     dismissSpy.mockClear();
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-signout"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
     expect(dismissSpy).not.toHaveBeenCalledWith(
       notificationReplaceKey(requestRow),

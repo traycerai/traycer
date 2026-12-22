@@ -6053,6 +6053,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       applyBufferedDeltaBatch(batch);
     };
 
+    const EMPTY_TURN_IDS: ReadonlySet<string> = new Set();
+
     // Reconcile buffered deltas against an incoming range or snapshot body
     // BEFORE seating it. Outside deferral, every buffered delta drains as
     // before. While a snapshot is deferred, only deltas targeting a row that
@@ -6060,16 +6062,17 @@ export function createChatSessionStoreWithNotificationDependencies(
     // `before` (by their stamped `turnId`, never against a mismatched published
     // `activeTurn`); deltas for a cold turn that `incomingMessages` is about
     // to seat are dropped so they can neither mutate an unrelated turn nor
-    // replay onto the seated body (overtaken cold slices are already marked
-    // unsound in `recordTurnWrite` for bounded catch-up); unmatched deltas stay
-    // buffered until their turn is served or deferral finishes.
+    // replay onto the seated body (their turn IDs are returned so a snapshot
+    // seat can retire unproven rows for bounded catch-up, matching range
+    // catch-up); unmatched deltas stay buffered until their turn is served or
+    // deferral finishes.
     const drainBufferedDeltasBeforeSeat = (
       incomingMessages: ReadonlyArray<OpenMessage>,
-    ): void => {
-      if (bufferedDeltas.length === 0) return;
+    ): ReadonlySet<string> => {
+      if (bufferedDeltas.length === 0) return EMPTY_TURN_IDS;
       if (deferredWindowedSnapshot === null) {
         drainBufferedDeltas();
-        return;
+        return EMPTY_TURN_IDS;
       }
       const state = get();
       const incomingAssistantTurnIds = new Set<string>();
@@ -6083,6 +6086,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       const toApply: BufferedBlockDelta[] = [];
       const retained: BufferedBlockDelta[] = [];
+      const droppedColdTurnIds = new Set<string>();
       const incoming = {
         messages: incomingMessages,
         assistantTurnIds: incomingAssistantTurnIds,
@@ -6098,15 +6102,21 @@ export function createChatSessionStoreWithNotificationDependencies(
           toApply.push(entry);
         } else if (disposition === "retain") {
           retained.push(entry);
+        } else {
+          const droppedTurnId = droppedColdTurnIdOf(entry, incomingMessages);
+          if (droppedTurnId !== null) {
+            droppedColdTurnIds.add(droppedTurnId);
+          }
         }
       }
       bufferedDeltas = retained;
       applyBufferedDeltaBatch(toApply);
+      return droppedColdTurnIds;
     };
 
     const drainBufferedDeltasBeforeWindowedSnapshot = (
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
-    ): void => {
+    ): ReadonlySet<string> => {
       const currentWindow = get().transcriptWindow;
       if (
         snapshot.transcriptEpoch === currentWindow.epoch &&
@@ -6114,9 +6124,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         !currentWindow.indexRevisionRebuilding &&
         snapshot.indexRevision < currentWindow.indexRevision
       ) {
-        return;
+        return EMPTY_TURN_IDS;
       }
-      drainBufferedDeltasBeforeSeat(snapshot.tail.messages);
+      return drainBufferedDeltasBeforeSeat(snapshot.tail.messages);
     };
 
     const clearBufferedDeltasForSnapshotBoundary = (
@@ -6126,6 +6136,54 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (rebased || !isTailHydrated(window)) {
         clearBufferedDeltas();
       }
+    };
+
+    // A same-epoch replacement snapshot can arrive sliced BEFORE a buffered
+    // write for a cold deferred turn. Because `drainBufferedDeltasBeforeSeat`
+    // dropped that unproven write to avoid replaying onto a current body,
+    // retire the newly seated fresh span into the stale tier so it remains
+    // visible while `requestPlannedHydration` immediately fetches an
+    // authoritative post-write range (and, when still active, keep the
+    // bounded catch-up budget armed so the repair replaces the stale copy).
+    const repairDroppedColdSnapshotTurns = (input: {
+      readonly window: TranscriptWindow;
+      readonly snapshot: ChatWindowedSnapshotFrame["snapshot"];
+      readonly droppedColdTurnIds: ReadonlySet<string>;
+      readonly snapshotAccepted: boolean;
+      readonly rebased: boolean;
+    }): TranscriptWindow => {
+      if (
+        !input.snapshotAccepted ||
+        input.rebased ||
+        input.droppedColdTurnIds.size === 0
+      ) {
+        return input.window;
+      }
+      const activeTurnId = input.snapshot.activeTurn?.turnId ?? null;
+      let repaired = input.window;
+      for (const turnId of input.droppedColdTurnIds) {
+        const budget = budgetForTurn(turnId);
+        if (
+          turnId === activeTurnId &&
+          budget.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS
+        ) {
+          continue;
+        }
+        const retiredOrdinals = freshSpanStartOrdinalsForTurn(repaired, turnId);
+        if (retiredOrdinals.length === 0) continue;
+        const next = refreshDeferredTurn(repaired, turnId);
+        if (next === repaired) continue;
+        repaired = next;
+        if (turnId === activeTurnId) {
+          catchUpBudget = {
+            turnId,
+            unsound: true,
+            rounds: budget.rounds,
+          };
+          pendingCatchUp = { turnId, ordinals: retiredOrdinals };
+        }
+      }
+      return repaired;
     };
 
     // Coordinator ticks and non-seating consuming frames hold deltas while a
@@ -13076,7 +13134,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         // not replay covered deltas, and deferred writes for another turn never
         // mutate an older published turn. Skip a same-epoch straggler whose
         // transcript tail `seatWindowedSnapshot` will refuse.
-        drainBufferedDeltasBeforeWindowedSnapshot(frame.snapshot);
+        const droppedColdTurnIds = drainBufferedDeltasBeforeWindowedSnapshot(
+          frame.snapshot,
+        );
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
@@ -13103,7 +13163,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           frame.snapshot,
           snapshotAccepted,
         );
-        const window = evictTranscriptWindowToBudget(
+        let window = evictTranscriptWindowToBudget(
           seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
           visibleTranscriptRange,
@@ -13177,6 +13237,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           imageWitnesses.invalidateAll();
           clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
+        window = repairDroppedColdSnapshotTurns({
+          window,
+          snapshot: frame.snapshot,
+          droppedColdTurnIds,
+          snapshotAccepted,
+          rebased,
+        });
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
@@ -20573,6 +20640,44 @@ function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
     : null;
 }
 
+function droppedColdTurnIdOf(
+  entry: { readonly event: OpenRuntimeEvent; readonly turnId: string | null },
+  incomingMessages: ReadonlyArray<OpenMessage>,
+): string | null {
+  const detachedTarget = detachedSubagentOwnerTarget(entry.event);
+  if (detachedTarget !== null) {
+    const owner = incomingMessages.find((message) =>
+      assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+    );
+    if (owner !== undefined && owner.role === "assistant") {
+      return owner.turnId;
+    }
+  }
+  return eventTurnIdOf(entry.event) ?? entry.turnId;
+}
+
+function freshSpanStartOrdinalsForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): number[] {
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    if (
+      span.messageIds.some((id) => {
+        const entry = window.records.messages.get(id);
+        return (
+          entry !== undefined &&
+          entry.record.role === "assistant" &&
+          entry.record.turnId === turnId
+        );
+      })
+    ) {
+      ordinals.push(span.fromOrdinal);
+    }
+  }
+  return ordinals;
+}
+
 function deferredSeatDeltaDisposition(
   state: ChatSessionState,
   entry: { readonly event: OpenRuntimeEvent; readonly turnId: string | null },
@@ -20739,8 +20844,9 @@ function usageUpdateMatchesTurn(
   eventTurnId: string,
   targetTurnId: string | null | undefined,
 ): boolean {
-  const activeTurnId = state.activeTurn?.turnId ?? null;
-  if (activeTurnId !== null && eventTurnId !== activeTurnId) return false;
+  const liveTurnId =
+    state.activeTurn?.turnId ?? state.liveAssistantMessage?.turnId ?? null;
+  if (liveTurnId !== null && eventTurnId !== liveTurnId) return false;
   if (
     targetTurnId !== undefined &&
     targetTurnId !== null &&
@@ -20771,17 +20877,21 @@ function applyContentDelta(
   }
   // `turn.started` opens a new turn - drop the previous turn's live
   // value (it would briefly attribute the prior turn's number to the
-  // new turn until its first usage.updated arrives). Always full reset.
+  // new turn until its first usage.updated arrives), unless a late event
+  // belongs to a different turn than the currently active one.
   if (event.type === "turn.started") {
-    if (state.liveTurnUsage === null) {
-      return applyContentBlockDelta(state, event, witnesses, targetTurnId);
-    }
     const partial = applyContentBlockDelta(
       state,
       event,
       witnesses,
       targetTurnId,
     );
+    if (
+      state.liveTurnUsage === null ||
+      !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+    ) {
+      return partial;
+    }
     return { ...partial, liveTurnUsage: null };
   }
   // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
@@ -20793,7 +20903,7 @@ function applyContentDelta(
   // Keeping liveTurnUsage populated bridges the gap; it's cleared on
   // the next turn.started or snapshot (already wired above). For
   // turn.completed.usage carrying the final number, prefer it over the
-  // previously cached liveTurnUsage to capture the authoritative value.
+  // previously cached liveTurnUsage only when it belongs to the live turn.
   if (
     event.type === "turn.completed" ||
     event.type === "turn.stopped" ||
@@ -20807,7 +20917,9 @@ function applyContentDelta(
       targetTurnId,
     );
     const finalUsage =
-      event.type === "turn.completed" && event.usage !== undefined
+      event.type === "turn.completed" &&
+      event.usage !== undefined &&
+      usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
         ? event.usage
         : state.liveTurnUsage;
     return finalUsage === state.liveTurnUsage
@@ -21795,7 +21907,7 @@ function reduceContentBlockDelta(
   if (assistantIndex >= 0) {
     const target = state.messages[assistantIndex];
     if (target.role !== "assistant") {
-      return { liveAssistantMessage: null };
+      return state;
     }
     // The ACTIVE TURN's row - the highest-frequency writer in the store, and
     // the one the consumer sweep missed. It goes through the same window
@@ -21832,9 +21944,12 @@ function reduceContentBlockDelta(
             },
       { charge: "deferred", witnesses },
     );
+    const clearLive =
+      state.liveAssistantMessage !== null &&
+      state.liveAssistantMessage.turnId === effectiveTurnId;
     return {
       ...(streamed ?? {}),
-      liveAssistantMessage: null,
+      ...(clearLive ? { liveAssistantMessage: null } : {}),
     };
   }
 

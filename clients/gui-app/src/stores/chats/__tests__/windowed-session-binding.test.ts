@@ -6230,6 +6230,89 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     },
   );
 
+  it.each(["stale", "current"] as const)(
+    "reconciles a deferred cold turn from a replacement snapshot with a %s slice",
+    (slice) => {
+      const harness = createDeferredFlushHarness();
+      try {
+        const initial = windowedSnapshot({
+          epoch: 1,
+          rowCount: 11,
+          tailFromOrdinal: 11,
+          tailMessages: [],
+          accumulatedFileChangeCount: 0,
+        });
+        harness.callbacks().onWindowedSnapshot({
+          ...initial,
+          snapshot: {
+            ...initial.snapshot,
+            runStatus: "running",
+            activeTurn: runningTurn("t-9"),
+          },
+        });
+        const initialRequestId = harness.lastRangeRequestId();
+        streamTextDelta(harness, " latest");
+        const seated = turnBodyAt(
+          slice === "stale" ? "before" : "before latest",
+          slice === "stale" ? 1 : 2,
+        );
+        const replacement = windowedSnapshot({
+          epoch: 1,
+          rowCount: 11,
+          tailFromOrdinal: 10,
+          tailMessages: [seated],
+          accumulatedFileChangeCount: 0,
+        });
+        harness.callbacks().onWindowedSnapshot({
+          ...replacement,
+          snapshot: {
+            ...replacement.snapshot,
+            runStatus: "running",
+            activeTurn: runningTurn("t-9"),
+          },
+        });
+
+        const repairRequestId = harness.lastRangeRequestId();
+        expect(repairRequestId).not.toBe(initialRequestId);
+        if (slice === "current") {
+          const current = harness.handle.store
+            .getState()
+            .messages.find((message) => message.messageId === "assistant-10");
+          expect({
+            text: publishedTurnText(harness),
+            blocksVersion:
+              current?.role === "assistant" ? current.blocksVersion : null,
+          }).toEqual({ text: "before latest", blocksVersion: 2 });
+        }
+        harness.callbacks().onRange(
+          rangeFrame({
+            requestId: repairRequestId,
+            epoch: 1,
+            fromOrdinal: 10,
+            rowIds: [assistantRowId("t-9")],
+            messages: [turnBodyAt("before latest", 2)],
+          }),
+        );
+        const requestsAfterCatchUp = harness.rangeRequests.length;
+        harness.flushDeltas();
+        const repaired = harness.handle.store
+          .getState()
+          .messages.find((message) => message.messageId === "assistant-10");
+        expect({
+          text: publishedTurnText(harness),
+          blocksVersion:
+            repaired?.role === "assistant" ? repaired.blocksVersion : null,
+        }).toEqual({
+          text: "before latest",
+          blocksVersion: 2,
+        });
+        expect(harness.rangeRequests).toHaveLength(requestsAfterCatchUp);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
   it("does not replay a text delta onto a current retained-turn range while deferred", () => {
     const harness = createDeferredFlushHarness();
     try {
@@ -6284,6 +6367,97 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         blocksVersion:
           current?.role === "assistant" ? current.blocksVersion : null,
       }).toEqual({ text: "alpha beta", blocksVersion: 2 });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("keeps turn B's live message and usage when turn A completes late", () => {
+    const harness = createDeferredFlushHarness();
+    try {
+      const turnA = assistantWithBlocks("assistant-a", 10, "turn-a", [
+        toolCallBlockSchema.parse({
+          type: "tool_call",
+          blockId: "block-a",
+          timestamp: 10,
+          status: "streaming",
+          toolName: "bash",
+          error: null,
+        }),
+      ]);
+      const initial = windowedSnapshot({
+        epoch: 1,
+        rowCount: 1,
+        tailFromOrdinal: 0,
+        tailMessages: [turnA],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("turn-a"),
+        },
+      });
+      completeActiveTurn(harness.callbacks());
+      raiseActiveTurn(harness.callbacks(), "turn-b");
+      harness.callbacks().onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        event: {
+          type: "text.delta",
+          blockId: "block-b",
+          timestamp: 11,
+          delta: "turn B live text",
+        },
+      });
+      const turnBUsage = {
+        inputTokens: 21,
+        outputTokens: 8,
+        totalTokens: 29,
+      };
+      harness.callbacks().onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        event: {
+          type: "usage.updated",
+          blockId: "turn-b",
+          turnId: "turn-b",
+          timestamp: 12,
+          usage: turnBUsage,
+        },
+      });
+      harness.callbacks().onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        event: {
+          type: "turn.completed",
+          blockId: "turn-a",
+          turnId: "turn-a",
+          timestamp: 13,
+          usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+        },
+      });
+      harness.flushDeltas();
+
+      const state = harness.handle.store.getState();
+      const turnARow = state.messages.find(
+        (message) => message.messageId === "assistant-a",
+      );
+      const turnABlock = blockOf(turnARow, "block-a");
+      expect(turnABlock?.status).toBe("completed");
+      expect(state.liveAssistantMessage).toMatchObject({
+        turnId: "turn-b",
+        blocks: [expect.objectContaining({ text: "turn B live text" })],
+      });
+      expect(state.liveTurnUsage).toEqual(turnBUsage);
     } finally {
       harness.handle.dispose();
     }

@@ -82,14 +82,23 @@ interface NativeNotificationDisplayOptions {
   readonly foregroundAppLocal: NotificationForegroundAppLocal | null;
 }
 
+export interface ScopedHostNotificationId {
+  readonly originHostId: string | null;
+  readonly id: string;
+}
+
 export interface ResolvedRequestToastTarget {
   readonly requestIds: ReadonlyArray<string>;
-  readonly notificationIds: ReadonlyArray<string>;
+  /** Globally unique cloud occurrence IDs (`row.entryId`), never `coalesceKey`. */
+  readonly cloudEntryIds: ReadonlyArray<string>;
+  /** Origin-scoped host wire IDs (`{ originHostId, id }`). */
+  readonly hostNotificationIds: ReadonlyArray<ScopedHostNotificationId>;
 }
 
 interface RequestNotificationIdentity {
   readonly requestId: string | null;
-  readonly notificationIds: ReadonlySet<string>;
+  readonly cloudEntryId: string | null;
+  readonly hostNotificationId: ScopedHostNotificationId | null;
 }
 
 interface ActiveRequestToast {
@@ -129,21 +138,24 @@ export function resetNotificationFeedDisplayReceiptsForTests(): void {
   resetNotificationRequestToastTracking();
 }
 
-export function resolvedRequestOpenedId(
+export function isResolvedRequestOpenedEntry(
   entry: HostNotificationCloudEntryV212,
-): string | null {
-  if (
-    entry.kind !== "request.opened" ||
-    entry.resolvedAt === null ||
-    entry.sourceRef === null
-  ) {
-    return null;
-  }
-  return entry.sourceRef;
+): boolean {
+  return entry.kind === "request.opened" && entry.resolvedAt !== null;
+}
+
+function nonEmptyId(value: string | null | undefined): string | null {
+  return value !== null && value !== undefined && value.length > 0
+    ? value
+    : null;
+}
+
+function scopedHostNotificationKey(entry: ScopedHostNotificationId): string {
+  return JSON.stringify([entry.originHostId, entry.id]);
 }
 
 function resolvedRequestKey(
-  kind: "req" | "notif",
+  kind: "req" | "cloud" | "host",
   accountId: string | null,
   value: string,
 ): string {
@@ -153,15 +165,24 @@ function resolvedRequestKey(
 function requestIdentityMatchesTarget(
   identity: RequestNotificationIdentity,
   requestIds: ReadonlySet<string>,
-  notificationIds: ReadonlySet<string>,
+  cloudEntryIds: ReadonlySet<string>,
+  hostNotificationKeys: ReadonlySet<string>,
 ): boolean {
   if (identity.requestId !== null && requestIds.has(identity.requestId)) {
     return true;
   }
-  for (const id of identity.notificationIds) {
-    if (notificationIds.has(id)) return true;
+  if (
+    identity.cloudEntryId !== null &&
+    cloudEntryIds.has(identity.cloudEntryId)
+  ) {
+    return true;
   }
-  return false;
+  return (
+    identity.hostNotificationId !== null &&
+    hostNotificationKeys.has(
+      scopedHostNotificationKey(identity.hostNotificationId),
+    )
+  );
 }
 
 function isRequestIdentityResolved(
@@ -176,55 +197,96 @@ function isRequestIdentityResolved(
   ) {
     return true;
   }
-  for (const id of identity.notificationIds) {
-    if (
-      resolvedRequestIdentities.has(resolvedRequestKey("notif", accountId, id))
-    ) {
-      return true;
-    }
+  if (
+    identity.cloudEntryId !== null &&
+    resolvedRequestIdentities.has(
+      resolvedRequestKey("cloud", accountId, identity.cloudEntryId),
+    )
+  ) {
+    return true;
   }
-  return false;
+  return (
+    identity.hostNotificationId !== null &&
+    resolvedRequestIdentities.has(
+      resolvedRequestKey(
+        "host",
+        accountId,
+        scopedHostNotificationKey(identity.hostNotificationId),
+      ),
+    )
+  );
 }
 
-function buildRequestIdentity(
-  requestId: string | null,
-  notificationIds: ReadonlyArray<string | null | undefined>,
-): RequestNotificationIdentity | null {
-  const normalizedRequestId =
-    requestId !== null && requestId.length > 0 ? requestId : null;
-  const ids = new Set<string>();
-  for (const id of notificationIds) {
-    if (id !== null && id !== undefined && id.length > 0) {
-      ids.add(id);
-    }
+function buildRequestIdentity(input: {
+  readonly requestId: string | null | undefined;
+  readonly cloudEntryId: string | null | undefined;
+  readonly hostNotificationId: ScopedHostNotificationId | null;
+}): RequestNotificationIdentity | null {
+  const requestId = nonEmptyId(input.requestId);
+  const cloudEntryId = nonEmptyId(input.cloudEntryId);
+  const hostId =
+    input.hostNotificationId === null
+      ? null
+      : nonEmptyId(input.hostNotificationId.id);
+  const hostNotificationId =
+    hostId === null || input.hostNotificationId === null
+      ? null
+      : { originHostId: input.hostNotificationId.originHostId, id: hostId };
+  if (
+    requestId === null &&
+    cloudEntryId === null &&
+    hostNotificationId === null
+  ) {
+    return null;
   }
-  if (normalizedRequestId === null && ids.size === 0) return null;
-  return { requestId: normalizedRequestId, notificationIds: ids };
+  return { requestId, cloudEntryId, hostNotificationId };
 }
 
 function requestIdentityFromRow(
   row: MergedNotificationRow,
+  fallbackOriginHostId: string | null,
 ): RequestNotificationIdentity | null {
   if (row.hostKind !== "request.opened") return null;
-  return buildRequestIdentity(row.sourceRef, [row.sourceId]);
+  if (row.source === "cloud") {
+    return buildRequestIdentity({
+      requestId: row.sourceRef,
+      cloudEntryId: row.sourceId,
+      hostNotificationId: null,
+    });
+  }
+  return buildRequestIdentity({
+    requestId: row.sourceRef,
+    cloudEntryId: null,
+    hostNotificationId: {
+      originHostId: row.originHostId ?? fallbackOriginHostId,
+      id: row.sourceId,
+    },
+  });
 }
 
 function requestIdentityFromHostEntry(
   entry: HostNotificationCloudEntryV212,
+  originHostId: string | null,
 ): RequestNotificationIdentity | null {
   if (entry.kind !== "request.opened") return null;
-  return buildRequestIdentity(entry.sourceRef, [entry.id]);
+  return buildRequestIdentity({
+    requestId: entry.sourceRef,
+    cloudEntryId: null,
+    hostNotificationId: { originHostId, id: entry.id },
+  });
 }
 
 function requestIdentityFromCloudRow(
   row: HostNotificationsCloudFeedRowV112,
 ): RequestNotificationIdentity | null {
   if (row.entry.kind !== "request.opened") return null;
-  return buildRequestIdentity(row.entry.sourceRef, [
-    row.entry.id,
-    row.coalesceKey,
-    row.entryId,
-  ]);
+  // Use the unique occurrence id (`row.entryId`), never `row.coalesceKey`
+  // which is a shared grouping key across replaced occurrences.
+  return buildRequestIdentity({
+    requestId: row.entry.sourceRef,
+    cloudEntryId: row.entryId,
+    hostNotificationId: null,
+  });
 }
 
 export function dismissResolvedRequestNotificationToasts(
@@ -233,10 +295,19 @@ export function dismissResolvedRequestNotificationToasts(
   const requestIds = new Set(
     target.requestIds.filter((value) => value.length > 0),
   );
-  const notificationIds = new Set(
-    target.notificationIds.filter((value) => value.length > 0),
+  const cloudEntryIds = new Set(
+    target.cloudEntryIds.filter((value) => value.length > 0),
   );
-  if (requestIds.size === 0 && notificationIds.size === 0) {
+  const hostNotificationKeys = new Set(
+    target.hostNotificationIds
+      .filter((entry) => entry.id.length > 0)
+      .map(scopedHostNotificationKey),
+  );
+  if (
+    requestIds.size === 0 &&
+    cloudEntryIds.size === 0 &&
+    hostNotificationKeys.size === 0
+  ) {
     return;
   }
   const accountId = currentAccountId();
@@ -245,13 +316,25 @@ export function dismissResolvedRequestNotificationToasts(
       resolvedRequestKey("req", accountId, requestId),
     );
   }
-  for (const notificationId of notificationIds) {
+  for (const cloudEntryId of cloudEntryIds) {
     resolvedRequestIdentities.record(
-      resolvedRequestKey("notif", accountId, notificationId),
+      resolvedRequestKey("cloud", accountId, cloudEntryId),
+    );
+  }
+  for (const hostKey of hostNotificationKeys) {
+    resolvedRequestIdentities.record(
+      resolvedRequestKey("host", accountId, hostKey),
     );
   }
   for (const [key, identity] of pendingRequestOccurrences) {
-    if (requestIdentityMatchesTarget(identity, requestIds, notificationIds)) {
+    if (
+      requestIdentityMatchesTarget(
+        identity,
+        requestIds,
+        cloudEntryIds,
+        hostNotificationKeys,
+      )
+    ) {
       claimFeedOccurrence(key);
     }
   }
@@ -260,7 +343,8 @@ export function dismissResolvedRequestNotificationToasts(
       !requestIdentityMatchesTarget(
         active.identity,
         requestIds,
-        notificationIds,
+        cloudEntryIds,
+        hostNotificationKeys,
       )
     ) {
       continue;
@@ -288,18 +372,21 @@ function recordDisplayedToast(
   };
 }
 
-function requestIdentityFromFeedOccurrence(
-  occurrence: NotificationFeedOccurrence,
-): RequestNotificationIdentity | null {
+function parseRequestOpenedOccurrenceKey(key: string): {
+  readonly originHostId: string | null;
+  readonly coalesceKey: string;
+  readonly requestId: string | null;
+} | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(occurrence.key);
+    parsed = JSON.parse(key);
   } catch {
     return null;
   }
   if (!Array.isArray(parsed) || parsed[0] !== "feed-occurrence-v1") {
     return null;
   }
+  const parsedOrigin: unknown = parsed[2];
   const coalesceKey: unknown = parsed[3];
   const sourceRef: unknown = parsed[5];
   if (
@@ -308,15 +395,39 @@ function requestIdentityFromFeedOccurrence(
   ) {
     return null;
   }
+  return {
+    originHostId: typeof parsedOrigin === "string" ? parsedOrigin : null,
+    coalesceKey,
+    requestId: typeof sourceRef === "string" ? sourceRef : null,
+  };
+}
+
+function requestIdentityFromFeedOccurrence(
+  occurrence: NotificationFeedOccurrence,
+): RequestNotificationIdentity | null {
+  const keyParts = parseRequestOpenedOccurrenceKey(occurrence.key);
+  if (keyParts === null) return null;
   const envelope =
     occurrence.payload === null
       ? null
       : parseNotificationActivationPayload(occurrence.payload);
-  const feedId = envelope?.kind === "v1" ? envelope.envelope.feed.id : null;
-  return buildRequestIdentity(
-    typeof sourceRef === "string" ? sourceRef : null,
-    [coalesceKey, feedId],
-  );
+  const feed = envelope?.kind === "v1" ? envelope.envelope.feed : null;
+  if (feed?.source === "cloud" || occurrence.feedSource === "cloud") {
+    // Cloud relays must never treat `coalesceKey` as a unique occurrence id.
+    return buildRequestIdentity({
+      requestId: keyParts.requestId,
+      cloudEntryId: feed?.id ?? null,
+      hostNotificationId: null,
+    });
+  }
+  return buildRequestIdentity({
+    requestId: keyParts.requestId,
+    cloudEntryId: null,
+    hostNotificationId: {
+      originHostId: occurrence.originHostId ?? keyParts.originHostId,
+      id: feed?.id ?? keyParts.coalesceKey,
+    },
+  });
 }
 
 function singleRelayedRequestOpenedIdentity(
@@ -634,7 +745,7 @@ async function displayNotificationRowsAwaitNative(
     ? rows
     : rows.filter((row) => {
         if (!target.notifies(chimeEventTypeForRows([row]))) return false;
-        const identity = requestIdentityFromRow(row);
+        const identity = requestIdentityFromRow(row, options.originHostId);
         return (
           identity === null || !isRequestIdentityResolved(identity, accountId)
         );
@@ -673,7 +784,7 @@ async function displayNotificationRowsAwaitNative(
         content,
         target,
         "focused",
-        requestIdentityFromRow(content.row),
+        requestIdentityFromRow(content.row, options.originHostId),
       );
     }
     throw error;
@@ -687,7 +798,7 @@ async function displayNotificationRowsAwaitNative(
     content,
     target,
     "focused",
-    requestIdentityFromRow(content.row),
+    requestIdentityFromRow(content.row, options.originHostId),
   );
   const outcome = await nativeDisplay;
   // `undeliverable`: the platform cannot present notifications and no window
@@ -882,11 +993,11 @@ export async function displayHostChannelEmission(
   for (const entry of entries) {
     if (!isLiveAnnouncedNotification(entry, null)) continue;
     const key = feedOccurrenceKey(originHostId, entry.id, entry);
-    const requestIdentity = requestIdentityFromHostEntry(entry);
+    const requestIdentity = requestIdentityFromHostEntry(entry, originHostId);
     if (
       feedDisplayReceipts.has(key) ||
       entry.readAt !== null ||
-      resolvedRequestOpenedId(entry) !== null
+      isResolvedRequestOpenedEntry(entry)
     ) {
       continue;
     }
@@ -966,7 +1077,7 @@ export async function displayCloudSnapshotArrivals(
     if (
       feedDisplayReceipts.has(key) ||
       entry.entry.readAt !== null ||
-      resolvedRequestOpenedId(entry.entry) !== null
+      isResolvedRequestOpenedEntry(entry.entry)
     ) {
       continue;
     }
@@ -1128,17 +1239,65 @@ function claimAcceptedFeedKeys(
   );
 }
 
-async function awaitPendingFeedOccurrences(
+function pendingDeliveriesForOccurrences(
   occurrences: ReadonlyArray<NotificationFeedOccurrence>,
-): Promise<void> {
-  for (;;) {
-    const pending = occurrences.flatMap((occurrence) => {
-      const delivery = pendingFeedOccurrences.get(occurrence.key);
-      return delivery === undefined ? [] : [delivery];
-    });
-    if (pending.length === 0) break;
-    await Promise.all(pending);
+): Promise<void>[] {
+  const pending: Promise<void>[] = [];
+  for (const occurrence of occurrences) {
+    const delivery = pendingFeedOccurrences.get(occurrence.key);
+    if (delivery !== undefined) {
+      pending.push(delivery);
+    }
   }
+  return pending;
+}
+
+function reservePendingFeedOccurrences(
+  ready: ReadonlyArray<NotificationFeedOccurrence>,
+  requestIdentityByKey: ReadonlyMap<string, RequestNotificationIdentity>,
+): () => void {
+  let release = (): void => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  for (const occurrence of ready) {
+    pendingFeedOccurrences.set(occurrence.key, pending);
+    const requestIdentity = requestIdentityByKey.get(occurrence.key);
+    if (requestIdentity !== undefined) {
+      pendingRequestOccurrences.set(occurrence.key, requestIdentity);
+    }
+  }
+  return (): void => {
+    for (const occurrence of ready) {
+      pendingFeedOccurrences.delete(occurrence.key);
+      pendingRequestOccurrences.delete(occurrence.key);
+    }
+    release();
+  };
+}
+
+function collectFreshFeedEntries(
+  rows: ReadonlyArray<MergedNotificationRow>,
+  occurrences: ReadonlyArray<NotificationFeedOccurrence>,
+  requestIdentities: ReadonlyArray<RequestNotificationIdentity | null>,
+  freshKeys: Set<string>,
+): ReadonlyArray<{
+  readonly row: MergedNotificationRow;
+  readonly requestIdentity: RequestNotificationIdentity | null;
+}> {
+  const freshEntries: {
+    readonly row: MergedNotificationRow;
+    readonly requestIdentity: RequestNotificationIdentity | null;
+  }[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (freshKeys.delete(occurrences[index].key)) {
+      freshEntries.push({
+        row,
+        requestIdentity: requestIdentities[index],
+      });
+    }
+  }
+  return freshEntries;
 }
 
 function chimeForFeedOutcome(
@@ -1155,9 +1314,14 @@ async function displayFeedOccurrences(
   requestIdentities: ReadonlyArray<RequestNotificationIdentity | null>,
   target: NotificationDisplayTarget,
 ): Promise<void> {
-  // Keep a concurrent copy available to retry if the first submission fails.
-  // Waiting also prevents host/cloud races from claiming the same local toast.
-  await awaitPendingFeedOccurrences(occurrences);
+  // Keep the empty-pending check and reservation synchronous: yielding before
+  // reserving would let same-turn host and cloud copies both observe an empty
+  // pending map and submit the same occurrence twice.
+  for (;;) {
+    const pending = pendingDeliveriesForOccurrences(occurrences);
+    if (pending.length === 0) break;
+    await Promise.all(pending);
+  }
   const requestIdentityByKey = requestIdentityMapForOccurrences(
     occurrences,
     requestIdentities,
@@ -1169,17 +1333,10 @@ async function displayFeedOccurrences(
   );
   const display = projectNotificationFeedDisplay(ready);
   if (display === null) return;
-  let release = (): void => {};
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  for (const occurrence of ready) {
-    pendingFeedOccurrences.set(occurrence.key, pending);
-    const requestIdentity = requestIdentityByKey.get(occurrence.key);
-    if (requestIdentity !== undefined) {
-      pendingRequestOccurrences.set(occurrence.key, requestIdentity);
-    }
-  }
+  const releasePending = reservePendingFeedOccurrences(
+    ready,
+    requestIdentityByKey,
+  );
   try {
     const result = await submitFeedDisplay(
       display,
@@ -1192,18 +1349,12 @@ async function displayFeedOccurrences(
         ? ready
         : (result.display?.feedOccurrences ?? []);
     const freshKeys = claimAcceptedFeedKeys(accepted, requestIdentityByKey);
-    const freshEntries: {
-      readonly row: MergedNotificationRow;
-      readonly requestIdentity: RequestNotificationIdentity | null;
-    }[] = [];
-    for (const [index, row] of rows.entries()) {
-      if (freshKeys.delete(occurrences[index].key)) {
-        freshEntries.push({
-          row,
-          requestIdentity: requestIdentities[index],
-        });
-      }
-    }
+    const freshEntries = collectFreshFeedEntries(
+      rows,
+      occurrences,
+      requestIdentities,
+      freshKeys,
+    );
     if (freshEntries.length === 0) return;
     renderNotificationToast(
       buildNotificationToastContent(freshEntries.map((entry) => entry.row)),
@@ -1212,11 +1363,7 @@ async function displayFeedOccurrences(
       freshEntries.length === 1 ? freshEntries[0].requestIdentity : null,
     );
   } finally {
-    for (const occurrence of ready) {
-      pendingFeedOccurrences.delete(occurrence.key);
-      pendingRequestOccurrences.delete(occurrence.key);
-    }
-    release();
+    releasePending();
   }
 }
 

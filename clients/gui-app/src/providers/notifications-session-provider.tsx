@@ -94,10 +94,11 @@ import {
   dismissResolvedRequestNotificationToasts,
   displayCloudSnapshotArrivals,
   displayHostChannelEmission,
+  isResolvedRequestOpenedEntry,
   playNotificationChime,
   resetNotificationRequestToastTracking,
-  resolvedRequestOpenedId,
   type ResolvedRequestToastTarget,
+  type ScopedHostNotificationId,
 } from "@/lib/notifications/notification-display";
 import {
   useAuthIdentityTransition,
@@ -741,7 +742,7 @@ function NotificationsSessionBody(
     (frame: HostNotificationsFeedFrame, hostId: string): void => {
       if (servingHostId !== hostId) return;
       dismissResolvedRequestNotificationToasts(
-        resolvedRequestTargetFromHostFeedFrame(frame),
+        resolvedRequestTargetFromHostFeedFrame(frame, hostId),
       );
       // `partitionSnapshot` is a `snapshot` for every purpose here: `@1.3`
       // defines it by extending the frozen `@1.2` snapshot, so it carries the
@@ -1310,6 +1311,7 @@ function NotificationsSessionBody(
         resolvedRequestTargetFromAcceptedPlane(
           useCloudNotificationsStore.getState().rows,
           plane,
+          servingHostId,
         ),
       );
     };
@@ -1320,7 +1322,7 @@ function NotificationsSessionBody(
       unsubscribeHost();
       unsubscribeCloud();
     };
-  }, []);
+  }, [servingHostId]);
 
   /**
    * `cloudAuthorized` is the CLOUD VERDICT, threaded in rather than read here
@@ -2021,26 +2023,29 @@ function createFallbackNotificationsWindowId(): string {
 
 interface CloudRequestToastIdentity {
   readonly requestId: string | null;
-  readonly notificationIds: ReadonlyArray<string>;
+  readonly cloudEntryId: string;
 }
 
 const EMPTY_RESOLVED_REQUEST_TARGET: ResolvedRequestToastTarget = {
   requestIds: [],
-  notificationIds: [],
+  cloudEntryIds: [],
+  hostNotificationIds: [],
 };
 
 function resolvedRequestTargetFromEntries(
   entries: ReadonlyArray<HostNotificationCloudEntryV212>,
+  originHostId: string | null,
 ): ResolvedRequestToastTarget {
   const requestIds: string[] = [];
-  const notificationIds: string[] = [];
+  const hostNotificationIds: ScopedHostNotificationId[] = [];
   for (const entry of entries) {
-    const requestId = resolvedRequestOpenedId(entry);
-    if (requestId === null) continue;
-    requestIds.push(requestId);
-    notificationIds.push(entry.id);
+    if (!isResolvedRequestOpenedEntry(entry)) continue;
+    if (entry.sourceRef !== null) {
+      requestIds.push(entry.sourceRef);
+    }
+    hostNotificationIds.push({ originHostId, id: entry.id });
   }
-  return { requestIds, notificationIds };
+  return { requestIds, cloudEntryIds: [], hostNotificationIds };
 }
 
 function requestIdsFromHostById(
@@ -2062,28 +2067,55 @@ function cloudRowRequestToastIdentity(
   row: HostNotificationsCloudFeedRowV112,
 ): CloudRequestToastIdentity | null {
   if (row.entry.kind !== "request.opened") return null;
+  // Track the unique occurrence id (`row.entryId`), never `row.coalesceKey`
+  // so removing a replaced row cannot suppress its successor sharing the same
+  // grouping key.
   return {
     requestId: row.entry.sourceRef,
-    notificationIds: [row.entry.id, row.coalesceKey, row.entryId],
+    cloudEntryId: row.entryId,
   };
 }
 
 function appendCloudIdentity(
   identity: CloudRequestToastIdentity,
   requestIds: string[],
-  notificationIds: string[],
+  cloudEntryIds: string[],
 ): void {
   if (identity.requestId !== null) {
     requestIds.push(identity.requestId);
   }
-  notificationIds.push(...identity.notificationIds);
+  cloudEntryIds.push(identity.cloudEntryId);
+}
+
+function appendResolvedHostDeltaEntries(
+  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
+  originHostId: string | null,
+  unresolvedDeltaRequestIds: Set<string>,
+  target: {
+    readonly requestIds: string[];
+    readonly hostNotificationIds: ScopedHostNotificationId[];
+  },
+): void {
+  for (const entry of entries) {
+    if (entry.kind !== "request.opened") continue;
+    if (entry.resolvedAt === null) {
+      if (entry.sourceRef !== null) {
+        unresolvedDeltaRequestIds.add(entry.sourceRef);
+      }
+      continue;
+    }
+    if (entry.sourceRef !== null) {
+      target.requestIds.push(entry.sourceRef);
+    }
+    target.hostNotificationIds.push({ originHostId, id: entry.id });
+  }
 }
 
 function appendResolvedCloudCopyEntries(
   cloudRows: CloudNotificationsState["rows"],
   appliedJoin: NonNullable<NotificationHostPlane["appliedJoin"]>,
   unresolvedDeltaRequestIds: ReadonlySet<string>,
-  target: { readonly requestIds: string[]; readonly notificationIds: string[] },
+  target: { readonly requestIds: string[]; readonly cloudEntryIds: string[] },
 ): void {
   for (const [entryId, patch] of appliedJoin.patches) {
     if (patch.resolvedAt === null) continue;
@@ -2091,7 +2123,7 @@ function appendResolvedCloudCopyEntries(
     const identity =
       row === undefined ? null : cloudRowRequestToastIdentity(row);
     if (identity !== null) {
-      appendCloudIdentity(identity, target.requestIds, target.notificationIds);
+      appendCloudIdentity(identity, target.requestIds, target.cloudEntryIds);
     }
   }
   for (const entryId of appliedJoin.hiddenIds) {
@@ -2105,55 +2137,65 @@ function appendResolvedCloudCopyEntries(
     ) {
       continue;
     }
-    appendCloudIdentity(identity, target.requestIds, target.notificationIds);
+    appendCloudIdentity(identity, target.requestIds, target.cloudEntryIds);
   }
 }
 
 function resolvedRequestTargetFromAcceptedPlane(
   cloudRows: CloudNotificationsState["rows"],
   plane: NotificationHostPlane,
+  servingHostId: string | null,
 ): ResolvedRequestToastTarget {
   const requestIds: string[] = [];
-  const notificationIds: string[] = [];
+  const cloudEntryIds: string[] = [];
+  const hostNotificationIds: ScopedHostNotificationId[] = [];
   const unresolvedDeltaRequestIds = new Set<string>();
-  const deltaEntries = [
-    ...(plane.reading === "delta" ? Object.values(plane.hostById) : []),
-    ...plane.otherOrigins.flatMap((origin) =>
-      origin.reading === "delta" ? Object.values(origin.byId) : [],
-    ),
-  ];
-  for (const entry of deltaEntries) {
-    if (entry.kind !== "request.opened") continue;
-    if (entry.resolvedAt === null) {
-      if (entry.sourceRef !== null) {
-        unresolvedDeltaRequestIds.add(entry.sourceRef);
-      }
-      continue;
-    }
-    if (entry.sourceRef !== null) requestIds.push(entry.sourceRef);
-    notificationIds.push(entry.id);
+  if (plane.reading === "delta") {
+    appendResolvedHostDeltaEntries(
+      Object.values(plane.hostById),
+      servingHostId,
+      unresolvedDeltaRequestIds,
+      { requestIds, hostNotificationIds },
+    );
+  }
+  for (const origin of plane.otherOrigins) {
+    if (origin.reading !== "delta") continue;
+    appendResolvedHostDeltaEntries(
+      Object.values(origin.byId),
+      origin.hostId,
+      unresolvedDeltaRequestIds,
+      { requestIds, hostNotificationIds },
+    );
   }
   if (plane.appliedJoin !== null) {
     appendResolvedCloudCopyEntries(
       cloudRows,
       plane.appliedJoin,
       unresolvedDeltaRequestIds,
-      { requestIds, notificationIds },
+      { requestIds, cloudEntryIds },
     );
   }
-  return { requestIds, notificationIds };
+  return { requestIds, cloudEntryIds, hostNotificationIds };
+}
+
+function scopeHostNotificationIds(
+  originHostId: string | null,
+  ids: ReadonlyArray<string>,
+): ScopedHostNotificationId[] {
+  return ids.map((id) => ({ originHostId, id }));
 }
 
 function resolvedRequestTargetFromHostFeedFrame(
   frame: HostNotificationsFeedFrame,
+  originHostId: string | null,
 ): ResolvedRequestToastTarget {
   switch (frame.kind) {
     case "snapshot":
     case "partitionSnapshot":
-      return resolvedRequestTargetFromEntries([
-        ...frame.attention.entries,
-        ...frame.recent.entries,
-      ]);
+      return resolvedRequestTargetFromEntries(
+        [...frame.attention.entries, ...frame.recent.entries],
+        originHostId,
+      );
     case "copyDelta":
       // Accepted copy deltas (serving host and other origins) are reconciled
       // through `getNotificationHostPlane()` so version checks are honored.
@@ -2162,22 +2204,34 @@ function resolvedRequestTargetFromHostFeedFrame(
       return {
         requestIds:
           frame.resolvedAt === null ? [] : requestIdsFromHostById(frame.ids),
-        notificationIds: [
+        cloudEntryIds: [],
+        hostNotificationIds: scopeHostNotificationIds(originHostId, [
           ...(frame.resolvedAt === null ? [] : frame.ids),
           ...frame.removedIds,
-        ],
+        ]),
       };
     case "removed":
     case "cleared":
-      return { requestIds: [], notificationIds: frame.removedIds };
-    case "upserted": {
-      const resolvedId = resolvedRequestOpenedId(frame.entry);
       return {
-        requestIds: resolvedId === null ? [] : [resolvedId],
-        notificationIds:
-          resolvedId === null
-            ? frame.removedIds
-            : [frame.entry.id, ...frame.removedIds],
+        requestIds: [],
+        cloudEntryIds: [],
+        hostNotificationIds: scopeHostNotificationIds(
+          originHostId,
+          frame.removedIds,
+        ),
+      };
+    case "upserted": {
+      const resolved = isResolvedRequestOpenedEntry(frame.entry);
+      return {
+        requestIds:
+          resolved && frame.entry.sourceRef !== null
+            ? [frame.entry.sourceRef]
+            : [],
+        cloudEntryIds: [],
+        hostNotificationIds: scopeHostNotificationIds(
+          originHostId,
+          resolved ? [frame.entry.id, ...frame.removedIds] : frame.removedIds,
+        ),
       };
     }
   }
@@ -2191,25 +2245,35 @@ function reconcileCloudResolvedRequests(
   readonly nextUnresolved: ReadonlyMap<string, CloudRequestToastIdentity>;
 } {
   const nextUnresolved = new Map<string, CloudRequestToastIdentity>();
+  const unresolvedRequestIds = new Set<string>();
   const requestIds: string[] = [];
-  const notificationIds: string[] = [];
+  const cloudEntryIds: string[] = [];
   for (const row of rows) {
     if (row.entry.kind !== "request.opened") continue;
     const identity = cloudRowRequestToastIdentity(row);
     if (identity === null) continue;
     if (row.entry.resolvedAt === null) {
       nextUnresolved.set(row.entryId, identity);
+      if (identity.requestId !== null) {
+        unresolvedRequestIds.add(identity.requestId);
+      }
     } else {
-      appendCloudIdentity(identity, requestIds, notificationIds);
+      appendCloudIdentity(identity, requestIds, cloudEntryIds);
     }
   }
   for (const [entryId, identity] of previousUnresolved) {
     if (!nextUnresolved.has(entryId)) {
-      appendCloudIdentity(identity, requestIds, notificationIds);
+      cloudEntryIds.push(identity.cloudEntryId);
+      if (
+        identity.requestId !== null &&
+        !unresolvedRequestIds.has(identity.requestId)
+      ) {
+        requestIds.push(identity.requestId);
+      }
     }
   }
   return {
-    resolvedTarget: { requestIds, notificationIds },
+    resolvedTarget: { requestIds, cloudEntryIds, hostNotificationIds: [] },
     nextUnresolved,
   };
 }

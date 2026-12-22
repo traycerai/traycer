@@ -1146,6 +1146,112 @@ describe("host channel emission focus gate", () => {
     expect(toastCalls).toHaveLength(1);
   });
 
+  it("submits concurrent host and cloud copies of one occurrence once", async () => {
+    let resolveShow: (outcome: NotificationShowOutcome) => void = () => {};
+    const target = {
+      ...displayTarget(),
+      showNotification: vi.fn(
+        () =>
+          new Promise<NotificationShowOutcome>((resolve) => {
+            resolveShow = resolve;
+          }),
+      ),
+    };
+    const host = {
+      ...hostEntry("request.opened:shared", "chat-1", null),
+      kind: "request.opened" as const,
+      sourceRef: "req-shared",
+      outcome: null,
+      resolvedAt: null,
+    };
+    const cloud = {
+      ...cloudRow("cloud-shared", "chat-1", "stream-host-1", null),
+      coalesceKey: "request.opened:shared",
+      entry: {
+        ...host,
+        id: "request.opened:shared",
+      },
+    };
+    const hostPending = displayHostChannelEmission(
+      [host],
+      target,
+      "stream-host-1",
+    );
+    const cloudPending = displayCloudSnapshotArrivals([cloud], target);
+
+    expect(target.showNotification).toHaveBeenCalledOnce();
+    resolveShow("presented");
+    await Promise.all([hostPending, cloudPending]);
+  });
+
+  it("does not suppress a second cloud occurrence that shares the first coalesceKey", async () => {
+    const first = {
+      ...cloudRow("e1", "chat-1", "stream-host-1", null),
+      coalesceKey: "request.opened:chat-1",
+      entry: {
+        ...hostEntry("request.opened:chat-1", "chat-1", null),
+        kind: "request.opened" as const,
+        sourceRef: "req-1",
+        outcome: null,
+        resolvedAt: null,
+      },
+    };
+    const second = {
+      ...cloudRow("e2", "chat-1", "stream-host-1", null),
+      coalesceKey: "request.opened:chat-1",
+      entry: {
+        ...first.entry,
+        sourceRef: "req-2",
+      },
+    };
+    const firstTarget = displayTarget();
+    await displayCloudSnapshotArrivals([first], firstTarget);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      cloudEntryIds: ["e1"],
+      hostNotificationIds: [],
+    });
+    const secondTarget = displayTarget();
+    await displayCloudSnapshotArrivals([second], secondTarget);
+    expect(secondTarget.showNotification).toHaveBeenCalledOnce();
+  });
+
+  it("skips resolved unread request.opened entries with no sourceRef in both feeds", async () => {
+    const hostTarget = displayTarget();
+    await displayHostChannelEmission(
+      [
+        {
+          ...hostEntry("request.opened:null-ref", "chat-1", null),
+          kind: "request.opened",
+          sourceRef: null,
+          outcome: null,
+          resolvedAt: 10,
+        },
+      ],
+      hostTarget,
+      "stream-host-1",
+    );
+    const cloudTarget = displayTarget();
+    await displayCloudSnapshotArrivals(
+      [
+        {
+          ...cloudRow("null-ref-entry", "chat-1", "stream-host-1", null),
+          coalesceKey: "request.opened:null-ref",
+          entry: {
+            ...hostEntry("request.opened:null-ref", "chat-1", null),
+            kind: "request.opened",
+            sourceRef: null,
+            outcome: null,
+            resolvedAt: 10,
+          },
+        },
+      ],
+      cloudTarget,
+    );
+    expect(hostTarget.showNotification).not.toHaveBeenCalled();
+    expect(cloudTarget.showNotification).not.toHaveBeenCalled();
+  });
+
   describe("when a kind's Notify switch is off", () => {
     function failureOff() {
       return {
@@ -2272,11 +2378,13 @@ describe("dismissing resolved request.opened toasts", () => {
 
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-1"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-1"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
 
     expect(toastDismissCalls).toEqual([replaceKey]);
@@ -2290,7 +2398,8 @@ describe("dismissing resolved request.opened toasts", () => {
 
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-1"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
 
     expect(toastDismissCalls).toEqual([]);
@@ -2341,10 +2450,78 @@ describe("dismissing resolved request.opened toasts", () => {
     expect(toastCalls).toHaveLength(1);
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-relayed"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
 
     expect(toastDismissCalls).toEqual([replaceKey]);
+  });
+
+  it("scopes host wire IDs by origin host", async () => {
+    const hostA = {
+      ...requestRow("req-a", "chat-a"),
+      sourceId: "request.opened:shared",
+    };
+    const hostB = {
+      ...requestRow("req-b", "chat-b"),
+      sourceId: "request.opened:shared",
+    };
+    const target = displayTarget();
+    displayNotificationRows([hostA], target, "host-a");
+    displayNotificationRows([hostB], target, "host-b");
+    const keyA = notificationReplaceKey(hostA);
+    const keyB = notificationReplaceKey(hostB);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [
+        { originHostId: "host-a", id: "request.opened:shared" },
+      ],
+    });
+    expect(toastDismissCalls).toEqual([keyA]);
+
+    const hostBShowNotification = vi.fn((): Promise<NotificationShowOutcome> =>
+      Promise.resolve("presented"),
+    );
+    const hostBArrivalTarget = {
+      ...displayTarget(),
+      showNotification: hostBShowNotification,
+    };
+    const hostBNextEntry = {
+      ...hostEntry("request.opened:shared", "chat-b-next", null),
+      kind: "request.opened" as const,
+      sourceRef: "req-b-next",
+      outcome: null,
+      resolvedAt: null,
+      payload: {
+        kind: "agent_request" as const,
+        epicId: "epic-1",
+        chatId: "chat-b-next",
+        chatTitle: "Chat",
+        taskTitle: "Task",
+        requestId: "req-b-next",
+        requestKind: "input" as const,
+      },
+    };
+    await displayHostChannelEmission(
+      [hostBNextEntry],
+      hostBArrivalTarget,
+      "host-b",
+    );
+    expect(hostBShowNotification).toHaveBeenCalledOnce();
+    const keyBNext = notificationReplaceKey({
+      ...requestRow("req-b-next", "chat-b-next"),
+      sourceId: "request.opened:shared",
+    });
+
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [
+        { originHostId: "host-b", id: "request.opened:shared" },
+      ],
+    });
+    expect(toastDismissCalls).toEqual([keyA, keyB, keyBNext]);
   });
 
   it("remembers resolution while native display is pending and ignores a late relay", async () => {
@@ -2356,12 +2533,17 @@ describe("dismissing resolved request.opened toasts", () => {
         () =>
           new Promise<NotificationShowOutcome>((resolve) => {
             showGate.resolve = resolve;
+            showStartedResolve();
           }),
       ),
       playChime: vi.fn(),
       onToastClick: vi.fn(),
       notifies: () => true,
     };
+    let showStartedResolve: () => void = () => {};
+    const showStarted = new Promise<void>((resolve) => {
+      showStartedResolve = resolve;
+    });
     const request = {
       ...requestRow("secret-c", "chat-1"),
       sourceId: "request.opened:chat-secret-c:secret-c",
@@ -2389,9 +2571,13 @@ describe("dismissing resolved request.opened toasts", () => {
       "origin-host-1",
     );
     const replaceKey = notificationReplaceKey(request);
+    await showStarted;
+    expect(target.showNotification).toHaveBeenCalledOnce();
+    expect(showGate.resolve).not.toBeNull();
     dismissResolvedRequestNotificationToasts({
       requestIds: ["secret-c"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
     const newer = { ...row("Newer notification"), feedId: request.feedId };
     displayNotificationRows([newer], displayTarget(), "origin-host-1");
@@ -2447,7 +2633,13 @@ describe("dismissing resolved request.opened toasts", () => {
     displayNotificationRows([composite], displayTarget(), "origin-host-1");
     dismissResolvedRequestNotificationToasts({
       requestIds: [],
-      notificationIds: ["request.opened:chat-secret-c:secret-c"],
+      cloudEntryIds: [],
+      hostNotificationIds: [
+        {
+          originHostId: "origin-host-1",
+          id: "request.opened:chat-secret-c:secret-c",
+        },
+      ],
     });
     expect(toastDismissCalls).toEqual([replaceKey]);
 
@@ -2456,7 +2648,8 @@ describe("dismissing resolved request.opened toasts", () => {
     displayNotificationRows([composite], displayTarget(), "origin-host-1");
     dismissResolvedRequestNotificationToasts({
       requestIds: ["secret-c"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
     expect(toastDismissCalls).toEqual([replaceKey]);
   });
@@ -2471,22 +2664,45 @@ describe("dismissing resolved request.opened toasts", () => {
     firstDismiss?.();
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-2"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
     expect(toastDismissCalls).toEqual([replaceKey]);
 
-    const secondAutoClose = toastCalls[1]?.options.onAutoClose;
-    secondAutoClose?.();
+    const activeAutoClose = requestRow("req-active-auto", "chat-active-auto");
+    displayNotificationRows(
+      [activeAutoClose],
+      displayTarget(),
+      "origin-host-1",
+    );
+    const autoCloseReplaceKey = notificationReplaceKey(activeAutoClose);
+    toastCalls.at(-1)?.options.onAutoClose?.();
     dismissResolvedRequestNotificationToasts({
-      requestIds: ["req-2"],
-      notificationIds: [],
+      requestIds: ["req-active-auto"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
-    expect(toastDismissCalls).toEqual([replaceKey]);
+    expect(toastDismissCalls).not.toContain(autoCloseReplaceKey);
+
+    const activeDismiss = requestRow(
+      "req-active-dismiss",
+      "chat-active-dismiss",
+    );
+    displayNotificationRows([activeDismiss], displayTarget(), "origin-host-1");
+    const dismissReplaceKey = notificationReplaceKey(activeDismiss);
+    toastCalls.at(-1)?.options.onDismiss?.();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-active-dismiss"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    expect(toastDismissCalls).not.toContain(dismissReplaceKey);
 
     displayNotificationRows([first], displayTarget(), "origin-host-1");
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-1"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
     resetNotificationRequestToastTracking();
     toastDismissCalls.length = 0;
@@ -2522,7 +2738,8 @@ describe("dismissing resolved request.opened toasts", () => {
     expect(toastCalls.at(-1)?.options.onDismiss).toBeDefined();
     dismissResolvedRequestNotificationToasts({
       requestIds: ["req-1"],
-      notificationIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
     });
     expect(toastDismissCalls).toEqual([replaceKey]);
   });
