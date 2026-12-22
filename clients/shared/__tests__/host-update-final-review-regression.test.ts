@@ -288,6 +288,11 @@ describe("Ticket 02 final-review OSS enforcement", () => {
         "legacy-reexport",
         'export { startHostServiceLegacy as start } from "../host/update-mutation";',
       ],
+      [
+        "escaped-name",
+        "await startHostServiceWithout\\u0041ttempt(controller, label);",
+      ],
+      ["escaped-reexport", 'export * from "../host/update\\x2dmutation";'],
     ] as const;
     expect(
       fixtures
