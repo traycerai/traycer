@@ -98,13 +98,18 @@ interface EnvOverrideChoiceCandidate {
  */
 type EnvOverrideOsScope = HostOs | "projected" | null;
 
+/** Below every stored revision. Not `-1n`: some consumers compile below ES2020. */
+const UNKNOWN_REVISION = BigInt(-1);
+
 function parseRevision(value: bigint | number | string | null): bigint {
-  if (value === null) return -1n;
+  if (value === null) return UNKNOWN_REVISION;
   if (typeof value === "bigint") return value;
   if (typeof value === "number") {
-    return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : -1n;
+    return Number.isSafeInteger(value) && value >= 0
+      ? BigInt(value)
+      : UNKNOWN_REVISION;
   }
-  return /^(0|[1-9][0-9]*)$/.test(value) ? BigInt(value) : -1n;
+  return /^(0|[1-9][0-9]*)$/.test(value) ? BigInt(value) : UNKNOWN_REVISION;
 }
 
 function isRowApplicable(
