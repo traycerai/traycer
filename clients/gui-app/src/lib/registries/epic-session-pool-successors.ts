@@ -9,6 +9,8 @@ interface PoolSuccessorOptions {
   readonly open: () => OpenEpicStoreHandle;
   readonly backoff: SessionRebuildBackoff;
   readonly deadline: number;
+  /** Whether an attempt has the task's conversion to show in place of its content. */
+  readonly showsConversion: (handle: OpenEpicStoreHandle) => boolean;
   readonly onDelay: (atCapacity: boolean) => void;
   readonly onExhausted: () => void;
   readonly onBuildError: (cause: unknown) => void;
@@ -81,6 +83,7 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       state.poolTaskStatus === "replace" ||
       state.poolTaskStatus === "refused" ||
       state.poolTaskStatus === "unserved" ||
+      options.showsConversion(handle) ||
       (state.snapshotLoaded && state.poolTaskStatus === "status-ready")
     ) {
       stop(handle);
