@@ -1602,4 +1602,64 @@ describe("resource charts", () => {
       single.chart.dispose();
     }
   });
+
+  it("shows first, middle and last date labels on daily windows without clipping", async () => {
+    const start = Date.parse("2026-09-24T00:00:00Z");
+    const cases: ReadonlyArray<{
+      readonly length: number;
+      readonly width: number;
+    }> = [
+      { length: 7, width: 185 },
+      { length: 30, width: 330 },
+      { length: 90, width: 330 },
+      { length: 90, width: 490 },
+    ];
+    for (const scenario of cases) {
+      cleanup();
+      calls.options = [];
+      const at = Array.from(
+        { length: scenario.length },
+        (_, index) => start + index * 86_400_000,
+      );
+      const used = emptySeries(scenario.length);
+      used.avg[0] = 5;
+      used.peak[0] = 5;
+      used.sandboxes[0] = 1;
+      render(
+        <ResourceCharts
+          data={{
+            ...response,
+            grain: "day",
+            at,
+            asleep: Array<boolean>(scenario.length).fill(false),
+            running: Array<number>(scenario.length).fill(1),
+            cpuUsed: used,
+            cpuGiven: emptySeries(scenario.length),
+            memoryUsed: emptySeries(scenario.length),
+            memoryGiven: emptySeries(scenario.length),
+            diskUsed: emptySeries(scenario.length),
+            diskGiven: emptySeries(scenario.length),
+            keptAsleep: emptySeries(scenario.length),
+          }}
+          loading={false}
+          unavailable={false}
+          retry={() => {}}
+          totals={false}
+          layout="detail"
+        />,
+      );
+      const rendered = await svgFor(calls.options[0], scenario.width, 132);
+      try {
+        const labels = xAxisDateLabels(rendered.chart);
+        expect(labels).toHaveLength(3);
+        expect(new Set(labels.map((label) => label.text)).size).toBe(3);
+        for (const label of labels) {
+          expect(label.left).toBeGreaterThanOrEqual(0);
+          expect(label.right).toBeLessThanOrEqual(scenario.width);
+        }
+      } finally {
+        rendered.chart.dispose();
+      }
+    }
+  });
 });

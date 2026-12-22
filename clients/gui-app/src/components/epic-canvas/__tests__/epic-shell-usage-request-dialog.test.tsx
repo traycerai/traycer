@@ -545,7 +545,7 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     ).toBe("page");
   });
 
-  it("opens a sandbox's detail when its row is clicked in the menu's Usage dialog", async () => {
+  it("opens a sandbox's detail in the same menu dialog and preserves the picked window back to Overview", async () => {
     taskSandboxFixture.hosts = [
       {
         hostId: "host-sandbox-2",
@@ -566,15 +566,21 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     await openMenuDialog();
 
     const user = userEvent.setup();
+    await user.click(screen.getByTestId("usage-window-30"));
+    expect(
+      screen.getByTestId("usage-window-30").getAttribute("aria-selected"),
+    ).toBe("true");
+
     await user.click(await screen.findByRole("button", { name: "Second box" }));
 
     expect(
       await screen.findByRole("heading", { name: "Second box" }),
     ).not.toBeNull();
-    await waitFor(() => {
-      expect(screen.getByTestId("menu-dialog-open").dataset.open).toBe("false");
-    });
+    expect(screen.getByTestId("menu-dialog-open").dataset.open).toBe("true");
     expect(usageDialogs()).toHaveLength(1);
+    expect(
+      screen.getByTestId("usage-window-30").getAttribute("aria-selected"),
+    ).toBe("true");
     expect(useSandboxUsageNavigation.getState().request).toMatchObject({
       epicId: EPIC_ID,
       sandboxId: "sandbox-2",
@@ -587,6 +593,9 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     });
     expect(screen.queryByRole("heading", { name: "Second box" })).toBeNull();
     expect(usageDialogs()).toHaveLength(1);
+    expect(
+      screen.getByTestId("usage-window-30").getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("shows a clicked sandbox inside the menu dialog itself when no active request dialog is mounted", async () => {
@@ -646,7 +655,7 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
   });
 
-  it("closes the menu's dialog and shows that sandbox in the task's request dialog, one dialog and not two", async () => {
+  it("keeps the menu's dialog open for the picked sandbox while silencing the task's request dialog, one dialog and not two", async () => {
     await openMenuDialog();
 
     act(() => {
@@ -656,10 +665,15 @@ describe("a sandbox picked in the menu's Usage dialog", () => {
     expect(
       await screen.findByRole("heading", { name: "Second box" }),
     ).not.toBeNull();
-    await waitFor(() => {
-      expect(screen.getByTestId("menu-dialog-open").dataset.open).toBe("false");
-    });
+    expect(screen.getByTestId("menu-dialog-open").dataset.open).toBe("true");
     expect(usageDialogs()).toHaveLength(1);
+
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => {
+      expect(usageDialogs()).toHaveLength(0);
+    });
+    expect(screen.getByTestId("menu-dialog-open").dataset.open).toBe("false");
+    expect(useSandboxUsageNavigation.getState().request).toBeNull();
   });
 
   it("returns to the overview from the sandbox's Overview control, clearing the request", async () => {

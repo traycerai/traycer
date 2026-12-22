@@ -9,28 +9,28 @@ interface SandboxUsageNavigation {
     readonly origin?: "card" | "task";
     readonly viewerId?: string | null;
   } | null;
-  readonly requestDialogCounts: Readonly<Record<string, number>>;
+  readonly openMenuDialogCounts: Readonly<Record<string, number>>;
 }
 
 export const useSandboxUsageNavigation = create<SandboxUsageNavigation>(() => ({
   request: null,
-  requestDialogCounts: {},
+  openMenuDialogCounts: {},
 }));
 
-export function registerSandboxUsageRequestDialog(epicId: string): () => void {
+export function registerOpenUsageMenuDialog(epicId: string): () => void {
   useSandboxUsageNavigation.setState((state) => ({
-    requestDialogCounts: {
-      ...state.requestDialogCounts,
-      [epicId]: (state.requestDialogCounts[epicId] ?? 0) + 1,
+    openMenuDialogCounts: {
+      ...state.openMenuDialogCounts,
+      [epicId]: (state.openMenuDialogCounts[epicId] ?? 0) + 1,
     },
   }));
   return () => {
     useSandboxUsageNavigation.setState((state) => {
-      const next = (state.requestDialogCounts[epicId] ?? 0) - 1;
-      const counts = { ...state.requestDialogCounts };
+      const next = (state.openMenuDialogCounts[epicId] ?? 0) - 1;
+      const counts = { ...state.openMenuDialogCounts };
       if (next <= 0) delete counts[epicId];
       else counts[epicId] = next;
-      return { requestDialogCounts: counts };
+      return { openMenuDialogCounts: counts };
     });
   };
 }

@@ -20,7 +20,7 @@ import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dial
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clearSandboxUsage,
-  registerSandboxUsageRequestDialog,
+  registerOpenUsageMenuDialog,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -51,9 +51,8 @@ function EpicUsageRequestDialogBody(props: {
   const sessionClient = useHostClientForHostId(sessionHostId);
   // The overview a person goes back to from a sandbox's usage.
   const [overview, setOverview] = useState(false);
-  useEffect(
-    () => registerSandboxUsageRequestDialog(props.epicId),
-    [props.epicId],
+  const hasOpenMenuDialog = useSandboxUsageNavigation(
+    (state) => (state.openMenuDialogCounts[props.epicId] ?? 0) > 0,
   );
   const request = useSandboxUsageNavigation((state) => state.request);
   const viewerId = useAuthStore((state) =>
@@ -62,19 +61,20 @@ function EpicUsageRequestDialogBody(props: {
       : null,
   );
   const matchingRequest = request?.epicId === props.epicId ? request : null;
-  const requestRef = useRef(matchingRequest);
+  const requestRef = useRef(hasOpenMenuDialog ? null : matchingRequest);
   useLayoutEffect(() => {
-    requestRef.current = matchingRequest;
-  }, [matchingRequest]);
+    requestRef.current = hasOpenMenuDialog ? null : matchingRequest;
+  }, [hasOpenMenuDialog, matchingRequest]);
   useEffect(() => {
     if (
+      !hasOpenMenuDialog &&
       matchingRequest !== null &&
       (viewerId === null || matchingRequest.viewerId !== viewerId)
     ) {
       if (useSandboxUsageNavigation.getState().request === matchingRequest)
         clearSandboxUsage();
     }
-  }, [matchingRequest, viewerId]);
+  }, [hasOpenMenuDialog, matchingRequest, viewerId]);
   useEffect(
     () => () => {
       const current = requestRef.current;
@@ -91,7 +91,8 @@ function EpicUsageRequestDialogBody(props: {
       ? matchingRequest.sandboxId
       : null;
 
-  if (!overview && selectedSandboxId === null) return null;
+  if (hasOpenMenuDialog || (!overview && selectedSandboxId === null))
+    return null;
 
   return (
     <EpicUsageDialog
@@ -172,9 +173,7 @@ function EpicUsageMenuDialogBody(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const target = useEpicUsageTarget();
-  const hasRequestDialog = useSandboxUsageNavigation(
-    (state) => (state.requestDialogCounts[props.epicId] ?? 0) > 0,
-  );
+  const active = props.open && target !== null;
   const request = useSandboxUsageNavigation((state) => state.request);
   const viewerId = useAuthStore((state) =>
     state.status === "signed-in"
@@ -186,45 +185,36 @@ function EpicUsageMenuDialogBody(props: {
     viewerId !== null && matchingRequest?.viewerId === viewerId
       ? matchingRequest.sandboxId
       : null;
-  const { open, onOpenChange } = props;
-  // A sandbox picked in this dialog is a request the active task's one
-  // request dialog (`EpicUsageRequestDialog`) opens on, with its way back to
-  // the overview: while that dialog is mounted, this one closes rather than
-  // stay under it. When no request dialog is mounted (for example an inactive
-  // task's hover card), this dialog shows the picked sandbox itself.
-  useEffect(() => {
-    if (open && hasRequestDialog && selectedSandboxId !== null)
-      onOpenChange(false);
-  }, [hasRequestDialog, onOpenChange, open, selectedSandboxId]);
+  const ownedRequestRef = useRef(active ? matchingRequest : null);
+  useLayoutEffect(() => {
+    ownedRequestRef.current = active ? matchingRequest : null;
+  }, [active, matchingRequest]);
+  // While this dialog is open it owns any sandbox request for this task,
+  // keeping the same dialog instance (and its window, metric and grouping)
+  // while `EpicUsageRequestDialog` stays silent.
+  useLayoutEffect(() => {
+    if (!active) return;
+    const unregister = registerOpenUsageMenuDialog(props.epicId);
+    return () => {
+      const current = ownedRequestRef.current;
+      if (
+        current !== null &&
+        useSandboxUsageNavigation.getState().request === current
+      )
+        clearSandboxUsage();
+      unregister();
+    };
+  }, [active, props.epicId]);
   useEffect(() => {
     if (
-      open &&
-      !hasRequestDialog &&
+      active &&
       matchingRequest !== null &&
       (viewerId === null || matchingRequest.viewerId !== viewerId)
     ) {
       if (useSandboxUsageNavigation.getState().request === matchingRequest)
         clearSandboxUsage();
     }
-  }, [hasRequestDialog, matchingRequest, open, viewerId]);
-  const ownedRequestRef = useRef(matchingRequest);
-  const hasRequestDialogRef = useRef(hasRequestDialog);
-  useLayoutEffect(() => {
-    ownedRequestRef.current = open ? matchingRequest : null;
-    hasRequestDialogRef.current = hasRequestDialog;
-  }, [hasRequestDialog, matchingRequest, open]);
-  useEffect(
-    () => () => {
-      const current = ownedRequestRef.current;
-      if (
-        !hasRequestDialogRef.current &&
-        current !== null &&
-        useSandboxUsageNavigation.getState().request === current
-      )
-        clearSandboxUsage();
-    },
-    [],
-  );
+  }, [active, matchingRequest, viewerId]);
   if (target === null) return null;
   const clearOwnRequest = (): void => {
     if (useSandboxUsageNavigation.getState().request?.epicId === props.epicId)
@@ -234,14 +224,14 @@ function EpicUsageMenuDialogBody(props: {
     <EpicUsageDialog
       epicId={props.epicId}
       client={target.client}
-      open={open}
+      open={props.open}
       onOpenChange={(next) => {
-        if (!next && !hasRequestDialog) clearOwnRequest();
-        onOpenChange(next);
+        if (!next) clearOwnRequest();
+        props.onOpenChange(next);
       }}
       chatTitles={null}
-      selectedSandboxId={hasRequestDialog ? null : selectedSandboxId}
-      onSandboxOverview={hasRequestDialog ? () => undefined : clearOwnRequest}
+      selectedSandboxId={selectedSandboxId}
+      onSandboxOverview={clearOwnRequest}
     />
   );
 }

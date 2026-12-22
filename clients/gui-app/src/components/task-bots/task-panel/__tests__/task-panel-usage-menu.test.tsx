@@ -457,7 +457,7 @@ describe("the task panel's More menu, Usage", () => {
     });
   });
 
-  it("gives way to the request dialog when a sandbox is picked in it: that sandbox shown, one dialog, and Overview returns to the overview", async () => {
+  it("shows a picked sandbox in the menu's Usage dialog: one dialog, and Overview returns to the overview", async () => {
     await openUsageFromMenu();
 
     act(() => {
