@@ -267,19 +267,24 @@ const rawNestedFocus: NavigateNestedFocus = (_epicId, _tabId, prepare) =>
  */
 function seedCanvasWithTerminalTile(): void {
   testState.canvasStore.canvasByTabId = {
-    [VIEW_TAB_ID]: {
-      root: {
-        kind: "pane",
-        id: "group-a",
-        tabInstanceIds: [TERMINAL_TILE.instanceId],
-        activeTabId: TERMINAL_TILE.instanceId,
-        previewTabId: null,
-        activationHistory: [TERMINAL_TILE.instanceId],
-      },
-      activePaneId: "group-a",
-      tilesByInstanceId: { [TERMINAL_TILE.instanceId]: TERMINAL_TILE },
-      sizesByGroupId: {},
+    [VIEW_TAB_ID]: canvasHolding(TERMINAL_TILE),
+  };
+}
+
+/** A canvas whose one pane, `group-a`, holds `tile`. */
+function canvasHolding(tile: { readonly instanceId: string }) {
+  return {
+    root: {
+      kind: "pane",
+      id: "group-a",
+      tabInstanceIds: [tile.instanceId],
+      activeTabId: tile.instanceId,
+      previewTabId: null,
+      activationHistory: [tile.instanceId],
     },
+    activePaneId: "group-a",
+    tilesByInstanceId: { [tile.instanceId]: tile },
+    sizesByGroupId: {},
   };
 }
 
@@ -1343,9 +1348,52 @@ describe("root dnd commits - a dropped file's line", () => {
   function resetRevealRequests(): void {
     resetStores();
     useWorkspaceFileRevealStore.setState({ targetsByKey: {} }, true);
+    testState.canvasStore.insertNodeOnTabStrip = vi.fn();
+    testState.canvasStore.splitPaneWithNode = vi.fn();
   }
 
-  beforeEach(resetRevealRequests);
+  /** The store's double, holding the file in whichever view a drop opens it. */
+  function holdDroppedTiles(): void {
+    testState.canvasStore.insertNodeOnTabStrip = vi.fn((viewTabId: string) => {
+      testState.canvasStore.canvasByTabId = {
+        [viewTabId]: canvasHolding(FILE_REF),
+      };
+    });
+    testState.canvasStore.openTileInNewTab = vi.fn(() => {
+      testState.canvasStore.canvasByTabId = {
+        "new-tab": canvasHolding(FILE_REF),
+      };
+      return "new-tab";
+    });
+  }
+
+  function canvasDrop(
+    reveal: typeof LINE | null,
+    position: "center" | "right",
+  ): boolean {
+    return commitResolvedCanvasDrop(
+      {
+        source: fileSource(reveal),
+        target: {
+          kind: "artifact-tab-group-body",
+          viewTabId: VIEW_TAB_ID,
+          groupId: "group-a",
+          tabCount: 0,
+        },
+        preview: {
+          kind: "artifact-tab-group-body",
+          groupId: "group-a",
+          position,
+        },
+      },
+      rawNestedFocus,
+    );
+  }
+
+  beforeEach(() => {
+    resetRevealRequests();
+    holdDroppedTiles();
+  });
   afterEach(resetRevealRequests);
 
   it.each([
@@ -1358,25 +1406,8 @@ describe("root dnd commits - a dropped file's line", () => {
   ])(
     "asks the view a canvas drop lands in, for a file naming $file",
     ({ reveal, requested }) => {
-      const placed = commitResolvedCanvasDrop(
-        {
-          source: fileSource(reveal),
-          target: {
-            kind: "artifact-tab-group-body",
-            viewTabId: VIEW_TAB_ID,
-            groupId: "group-a",
-            tabCount: 0,
-          },
-          preview: {
-            kind: "artifact-tab-group-body",
-            groupId: "group-a",
-            position: "center",
-          },
-        },
-        rawNestedFocus,
-      );
+      expect(canvasDrop(reveal, "center")).toBe(true);
 
-      expect(placed).toBe(true);
       expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual(
         requested,
       );
@@ -1389,8 +1420,6 @@ describe("root dnd commits - a dropped file's line", () => {
   ])(
     "asks the view a header strip drop opens, for a file naming $file",
     ({ reveal, requested }) => {
-      testState.canvasStore.openTileInNewTab = vi.fn(() => "new-tab");
-
       expect(commitHeaderStripDrop(fileSource(reveal), 0)).not.toBeNull();
 
       expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual(
@@ -1398,6 +1427,30 @@ describe("root dnd commits - a dropped file's line", () => {
       );
     },
   );
+
+  it("asks for no line when the drop's pane is gone and no tile opens", () => {
+    // The split is refused, and so is the tab the drop falls back to.
+    testState.canvasStore.insertNodeOnTabStrip = vi.fn();
+
+    canvasDrop(LINE, "right");
+
+    expect(testState.canvasStore.splitPaneWithNode).toHaveBeenCalledOnce();
+    expect(testState.canvasStore.insertNodeOnTabStrip).toHaveBeenCalledOnce();
+    expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual({});
+  });
+
+  it("opens each drop of one link as a tile of its own", () => {
+    commitHeaderStripDrop(fileSource(null), 0);
+    commitHeaderStripDrop(fileSource(null), 1);
+
+    const [[, first], [, second]] = vi.mocked(
+      testState.canvasStore.openTileInNewTab,
+    ).mock.calls;
+    expect(first).toMatchObject({ id: FILE_REF.id });
+    expect(second).toMatchObject({ id: FILE_REF.id });
+    // Alike in all the link decides, so only the instance can tell them apart.
+    expect(second).not.toEqual(first);
+  });
 });
 
 describe("root dnd commits - header strip", () => {

@@ -13,20 +13,28 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatFileLinkScope } from "@/components/chat/chat-file-link-targets";
+import {
+  peekChatLinkTile,
+  type ChatLinkPolicyDeps,
+} from "@/components/chat/build-chat-link-policy";
 import {
   createFileReadHostClient,
   readsOfFiles,
+  type DocumentAtPath,
   type FileRead,
 } from "@/components/chat/__tests__/file-read-host-client";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
-import { ChatFileLinkScopeContext } from "@/components/chat/use-file-link-drag-source";
+import {
+  ChatFileLinkDragContext,
+  type ChatFileLinkDrag,
+} from "@/components/chat/use-file-link-drag-source";
 import { DocumentTaskContext } from "@/components/courier/__tests__/courier-documents-list-test-context";
 import {
   DOCUMENT_HOST_ID,
   DOCUMENT_TASK_ID,
   documentArtifact,
   openDocumentTask,
+  type DocumentTaskSession,
 } from "@/components/courier/__tests__/courier-documents-list-test-data";
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
 import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
@@ -42,6 +50,7 @@ import {
 } from "@/markdown/links/markdown-link-context";
 import { findOpenArtifactInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 const pointer = vi.hoisted(() => ({ coarse: false }));
 
@@ -60,46 +69,106 @@ function artifactPath(folder: string): string {
   return `${TASK_FOLDER}/artifacts/${folder}/index.md`;
 }
 
+const OTHER_TASK_DOCUMENT =
+  "/Users/me/.traycer/epics/another-task/artifacts/report/index.md";
+
 const DOCUMENT_CHIP = `[the report](${artifactPath("report")})`;
 const FILE_LINK = "[the app](/repo/src/app.ts:12:3)";
+const RELATIVE_FILE_LINK = "[the app](src/app.ts:12:3)";
 const SPEC_CHIP = `<traycer-spec epicId="${DOCUMENT_TASK_ID}" specId="report">the report spec</traycer-spec>`;
 
-/** A chat working in `workspaceRoots`, on a computer that answers `read`. */
-function chatScope(
-  read: FileRead,
-  workspaceRoots: ReadonlyArray<string>,
-): ChatFileLinkScope {
-  return {
-    epicId: DOCUMENT_TASK_ID,
-    hostId: DOCUMENT_HOST_ID,
-    client: createFileReadHostClient(DOCUMENT_HOST_ID, read),
-    workspaceRoots,
+function documentsAt(
+  documents: ReadonlyArray<readonly [path: string, artifactId: string]>,
+): DocumentAtPath {
+  const byPath = new Map(documents);
+  return (filePath) => {
+    const artifactId = byPath.get(filePath);
+    return artifactId === undefined ? null : { artifactId, kind: "spec" };
   };
 }
 
-/** A chat whose computer holds `src/app.ts`, for a case about something else. */
-function chatWithTheApp(): ChatFileLinkScope {
-  return chatScope(readsOfFiles(["/repo/src/app.ts"]), ["/repo"]);
+/** What a chat's computer holds, and what the chat knows of it. */
+interface ChatComputer {
+  readonly read: FileRead;
+  readonly documentAt: DocumentAtPath;
+  readonly workspaceRoots: ReadonlyArray<string>;
+  /** Known to be unreachable, so a click asks it nothing about a file. */
+  readonly outOfReach: boolean;
 }
 
-/** A reply in the chat of a task holding one spec, "Report". */
-function renderReply(markdown: string, scope: ChatFileLinkScope | null) {
+/** Holds `src/app.ts` and knows the task's report. */
+const COMPUTER: ChatComputer = {
+  read: readsOfFiles(["/repo/src/app.ts"]),
+  documentAt: documentsAt([
+    [artifactPath("report"), "report"],
+    [OTHER_TASK_DOCUMENT, "report"],
+  ]),
+  workspaceRoots: ["/repo"],
+  outOfReach: false,
+};
+
+/** A chat on `computer`, finding what its links open as a click would. */
+function chatOn(
+  computer: ChatComputer,
+  session: DocumentTaskSession,
+  queryClient: QueryClient,
+  onFound: (tile: EpicCanvasTileRef | null) => void,
+): ChatFileLinkDrag {
+  const client = createFileReadHostClient(
+    DOCUMENT_HOST_ID,
+    computer.read,
+    computer.documentAt,
+  );
+  const deps: ChatLinkPolicyDeps = {
+    tabId: session.tabId,
+    hostId: DOCUMENT_HOST_ID,
+    workspaceRoots: computer.workspaceRoots,
+    activeHostId: DOCUMENT_HOST_ID,
+    openEpicId: DOCUMENT_TASK_ID,
+    epicHandle: session.handle,
+    queryClient,
+    client,
+    workspaceClient: client,
+    computerOutOfReach: computer.outOfReach,
+    navigate: vi.fn(),
+    openTile: vi.fn(),
+    peek: false,
+  };
+  return {
+    epicId: DOCUMENT_TASK_ID,
+    viewTabId: session.tabId,
+    peekTile: (link, found) =>
+      peekChatLinkTile(deps, link, (tile) => {
+        onFound(tile);
+        found(tile);
+      }),
+  };
+}
+
+/**
+ * A reply in the chat of a task holding one spec, "Report". `null` renders it
+ * outside a chat.
+ */
+function renderReply(markdown: string, computer: ChatComputer | null) {
   const session = openDocumentTask([
     documentArtifact("report", "spec", "Report"),
   ]);
   const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
   const openFileLink = vi.fn<MarkdownLinkPolicy["openFileLink"]>(() => true);
+  const found = vi.fn<(tile: EpicCanvasTileRef | null) => void>();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  render(
+  const chat =
+    computer === null ? null : chatOn(computer, session, queryClient, found);
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <DragSurface onDrag={onDrag}>
         <DocumentTaskContext session={session}>
           <MarkdownLinkContext.Provider
             value={{ openFileLink, supersedePendingFileLink: () => undefined }}
           >
-            <ChatFileLinkScopeContext.Provider value={scope}>
+            <ChatFileLinkDragContext.Provider value={chat}>
               <AgentReferenceMarkdown
                 isStreaming={false}
                 markdown={markdown}
@@ -107,22 +176,22 @@ function renderReply(markdown: string, scope: ChatFileLinkScope | null) {
                 quotable={false}
                 components={null}
               />
-            </ChatFileLinkScopeContext.Provider>
+            </ChatFileLinkDragContext.Provider>
           </MarkdownLinkContext.Provider>
         </DocumentTaskContext>
       </DragSurface>
     </QueryClientProvider>,
   );
-  return { session, onDrag, openFileLink, queryClient };
+  return { view, session, onDrag, openFileLink, found, queryClient };
 }
 
-/** Resolves once all but `unanswered` of the reads asked are on screen. */
+/** Resolves once all but `unanswered` of the reads asked are acted on. */
 async function answersDrawn(
   queryClient: QueryClient,
   unanswered: number,
 ): Promise<void> {
   await waitFor(() => expect(queryClient.isFetching()).toBe(unanswered));
-  // Query tells its observers on its own schedule; take a turn behind them.
+  // The lookup goes on once a read settles; take a turn behind it.
   await act(
     () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
   );
@@ -146,29 +215,24 @@ afterEach(() => {
 });
 
 describe("dragging a file link out of a chat reply", () => {
-  it("asks the chat's computer only while the pointer is over the link", async () => {
-    const read = vi.fn(readsOfFiles(["/repo/src/app.ts"]));
-    const { queryClient } = renderReply(FILE_LINK, chatScope(read, ["/repo"]));
+  it("asks the chat's computer only once the pointer is over the link", async () => {
+    const read = vi.fn(COMPUTER.read);
+    const { queryClient } = renderReply(FILE_LINK, { ...COMPUTER, read });
     const link = screen.getByRole("link", { name: "the app" });
     expect(queryClient.isFetching()).toBe(0);
     expect(read).not.toHaveBeenCalled();
 
-    const user = userEvent.setup();
-    await user.hover(link);
+    await userEvent.hover(link);
     await answersDrawn(queryClient, 0);
+
     // The path itself, and the `index.md` it would name as a folder.
-    expect(read).toHaveBeenCalledTimes(2);
-
-    await user.unhover(link);
-    await act(() => queryClient.invalidateQueries());
-
     expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("asks nothing on a touch pointer, which cannot drag", async () => {
     pointer.coarse = true;
-    const read = vi.fn(readsOfFiles(["/repo/src/app.ts"]));
-    const { queryClient } = renderReply(FILE_LINK, chatScope(read, ["/repo"]));
+    const read = vi.fn(COMPUTER.read);
+    const { queryClient } = renderReply(FILE_LINK, { ...COMPUTER, read });
     const link = screen.getByRole("link", { name: "the app" });
 
     await userEvent.hover(link);
@@ -195,10 +259,7 @@ describe("dragging a file link out of a chat reply", () => {
     "drags the file a link $link opens, once the computer has it",
     async ({ markdown, filePath, reveal }) => {
       const read = vi.fn(readsOfFiles([`/repo/${filePath}`]));
-      const { session, onDrag } = renderReply(
-        markdown,
-        chatScope(read, ["/repo"]),
-      );
+      const { session, onDrag } = renderReply(markdown, { ...COMPUTER, read });
       const link = screen.getByRole("link", { name: "the app" });
 
       await pointUntilDraggable(link);
@@ -231,6 +292,55 @@ describe("dragging a file link out of a chat reply", () => {
 
   it.each([
     {
+      computer: "that has no such file",
+      override: { read: readsOfFiles([]) },
+    },
+    {
+      computer: "that cannot read it",
+      override: { read: () => Promise.reject(new Error("unreadable")) },
+    },
+  ])(
+    // A click opens an absolute path whatever the computer says about it.
+    "drags an absolute path on a computer $computer, as its click opens it",
+    async ({ override }) => {
+      const { onDrag } = renderReply(FILE_LINK, { ...COMPUTER, ...override });
+      const link = screen.getByRole("link", { name: "the app" });
+
+      await pointUntilDraggable(link);
+      dragWithMouse(link, document.body);
+
+      expect(onDrag.mock.calls).toMatchObject([
+        [{ ref: { workspacePath: "/repo", filePath: "src/app.ts" } }],
+      ]);
+    },
+  );
+
+  it("drags the file of an unreachable computer without asking it, as its click opens it", async () => {
+    const read = vi.fn(COMPUTER.read);
+    const { onDrag } = renderReply(RELATIVE_FILE_LINK, {
+      ...COMPUTER,
+      read,
+      outOfReach: true,
+    });
+    const link = screen.getByRole("link", { name: "the app" });
+
+    await pointUntilDraggable(link);
+    dragWithMouse(link, document.body);
+
+    expect(read).not.toHaveBeenCalled();
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: WORKSPACE_FILE_DND_TYPE,
+          ref: { workspacePath: "/repo", filePath: "src/app.ts" },
+          reveal: { line: 12, col: 3 },
+        },
+      ],
+    ]);
+  });
+
+  it.each([
+    {
       earlier: "has the file",
       answer: () => Promise.resolve("x"),
       from: "/repo",
@@ -260,10 +370,11 @@ describe("dragging a file link out of a chat reply", () => {
         await earlier.promise;
         return answer();
       };
-      const { onDrag, queryClient } = renderReply(
-        "[the app](src/app.ts)",
-        chatScope(read, ["/repo", "/other"]),
-      );
+      const { onDrag, queryClient } = renderReply("[the app](src/app.ts)", {
+        ...COMPUTER,
+        read,
+        workspaceRoots: ["/repo", "/other"],
+      });
       const link = screen.getByRole("link", { name: "the app" });
 
       await userEvent.hover(link);
@@ -282,10 +393,10 @@ describe("dragging a file link out of a chat reply", () => {
   );
 
   it("drags the index.md of a folder linked without a slash", async () => {
-    const { onDrag } = renderReply(
-      "[the folder](/repo/src/components)",
-      chatScope(readsOfFiles(["/repo/src/components/index.md"]), ["/repo"]),
-    );
+    const { onDrag } = renderReply("[the folder](/repo/src/components)", {
+      ...COMPUTER,
+      read: readsOfFiles(["/repo/src/components/index.md"]),
+    });
     const link = screen.getByRole("link", { name: "the folder" });
 
     await pointUntilDraggable(link);
@@ -297,32 +408,17 @@ describe("dragging a file link out of a chat reply", () => {
   });
 
   it.each([
+    { computer: "that has no such file", read: readsOfFiles([]) },
     {
-      link: "whose file is missing",
-      read: readsOfFiles([]),
-      connected: true,
-      asked: 2,
-    },
-    {
-      link: "whose computer cannot read it",
+      computer: "that cannot read it",
       read: () => Promise.reject(new Error("unreadable")),
-      connected: true,
-      asked: 2,
-    },
-    {
-      link: "with no computer to ask",
-      read: readsOfFiles(["/repo/src/app.ts"]),
-      connected: false,
-      asked: 0,
     },
   ])(
-    "leaves a link $link to the click alone",
-    async ({ read, connected, asked }) => {
-      const reads = vi.fn(read);
-      const scope = chatScope(reads, ["/repo"]);
+    "leaves a relative path on a computer $computer to the click alone",
+    async ({ read }) => {
       const { onDrag, openFileLink, queryClient } = renderReply(
-        FILE_LINK,
-        connected ? scope : { ...scope, client: null },
+        RELATIVE_FILE_LINK,
+        { ...COMPUTER, read },
       );
       const link = screen.getByRole("link", { name: "the app" });
 
@@ -330,7 +426,6 @@ describe("dragging a file link out of a chat reply", () => {
       await answersDrawn(queryClient, 0);
       dragWithMouse(link, document.body);
 
-      expect(reads).toHaveBeenCalledTimes(asked);
       expect(onDrag).not.toHaveBeenCalled();
       expect(link.classList).not.toContain("cursor-grab");
       expect(link.getAttribute("draggable")).toBeNull();
@@ -339,44 +434,78 @@ describe("dragging a file link out of a chat reply", () => {
     },
   );
 
-  it.each([
-    {
-      document: "the task lists",
-      folder: "report",
-      carried: [
-        [
-          {
-            kind: CHAT_ARTIFACT_DND_TYPE,
-            artifact: { id: "report", type: "spec", name: "Report" },
-          },
-        ],
+  it("stops dragging a file that is gone when it is pointed at again", async () => {
+    let present = true;
+    const { onDrag, queryClient } = renderReply(RELATIVE_FILE_LINK, {
+      ...COMPUTER,
+      read: () => Promise.resolve(present ? "x" : null),
+    });
+    const link = screen.getByRole("link", { name: "the app" });
+    const user = userEvent.setup();
+    await user.hover(link);
+    await waitFor(() => expect(link.classList).toContain("cursor-grab"));
+    await user.unhover(link);
+
+    present = false;
+    // A click keeps a found file for five seconds; this is a later visit.
+    queryClient.clear();
+    await user.hover(link);
+
+    await waitFor(() => expect(link.classList).not.toContain("cursor-grab"));
+    dragWithMouse(link, document.body);
+    expect(onDrag).not.toHaveBeenCalled();
+  });
+
+  it("drops its lookup when the link goes away", async () => {
+    const answer = Promise.withResolvers<string>();
+    const { view, found, queryClient } = renderReply(RELATIVE_FILE_LINK, {
+      ...COMPUTER,
+      read: () => answer.promise,
+    });
+    await userEvent.hover(screen.getByRole("link", { name: "the app" }));
+    expect(queryClient.isFetching()).toBeGreaterThan(0);
+
+    view.unmount();
+    answer.resolve("x");
+    await answersDrawn(queryClient, 0);
+
+    expect(found).not.toHaveBeenCalled();
+  });
+
+  it("drags the document a relative path leads to", async () => {
+    const { onDrag } = renderReply(
+      "[the document](artifacts/report/index.md)",
+      {
+        ...COMPUTER,
+        read: readsOfFiles([artifactPath("report")]),
+        workspaceRoots: [TASK_FOLDER],
+      },
+    );
+    const link = screen.getByRole("link", { name: "the document" });
+
+    await pointUntilDraggable(link);
+    dragWithMouse(link, document.body);
+
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: CHAT_ARTIFACT_DND_TYPE,
+          artifact: { id: "report", type: "spec", name: "Report" },
+        },
       ],
-    },
-    { document: "the task does not list", folder: "plan", carried: [] },
-  ])(
-    "drags a relative path onto a document only when $document it",
-    async ({ folder, carried }) => {
-      const { onDrag, queryClient } = renderReply(
-        `[the document](artifacts/${folder}/index.md)`,
-        chatScope(readsOfFiles([artifactPath(folder)]), [TASK_FOLDER]),
-      );
-      const link = screen.getByRole("link", { name: "the document" });
-
-      await userEvent.hover(link);
-      await answersDrawn(queryClient, 0);
-      dragWithMouse(link, document.body);
-
-      expect(onDrag.mock.calls).toMatchObject(carried);
-    },
-  );
+    ]);
+  });
 });
 
 describe("dragging a document chip out of a chat reply", () => {
-  it("carries the document a chip opens", () => {
-    const { session, onDrag } = renderReply(DOCUMENT_CHIP, chatWithTheApp());
+  it("carries the document a chip opens, once pointed at", async () => {
+    const { session, onDrag } = renderReply(DOCUMENT_CHIP, COMPUTER);
     const chip = screen.getByRole("button", { name: "the report" });
-    expect(chip.classList).toContain("cursor-grab");
+    expect(chip.classList).not.toContain("cursor-grab");
 
+    await pointUntilDraggable(chip);
+    // Enter and Space open a chip, so it must not be described as one they drag.
+    expect(chip.getAttribute("aria-roledescription")).toBeNull();
     dragWithMouse(chip, document.body);
 
     expect(onDrag.mock.calls).toEqual([
@@ -395,6 +524,35 @@ describe("dragging a document chip out of a chat reply", () => {
       ],
     ]);
   });
+
+  it("waits for a document the task has not received yet", async () => {
+    const { session, onDrag, queryClient } = renderReply(
+      `[the plan](${artifactPath("plan")})`,
+      {
+        ...COMPUTER,
+        documentAt: documentsAt([[artifactPath("plan"), "plan"]]),
+      },
+    );
+    const chip = screen.getByRole("button", { name: "the plan" });
+    await userEvent.hover(chip);
+    await answersDrawn(queryClient, 0);
+    expect(chip.classList).not.toContain("cursor-grab");
+
+    act(() => {
+      session.handle.store.setState({
+        artifacts: {
+          allIds: ["plan"],
+          byId: { plan: documentArtifact("plan", "spec", "Plan") },
+        },
+      });
+    });
+    await waitFor(() => expect(chip.classList).toContain("cursor-grab"));
+    dragWithMouse(chip, document.body);
+
+    expect(onDrag.mock.calls).toMatchObject([
+      [{ artifact: { id: "plan", name: "Plan" } }],
+    ]);
+  });
 });
 
 describe("references that do not drag", () => {
@@ -404,29 +562,41 @@ describe("references that do not drag", () => {
       markdown: FILE_LINK,
       role: "link",
       name: "the app",
-      scope: () => null,
+      computer: null,
     },
     {
       reference: "a chip outside a chat",
       markdown: DOCUMENT_CHIP,
       role: "button",
       name: "the report",
-      scope: () => null,
+      computer: null,
     },
     {
-      reference: "a chip for a document the task does not list",
+      reference: "a chip for a document the computer does not know",
       markdown: `[the plan](${artifactPath("plan")})`,
       role: "button",
       name: "the plan",
-      scope: chatWithTheApp,
+      computer: COMPUTER,
+    },
+    {
+      // The open task lists a document of the same id.
+      reference: "a chip for another task's document",
+      markdown: `[the other report](${OTHER_TASK_DOCUMENT})`,
+      role: "button",
+      name: "the other report",
+      computer: COMPUTER,
     },
   ])(
     "offers no drag on $reference, which still opens on a click",
-    async ({ markdown, role, name, scope }) => {
-      const { onDrag, openFileLink } = renderReply(markdown, scope());
+    async ({ markdown, role, name, computer }) => {
+      const { onDrag, openFileLink, queryClient } = renderReply(
+        markdown,
+        computer,
+      );
       const reference = screen.getByRole(role, { name });
 
       await userEvent.hover(reference);
+      await answersDrawn(queryClient, 0);
       dragWithMouse(reference, document.body);
 
       expect(onDrag).not.toHaveBeenCalled();
@@ -438,10 +608,7 @@ describe("references that do not drag", () => {
   );
 
   it("leaves a web link to the browser's own drag", () => {
-    const { onDrag } = renderReply(
-      "[the site](https://example.com)",
-      chatWithTheApp(),
-    );
+    const { onDrag } = renderReply("[the site](https://example.com)", COMPUTER);
     const link = screen.getByRole("link", { name: "the site" });
 
     dragWithMouse(link, document.body);
@@ -454,7 +621,7 @@ describe("references that do not drag", () => {
 
 describe("keys on a draggable reference", () => {
   it("opens a link on Enter without starting a drag", async () => {
-    const { onDrag, openFileLink } = renderReply(FILE_LINK, chatWithTheApp());
+    const { onDrag, openFileLink } = renderReply(FILE_LINK, COMPUTER);
     const link = screen.getByRole("link", { name: "the app" });
     await pointUntilDraggable(link);
     act(() => link.focus());
@@ -468,12 +635,9 @@ describe("keys on a draggable reference", () => {
   it.each(["[Enter]", "[Space]"])(
     "opens a document chip on %s without starting a drag",
     async (key) => {
-      const { onDrag, openFileLink } = renderReply(
-        DOCUMENT_CHIP,
-        chatWithTheApp(),
-      );
+      const { onDrag, openFileLink } = renderReply(DOCUMENT_CHIP, COMPUTER);
       const chip = screen.getByRole("button", { name: "the report" });
-      expect(chip.classList).toContain("cursor-grab");
+      await pointUntilDraggable(chip);
       act(() => chip.focus());
 
       await userEvent.setup().keyboard(key);
@@ -486,7 +650,7 @@ describe("keys on a draggable reference", () => {
   it.each(["[Enter]", "[Space]"])(
     "opens a spec chip on %s without starting a drag",
     async (key) => {
-      const { session, onDrag } = renderReply(SPEC_CHIP, chatWithTheApp());
+      const { session, onDrag } = renderReply(SPEC_CHIP, COMPUTER);
       const chip = screen.getByRole("button", { name: "the report spec" });
       expect(chip.classList).toContain("cursor-grab");
       act(() => chip.focus());

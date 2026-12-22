@@ -300,6 +300,7 @@ function useTreeLinkRuntime(args: {
       computerOutOfReach: false,
       navigate,
       openTile,
+      peek: false,
     };
   }, [
     activeHostId,

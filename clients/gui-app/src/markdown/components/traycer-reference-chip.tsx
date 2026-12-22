@@ -1,7 +1,4 @@
-import type {
-  DraggableAttributes,
-  DraggableSyntheticListeners,
-} from "@dnd-kit/core";
+import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { type MouseEvent, type ReactNode } from "react";
 import {
   useArtifactDragSource,
@@ -23,6 +20,7 @@ interface TraycerReferenceChipProps {
   readonly epicId: string | undefined;
   /** The caller's own drag source, for a reference it resolved itself. */
   readonly drag?: ReferenceChipDragWiring | null;
+  readonly onPointerEnter?: () => void;
 }
 
 /**
@@ -57,6 +55,7 @@ export function TraycerReferenceChip(props: TraycerReferenceChipProps) {
       refKind={props.refKind}
       onOpen={props.onOpen}
       drag={props.drag ?? null}
+      onPointerEnter={props.onPointerEnter}
     >
       {props.children}
     </ReferenceChipButton>
@@ -108,7 +107,7 @@ function DraggableReferenceChip(
           name: sameEpicNodeRef.name,
           hostId: sameEpicNodeRef.hostId,
         };
-  const { isDraggable, setNodeRef, listeners, attributes, isDragging } =
+  const { isDraggable, setNodeRef, listeners, isDragging } =
     useArtifactDragSource({
       epicId,
       viewTabId,
@@ -122,11 +121,8 @@ function DraggableReferenceChip(
       icon={props.icon}
       refKind={refKind}
       onOpen={props.onOpen}
-      drag={
-        isDraggable
-          ? { ref: setNodeRef, attributes, listeners, isDragging }
-          : null
-      }
+      drag={isDraggable ? { ref: setNodeRef, listeners, isDragging } : null}
+      onPointerEnter={undefined}
     >
       {props.children}
     </ReferenceChipButton>
@@ -136,7 +132,6 @@ function DraggableReferenceChip(
 /** dnd-kit wiring the button spreads when it is an active drag surface. */
 export interface ReferenceChipDragWiring {
   readonly ref: (element: HTMLElement | null) => void;
-  readonly attributes: DraggableAttributes;
   readonly listeners: DraggableSyntheticListeners;
   readonly isDragging: boolean;
 }
@@ -144,9 +139,8 @@ export interface ReferenceChipDragWiring {
 /**
  * The presentational reference button. `drag` is `null` for click-only chips and
  * carries the dnd-kit wiring for an active drag source. The drag surface is
- * attached only when `drag` is non-null, so a click-only chip is never announced
- * as `draggable` / `aria-disabled` and its click/navigate semantics stay
- * untouched.
+ * attached only when `drag` is non-null, and takes the pointer alone: dnd-kit's
+ * ARIA attributes would announce keys that start no drag here.
  */
 function ReferenceChipButton(props: {
   readonly icon: ReactNode;
@@ -157,6 +151,7 @@ function ReferenceChipButton(props: {
   readonly refKind: "spec" | "ticket" | "chat" | "epic" | "artifact";
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly drag: ReferenceChipDragWiring | null;
+  readonly onPointerEnter: (() => void) | undefined;
 }) {
   const drag = props.drag;
   return (
@@ -168,8 +163,8 @@ function ReferenceChipButton(props: {
     >
       <button
         ref={drag === null ? undefined : drag.ref}
-        {...(drag === null ? undefined : drag.attributes)}
         {...(drag === null ? undefined : drag.listeners)}
+        onPointerEnter={props.onPointerEnter}
         // Enter and Space open the reference. The root KeyboardSensor's
         // listener would make them start a drag instead.
         onKeyDown={undefined}
