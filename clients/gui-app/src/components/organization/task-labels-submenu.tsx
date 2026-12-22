@@ -110,9 +110,9 @@ function TaskLabelsPanelSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
         }}
         onFocus={(event) => {
           // The submenu itself takes focus as the keyboard opens it, and as a
-          // pointer leaves the Factory row; a key there would reach the
+          // pointer leaves a row; a key there would reach the
           // menu's own typeahead. Default-prevented, Radix does not go on to
-          // hand that focus to the panel's first menu item (Factory).
+          // hand that focus to the panel's first menu item.
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
           event.currentTarget

@@ -203,8 +203,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 // The dialogs are the real ones. The sheet portals to <body> and re-asserts
-// the app theme there, and its Factory row reads the task list and the
-// computer, which this file does not stand up.
+// the app theme there, which this file does not stand up.
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "light", themePreset: "neutral" }),
 }));

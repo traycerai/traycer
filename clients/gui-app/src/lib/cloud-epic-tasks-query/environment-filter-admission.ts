@@ -44,8 +44,8 @@ export function unsupportedHistoryFilterMessage(
   switch (reason) {
     case "environment":
       return {
-        title: "Can't filter by environment here",
-        detail: "Clear the environment filter to see your tasks.",
+        title: "Can't use this filter here",
+        detail: "Clear the Environment filter to see your tasks.",
       };
     case "combined-type-labels":
       return {
@@ -59,8 +59,8 @@ export function unsupportedHistoryFilterMessage(
       };
     case "too-many-environments":
       return {
-        title: "Too many environments selected",
-        detail: `Select up to ${MAX_HISTORY_ENVIRONMENT_IDS} environments to filter your tasks.`,
+        title: "Too many selected",
+        detail: `Select up to ${MAX_HISTORY_ENVIRONMENT_IDS} in the Environment filter.`,
       };
   }
 }
