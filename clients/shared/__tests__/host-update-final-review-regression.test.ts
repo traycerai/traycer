@@ -33,17 +33,24 @@ async function sourceFiles(root: string): Promise<string[]> {
   return nested.flat();
 }
 
+const NO_ATTEMPT_NAME =
+  /(?:WithoutAttempt|(?:start|stop|uninstall|relaunch)Host(?:Service|ForRestart|AfterRestart)Legacy)/;
+const NO_ATTEMPT_EXPORT = new RegExp(`${NO_ATTEMPT_NAME.source}$`);
+
 function isNoAttemptExport(name: string): boolean {
-  return /(?:WithoutAttempt|(?:start|stop|uninstall|relaunch)Host(?:Service|ForRestart|AfterRestart)Legacy)$/.test(
-    name,
-  );
+  return NO_ATTEMPT_EXPORT.test(name);
 }
 
 /** Resolve import → alias/namespace → call, including re-exports. */
 function noAttemptBypass(source: string): boolean {
+  const code = stripComments(source);
+  // Every bypass below spells out a no-attempt name or re-exports the module,
+  // so a file with neither needs no parse.
+  if (!NO_ATTEMPT_NAME.test(code) && !code.includes("update-mutation"))
+    return false;
   const file = ts.createSourceFile(
     "fixture.ts",
-    stripComments(source),
+    code,
     ts.ScriptTarget.Latest,
     true,
     ts.ScriptKind.TS,
