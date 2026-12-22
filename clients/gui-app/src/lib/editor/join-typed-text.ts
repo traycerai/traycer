@@ -70,7 +70,7 @@ function wordsOf(text: string): string[] {
 }
 
 /** Each character of `[0, length)` the side left, or a change of it, in order. */
-function* walk(
+export function* walk(
   length: number,
   hunks: readonly Hunk[],
 ): Generator<{ readonly base: number; readonly side: number } | Hunk> {
@@ -89,7 +89,7 @@ function* walk(
 const isSpace = (character: string | undefined): boolean =>
   character === undefined || /\s/u.test(character);
 
-interface Range {
+export interface Range {
   readonly from: number;
   readonly to: number;
 }
@@ -178,13 +178,7 @@ class Join {
     const landed = theirs.every((character, index) => character === ours[index])
       ? theirs.length
       : 0;
-    for (let index = 0; index < landed; index++)
-      this.steps.push({
-        kind: "keep",
-        saved: saved.from + index,
-        base: null,
-        local: local.from + index,
-      });
+    this.keep(saved.from, landed, local.from);
     if (landed > 0 || theirs.length === 0) {
       this.add(local.from + landed, local.to);
       return;
@@ -196,7 +190,7 @@ class Join {
     };
     const theirLetters = lettersOf(theirs);
     const ourLetters = lettersOf(ours);
-    this.keep(saved.from, theirLetters);
+    this.keep(saved.from, theirLetters, null);
     if (
       newWords &&
       isSpace(place.next) &&
@@ -205,13 +199,19 @@ class Join {
     )
       this.steps.push({ kind: "space" });
     this.add(local.from, local.from + ourLetters);
-    this.keep(saved.from + theirLetters, theirs.length - theirLetters);
+    this.keep(saved.from + theirLetters, theirs.length - theirLetters, null);
     this.add(local.from + ourLetters, local.to);
   }
 
-  private keep(from: number, count: number): void {
-    for (let saved = from; saved < from + count; saved++)
-      this.steps.push({ kind: "keep", saved, base: null, local: null });
+  /** `local` is where the writer has the same characters, if they do. */
+  private keep(from: number, count: number, local: number | null): void {
+    for (let index = 0; index < count; index++)
+      this.steps.push({
+        kind: "keep",
+        saved: from + index,
+        base: null,
+        local: local === null ? null : local + index,
+      });
   }
 
   add(from: number, to: number): void {
@@ -231,7 +231,7 @@ class Join {
           base: base.from + part.base,
           local: local.from + part.base,
         });
-      else this.keep(saved.from + part.from, part.to - part.from);
+      else this.keep(saved.from + part.from, part.to - part.from, null);
     }
   }
 
@@ -258,10 +258,11 @@ class Join {
   /** Words both changed: each once with both additions, or saved then ours. */
   both(base: Range, local: Range, saved: Range, ours: readonly Range[]): void {
     if (this.letters(base, local, saved)) return;
-    this.keep(saved.from, saved.to - saved.from);
-    const text = (side: readonly string[], range: Range): string =>
-      side.slice(range.from, range.to).join("");
-    if (text(this.local, local) === text(this.saved, saved)) return;
+    const theirs = this.saved.slice(saved.from, saved.to);
+    const same =
+      theirs.join("") === this.local.slice(local.from, local.to).join("");
+    this.keep(saved.from, theirs.length, same ? local.from : null);
+    if (same) return;
     let last = this.saved[saved.to - 1];
     for (const { from, to } of ours) {
       if (from === to) continue;
@@ -400,13 +401,24 @@ export function joinTypedText(
  */
 export function keepsWordsOf(text: string, base: string): boolean {
   const words = base.match(/\S+/gu) ?? [];
-  const kept = diffArrays(words, text.match(/\S+/gu) ?? [], {
+  const others = text.match(/\S+/gu) ?? [];
+  let kept = 0;
+  let at = 0;
+  let otherAt = 0;
+  for (const { added, removed, value } of diffArrays(words, others, {
     comparator: (word, other) => typedOn(word, other) || typedOn(other, word),
-  })
-    .filter((part) => !part.added && !part.removed)
-    .flatMap((part) => part.value);
-  const letters = (list: readonly string[]): number => list.join("").length;
-  return words.length > 0 && letters(kept) * 2 >= letters(words);
+  })) {
+    // Of a word typed on, or partly removed, only what both have counts.
+    if (!added && !removed)
+      for (let index = 0; index < value.length; index++)
+        kept += Math.min(
+          words[at + index].length,
+          others[otherAt + index].length,
+        );
+    if (!added) at += value.length;
+    if (!removed) otherAt += value.length;
+  }
+  return words.length > 0 && kept * 2 >= words.join("").length;
 }
 
 /** Whether `longer` is `word`, or `word` with letters added in one place. */

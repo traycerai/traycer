@@ -412,6 +412,56 @@ describe.each(paths)("held own words on the %s path", (path) => {
     expect(shape(after)).toEqual([html(P("published press preview today"))]);
   });
 
+  it("makes a word bold that someone else also put in place of the same one", () => {
+    const writer = writerOf([P("start fox end")]);
+    writer.edit(() =>
+      withParagraph(writer.doc, [0], (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(6, 3);
+        leaf.insert(6, "wolf", { bold: {} });
+      }),
+    );
+    const head = replica(201, [P("start wolf end")]);
+    const { after } = stage(path, head, writer.held, new OwedBodyWork());
+    expect(shape(after)).toEqual([html(P("start <bold>wolf</bold> end"))]);
+  });
+
+  it.each(["one edit", "two edits"])(
+    "removes bold from a line whose typed words the head already has, in %s",
+    (count) => {
+      const bold = (client: number, rest: string): Y.Doc => {
+        const doc = replica(client, [P("Draft" + rest)]);
+        withParagraph(doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, { bold: {} });
+        });
+        return doc;
+      };
+      const writer = new Writer(bold(101, " x"), 1);
+      const type = (): void => appendAt(writer.doc, [0], " abc");
+      const plain = (): void =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, 5, { bold: null });
+        });
+      if (count === "one edit")
+        writer.edit(() => {
+          type();
+          plain();
+        });
+      else {
+        writer.edit(type);
+        writer.edit(plain);
+      }
+      const head = bold(201, " x abc peer");
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([html(P("Draft x abc peer"))]);
+    },
+  );
+
   it("deletes a word from the paragraph someone else typed on in", () => {
     const writer = writerOf([P("published words")]);
     writer.edit(() =>

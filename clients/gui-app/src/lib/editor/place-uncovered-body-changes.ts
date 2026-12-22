@@ -4,7 +4,7 @@ import {
   isJsonValue,
 } from "@traycer/protocol/persistence/chat-sync/json";
 import * as Y from "yjs";
-import { keepsWordsOf, textChanges } from "./join-typed-text";
+import { keepsWordsOf, textChanges, walk, type Range } from "./join-typed-text";
 import { isRecord } from "./prosemirror-json";
 
 type BodyChild = Y.XmlElement | Y.XmlText;
@@ -49,6 +49,8 @@ export type ChildPlacement =
       readonly leaves: readonly Y.XmlText[];
       readonly base: readonly Y.XmlText[];
       readonly local: readonly Y.XmlText[];
+      /** What the writer typed that the seed already has. */
+      readonly landed: Range | null;
     }
   | {
       readonly kind: "element";
@@ -578,21 +580,37 @@ function theirsThenOurs(
       earlier: previous?.get(authored.id)?.kind === "peer-match",
     });
     if (landed ?? holdsAuthoredText(base, authored, seed))
-      return coalesce(authored, seed);
+      return keepLandedText(base, authored, seed, landed);
   }
-  const joined = base && joinTextblock(base, authored, seed);
+  const joined = base && joinTextblock(base, authored, seed, null);
   return joined ? [joined] : [seed, authored];
+}
+
+/** The seed's paragraph, with the marks the writer changed beside the text of
+ * theirs that it already has. */
+function keepLandedText(
+  base: Block | undefined,
+  authored: Block,
+  seed: Block,
+  landed: Range | false | null,
+): Block[] {
+  const marked =
+    base && landed && lacksMarkChange(base, authored, seed, landed)
+      ? joinTextblock(base, authored, seed, landed)
+      : null;
+  return marked ? [marked] : coalesce(authored, seed);
 }
 
 /** Equal letters two people type at one place by chance are fewer. */
 const LANDED_LETTERS = 3;
 
 /**
- * Whether the text this edit typed is the start, or all, of what the writer
- * has left to place there, already in the seed. An edit is often one
- * character, and another person may have typed the same one, so it takes the
- * rest of the writer's text, or enough letters of it, or an earlier edit
- * found there. `null` where the edit is not text added in one place.
+ * The text this edit typed, where it is the start, or all, of what the writer
+ * has left to place there, already in the seed; `false` where it is not. An
+ * edit is often one character, and another person may have typed the same
+ * one, so it takes the rest of the writer's text, or enough letters of it, or
+ * an earlier edit found there. `null` where the edit is not text added in one
+ * place.
  */
 function typedTextLanded(
   base: Block | undefined,
@@ -602,7 +620,7 @@ function typedTextLanded(
     last,
     earlier,
   }: { readonly last: string | null; readonly earlier: boolean },
-): boolean | null {
+): Range | false | null {
   const before = base && plainParagraphCharacters(base);
   const ours = plainParagraphCharacters(authored);
   const theirs = plainParagraphCharacters(seed);
@@ -626,14 +644,46 @@ function typedTextLanded(
   );
   const start = theirAddition.from + landed.from;
   const kept = characterMarks(seed);
-  return (
+  const holds =
     landed.length >= typed.to - typed.from &&
     characterMarks(authored)
       .slice(typed.from, typed.to)
       .every((marks, index) =>
         marks.every((mark) => mark.isInSet(kept[start + index] ?? [])),
-      )
+      );
+  return holds ? typed : false;
+}
+
+/** Whether the writer changed a mark outside the text they `typed`, and the
+ * seed does not have that change. */
+function lacksMarkChange(
+  base: Block,
+  authored: Block,
+  seed: Block,
+  typed: Range,
+): boolean {
+  const was = characterMarks(base);
+  const own = characterMarks(authored);
+  const kept = characterMarks(seed);
+  const changes = textChanges(
+    paragraphCharacters(base) ?? [],
+    paragraphCharacters(seed) ?? [],
   );
+  for (const part of walk(was.length, changes)) {
+    if (!("side" in part)) continue;
+    const before = was[part.base];
+    const seeded = kept[part.side];
+    const after =
+      own[
+        part.base < typed.from ? part.base : part.base + typed.to - typed.from
+      ];
+    if (
+      before.some((mark) => !mark.isInSet(after) && mark.isInSet(seeded)) ||
+      after.some((mark) => !mark.isInSet(before) && !mark.isInSet(seeded))
+    )
+      return true;
+  }
+  return false;
 }
 
 function endsWithAll(text: readonly string[], end: readonly string[]): boolean {
@@ -699,6 +749,7 @@ function joinTextblock(
   base: Block,
   authored: Block,
   seed: Block,
+  landed: Range | null,
 ): Block | null {
   const before = textblock(base);
   const ours = textblock(authored);
@@ -749,6 +800,7 @@ function joinTextblock(
         leaves,
         base: before.runs[index],
         local: ours.runs[index],
+        landed,
       },
       ...leaves
         .slice(1)
