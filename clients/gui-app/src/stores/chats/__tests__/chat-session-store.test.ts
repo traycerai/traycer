@@ -10850,7 +10850,7 @@ describe("createChatSessionStore", () => {
       const { harness, emit } = openSettledChat();
       const card = (): unknown => {
         const [row] = harness.handle.store.getState().messages;
-        return row?.role === "assistant" ? row.blocks.slice(1) : null;
+        return row.role === "assistant" ? row.blocks.slice(1) : null;
       };
 
       emit({
