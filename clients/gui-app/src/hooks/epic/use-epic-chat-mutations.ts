@@ -106,9 +106,15 @@ import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-/** Draft receipts may point at an existing chat; never seed the proposal. */
-export function useEpicSendChatDraft(userId: string) {
-  const client = useTabHostClient();
+/**
+ * Draft receipts may point at an existing chat; never seed the proposal.
+ * Host-parametric because top-level bot drafts can switch target computers
+ * before first Send and dispatch on that chosen host's client.
+ */
+export function useEpicSendChatDraft(
+  client: HostClient<HostRpcRegistry> | null,
+  userId: string,
+) {
   const current = (request: CreateChatRequestV18) =>
     client?.getActiveHostId() === request.hostId &&
     sendsAsQueueOwner(client, userId);

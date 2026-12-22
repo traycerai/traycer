@@ -18,6 +18,8 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 
 interface DraftBody {
   content: JsonContent;
@@ -188,8 +190,12 @@ export async function recordDraftPick(
   settings: ChatRunSettings,
 ): Promise<void> {
   await changeChatDraft(draft, (current) => {
-    if (!current.thread)
+    if (!current.thread) {
+      if (current.submission !== null || current.destination !== null) {
+        return current;
+      }
       return { ...current, revision: current.revision + 1, settings };
+    }
     const overrideMask = { ...current.overrideMask };
     for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
       if (pick[key] !== undefined) overrideMask[key] = true;
@@ -203,16 +209,56 @@ export async function recordDraftPick(
   });
 }
 
+export async function setChatDraftHost(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  hostId: string,
+): Promise<ChatDraft | undefined> {
+  return changeChatDraft(draft, (current) => {
+    if (
+      current.thread !== null ||
+      current.submission !== null ||
+      current.destination !== null ||
+      current.hostId === hostId
+    ) {
+      return current;
+    }
+    return {
+      ...current,
+      hostId,
+      revision: current.revision + 1,
+    };
+  });
+}
+
 export async function closeChatDraft(
   userId: string,
   id: string,
 ): Promise<void> {
-  const remaining = await changeChatDraft({ userId, id }, (current) =>
-    keepClosedDraft(current) ? current : null,
-  );
+  const deleted: { draft: ChatDraft | null } = { draft: null };
+  const remaining = await changeChatDraft({ userId, id }, (current) => {
+    if (keepClosedDraft(current)) return current;
+    deleted.draft = current;
+    return null;
+  });
   if (remaining === undefined) {
     for (const sweep of activeSweeps) sweep.delete(id);
+    if (deleted.draft !== null) {
+      clearDraftWorkspaceStaging(deleted.draft);
+    }
   }
+}
+
+function clearDraftWorkspaceStaging(draft: ChatDraft): void {
+  if (draft.thread !== null) return;
+  const key = {
+    surface: "owner" as const,
+    hostId: draft.hostId,
+    epicId: draft.epicId,
+    ownerKind: "chat" as const,
+    ownerId: draft.id,
+  };
+  useWorktreeIntentStagingStore.getState().clearForAllHosts(key);
+  useSeededWorkspaceSnapshotStore.getState().clear(key);
 }
 
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
@@ -238,7 +284,7 @@ export async function sweepClosedChatDrafts(
         .filter((entry) => entry.windowId !== windowId)
         .map((entry) => entry.epicId),
     );
-    const removed: string[] = [];
+    const removed: ChatDraft[] = [];
     await storage()("readwrite", (store) => {
       const cursor = store.openCursor(
         IDBKeyRange.bound([userId], [userId, []]),
@@ -256,13 +302,16 @@ export async function sweepClosedChatDrafts(
           !keepClosedDraft(draft)
         ) {
           entry.delete();
-          removed.push(draft.id);
+          removed.push(draft);
         }
         entry.continue();
       };
       return promisifyRequest(store.transaction);
     });
-    for (const id of removed) publish(id, undefined);
+    for (const draft of removed) {
+      publish(draft.id, undefined);
+      clearDraftWorkspaceStaging(draft);
+    }
   } finally {
     activeSweeps.delete(openedDuringSweep);
   }
