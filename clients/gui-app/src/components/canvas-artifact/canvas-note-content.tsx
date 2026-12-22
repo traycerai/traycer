@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { parse, wcagContrast } from "culori";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CanvasImage } from "./canvas-image";
 import { penOutline } from "./canvas-geometry";
@@ -323,7 +324,7 @@ function CanvasTextNoteEditor({
           !event.nativeEvent.isComposing
         ) {
           event.preventDefault();
-          event.currentTarget.blur();
+          focusCanvasAround(event.currentTarget);
         }
       }}
       onKeyUp={(event) => event.stopPropagation()}

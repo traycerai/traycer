@@ -1,21 +1,36 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setCanvasPageOpener } from "@/lib/canvas-page";
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
-import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
+import {
+  ARTIFACT_ID,
+  storeFromFixture,
+  type FixtureCanvasStore,
+} from "./canvas-fixtures";
 
-function editor() {
+function emptyCanvas(): FixtureCanvasStore {
+  return storeFromFixture({
+    pages: [{ id: "page-1", name: "Flow" }],
+    boards: {},
+    notes: {},
+    order: [],
+  });
+}
+
+function editor(store: FixtureCanvasStore) {
   return (
     <TooltipProvider>
       <CanvasArtifactEditor
         artifactId={ARTIFACT_ID}
-        store={storeFromFixture({
-          pages: [{ id: "page-1", name: "Flow" }],
-          boards: {},
-          notes: {},
-          order: [],
-        })}
+        store={store}
         user={{ name: "Ada", color: "#112233" }}
         sourceForBoard={() => null}
         boardFiles={null}
@@ -32,7 +47,7 @@ function editor() {
  * canvas happens in the page, and the editor's own handlers, in the app's
  * page, decide on it.
  */
-function mountEditor() {
+function mountEditor(store: FixtureCanvasStore) {
   const host = document.createElement("iframe");
   document.documentElement.append(host);
   const view = host.contentDocument?.defaultView;
@@ -44,7 +59,7 @@ function mountEditor() {
     setSharpness: () => undefined,
     close: () => undefined,
   }));
-  render(editor());
+  render(editor(store));
   const pane = view.document.querySelector(".react-flow__pane");
   if (pane === null) throw new Error("no canvas pane in the page");
   return { view, pane };
@@ -78,7 +93,7 @@ describe("<CanvasArtifactEditor /> wheeled in a canvas page", () => {
       takes: true,
     },
   ])("takes a wheel $where: $takes", ({ optsOut, ctrlKey, takes }) => {
-    const { view, pane } = mountEditor();
+    const { view, pane } = mountEditor(emptyCanvas());
     const target = view.document.createElement("div");
     const wrapper = view.document.createElement("div");
     if (optsOut) wrapper.className = "canvas-nowheel";
@@ -110,6 +125,14 @@ function surface(): HTMLElement {
   return screen.getByRole("application", { name: "Canvas" });
 }
 
+/** Shows the box around `pane`, as the layer does once it is measured: a hidden box takes no focus. */
+function showBox(pane: Element): HTMLElement {
+  const box = pane.closest<HTMLElement>("[tabindex='-1']");
+  if (box === null) throw new Error("no box around the canvas pane");
+  box.style.display = "block";
+  return box;
+}
+
 function press(target: Element, view: Window & typeof globalThis): void {
   act(() => {
     target.dispatchEvent(
@@ -123,11 +146,8 @@ describe("<CanvasArtifactEditor /> pressed", () => {
   // the editor's listeners; focusing the page's window alone would leave them
   // on a board's frame.
   it("takes the focus and leaves the canvas page's on the box pressed in, for a press on its canvas", () => {
-    const { view, pane } = mountEditor();
-    const box = pane.closest<HTMLElement>("[tabindex='-1']");
-    if (box === null) throw new Error("no box around the canvas pane");
-    // Shown, as the layer does once it is measured: a hidden box takes no focus.
-    box.style.display = "block";
+    const { view, pane } = mountEditor(emptyCanvas());
+    const box = showBox(pane);
     const held = view.document.createElement("button");
     pane.append(held);
     held.focus();
@@ -141,7 +161,7 @@ describe("<CanvasArtifactEditor /> pressed", () => {
   });
 
   it("takes the focus alone where the canvas is in the app's page", () => {
-    render(editor());
+    render(editor(emptyCanvas()));
     const pane = document.querySelector(".react-flow__pane");
     if (pane === null) throw new Error("no canvas pane");
     const focused = vi
@@ -153,5 +173,20 @@ describe("<CanvasArtifactEditor /> pressed", () => {
     expect(document.activeElement).toBe(surface());
     expect(focused).not.toHaveBeenCalled();
     focused.mockRestore();
+  });
+
+  it("leaves the page's focus on that box too, for a note there left with Escape", () => {
+    const store = emptyCanvas();
+    store.addNote("note-1", { type: "sticky", x: 0, y: 0, text: "one" });
+    const { view, pane } = mountEditor(store);
+    const box = showBox(pane);
+    const page = within(view.document.body);
+    fireEvent.doubleClick(page.getByText("one"));
+    const field = page.getByLabelText("Sticky note text");
+    fireEvent.change(field, { target: { value: "two" } });
+
+    fireEvent.keyDown(field, { code: "Escape" });
+    expect(store.getSnapshot().layout.notes["note-1"].text).toBe("two");
+    expect(view.document.activeElement).toBe(box);
   });
 });

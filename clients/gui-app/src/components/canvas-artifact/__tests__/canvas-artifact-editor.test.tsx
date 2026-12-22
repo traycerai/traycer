@@ -188,7 +188,7 @@ vi.mock("@xyflow/react", async () => {
             const NodeRenderer = props.nodeTypes[type];
             return (
               <NodeIdContext.Provider key={node.id} value={node.id}>
-                <div>
+                <div data-id={node.id}>
                   <NodeRenderer
                     id={node.id}
                     data={node.data}
@@ -1231,6 +1231,142 @@ describe.each([
         .getByRole("button", { name: "Rectangle (R)" })
         .getAttribute("aria-pressed"),
     ).toBe("false");
+  });
+});
+
+describe.each([
+  ["on its own", mountEditor],
+  ["inside a dialog", mountEditorInDialog],
+])("CanvasArtifactEditor keyboard after an edit %s", (_label, mount) => {
+  const noteText = (store: FixtureCanvasStore, id: string) =>
+    store.getSnapshot().layout.notes[id].text;
+
+  function expectCanvasHasKeyboard(): void {
+    expect(document.activeElement).toBe(screen.getByLabelText("Canvas"));
+  }
+
+  it("brings a deleted note back with the next undo", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    await user.click(screen.getByRole("button", { name: "Edit sticky note" }));
+    streamChanges([{ type: "select", id: "note:note-1", selected: true }]);
+
+    await user.keyboard("{Delete}");
+    expect(store.getSnapshot().layout.notes).toEqual({});
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(noteText(store, "note-1")).toBe("start here");
+  });
+
+  it("undoes the text of a note left with Escape", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    await user.dblClick(
+      screen.getByRole("button", { name: "Edit sticky note" }),
+    );
+    await user.keyboard(" and here{Escape}");
+    expect(noteText(store, "note-1")).toBe("start here and here");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(noteText(store, "note-1")).toBe("start here");
+  });
+
+  it("undoes the text of a title left with Enter", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    act(() =>
+      store.addNote("title-1", { type: "title", x: 0, y: 0, text: "One" }),
+    );
+    await user.dblClick(screen.getByRole("button", { name: "Edit title" }));
+    await user.keyboard(" two{Enter}");
+    expect(noteText(store, "title-1")).toBe("One two");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(noteText(store, "title-1")).toBe("One");
+  });
+
+  it("undoes a board's name left with Enter", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    const input = startRenamingBoard("Home");
+    act(() => input.focus());
+    // The field selects the old name, so typing replaces it.
+    await user.keyboard("Start{Enter}");
+    expect(store.getSnapshot().layout.boards[HOME].title).toBe("Start");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.boards[HOME].title).toBe("Home");
+  });
+
+  it("hears undo after a board's name was left with Escape", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    finishDrag(nodeNamed(`board:${HOME}`), 300, 40);
+    const input = startRenamingBoard("Home");
+    act(() => input.focus());
+    await user.keyboard("Start{Escape}");
+    expect(store.getSnapshot().layout.boards[HOME].title).toBe("Home");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.boards[HOME]).toMatchObject({
+      x: 0,
+      y: 0,
+    });
+  });
+
+  it("redoes the note that undo has just removed", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    act(() =>
+      store.addNote("note-2", { type: "sticky", x: 0, y: 0, text: "new" }),
+    );
+    await user.click(screen.getByText("new"));
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.notes["note-2"]).toBeUndefined();
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(noteText(store, "note-2")).toBe("new");
+  });
+
+  it("leaves the keyboard on a note that undo keeps", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    finishDrag(nodeNamed("note:note-1"), 130, 260);
+    const note = screen.getByRole("button", { name: "Edit sticky note" });
+    act(() => note.focus());
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.notes["note-1"]).toMatchObject({
+      x: 100,
+      y: 200,
+    });
+    expect(document.activeElement).toBe(note);
+  });
+
+  it("leaves the keyboard in the field whose press ends the typing in a note", async () => {
+    const user = userEvent.setup();
+    render(<input aria-label="Elsewhere" />);
+    const { store } = mount();
+    await user.dblClick(
+      screen.getByRole("button", { name: "Edit sticky note" }),
+    );
+    await user.keyboard(" and here");
+
+    const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    expect(noteText(store, "note-1")).toBe("start here and here");
+    expect(document.activeElement).toBe(elsewhere);
+
+    await user.keyboard("r{Control>}z{/Control}");
+    expect(document.activeElement).toBe(elsewhere);
+    expect(noteText(store, "note-1")).toBe("start here and here");
   });
 });
 

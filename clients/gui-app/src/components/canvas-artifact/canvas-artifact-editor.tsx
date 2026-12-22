@@ -78,7 +78,12 @@ import { useCanvasPointer } from "./use-canvas-pointer";
 import { resizedNote } from "./canvas-geometry";
 import { CanvasDrawingLayer } from "./canvas-drawing-layer";
 import { CanvasMovingLayer } from "./canvas-moving-layer";
-import { focusForPress, wheelOrigin } from "@/lib/canvas-page";
+import {
+  focusCanvasAround,
+  focusForPress,
+  isElement,
+  wheelOrigin,
+} from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import { CanvasNoteProperties } from "./canvas-note-toolbar";
 import type { CanvasFrameEvents } from "./canvas-frame";
@@ -195,6 +200,17 @@ function handleCanvasUndo(
   event.stopPropagation();
   if (event.shiftKey) store.redo();
   else store.undo();
+  // That can take away the note that has the keyboard.
+  const noteId = isElement(event.target)
+    ? event.target
+        .closest<HTMLElement>('[data-id^="note:"]')
+        ?.dataset.id?.slice("note:".length)
+    : undefined;
+  if (
+    noteId !== undefined &&
+    !Object.hasOwn(store.getLatestLayout().notes, noteId)
+  )
+    focusCanvasAround(event.target);
   return true;
 }
 function notePosition(note: CanvasNote): CanvasPoint {
@@ -1555,6 +1571,7 @@ function CanvasEditorSurface({
     if (selectedNotes.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
+    focusCanvasAround(event.target);
     store.removeNotes(selectedNotes.map((node) => node.data.path));
   };
   // Most-local first: an armed tool disarms, then the selection steps out
@@ -1626,6 +1643,7 @@ function CanvasEditorSurface({
         >
           <div
             ref={setSurfaceRef}
+            data-canvas-surface=""
             data-canvas-fullscreen={presentation.fullscreen || undefined}
             role="application"
             tabIndex={-1}
