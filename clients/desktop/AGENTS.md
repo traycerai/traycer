@@ -352,7 +352,7 @@ local checks and watch automatic CI.
   installed Electron by
   `browser-view/capture/__tests__/native-dialog-relay-electron-shape.test.ts`:
   an Electron bump that fails it means re-verifying the relay, not updating
-  the expected string.
+  the expected result.
 - Never build `Tray` from `nativeImage.createEmpty()` (invisible tray).
 - No Electron-native SQLite / `better-sqlite3` rebuilds in this shell — host owns
   app-assets DB.
