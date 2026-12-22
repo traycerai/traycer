@@ -478,7 +478,7 @@ function desktopTouchGestureSource(): string {
     sel.removeAllRanges();
   };
 
-  const selectWordInControl = (control, clientX) => {
+  const selectWordInControl = (control, clientX, clientY) => {
     if (!textControl(control)) return;
     if (deepActive() !== control) {
       try { control.focus({ preventScroll: true }); } catch {}
@@ -495,10 +495,22 @@ function desktopTouchGestureSource(): string {
     const scale = control.offsetHeight > 0 ? bounds.height / control.offsetHeight : 1;
     const padLeft = parseFloat(style.paddingLeft) || 0;
     const localX = (clientX - bounds.left) / (scale || 1) - control.clientLeft - padLeft + control.scrollLeft;
-    let idx = 0;
-    for (let i = 1; i <= val.length; i += 1) {
-      if (measure(style, val.slice(0, i)) >= localX) { idx = i - 1; break; }
-      idx = i;
+    // The caret under the finger names the line as well as the column; the
+    // measured column alone is right for one line only.
+    let idx = -1;
+    try {
+      const shadowRoots = openShadowRootsAt(clientX, clientY, control);
+      const pos = shadowRoots.length > 0
+        ? document.caretPositionFromPoint(clientX, clientY, { shadowRoots })
+        : document.caretPositionFromPoint(clientX, clientY);
+      if (pos && pos.offsetNode === control) idx = Math.max(0, Math.min(val.length, pos.offset));
+    } catch {}
+    if (idx < 0) {
+      idx = 0;
+      for (let i = 1; i <= val.length; i += 1) {
+        if (measure(style, val.slice(0, i)) >= localX) { idx = i - 1; break; }
+        idx = i;
+      }
     }
     let wStart = idx, wEnd = idx;
     while (wStart > 0 && !/\s/.test(val[wStart - 1])) wStart -= 1;
@@ -523,7 +535,7 @@ function desktopTouchGestureSource(): string {
         return { allowed: true, clientX: visualX, clientY: visualY };
       }
       if (textControl(hit)) {
-        selectWordInControl(hit, pt.x);
+        selectWordInControl(hit, pt.x, pt.y);
         return { allowed: true, clientX: visualX, clientY: visualY };
       }
       const editable = editableElement(hit);
@@ -1264,6 +1276,9 @@ export class DesktopTouchGestures {
   }
 
   private cancelLongPressHold(): void {
+    // A hold whose page is still being asked about the press is no longer
+    // the active one; the token is what ends it.
+    this.holdToken += 1;
     const hold = this.activeHold;
     this.activeHold = null;
     if (hold !== null && hold.timer !== null) {
@@ -1563,6 +1578,7 @@ export class DesktopTouchGestures {
   }
 
   private async installWorld(): Promise<void> {
+    const documentGeneration = this.documentGeneration;
     if (this.disposed || !this.port.isReady()) return;
     const source = desktopTouchGestureSource();
     await this.port
@@ -1628,6 +1644,9 @@ export class DesktopTouchGestures {
         undefined,
       )
       .catch(() => undefined);
+    // A navigation while this ran left the world it made behind; the new
+    // document's own script reports its world.
+    if (this.documentGeneration !== documentGeneration) return;
     this.contextId = executionContextId;
     if (this.watching) void this.sendWatch(true);
   }

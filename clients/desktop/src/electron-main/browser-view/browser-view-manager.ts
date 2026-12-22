@@ -14,6 +14,7 @@ import type {
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
 import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
+import { dispatchLongPressContextClick } from "./manager/long-press-context-click";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -496,47 +497,19 @@ export class BrowserViewManager {
         entry.webContents.on("context-menu", suppressNativePopup);
         try {
           await this.userActivation.whileDriven(entry, "command", async () => {
-            const pressCmd: BrowserCdpInputCommand = {
-              kind: "cdpDispatchPointerEvent",
-              frameDocument: null,
-              type: "mousePressed",
-              x: clientX,
-              y: clientY,
-              button: "right",
-              buttons: 2,
-              clickCount: 1,
-              deltaX: null,
-              deltaY: null,
-              modifiers: 0,
-            };
-            const releaseCmd: BrowserCdpInputCommand = {
-              kind: "cdpDispatchPointerEvent",
-              frameDocument: null,
-              type: "mouseReleased",
-              x: clientX,
-              y: clientY,
-              button: "right",
-              buttons: 0,
-              clickCount: 1,
-              deltaX: null,
-              deltaY: null,
-              modifiers: 0,
-            };
-            await this.agentFocus.dispatchInput(
-              entry,
-              debugSession,
-              { kind: "root" },
-              pressCmd,
+            await dispatchLongPressContextClick(
+              (command, issuedAt) =>
+                this.agentFocus.dispatchInput(
+                  entry,
+                  debugSession,
+                  { kind: "root" },
+                  command,
+                  issuedAt,
+                  () => null,
+                ),
               debugSession.inputResetCount(),
-              () => null,
-            );
-            await this.agentFocus.dispatchInput(
-              entry,
-              debugSession,
-              { kind: "root" },
-              releaseCmd,
-              debugSession.inputResetCount(),
-              () => null,
+              clientX,
+              clientY,
             );
           });
         } finally {

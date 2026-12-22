@@ -280,8 +280,10 @@ function desktopTouchZoomSource(): string {
             resolve({ allowed: false, nextScale: v.scale });
             return;
           }
-          if (v.scale > restScale * 1.05) {
-            resolve({ allowed: true, nextScale: restScale });
+          // The page's own limits bound where a double tap comes back to.
+          const rest = Math.max(vp.minScale, Math.min(vp.maxScale, restScale));
+          if (v.scale > rest * 1.05) {
+            resolve({ allowed: true, nextScale: rest });
             return;
           }
           if (isDeviceWidth(dipWidth)) {
@@ -394,6 +396,8 @@ export class DesktopTouchZoom {
   private unlistenBinding: (() => void) | null = null;
   private unlistenRenewed: (() => void) | null = null;
   private contextId: number | null = null;
+  private documentGeneration = 0;
+  private gestureGeneration = 0;
   private scriptId: string | null = null;
   private installing: Promise<void> | null = null;
   private pinch: PinchAnchor | null = null;
@@ -431,6 +435,7 @@ export class DesktopTouchZoom {
   }
 
   navigationStarted(): void {
+    this.documentGeneration += 1;
     this.contextId = null;
     this.installing = null;
     this.clearGestureState();
@@ -740,14 +745,19 @@ export class DesktopTouchZoom {
           Math.hypot(tx - prev.tileX, ty - prev.tileY) <= DOUBLE_TAP_SLOP_DIP
         ) {
           this.lastCompletedTap = null;
+          // A hand-back or a navigation while the page is asked ends the
+          // gesture: its zoom must not land on the page that follows.
+          const gesture = this.gestureGeneration;
+          const current = (): boolean =>
+            this.gestureGeneration === gesture && this.port.isTouchApplied();
           const policy = await this.evaluateDoubleTapPolicy(
             tx,
             ty,
             densityScale > 1,
           );
-          if (policy !== null && policy.allowed) {
+          if (policy !== null && policy.allowed && current()) {
             const vp = await this.port.readViewportMetrics();
-            if (vp !== null) {
+            if (vp !== null && current()) {
               const guestWidth = vp.clientWidth * vp.scale;
               const guestHeight = vp.clientHeight * vp.scale;
               const layoutWidth = Math.max(1, vp.layoutWidth);
@@ -990,6 +1000,7 @@ export class DesktopTouchZoom {
   }
 
   private clearGestureState(): void {
+    this.gestureGeneration += 1;
     this.pinch = null;
     this.lastPinchScroll = null;
     this.pinchConsumedGesture = false;
@@ -1015,6 +1026,7 @@ export class DesktopTouchZoom {
   }
 
   private resetAttachment(): void {
+    this.documentGeneration += 1;
     this.contextId = null;
     this.scriptId = null;
     this.installing = null;
@@ -1075,6 +1087,7 @@ export class DesktopTouchZoom {
   }
 
   private async installWorld(): Promise<void> {
+    const documentGeneration = this.documentGeneration;
     if (this.disposed || !this.port.isReady()) return;
     const source = desktopTouchZoomSource();
     await this.port
@@ -1140,6 +1153,9 @@ export class DesktopTouchZoom {
         undefined,
       )
       .catch(() => undefined);
+    // A navigation while this ran left the world it made behind; the new
+    // document's own script reports its world.
+    if (this.documentGeneration !== documentGeneration) return;
     this.contextId = executionContextId;
   }
 
