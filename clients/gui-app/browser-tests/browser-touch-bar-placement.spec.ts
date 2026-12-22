@@ -649,3 +649,74 @@ test("Android's link dialog centres at 77% width and scrolls inside itself in sh
   }));
   expect(overflow.scrollHeight).toBeGreaterThan(overflow.clientHeight);
 });
+
+test("iOS link menu and selection bar stay clear of a bottom safe-area inset while keeping an 8px edge floor", async ({
+  page,
+}) => {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+  await page.goto(fixture("browser-touch-bar-placement"));
+  await page.waitForFunction(() => window.__touchBarScene !== undefined);
+  await page.evaluate(() => {
+    const { style } = document.documentElement;
+    style.setProperty("--safe-area-inset-top", "0px");
+    style.setProperty("--safe-area-inset-right", "0px");
+    style.setProperty("--safe-area-inset-bottom", "34px");
+    style.setProperty("--safe-area-inset-left", "0px");
+    window.dispatchEvent(new Event("resize"));
+  });
+
+  const menuScene: Scene = {
+    platform: "ios",
+    gestures: {
+      gesture: 1,
+      menu: {
+        target: "link",
+        href: "https://example.com/edge",
+        linkText: "Edge",
+        src: null,
+        rect: { x: 0, y: 0, width: 80, height: 590 },
+      },
+      selection: null,
+      drag: null,
+    },
+    fieldCaret: null,
+  };
+  await page.evaluate((next) => {
+    window.__touchBarScene?.(next);
+  }, menuScene);
+
+  const menu = page.getByRole("menu");
+  const menuLayer = await placed(page, menu);
+  const menuBox = await boxOf(menu);
+
+  expect
+    .soft(menuBox.y + menuBox.height, "link menu bottom")
+    .toBeLessThanOrEqual(menuLayer.y + menuLayer.height - 34 + 0.5);
+  expect
+    .soft(menuBox.x, "link menu left")
+    .toBeGreaterThanOrEqual(menuLayer.x + 8 - 0.5);
+
+  await page.evaluate(
+    (next) => {
+      window.__touchBarScene?.(next);
+    },
+    selectionScene(
+      "ios",
+      { x: 0, y: 0, width: 2, height: 20 },
+      { x: 80, y: 690, width: 2, height: 20 },
+    ),
+  );
+
+  const bar = page.getByRole("toolbar");
+  const barLayer = await placed(page, bar);
+  const barBox = await boxOf(bar);
+
+  expect
+    .soft(barBox.y + barBox.height, "selection bar bottom")
+    .toBeLessThanOrEqual(barLayer.y + barLayer.height - 34 + 0.5);
+  expect
+    .soft(barBox.x, "selection bar left")
+    .toBeGreaterThanOrEqual(barLayer.x + 8 - 0.5);
+});

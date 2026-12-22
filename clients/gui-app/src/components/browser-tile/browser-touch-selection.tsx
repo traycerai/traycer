@@ -29,6 +29,7 @@ import type { FrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
 import { claimBackForTouchSelection } from "@/lib/browser-view/tiles/touch-selection-back";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { cn } from "@/lib/utils";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { FocusKeepingButton } from "./focus-keeping-button";
@@ -44,6 +45,7 @@ import {
   floatPlacement,
   placeAt,
   regionInFrame,
+  touchFloatCollisionPadding,
   visibleRegion,
   type AndroidHandlePlacement,
   type FloatPlacement,
@@ -731,6 +733,7 @@ function SelectionBar(props: {
   readonly onEscape: () => void;
 }): ReactElement {
   const { placement } = props;
+  const safeAreaInsets = useSafeAreaCollisionPadding();
   const ios = props.platform === "ios";
   return (
     <Popover open>
@@ -756,7 +759,7 @@ function SelectionBar(props: {
         sideOffset={placement.sideOffset}
         sticky="always"
         collisionBoundary={props.boundary}
-        collisionPadding={8}
+        collisionPadding={touchFloatCollisionPadding(safeAreaInsets)}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
         }}

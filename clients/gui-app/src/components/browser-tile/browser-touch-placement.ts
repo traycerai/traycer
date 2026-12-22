@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import type { ScreencastFrameSize } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import type { FrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
+import type { SafeAreaInsets } from "@/lib/safe-area-insets";
 import type { TouchUiPlatform } from "./browser-touch-labels";
 
 /** The touch layer's own box, in CSS pixels. */
@@ -42,6 +43,24 @@ export interface AndroidHandlePlacement {
 
 /** The gap between what floats and what it is about. */
 const FLOAT_GAP_PX = 8;
+/** Minimum inset from the tile's edges when floating a touch bar or menu. */
+const FLOAT_COLLISION_EDGE_PX = 8;
+
+/**
+ * Keeps floating touch bars and menus at least 8px inside the tile while
+ * honouring any larger device safe-area inset (such as the iPhone home
+ * indicator when the tile reaches the bottom of the screen).
+ */
+export function touchFloatCollisionPadding(
+  insets: SafeAreaInsets,
+): SafeAreaInsets {
+  return {
+    top: Math.max(insets.top, FLOAT_COLLISION_EDGE_PX),
+    right: Math.max(insets.right, FLOAT_COLLISION_EDGE_PX),
+    bottom: Math.max(insets.bottom, FLOAT_COLLISION_EDGE_PX),
+    left: Math.max(insets.left, FLOAT_COLLISION_EDGE_PX),
+  };
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);

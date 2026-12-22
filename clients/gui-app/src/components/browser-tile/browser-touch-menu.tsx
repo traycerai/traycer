@@ -18,6 +18,7 @@ import type {
   ScreencastTouchMenuAction,
 } from "@/lib/browser-view/sessions/screencast-controller";
 import type { ScreencastFrameSize } from "@/lib/browser-view/sessions/screencast-input-encoding";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import {
   TOUCH_ACTION_LABELS,
@@ -27,6 +28,7 @@ import {
 import {
   boxAt,
   floatPlacement,
+  touchFloatCollisionPadding,
   visibleRegion,
   type LayerSize,
 } from "./browser-touch-placement";
@@ -93,6 +95,7 @@ export function BrowserTouchMenu(props: {
   readonly onDismiss: () => void;
 }): ReactElement {
   const { menu, platform, frameSize } = props;
+  const safeAreaInsets = useSafeAreaCollisionPadding();
   const menuRef = useRef<HTMLDivElement | null>(null);
   const address =
     (menu.target === "link" ? (menu.href ?? menu.linkText) : menu.src) ?? "";
@@ -211,7 +214,7 @@ export function BrowserTouchMenu(props: {
         sideOffset={placement.sideOffset}
         sticky="always"
         collisionBoundary={props.boundary}
-        collisionPadding={8}
+        collisionPadding={touchFloatCollisionPadding(safeAreaInsets)}
       >
         {items.map((item) => (
           <DropdownMenuItem
