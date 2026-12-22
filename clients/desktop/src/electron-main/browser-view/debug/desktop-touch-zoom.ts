@@ -146,9 +146,9 @@ function desktopTouchZoomSource(): string {
     return hit;
   };
 
-  const computeFitScale = (v) => {
+  const computeFitScale = (v, canFit) => {
     const dipWidth = v.width * v.scale;
-    if (!(dipWidth > 0) || !Number.isFinite(dipWidth)) return 1;
+    if (!canFit || !(dipWidth > 0) || !Number.isFinite(dipWidth)) return 1;
     const root = document.documentElement;
     const body = document.body;
     const contentW = Math.max(
@@ -161,9 +161,21 @@ function desktopTouchZoomSource(): string {
     return contentW > 0 ? Math.max(${DEFAULT_MIN_SCALE}, Math.min(1, dipWidth / contentW)) : 1;
   };
 
-  const parseViewportPolicy = (fitScale) => {
+  const hasDeviceWidthTag = () => {
+    for (const tag of document.querySelectorAll('meta[name="viewport" i]')) {
+      const content = tag.getAttribute("content") || "";
+      if (content.split(/[,;]/).some((part) => /^\s*width\s*=\s*device-width\s*$/i.test(part))) return true;
+    }
+    return false;
+  };
+
+  // The scale a page sits at before any zoom: 1 with a device-width tag,
+  // otherwise the scale that fits its content.
+  const restingScale = (fitScale) => (hasDeviceWidthTag() ? 1 : fitScale);
+
+  const parseViewportPolicy = (restScale) => {
     let userScalable = true;
-    let minScale = fitScale;
+    let minScale = restScale;
     let maxScale = ${DEFAULT_MAX_SCALE};
     for (const tag of document.querySelectorAll('meta[name="viewport" i]')) {
       const content = tag.getAttribute("content") || "";
@@ -231,12 +243,11 @@ function desktopTouchZoomSource(): string {
   };
 
   globalThis.traycerDesktopTouchZoom = {
-    pinchPolicy: (x0, y0, x1, y1) =>
+    pinchPolicy: (x0, y0, x1, y1, canFit) =>
       new Promise((resolve) =>
         setTimeout(() => {
           const v = view();
-          const fitScale = computeFitScale(v);
-          const vp = parseViewportPolicy(fitScale);
+          const vp = parseViewportPolicy(restingScale(computeFitScale(v, canFit)));
           const p0 = fromTile(x0, y0);
           const p1 = fromTile(x1, y1);
           const allowed =
@@ -251,13 +262,13 @@ function desktopTouchZoomSource(): string {
           });
         }, 0),
       ),
-    doubleTapPolicy: (tx, ty) =>
+    doubleTapPolicy: (tx, ty, canFit) =>
       new Promise((resolve) =>
         setTimeout(() => {
           const v = view();
           const dipWidth = v.width * v.scale;
-          const fitScale = computeFitScale(v);
-          const vp = parseViewportPolicy(fitScale);
+          const restScale = restingScale(computeFitScale(v, canFit));
+          const vp = parseViewportPolicy(restScale);
           const pt = fromTile(tx, ty);
           const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
           if (
@@ -269,15 +280,15 @@ function desktopTouchZoomSource(): string {
             resolve({ allowed: false, nextScale: v.scale });
             return;
           }
-          if (v.scale > fitScale * 1.05) {
-            resolve({ allowed: true, nextScale: fitScale });
+          if (v.scale > restScale * 1.05) {
+            resolve({ allowed: true, nextScale: restScale });
             return;
           }
           if (isDeviceWidth(dipWidth)) {
             resolve({ allowed: false, nextScale: v.scale });
             return;
           }
-          let targetScale = fitScale < 0.98 ? Math.max(1, fitScale * 2) : 2;
+          let targetScale = restScale < 0.98 ? Math.max(1, restScale * 2) : 2;
           for (let cur = hit; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
             const display = getComputedStyle(cur).display;
             if (display === "inline") continue;
@@ -633,7 +644,13 @@ export class DesktopTouchZoom {
         ) {
           const activePinch = this.pinch;
           if (!activePinch.zoomed) {
-            const policy = await this.evaluatePinchPolicy(x0, y0, x1, y1);
+            const policy = await this.evaluatePinchPolicy(
+              x0,
+              y0,
+              x1,
+              y1,
+              densityScale > 1,
+            );
             if (policy === null || !policy.allowed) {
               if (this.pinch === activePinch) activePinch.disallowed = true;
               return {};
@@ -723,7 +740,11 @@ export class DesktopTouchZoom {
           Math.hypot(tx - prev.tileX, ty - prev.tileY) <= DOUBLE_TAP_SLOP_DIP
         ) {
           this.lastCompletedTap = null;
-          const policy = await this.evaluateDoubleTapPolicy(tx, ty);
+          const policy = await this.evaluateDoubleTapPolicy(
+            tx,
+            ty,
+            densityScale > 1,
+          );
           if (policy !== null && policy.allowed) {
             const vp = await this.port.readViewportMetrics();
             if (vp !== null) {
@@ -1006,6 +1027,7 @@ export class DesktopTouchZoom {
     y0: number,
     x1: number,
     y1: number,
+    canFit: boolean,
   ): Promise<{
     readonly allowed: boolean;
     readonly minScale: number;
@@ -1018,7 +1040,7 @@ export class DesktopTouchZoom {
         "Runtime.evaluate",
         {
           contextId,
-          expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(${x0}, ${y0}, ${x1}, ${y1}) ?? null`,
+          expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(${x0}, ${y0}, ${x1}, ${y1}, ${canFit}) ?? null`,
           awaitPromise: true,
           returnByValue: true,
         },
@@ -1032,6 +1054,7 @@ export class DesktopTouchZoom {
   private async evaluateDoubleTapPolicy(
     tx: number,
     ty: number,
+    canFit: boolean,
   ): Promise<{ readonly allowed: boolean; readonly nextScale: number } | null> {
     const contextId = await this.ensureInstalled();
     if (contextId === null) return null;
@@ -1040,7 +1063,7 @@ export class DesktopTouchZoom {
         "Runtime.evaluate",
         {
           contextId,
-          expression: `globalThis.traycerDesktopTouchZoom?.doubleTapPolicy(${tx}, ${ty}) ?? null`,
+          expression: `globalThis.traycerDesktopTouchZoom?.doubleTapPolicy(${tx}, ${ty}, ${canFit}) ?? null`,
           awaitPromise: true,
           returnByValue: true,
         },

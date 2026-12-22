@@ -113,15 +113,17 @@ export class BrowserViewViewport {
   private async relockEmbedderZoomLimits(
     entry: BrowserViewEntry,
   ): Promise<void> {
-    const windowId =
-      entry.surface?.windowId ?? entry.identity.lifecycleWindowId;
-    const target = this.embedderZoomLockTarget?.(windowId) ?? null;
-    if (target === null) return;
-    await target.setVisualZoomLevelLimits(1, 1).catch((error: unknown) => {
+    try {
+      const windowId =
+        entry.surface?.windowId ?? entry.identity.lifecycleWindowId;
+      const target = this.embedderZoomLockTarget?.(windowId) ?? null;
+      if (target === null) return;
+      await target.setVisualZoomLevelLimits(1, 1);
+    } catch (error) {
       log.warn("[browser-view] failed to lock embedder visual zoom limits", {
         error: describeLogError(error),
       });
-    });
+    }
   }
 
   private async syncGuestTouchZoomLimits(
