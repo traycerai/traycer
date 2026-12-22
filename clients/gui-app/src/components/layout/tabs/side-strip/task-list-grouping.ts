@@ -213,9 +213,8 @@ export interface TaskListModel<
   /** The sections drawn for the grouping asked for, in saved/default order. */
   readonly sections: readonly TaskListSection<Row, Pinned>[];
   /**
-   * Every row under its environment's heading, open rows and closed pinned rows
-   * included, whatever is drawn: where a task's environment, people mark and a
-   * new factory's colour are read.
+   * Every open row under its environment's heading, whatever is drawn: where
+   * a task's environment, people mark and a new factory's colour are read.
    */
   readonly environmentSections: readonly TaskListSection[];
 }
@@ -459,9 +458,9 @@ export function reorderGlobalCloudPinsForSection(
  *   heading.
  *
  * Pinning is a property of each task, never a separate section: every section
- * carries its own `pinnedEntries` (open lone pinned tabs + closed pinned tasks)
- * in global pin order above its unpinned open `rows` in strip order. Split
- * pairs and duplicate open tabs of a pinned task remain in `rows`.
+ * carries its own open `pinnedEntries` in global pin order above its unpinned
+ * open `rows` in strip order. Split pairs and duplicate open tabs of a pinned
+ * task remain in `rows`.
  */
 export function groupTaskList<
   Row extends TaskListGroupInput,
@@ -477,33 +476,18 @@ export function groupTaskList<
   readonly sectionOrder?: readonly string[];
   readonly pinnedOpenItemIds?: ReadonlySet<string>;
   readonly pinnedEntries?: readonly Pinned[];
-  readonly pinnedRows?: readonly TaskListGroupInput[];
 }): TaskListModel<Row, Pinned> {
-  const {
-    rows,
-    environments,
-    viewerId,
-    groupBy,
-    pinnedOpenItemIds,
-    pinnedRows,
-  } = input;
+  const { rows, environments, viewerId, groupBy, pinnedOpenItemIds } = input;
   const pinnedEntries = input.pinnedEntries ?? [];
   const sectionOrder = input.sectionOrder ?? [];
   const directoryLoaded = input.directoryLoaded ?? true;
   const openIds = new Set(rows.map((row) => row.id));
-  const extraFromEntries = pinnedEntries
-    .map((entry) => entry.row)
-    .filter((row) => !openIds.has(row.id));
-  const extraFromRows =
-    pinnedRows === undefined || pinnedRows.length === 0
-      ? []
-      : pinnedRows.filter((row) => !openIds.has(row.id));
-  const seenExtra = new Set<string>();
   const extraRows: TaskListGroupInput[] = [];
-  for (const row of [...extraFromEntries, ...extraFromRows]) {
-    if (seenExtra.has(row.id)) continue;
-    seenExtra.add(row.id);
-    extraRows.push(row);
+  const seenExtra = new Set<string>();
+  for (const entry of pinnedEntries) {
+    if (openIds.has(entry.row.id) || seenExtra.has(entry.row.id)) continue;
+    seenExtra.add(entry.row.id);
+    extraRows.push(entry.row);
   }
   const environmentSections = sectionsByEnvironment<
     TaskListGroupInput,

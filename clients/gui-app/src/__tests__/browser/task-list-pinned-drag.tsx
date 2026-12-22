@@ -50,6 +50,7 @@ import "@/index.css";
 interface PinnedDragProbe {
   readonly ready: boolean;
   readonly pinnedOrder: () => readonly string[];
+  readonly serverPinnedIds: () => readonly string[];
   readonly belowOrder: () => readonly string[];
   readonly sectionOrder: () => readonly string[];
   readonly stripItems: () => ReadonlyArray<ReadonlyArray<string>>;
@@ -74,6 +75,7 @@ function makeTask(input: {
   readonly pinned: boolean;
   readonly home: "cloud" | "local";
   readonly factory: boolean;
+  readonly factoryColor?: "green" | "blue";
 }): ListTaskLight {
   return {
     epic: {
@@ -108,7 +110,7 @@ function makeTask(input: {
     ...(input.factory
       ? {
           kind: "factory" as const,
-          appearance: { color: "green" as const, mascot: null },
+          appearance: { color: input.factoryColor ?? "green", mascot: null },
         }
       : { kind: "task" as const }),
   };
@@ -121,9 +123,17 @@ const PIN_OPEN_A = makeTask({
   home: "cloud",
   factory: false,
 });
-const PIN_CLOSED_B = makeTask({
-  id: "pin-closed-b",
-  title: "Pin Closed B",
+const PIN_OPEN_B = makeTask({
+  id: "pin-open-b",
+  title: "Pin Open B",
+  pinned: true,
+  home: "cloud",
+  factory: false,
+});
+/** Pinned in History only (closed): must never show in the sidebar, and stays in its global slot across reorders. */
+const PIN_CLOSED_HISTORY = makeTask({
+  id: "pin-closed-history",
+  title: "Pin Closed History",
   pinned: true,
   home: "cloud",
   factory: false,
@@ -135,7 +145,7 @@ const PIN_OPEN_C = makeTask({
   home: "cloud",
   factory: false,
 });
-/** `?pinFactory=1` places Factory One in the sortable Pinned block. */
+/** `?pinFactory=1` places Factory One in the sortable pinned slice of Factories. */
 const PIN_FACTORY_MODE =
   new URLSearchParams(window.location.search).get("pinFactory") === "1";
 const PIN_LOCAL_D = makeTask({
@@ -158,6 +168,15 @@ const FACTORY_1 = makeTask({
   pinned: PIN_FACTORY_MODE,
   home: "cloud",
   factory: true,
+  factoryColor: "green",
+});
+const FACTORY_2 = makeTask({
+  id: "factory-2",
+  title: "Factory Two",
+  pinned: false,
+  home: "cloud",
+  factory: true,
+  factoryColor: "blue",
 });
 const TASK_2 = makeTask({
   id: "task-2",
@@ -188,7 +207,8 @@ const INITIAL_PINNED: readonly ListTaskLight[] = OVERFLOW_MODE
   ? OVERFLOW_PINNED
   : [
       PIN_OPEN_A,
-      PIN_CLOSED_B,
+      PIN_OPEN_B,
+      PIN_CLOSED_HISTORY,
       PIN_OPEN_C,
       ...(PIN_FACTORY_MODE ? [FACTORY_1] : []),
       PIN_LOCAL_D,
@@ -198,11 +218,13 @@ const ALL_TASKS: readonly ListTaskLight[] = OVERFLOW_MODE
   ? [...OVERFLOW_PINNED, TASK_1]
   : [
       PIN_OPEN_A,
-      PIN_CLOSED_B,
+      PIN_OPEN_B,
+      PIN_CLOSED_HISTORY,
       PIN_OPEN_C,
       PIN_LOCAL_D,
       TASK_1,
       FACTORY_1,
+      FACTORY_2,
       TASK_2,
     ];
 
@@ -211,16 +233,20 @@ const OPEN_TABS: ReadonlyArray<{
   readonly title: string;
 }> = OVERFLOW_MODE
   ? [
-      { id: "pin-01", title: "Pinned Task 01" },
-      { id: "pin-02", title: "Pinned Task 02" },
-      { id: "pin-24", title: "Pinned Task 24" },
+      ...OVERFLOW_PINNED.map((task) => ({
+        id: idOf(task),
+        title: task.epic?.light?.title ?? idOf(task),
+      })),
       { id: "task-1", title: "Task One" },
     ]
   : [
       { id: "pin-open-a", title: "Pin Open A" },
+      { id: "pin-open-b", title: "Pin Open B" },
       { id: "pin-open-c", title: "Pin Open C" },
+      { id: "pin-local-d", title: "Pin Local D" },
       { id: "task-1", title: "Task One" },
       { id: "factory-1", title: "Factory One" },
+      { id: "factory-2", title: "Factory Two" },
       { id: "task-2", title: "Task Two" },
     ];
 
@@ -318,6 +344,31 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       },
       "epic.setPinned": (request) => {
         setPinnedRequests.push(request);
+        if (!request.pinned) {
+          serverPinned = serverPinned.filter(
+            (task) => idOf(task) !== request.epicId,
+          );
+          serverVersion += 1;
+        } else if (
+          !serverPinned.some((task) => idOf(task) === request.epicId)
+        ) {
+          const found = ALL_TASKS.find((task) => idOf(task) === request.epicId);
+          if (found !== undefined) {
+            const nextTask = { ...found, pinned: true };
+            if (nextTask.home === "local") {
+              serverPinned = [...serverPinned, nextTask];
+            } else {
+              const cloud = serverPinned.filter(
+                (task) => task.home !== "local",
+              );
+              const local = serverPinned.filter(
+                (task) => task.home === "local",
+              );
+              serverPinned = [nextTask, ...cloud, ...local];
+            }
+            serverVersion += 1;
+          }
+        }
         return { pinned: request.pinned };
       },
       "epic.listTasks": () => ({
@@ -444,6 +495,7 @@ export function PinnedDragFixture(): ReactNode {
     window.__pinnedDragProbe = {
       ready: true,
       pinnedOrder: pinnedRowIds,
+      serverPinnedIds: () => serverPinned.map(idOf),
       belowOrder: unpinnedRowIds,
       sectionOrder: headedSectionOrder,
       stripItems: () => useTabsStore.getState().items.map(itemKeys),

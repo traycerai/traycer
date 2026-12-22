@@ -405,7 +405,7 @@ describe("environmentSections", () => {
     ]);
   });
 
-  it("omits pinned lone rows by itemId while keeping split pairs and duplicate open tabs below and placing closed pinned rows in environmentSections", () => {
+  it("omits pinned lone rows by itemId while keeping split pairs and duplicate open tabs below", () => {
     const openPinned = { ...inTeam("p-open", VIEWER), itemId: "item-p-open-1" };
     const duplicateOpenPinned = {
       ...inTeam("p-open", VIEWER),
@@ -413,8 +413,6 @@ describe("environmentSections", () => {
     };
     const splitPinned = row("p-split", { split: true, itemId: "item-p-split" });
     const unpinned = { ...own("u1"), itemId: "item-u1" };
-    const closedTeamPin = inTeam("p-closed-team", OTHER);
-    const closedSharedPin = shared("p-closed-shared");
 
     const model = groupTaskList({
       rows: [openPinned, duplicateOpenPinned, splitPinned, unpinned],
@@ -422,7 +420,7 @@ describe("environmentSections", () => {
       viewerId: VIEWER,
       groupBy: "environment",
       pinnedOpenItemIds: new Set(["item-p-open-1", "item-p-split"]),
-      pinnedRows: [closedTeamPin, closedSharedPin],
+      pinnedEntries: [{ row: openPinned }],
     });
 
     expect(layout(model.sections)).toEqual([
@@ -432,48 +430,40 @@ describe("environmentSections", () => {
     expect(
       model.sections
         .find((section) => section.key === TEAM.environmentId)
+        ?.pinnedEntries.map((entry) => entry.row.id),
+    ).toEqual(["p-open"]);
+    expect(
+      model.sections
+        .find((section) => section.key === TEAM.environmentId)
         ?.rows.map((entry) => entry.itemId),
     ).toEqual(["item-p-open-2"]);
     expect(layout(model.environmentSections)).toEqual([
       ["personal", "Personal", ["p-split", "u1"]],
-      [TEAM.environmentId, "acme", ["p-open", "p-open", "p-closed-team"]],
-      ["shared", "Shared", ["p-closed-shared"]],
+      [TEAM.environmentId, "acme", ["p-open", "p-open"]],
     ]);
   });
 
-  it("keeps open lone pins and closed pins in each section's pinnedEntries", () => {
-    const open = { ...own("open-pin"), itemId: "item-open-pin" };
-    const duplicate = { ...own("open-pin"), itemId: "item-open-duplicate" };
-    const closed = inTeam("closed-pin", OTHER);
-    const openEntry = { kind: "open" as const, id: open.id, row: open };
-    const closedEntry = { kind: "closed" as const, id: closed.id, row: closed };
-    const model = groupTaskList({
-      rows: [open, duplicate],
-      environments: ALL,
-      viewerId: VIEWER,
-      groupBy: "environment",
-      pinnedOpenItemIds: new Set([open.itemId]),
-      pinnedEntries: [openEntry, closedEntry],
-    });
+  it("omits empty sections in every Group By mode and places Factories before Tasks by default", () => {
+    const taskOnly = [own("t1")];
+    expect(group(taskOnly, "kind").sections.map((s) => s.key)).toEqual([
+      "tasks",
+    ]);
+    expect(group(taskOnly, "ownership").sections.map((s) => s.key)).toEqual([
+      "mine",
+    ]);
+    expect(group(taskOnly, "environment").sections.map((s) => s.key)).toEqual([
+      "personal",
+    ]);
 
-    const personal = model.sections.find(
-      (section) => section.key === "personal",
-    );
-    expect(personal?.pinnedEntries.map((entry) => entry.row.id)).toEqual([
-      "open-pin",
+    const factoryOnly = [row("f1", { kind: "factory" })];
+    expect(group(factoryOnly, "kind").sections.map((s) => s.key)).toEqual([
+      "factories",
     ]);
-    expect(personal?.rows.map((entry) => entry.itemId)).toEqual([
-      "item-open-duplicate",
-    ]);
-    expect(
-      model.sections
-        .find((section) => section.key === TEAM.environmentId)
-        ?.pinnedEntries.map((entry) => entry.row.id),
-    ).toEqual(["closed-pin"]);
-    expect(layout(model.environmentSections)).toContainEqual([
-      TEAM.environmentId,
-      "acme",
-      ["closed-pin"],
+
+    const both = [own("t1"), row("f1", { kind: "factory" })];
+    expect(group(both, "kind").sections.map((s) => s.key)).toEqual([
+      "factories",
+      "tasks",
     ]);
   });
 });

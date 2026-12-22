@@ -29,10 +29,13 @@ import type {
   ListPinnedTasksResponse,
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
+import {
+  historyPinControlLabel,
+  historyPinUnavailableTooltip,
+} from "@/components/epics/history-pin-availability";
 import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
 import {
   useNewConversationTargets,
@@ -46,31 +49,32 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import {
   useEpicListPinned,
   useEpicListPinnedPeerId,
 } from "@/hooks/epic/use-epic-list-pinned-query";
+import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import { useEpicReorderPinned } from "@/hooks/epic/use-epic-reorder-pinned-mutation";
 import {
   epicPinDispatchAdmitted,
   useEpicSetPinned,
   usePendingSetPinnedChanges,
+  usePendingSetPinnedEpicIds,
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
-import { useOrganizationTasks } from "@/hooks/organization/organization-context";
 import { useHostClient } from "@/lib/host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
-import {
-  PinnedTaskRow,
-  SortablePinnedTaskRow,
-  type ClosedPinnedUnpinInput,
-} from "./pinned-task-row";
 import { TaskListHeader } from "./task-list-header";
 import { TaskListSectionHeading } from "./task-list-section-heading";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import {
   useActiveEpicId,
   useActiveTabId,
@@ -113,14 +117,14 @@ import {
 } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
+import {
+  TaskListFoldMark,
+  TaskListFoldMarkWords,
+  type TaskListRowPin,
+} from "./task-list-row";
 import { TaskListChatIndicatorScope } from "./task-summary-bots";
 import { TaskListTabItem, type TaskListPinnedSlot } from "./task-list-tab-item";
-import {
-  useLocalGroupHosts,
-  useTaskListRows,
-  type TaskListTabRow,
-} from "./task-list-tab-rows";
+import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
 import {
   shownInPanel,
   useOpenTaskAncestries,
@@ -131,6 +135,18 @@ import {
   useSectionHeaderDrag,
   type SectionHeaderDragState,
 } from "./use-section-header-drag";
+
+interface PinnedRowUnpinInput {
+  readonly epicId: string;
+  readonly title: string;
+  readonly isLocalHome: boolean;
+  readonly dispatchHostId: string | null;
+}
+
+/** Pinned task metadata kept for menu consistency on split pairs and duplicate open tabs. */
+interface PinnedTaskInfo {
+  readonly isLocal: boolean;
+}
 
 /** What a row of the list reads besides its own tab. */
 interface RowContext {
@@ -147,10 +163,10 @@ interface RowContext {
   readonly pinnedPeerId: string | null;
   /** Whether Pinned has data (from a read or saved copy). */
   readonly pinnedKnown: boolean;
-  /** Pinned entries keyed by task id, so duplicate tabs below still offer Unpin. */
-  readonly pinnedEntryById: ReadonlyMap<string, PinnedEntry>;
-  /** Unpins a closed pinned row through the mounted list's mutation observer. */
-  readonly onUnpinClosedRow: (input: ClosedPinnedUnpinInput) => void;
+  /** All pinned tasks (open or closed) keyed by task id, so split/duplicate tabs below still offer Unpin. */
+  readonly pinnedTaskById: ReadonlyMap<string, PinnedTaskInfo>;
+  /** Unpins a pinned sidebar row through the mounted list's mutation observer. */
+  readonly onUnpinPinnedRow: (input: PinnedRowUnpinInput) => void;
   readonly pinnedData: ListPinnedTasksResponse | undefined;
   readonly reorderPending: boolean;
   readonly onReorderPinned: (variables: {
@@ -218,7 +234,7 @@ export function TaskList(props: {
   const pinnedQuery = useEpicListPinned();
   const pinnedPeerId = useEpicListPinnedPeerId();
   const reorderPinned = useEpicReorderPinned();
-  const onUnpinClosedRow = useUnpinClosedPinnedRow();
+  const onUnpinPinnedRow = useUnpinPinnedRow();
   const pendingPinChanges = usePendingSetPinnedChanges();
   const pinnedData = pinnedQuery.data;
   const pinnedKnown = pinnedData !== undefined;
@@ -243,45 +259,17 @@ export function TaskList(props: {
         pinnedData,
         openLoneRowById,
         pendingPinChanges,
-        pinnedPeerId,
       }),
-    [openLoneRowById, pendingPinChanges, pinnedData, pinnedPeerId],
+    [openLoneRowById, pendingPinChanges, pinnedData],
   );
   const pinnedOpenItemIds = useMemo(
-    () =>
-      new Set(
-        pinnedEntries.flatMap((entry) =>
-          entry.kind === "open" ? [entry.row.itemId] : [],
-        ),
-      ),
+    () => new Set(pinnedEntries.map((entry) => entry.row.itemId)),
     [pinnedEntries],
   );
-  const pinnedEntryById = useMemo(
-    () => new Map(pinnedEntries.map((entry) => [entry.id, entry])),
-    [pinnedEntries],
+  const pinnedTaskById = useMemo(
+    () => buildPinnedTaskIndex(pinnedData, pendingPinChanges, openLoneRowById),
+    [openLoneRowById, pendingPinChanges, pinnedData],
   );
-  const closedPinnedRows = useMemo(
-    () =>
-      pinnedEntries.flatMap((entry) =>
-        entry.kind === "closed" ? [entry.row] : [],
-      ),
-    [pinnedEntries],
-  );
-  // Keep closed local pins' computers registered in `environments` even when
-  // no open local tab remains on that host.
-  useLocalGroupHosts(closedPinnedRows);
-  const closedCloudPinnedIds = useMemo(
-    () =>
-      pinnedEntries.flatMap((entry) =>
-        entry.kind === "closed" &&
-        entry.row.taskType === "epic" &&
-        !entry.isLocal
-          ? [entry.id]
-          : [],
-      ),
-    [pinnedEntries],
-  );
-  useOrganizationTasks(closedCloudPinnedIds);
   const model = useMemo(
     () =>
       groupTaskList({
@@ -293,10 +281,8 @@ export function TaskList(props: {
         sectionOrder: savedSectionOrder,
         pinnedOpenItemIds,
         pinnedEntries,
-        pinnedRows: closedPinnedRows,
       }),
     [
-      closedPinnedRows,
       directoryLoaded,
       environments,
       facts.viewerId,
@@ -375,7 +361,30 @@ export function TaskList(props: {
     }
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
   }, [activeEpicId, activeTabId, panelShown]);
-  const handlers = useSideStripHandlers(controller);
+  const baseHandlers = useSideStripHandlers(controller);
+  const handlers = useMemo<SideStripHandlers>(() => {
+    if (!pinnedKnown || pinnedTaskById.size === 0) return baseHandlers;
+    let changed = false;
+    const merged = new Map<string, TaskPinnedState>(
+      baseHandlers.taskPinnedStates,
+    );
+    for (const [epicId, info] of pinnedTaskById) {
+      const existing = merged.get(epicId);
+      if (existing !== undefined && existing.pinnedKnown && existing.pinned) {
+        continue;
+      }
+      changed = true;
+      merged.set(epicId, {
+        pinned: true,
+        pinnedKnown: true,
+        home: info.isLocal ? "local" : undefined,
+        hostId: existing?.hostId ?? pinnedRowHostId(info.isLocal, pinnedPeerId),
+      });
+    }
+    return changed
+      ? { ...baseHandlers, taskPinnedStates: merged }
+      : baseHandlers;
+  }, [baseHandlers, pinnedKnown, pinnedPeerId, pinnedTaskById]);
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
   const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
@@ -451,8 +460,8 @@ export function TaskList(props: {
     listHostId: facts.listHostId,
     pinnedPeerId,
     pinnedKnown,
-    pinnedEntryById,
-    onUnpinClosedRow,
+    pinnedTaskById,
+    onUnpinPinnedRow,
     pinnedData,
     reorderPending: reorderPinned.isPending,
     onReorderPinned: reorderPinned.mutate,
@@ -553,28 +562,18 @@ function environmentNamesOf(
   return names;
 }
 
-type PinnedEntry =
-  | {
-      readonly kind: "open";
-      readonly id: string;
-      readonly row: TaskListTabRow;
-      readonly isLocal: boolean;
-      readonly draggable: boolean;
-    }
-  | {
-      readonly kind: "closed";
-      readonly id: string;
-      readonly task: ListTaskLight;
-      readonly row: TaskListGroupInput;
-      readonly isLocal: boolean;
-      readonly draggable: boolean;
-    };
+interface PinnedEntry {
+  readonly id: string;
+  readonly row: TaskListTabRow;
+  readonly isLocal: boolean;
+  readonly draggable: boolean;
+}
 
 /**
  * A section as the list draws it: folded, only the active open tab's row (from
  * either its pinned or unpinned slice) stays drawn so the person sees where
- * they are; closed pins hide while folded, and hidden open rows from BOTH
- * slices feed the header's Needs you / Working mark.
+ * they are, and hidden open rows from BOTH slices feed the header's Needs you
+ * / Working mark.
  */
 interface DrawnSection {
   readonly key: string;
@@ -597,7 +596,7 @@ function drawnSections(
     const folded = section.heading !== null && foldedKeys.includes(section.key);
     const visiblePinned = folded
       ? section.pinnedEntries.filter(
-          (entry) => entry.kind === "open" && entry.row.itemId === activeItemId,
+          (entry) => entry.row.itemId === activeItemId,
         )
       : section.pinnedEntries;
     const visibleRows = folded
@@ -605,9 +604,7 @@ function drawnSections(
       : section.rows;
     const hiddenOpenPinned = folded
       ? section.pinnedEntries.flatMap((entry) =>
-          entry.kind === "open" && entry.row.itemId !== activeItemId
-            ? [entry.row]
-            : [],
+          entry.row.itemId !== activeItemId ? [entry.row] : [],
         )
       : [];
     const hiddenOpenRows = folded
@@ -637,7 +634,7 @@ function selectedPositionKeyOf(
   const orderKey = headedSectionKeys.join(",");
   for (const section of sections) {
     const pinnedIndex = section.pinnedEntries.findIndex(
-      (entry) => entry.kind === "open" && entry.row.itemId === activeItemId,
+      (entry) => entry.row.itemId === activeItemId,
     );
     if (pinnedIndex >= 0) {
       return `${groupBy}|${orderKey}|${section.key}|pinned|${pinnedIndex}`;
@@ -783,7 +780,6 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
   const offsets = new Map<string, number>();
   for (const section of sections) {
     for (const entry of section.pinnedEntries) {
-      if (entry.kind !== "open") continue;
       offsets.set(entry.row.itemId, keys.length);
       keys.push(...entry.row.memberTabs.map((tab) => tabRefKey(tab)));
     }
@@ -839,14 +835,38 @@ function withCloudPinPlacement(
   });
 }
 
+function buildPinnedTaskIndex(
+  pinnedData: ListPinnedTasksResponse | undefined,
+  pendingPinChanges: ReadonlyMap<string, boolean>,
+  openLoneRowById: ReadonlyMap<string, TaskListTabRow>,
+): ReadonlyMap<string, PinnedTaskInfo> {
+  const map = new Map<string, PinnedTaskInfo>();
+  if (pinnedData !== undefined) {
+    for (const task of pinnedData.tasks) {
+      const id = listTaskIdOf(task);
+      if (id.length === 0 || map.has(id)) continue;
+      if (pendingPinChanges.get(id) === false) continue;
+      map.set(id, { isLocal: task.home === "local" });
+    }
+  }
+  for (const [epicId, pinned] of pendingPinChanges) {
+    if (!pinned || map.has(epicId)) continue;
+    const openRow = openLoneRowById.get(epicId);
+    map.set(epicId, { isLocal: openRow?.homeLocal ?? false });
+  }
+  return map;
+}
+
+/**
+ * Only opened lone tabs appear in the left sidebar's pinned slices: closing a
+ * pinned tab removes it from the sidebar while leaving it pinned in History.
+ */
 function buildPinnedEntries(input: {
   readonly pinnedData: ListPinnedTasksResponse | undefined;
   readonly openLoneRowById: ReadonlyMap<string, TaskListTabRow>;
   readonly pendingPinChanges: ReadonlyMap<string, boolean>;
-  readonly pinnedPeerId: string | null;
 }): readonly PinnedEntry[] {
-  const { pinnedData, openLoneRowById, pendingPinChanges, pinnedPeerId } =
-    input;
+  const { pinnedData, openLoneRowById, pendingPinChanges } = input;
   if (pinnedData === undefined) return [];
   const cloudEntries: PinnedEntry[] = [];
   const pendingCloudEntries: PinnedEntry[] = [];
@@ -856,26 +876,16 @@ function buildPinnedEntries(input: {
     const parsed = groupInputFromTask(task);
     if (parsed === null || seen.has(parsed.id)) continue;
     if (pendingPinChanges.get(parsed.id) === false) continue;
+    const openRow = openLoneRowById.get(parsed.id);
+    if (openRow === undefined) continue;
     seen.add(parsed.id);
     const isLocal = task.home === "local";
-    const openRow = openLoneRowById.get(parsed.id);
-    const entry: PinnedEntry =
-      openRow !== undefined
-        ? {
-            kind: "open",
-            id: parsed.id,
-            row: openRow,
-            isLocal,
-            draggable: !isLocal,
-          }
-        : {
-            kind: "closed",
-            id: parsed.id,
-            task,
-            row: withLocalHostId(parsed, isLocal, pinnedPeerId),
-            isLocal,
-            draggable: !isLocal,
-          };
+    const entry: PinnedEntry = {
+      id: parsed.id,
+      row: openRow,
+      isLocal,
+      draggable: !isLocal,
+    };
     if (isLocal) localEntries.push(entry);
     else cloudEntries.push(entry);
   }
@@ -885,7 +895,6 @@ function buildPinnedEntries(input: {
     if (openRow === undefined) continue;
     seen.add(epicId);
     const entry: PinnedEntry = {
-      kind: "open",
       id: epicId,
       row: openRow,
       isLocal: openRow.homeLocal,
@@ -895,17 +904,6 @@ function buildPinnedEntries(input: {
     else pendingCloudEntries.push(entry);
   }
   return [...cloudEntries, ...pendingCloudEntries, ...localEntries];
-}
-
-function withLocalHostId(
-  row: TaskListGroupInput,
-  isLocal: boolean,
-  pinnedPeerId: string | null,
-): TaskListGroupInput {
-  if (!isLocal || pinnedPeerId === null || pinnedPeerId === POOL_HOST_ID) {
-    return row;
-  }
-  return { ...row, localHostId: pinnedPeerId };
 }
 
 function listTaskIdOf(task: ListTaskLight): string {
@@ -922,11 +920,11 @@ function pinnedRowHostId(
 }
 
 /**
- * Unpins a closed pinned row from the mounted `TaskList` so the mutation
- * observer stays subscribed after the row unmounts on the click, letting the
- * confirmation toast and Undo action fire when the write succeeds.
+ * Unpins a pinned sidebar row from the mounted `TaskList` so the mutation
+ * observer stays subscribed after the row leaves the pinned slice, letting
+ * the confirmation toast and Undo action fire when the write succeeds.
  */
-function useUnpinClosedPinnedRow(): (input: ClosedPinnedUnpinInput) => void {
+function useUnpinPinnedRow(): (input: PinnedRowUnpinInput) => void {
   const hostClient = useHostClient();
   const { mutate: setEpicPinned } = useEpicSetPinned();
   return useCallback(
@@ -1145,23 +1143,6 @@ function PinnedEntryItem(props: {
 }): ReactNode {
   const { sectionKey, entry, sortable, dragDisabled, anyDragging, context } =
     props;
-  if (entry.kind === "closed") {
-    const shared = {
-      task: entry.task,
-      row: entry.row,
-      listHostId: context.listHostId,
-      answeringPeerId: context.pinnedPeerId,
-      peopleMark: context.peopleMarkedIds.has(entry.id),
-      environmentName: context.environmentNames.get(entry.id) ?? null,
-      anyDragging,
-      onUnpin: context.onUnpinClosedRow,
-    };
-    return sortable ? (
-      <SortablePinnedTaskRow {...shared} dragDisabled={dragDisabled} />
-    ) : (
-      <PinnedTaskRow {...shared} dragSlot={null} />
-    );
-  }
   return sortable ? (
     <SortablePinnedTabItem
       sectionKey={sectionKey}
@@ -1217,6 +1198,64 @@ function SortablePinnedTabItem(props: {
   );
 }
 
+function pinnedRowUnavailableReason(
+  isLocal: boolean,
+  localHomePinSupported: boolean,
+  cloudAuthorized: boolean,
+): "local-home" | "unverified-session" | null {
+  if (isLocal) return localHomePinSupported ? null : "local-home";
+  return cloudAuthorized ? null : "unverified-session";
+}
+
+function usePinnedRowControl(input: {
+  readonly epicId: string;
+  readonly title: string;
+  readonly isLocal: boolean;
+  readonly dispatchHostId: string | null;
+  readonly onUnpin: (input: PinnedRowUnpinInput) => void;
+}): TaskListRowPin {
+  const { epicId, title, isLocal, dispatchHostId, onUnpin } = input;
+  const pendingPinIds = usePendingSetPinnedEpicIds();
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const localHomePinSupported = useEpicPinLocalHomeSupported(dispatchHostId);
+  const unavailableReason = pinnedRowUnavailableReason(
+    isLocal,
+    localHomePinSupported,
+    cloudAuthorized,
+  );
+  const label = historyPinControlLabel({
+    displayTitle: title,
+    unavailableReason,
+    isPinned: true,
+  });
+  const tooltip =
+    unavailableReason === null
+      ? label
+      : historyPinUnavailableTooltip(unavailableReason);
+  const pending = pendingPinIds.has(epicId);
+  const unavailable = unavailableReason !== null;
+  const handleUnpin = useCallback(() => {
+    onUnpin({
+      epicId,
+      title,
+      isLocalHome: isLocal,
+      dispatchHostId,
+    });
+  }, [dispatchHostId, epicId, isLocal, onUnpin, title]);
+  return useMemo(
+    () => ({
+      label,
+      tooltip,
+      pending,
+      unavailable,
+      onUnpin: handleUnpin,
+    }),
+    [handleUnpin, label, pending, tooltip, unavailable],
+  );
+}
+
 function PinnedTabItem(props: {
   readonly sectionKey: string;
   readonly row: TaskListTabRow;
@@ -1229,11 +1268,19 @@ function PinnedTabItem(props: {
   const isActive = row.itemId === controller.activeItemId;
   const offset = controller.offsets.get(row.itemId) ?? 0;
   const memberOffset = context.memberOffsets.get(row.itemId) ?? 0;
+  const dispatchHostId = pinnedRowHostId(isLocal, context.pinnedPeerId);
+  const pinControl = usePinnedRowControl({
+    epicId: row.id,
+    title: row.title,
+    isLocal,
+    dispatchHostId,
+    onUnpin: context.onUnpinPinnedRow,
+  });
   const taskListPin: TaskListPinOverride = {
     pinned: true,
     pinnedRow: {
       home: isLocal ? "local" : "cloud",
-      hostId: pinnedRowHostId(isLocal, context.pinnedPeerId),
+      hostId: dispatchHostId,
     },
   };
   return (
@@ -1253,6 +1300,7 @@ function PinnedTabItem(props: {
       peopleMark={context.peopleMarkedIds.has(row.id)}
       environmentName={context.environmentNames.get(row.id) ?? null}
       pinnedSlot={pinnedSlot}
+      pinControl={pinControl}
       taskListPin={taskListPin}
     />
   );
@@ -1662,6 +1710,7 @@ function TaskListRowItem(props: {
       peopleMark={context.peopleMarkedIds.has(row.id)}
       environmentName={context.environmentNames.get(row.id) ?? null}
       pinnedSlot={null}
+      pinControl={null}
       taskListPin={taskListPinForBelowRow(row.id, context)}
     />
   );
@@ -1671,13 +1720,13 @@ function taskListPinForBelowRow(
   rowId: string,
   context: RowContext,
 ): TaskListPinOverride | null {
-  const pinnedEntry = context.pinnedEntryById.get(rowId);
-  if (pinnedEntry !== undefined) {
+  const pinnedTask = context.pinnedTaskById.get(rowId);
+  if (pinnedTask !== undefined) {
     return {
       pinned: true,
       pinnedRow: {
-        home: pinnedEntry.isLocal ? "local" : "cloud",
-        hostId: pinnedRowHostId(pinnedEntry.isLocal, context.pinnedPeerId),
+        home: pinnedTask.isLocal ? "local" : "cloud",
+        hostId: pinnedRowHostId(pinnedTask.isLocal, context.pinnedPeerId),
       },
     };
   }

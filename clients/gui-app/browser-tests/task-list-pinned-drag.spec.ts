@@ -24,6 +24,7 @@ const reorderRequestSchema = z.object({
 
 const probeStateSchema = z.object({
   pinnedOrder: z.array(z.string()),
+  serverPinnedIds: z.array(z.string()),
   belowOrder: z.array(z.string()),
   sectionOrder: z.array(z.string()),
   stripItems: z.array(z.array(z.string())),
@@ -41,6 +42,7 @@ async function readProbe(page: Page): Promise<ProbeState> {
       const p = window.__pinnedDragProbe;
       return {
         pinnedOrder: p.pinnedOrder(),
+        serverPinnedIds: p.serverPinnedIds(),
         belowOrder: p.belowOrder(),
         sectionOrder: p.sectionOrder(),
         stripItems: p.stripItems(),
@@ -59,7 +61,7 @@ async function openFixture(page: Page): Promise<void> {
   await page.locator('[data-task-list-section="tasks"]').waitFor();
   await expect
     .poll(async () => (await readProbe(page)).pinnedOrder)
-    .toEqual(["pin-open-a", "pin-closed-b", "pin-open-c", "pin-local-d"]);
+    .toEqual(["pin-open-a", "pin-open-b", "pin-open-c", "pin-local-d"]);
   await nextFrames(page, 4);
 }
 
@@ -94,54 +96,116 @@ async function dragByPointer(
   await nextFrames(page, 4);
 }
 
-test("dragging open and closed cloud rows inside Pinned reorders them and sends cloud ids only with expectedVersion", async ({
+test("dragging open cloud pinned rows reorders them while preserving closed History pins in their global slots", async ({
   page,
 }) => {
   await openFixture(page);
+  // Closed History pin is never drawn in the sidebar.
+  await expect(rowLocator(page, "pin-closed-history")).toHaveCount(0);
 
-  // 1. Drag closed cloud pin B above open cloud pin A.
-  const closedB = await centreOf(rowLocator(page, "pin-closed-b"));
+  // 1. Drag open cloud pin B above open cloud pin A.
+  const openB = await centreOf(rowLocator(page, "pin-open-b"));
   const openA = await centreOf(rowLocator(page, "pin-open-a"));
-  await dragByPointer(page, closedB, { x: openA.x, y: openA.y - 4 });
+  await dragByPointer(page, openB, { x: openA.x, y: openA.y - 4 });
 
   await expect
     .poll(async () => (await readProbe(page)).reorderRequests)
     .toEqual([
       {
-        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        taskIds: [
+          "pin-open-b",
+          "pin-open-a",
+          "pin-closed-history",
+          "pin-open-c",
+        ],
         expectedVersion: "7",
       },
     ]);
   expect((await readProbe(page)).pinnedOrder).toEqual([
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-a",
     "pin-open-c",
     "pin-local-d",
   ]);
 
-  // 2. Drag open cloud pin C above closed cloud pin B; sends the adopted version "8".
+  // 2. Drag open cloud pin C above open cloud pin B; sends the adopted version "8".
   const openC = await centreOf(rowLocator(page, "pin-open-c"));
-  const topRow = await centreOf(rowLocator(page, "pin-closed-b"));
+  const topRow = await centreOf(rowLocator(page, "pin-open-b"));
   await dragByPointer(page, openC, { x: topRow.x, y: topRow.y - 4 });
 
   await expect
     .poll(async () => (await readProbe(page)).reorderRequests)
     .toEqual([
       {
-        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        taskIds: [
+          "pin-open-b",
+          "pin-open-a",
+          "pin-closed-history",
+          "pin-open-c",
+        ],
         expectedVersion: "7",
       },
       {
-        taskIds: ["pin-open-c", "pin-closed-b", "pin-open-a"],
+        taskIds: [
+          "pin-open-c",
+          "pin-open-b",
+          "pin-closed-history",
+          "pin-open-a",
+        ],
         expectedVersion: "8",
       },
     ]);
   expect((await readProbe(page)).pinnedOrder).toEqual([
     "pin-open-c",
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-a",
     "pin-local-d",
   ]);
+});
+
+test("pin icon sits on the right without shifting on hover, clicking it unpins, and closing a pinned tab keeps it pinned in History", async ({
+  page,
+}) => {
+  await openFixture(page);
+
+  const rowA = rowLocator(page, "pin-open-a");
+  const titleBox = await boxOf(rowA.locator("[data-task-row-name-text]"));
+  const pinButton = rowA.getByTestId("task-list-row-pin");
+  const pinBoxAtRest = await boxOf(pinButton);
+  // 1. Pin button sits on the right side of the row, never the left.
+  expect(pinBoxAtRest.x).toBeGreaterThan(titleBox.x + titleBox.width);
+
+  // Hovering reveals the close button beside the pin without shifting the pin button.
+  await rowA.hover();
+  await nextFrames(page, 3);
+  const closeButton = rowA.getByTestId("tab-close-epic-pin-open-a");
+  const closeBox = await boxOf(closeButton);
+  const pinBoxOnHover = await boxOf(pinButton);
+  expect(Math.abs(pinBoxOnHover.x - pinBoxAtRest.x)).toBeLessThanOrEqual(1);
+  expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(pinBoxOnHover.x + 1);
+
+  // 2. Clicking close removes pin-open-a from the sidebar while leaving it pinned in History.
+  await closeButton.click();
+  await expect(rowLocator(page, "pin-open-a")).toHaveCount(0);
+  const afterClose = await readProbe(page);
+  expect(afterClose.setPinnedCount).toBe(0);
+  expect(afterClose.serverPinnedIds).toContain("pin-open-a");
+  expect(afterClose.pinnedOrder).toEqual([
+    "pin-open-b",
+    "pin-open-c",
+    "pin-local-d",
+  ]);
+
+  // 3. Clicking the right-side pin icon on pin-open-b unpins it and moves it below the divider.
+  const rowB = rowLocator(page, "pin-open-b");
+  await rowB.getByTestId("task-list-row-pin").click();
+  await expect
+    .poll(async () => (await readProbe(page)).pinnedOrder)
+    .toEqual(["pin-open-c", "pin-local-d"]);
+  const afterUnpin = await readProbe(page);
+  expect(afterUnpin.setPinnedCount).toBe(1);
+  expect(afterUnpin.serverPinnedIds).not.toContain("pin-open-b");
+  expect(afterUnpin.belowOrder).toContain("pin-open-b");
 });
 
 test("a Pinned drag never splits, tears off, or leaves Pinned", async ({
@@ -178,7 +242,7 @@ test("a Pinned drag never splits, tears off, or leaves Pinned", async ({
   expect(state.reorderRequests).toEqual([]);
   expect(state.pinnedOrder).toEqual([
     "pin-open-a",
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-c",
     "pin-local-d",
   ]);
@@ -194,7 +258,7 @@ test("tabs below cannot be dropped into Pinned", async ({ page }) => {
   const state = await readProbe(page);
   expect(state.pinnedOrder).toEqual([
     "pin-open-a",
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-c",
     "pin-local-d",
   ]);
@@ -223,7 +287,7 @@ test("local pinned rows sit at the bottom of Pinned, cannot be dragged, and noth
   let state = await readProbe(page);
   expect(state.pinnedOrder).toEqual([
     "pin-open-a",
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-c",
     "pin-local-d",
   ]);
@@ -254,10 +318,11 @@ test("a factory row can be dragged among regular tasks with no factories-first b
   await page.locator('[data-task-list-section="personal"]').waitFor();
   await expect
     .poll(async () => (await readProbe(page)).pinnedOrder)
-    .toEqual(["pin-open-a", "pin-closed-b", "pin-open-c", "pin-local-d"]);
+    .toEqual(["pin-open-a", "pin-open-b", "pin-open-c", "pin-local-d"]);
   expect((await readProbe(page)).belowOrder).toEqual([
     "task-1",
     "factory-1",
+    "factory-2",
     "task-2",
   ]);
 
@@ -271,7 +336,7 @@ test("a factory row can be dragged among regular tasks with no factories-first b
 
   await expect
     .poll(async () => (await readProbe(page)).belowOrder)
-    .toEqual(["task-1", "task-2", "factory-1"]);
+    .toEqual(["task-1", "factory-2", "task-2", "factory-1"]);
   const stripItems = (await readProbe(page)).stripItems;
   const flat = stripItems.flat();
   expect(flat.indexOf("epic:task-1")).toBeLessThan(flat.indexOf("epic:task-2"));
@@ -284,7 +349,7 @@ test("a pinned read task stays full strength while reordered, then dims at rest"
   page,
 }) => {
   await openFixture(page);
-  const row = rowLocator(page, "pin-closed-b");
+  const row = rowLocator(page, "pin-open-b");
   const title = row.locator("[data-task-row-name-text]");
   const full = await colorToken(page, "foreground");
   const readTone = await readNameToneColor(page);
@@ -344,21 +409,26 @@ test("disables dragging in Pinned while a reorder is in flight and re-enables it
 
   await page.evaluate("window.__pinnedDragProbe.holdNextReorder()");
 
-  // Drag 1: move closed cloud pin B above open cloud pin A (held in flight).
-  const closedB = await centreOf(rowLocator(page, "pin-closed-b"));
+  // Drag 1: move open cloud pin B above open cloud pin A (held in flight).
+  const openB = await centreOf(rowLocator(page, "pin-open-b"));
   const openA = await centreOf(rowLocator(page, "pin-open-a"));
-  await dragByPointer(page, closedB, { x: openA.x, y: openA.y - 4 });
+  await dragByPointer(page, openB, { x: openA.x, y: openA.y - 4 });
 
   await expect
     .poll(async () => (await readProbe(page)).reorderRequests)
     .toEqual([
       {
-        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        taskIds: [
+          "pin-open-b",
+          "pin-open-a",
+          "pin-closed-history",
+          "pin-open-c",
+        ],
         expectedVersion: "7",
       },
     ]);
   expect((await readProbe(page)).pinnedOrder).toEqual([
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-a",
     "pin-open-c",
     "pin-local-d",
@@ -366,7 +436,7 @@ test("disables dragging in Pinned while a reorder is in flight and re-enables it
 
   // Attempt Drag 2 while Drag 1 is still pending: ignored, no second request, no snap-back.
   const openCWhilePending = await centreOf(rowLocator(page, "pin-open-c"));
-  const topWhilePending = await centreOf(rowLocator(page, "pin-closed-b"));
+  const topWhilePending = await centreOf(rowLocator(page, "pin-open-b"));
   await dragByPointer(page, openCWhilePending, {
     x: topWhilePending.x,
     y: topWhilePending.y - 4,
@@ -375,7 +445,7 @@ test("disables dragging in Pinned while a reorder is in flight and re-enables it
   const midState = await readProbe(page);
   expect(midState.reorderRequests).toHaveLength(1);
   expect(midState.pinnedOrder).toEqual([
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-a",
     "pin-open-c",
     "pin-local-d",
@@ -386,7 +456,7 @@ test("disables dragging in Pinned while a reorder is in flight and re-enables it
   await nextFrames(page, 4);
 
   const openCAfterSave = await centreOf(rowLocator(page, "pin-open-c"));
-  const topAfterSave = await centreOf(rowLocator(page, "pin-closed-b"));
+  const topAfterSave = await centreOf(rowLocator(page, "pin-open-b"));
   await dragByPointer(page, openCAfterSave, {
     x: topAfterSave.x,
     y: topAfterSave.y - 4,
@@ -396,17 +466,27 @@ test("disables dragging in Pinned while a reorder is in flight and re-enables it
     .poll(async () => (await readProbe(page)).reorderRequests)
     .toEqual([
       {
-        taskIds: ["pin-closed-b", "pin-open-a", "pin-open-c"],
+        taskIds: [
+          "pin-open-b",
+          "pin-open-a",
+          "pin-closed-history",
+          "pin-open-c",
+        ],
         expectedVersion: "7",
       },
       {
-        taskIds: ["pin-open-c", "pin-closed-b", "pin-open-a"],
+        taskIds: [
+          "pin-open-c",
+          "pin-open-b",
+          "pin-closed-history",
+          "pin-open-a",
+        ],
         expectedVersion: "8",
       },
     ]);
   expect((await readProbe(page)).pinnedOrder).toEqual([
     "pin-open-c",
-    "pin-closed-b",
+    "pin-open-b",
     "pin-open-a",
     "pin-local-d",
   ]);
@@ -538,18 +618,31 @@ test("dragging a section header reorders sections, including from the grip handl
   await expect(tasksHeader).toHaveAttribute("aria-expanded", "true");
 });
 
-test("unpinned tab reorder, Escape cancel, and tear-off stay intact with two expanded sections", async ({
+test("unpinned factory and task reorder, Escape cancel, and tear-off stay intact with two expanded sections", async ({
   page,
 }) => {
   await openFixture(page);
   expect((await readProbe(page)).sectionOrder).toEqual(["factories", "tasks"]);
   expect((await readProbe(page)).belowOrder).toEqual([
     "factory-1",
+    "factory-2",
     "task-1",
     "task-2",
   ]);
 
-  // 1. Reorder task-1 below task-2 inside the Tasks section.
+  // 1. Reorder factory-1 below factory-2 inside the Factories section.
+  const factory1Center = await centreOf(rowLocator(page, "factory-1"));
+  const factory2Box = await boxOf(rowLocator(page, "factory-2"));
+  await dragByPointer(page, factory1Center, {
+    x: factory1Center.x,
+    y: Math.round(factory2Box.y + factory2Box.height - 2),
+  });
+
+  await expect
+    .poll(async () => (await readProbe(page)).belowOrder)
+    .toEqual(["factory-2", "factory-1", "task-1", "task-2"]);
+
+  // 2. Reorder task-1 below task-2 inside the Tasks section.
   const task1Center = await centreOf(rowLocator(page, "task-1"));
   const task2Box = await boxOf(rowLocator(page, "task-2"));
   await dragByPointer(page, task1Center, {
@@ -559,9 +652,9 @@ test("unpinned tab reorder, Escape cancel, and tear-off stay intact with two exp
 
   await expect
     .poll(async () => (await readProbe(page)).belowOrder)
-    .toEqual(["factory-1", "task-2", "task-1"]);
+    .toEqual(["factory-2", "factory-1", "task-2", "task-1"]);
 
-  // 2. Pull task-1 into the content pane to tear it off into a window.
+  // 3. Pull task-1 into the content pane to tear it off into a window.
   const movedTask1Center = await centreOf(rowLocator(page, "task-1"));
   const contentCenter = await centreOf(page.locator("[data-fixture-content]"));
   await dragByPointer(page, movedTask1Center, contentCenter);

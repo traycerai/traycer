@@ -428,9 +428,7 @@ export function useTaskListRows(input: {
  * Tells the list's environments which computers the list files tasks kept
  * only on them under, so there is a group for each, until the list unmounts.
  */
-export function useLocalGroupHosts(
-  rows: ReadonlyArray<TaskListGroupInput>,
-): void {
+function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
   const hostIds = useMemo(
     () =>
       [
