@@ -288,6 +288,7 @@ describe("settings search", () => {
       ["Connectors", "mcp-servers", "Connectors"],
       ["Providers", "providers", "Providers"],
       ["Permissions", "permissions", "Permissions"],
+      ["Message review", "message-review", "Message review"],
       ["Sandboxes", "sandboxes", "Sandboxes"],
       ["Members", "members", "Members"],
     ] as const) {
