@@ -141,7 +141,9 @@ export class DesktopTouchFrames {
     if (!hadContacts || recipient === null) return;
     if (recipient.kind === "oopif") {
       if (!recipient.session.isLive()) return;
-      await this.port
+      // Not waited for: an embedded page whose process is busy acknowledges
+      // only when it yields, and what follows a cancel is the tab's own.
+      void this.port
         .send(
           "Input.dispatchTouchEvent",
           { type: "touchCancel", touchPoints: [] },
@@ -162,22 +164,22 @@ export class DesktopTouchFrames {
   /**
    * Turns touch off in every embedded page that got it for a gesture. The
    * main page's own switch does not reach them, so after a hand-back the
-   * desktop's mouse would still act as touch inside them.
+   * desktop's mouse would still act as touch inside them. The answers are
+   * not waited for: an embedded page whose process is busy answers only when
+   * it yields, and the hand-back must not wait on a page it does not own.
    */
-  async disableFrameTouchEmulation(): Promise<void> {
+  disableFrameTouchEmulation(): void {
     const sessions = [...this.touchEnabledSessions];
     this.touchEnabledSessions.clear();
-    await Promise.all(
-      sessions.map((sessionId) =>
-        this.port
-          .send(
-            "Emulation.setTouchEmulationEnabled",
-            { enabled: false },
-            sessionId,
-          )
-          .catch(() => undefined),
-      ),
-    );
+    for (const sessionId of sessions) {
+      void this.port
+        .send(
+          "Emulation.setTouchEmulationEnabled",
+          { enabled: false },
+          sessionId,
+        )
+        .catch(() => undefined);
+    }
   }
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {

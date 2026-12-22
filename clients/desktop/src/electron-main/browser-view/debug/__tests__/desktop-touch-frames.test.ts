@@ -72,16 +72,20 @@ class TouchSceneHarness {
     return () => lease.release();
   }
 
-  /** The page runs `method` at once; its answer waits for `release`. */
-  holdAnswer(method: string): {
+  /** The page runs each matching command at once; the answers wait for `release`. */
+  holdAnswer(matches: (command: RecordedCommand) => boolean): {
     readonly reached: Promise<void>;
     readonly release: () => void;
   } {
     const reached = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
-    this.webContents.debugger.sendCommand = async (sent, params, sessionId) => {
-      const answer = await this.handleSendCommand(sent, params, sessionId);
-      if (sent === method) {
+    this.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const answer = await this.handleSendCommand(method, params, sessionId);
+      if (matches({ method, params, sessionId })) {
         reached.resolve();
         await released.promise;
       }
@@ -745,7 +749,7 @@ describe("DesktopTouchFrames", () => {
     (await frames.plan(FINGER_DOWN)).commit();
     await frames.cancelActiveTouch();
 
-    await expect(frames.disableFrameTouchEmulation()).resolves.toBeUndefined();
+    frames.disableFrameTouchEmulation();
     await frames.plan(FINGER_DOWN);
 
     expect(childTouchSwitches(sent)).toEqual([
@@ -767,7 +771,7 @@ describe("DesktopTouchFrames", () => {
 
     const planning = frames.plan(FINGER_DOWN);
     await asked.promise;
-    await frames.disableFrameTouchEmulation();
+    frames.disableFrameTouchEmulation();
     answer.resolve({});
     await planning;
 
@@ -847,6 +851,65 @@ describe("DesktopTouchFrames", () => {
   });
 
   it.each([
+    {
+      name: "being switched off",
+      lifted: true,
+      unanswered: ({ method, params }: RecordedCommand) =>
+        method === "Emulation.setTouchEmulationEnabled" &&
+        params["enabled"] === false,
+    },
+    {
+      name: "the cancel of a finger still down",
+      lifted: false,
+      unanswered: ({ method, params }: RecordedCommand) =>
+        method === "Input.dispatchTouchEvent" &&
+        params["type"] === "touchCancel",
+    },
+  ])(
+    "hands the tab back while a busy embedded page has not answered $name",
+    async ({ lifted, unanswered }) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      await harness.session.setTouchEmulation(true);
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+      );
+      if (lifted) {
+        await harness.session.dispatch(
+          ROOT_TARGET,
+          touchCommand("touchEnd", []),
+        );
+      }
+      const embedded = harness.sessionByFrameId.get("oopif-a");
+      const answer = harness.holdAnswer(
+        (command) => command.sessionId === embedded && unanswered(command),
+      );
+
+      const handBack = harness.session
+        .resetTouchViewport()
+        .then(() => "handed back");
+      await answer.reached;
+      // Every other answer is a microtask, so all of them land before this.
+      const waiting = new Promise<string>((resolve) =>
+        setImmediate(resolve, "still waiting"),
+      );
+      await expect(Promise.race([handBack, waiting])).resolves.toBe(
+        "handed back",
+      );
+      expect(
+        harness.webContents.debugger.commands.findLast(
+          (cmd) =>
+            cmd.method === "Emulation.setTouchEmulationEnabled" &&
+            cmd.sessionId === undefined,
+        )?.params,
+      ).toEqual({ enabled: false });
+      answer.release();
+      release();
+    },
+  );
+
+  it.each([
     { name: "the viewport is read", method: "Page.getLayoutMetrics" },
     { name: "the touched frame is looked up", method: "DOM.describeNode" },
   ])(
@@ -854,7 +917,7 @@ describe("DesktopTouchFrames", () => {
     async ({ method }) => {
       const harness = new TouchSceneHarness(twoOopifScenes());
       const release = await harness.ready();
-      const answer = harness.holdAnswer(method);
+      const answer = harness.holdAnswer((command) => command.method === method);
       const touch = harness.session.dispatch(
         ROOT_TARGET,
         touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),

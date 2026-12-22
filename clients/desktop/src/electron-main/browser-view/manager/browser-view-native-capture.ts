@@ -113,7 +113,7 @@ export interface BrowserViewNativeCaptureOptions {
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly pageZoom?: (entry: BrowserViewEntry) => number;
-  /** `issuedAt` is the session's input reset count when the hold began. */
+  /** `issuedAt` is the input reset count the hold's finger-down was issued under. */
   readonly triggerLongPressContextMenu?: (
     entry: BrowserViewEntry,
     clientX: number,
