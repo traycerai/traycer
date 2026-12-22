@@ -21,7 +21,21 @@ import {
 } from "vitest";
 import { assertSettingsSearchTargets } from "@/components/settings/__tests__/settings-search-targets";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
-import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  CourierFloatingEye,
+  CourierViewEyeScope,
+  DefaultViewToggle,
+} from "@/components/courier/courier-detailed-view-toggle";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import {
   setDefaultDetailedView,
   useDefaultDetailedView,
@@ -316,6 +330,48 @@ describe("GeneralSettingsPanel", () => {
     expect(
       screen.getByRole("combobox", { name: "Default chat view" }).textContent,
     ).toContain("Detailed view");
+  });
+
+  it("keeps a never-switched open bot eye in sync with the default chat view setting", () => {
+    const chatId = "settings-panel-never-switched-bot";
+    const epicId = "settings-panel-default-chat-view";
+    const hostId = "host-settings-panel-default-chat-view";
+    setDefaultDetailedView(false);
+    warmEpic(epicId, [
+      chatProjection(chatId, {
+        hostId,
+        chatKind: "bot",
+        oldHistory: { version: 1, state: "new" },
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (handle === null) throw new Error(`${epicId} is not warm`);
+    handleHostIds.set(handle, hostId);
+
+    const mounted = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={handle}>
+          <CourierViewEyeScope chatId={chatId} loaded hasMessages>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        </EpicSessionContext>
+        <GeneralSettingsPanel />
+      </QueryClientProvider>,
+    );
+
+    try {
+      const eye = screen.getByTestId("courier-detailed-view-toggle");
+      expect(eye.getAttribute("aria-pressed")).toBe("false");
+
+      choose("Default chat view", "Detailed view");
+      expect(eye.getAttribute("aria-pressed")).toBe("true");
+
+      choose("Default chat view", "Focused view");
+      expect(eye.getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      mounted.unmount();
+      coolAllEpics();
+    }
   });
 
   afterEach(() => {

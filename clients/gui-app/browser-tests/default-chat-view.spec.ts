@@ -157,20 +157,3 @@ test.describe("phone opening frames", () => {
     }
   }
 });
-
-test("the General settings control changes an open bot between views", async ({
-  page,
-}) => {
-  await seedDefault(page, "focused");
-  await page.goto(`${BOT}&settings=1`, { waitUntil: "commit" });
-  const select = page.getByRole("combobox", { name: "Default chat view" });
-  await expect(select).toBeVisible();
-  const eye = page.getByTestId("courier-detailed-view-toggle");
-  await expect(eye).toHaveAttribute("aria-pressed", "false");
-  await select.click();
-  await page.getByRole("option", { name: "Detailed view" }).click();
-  await expect(eye).toHaveAttribute("aria-pressed", "true");
-  await select.click();
-  await page.getByRole("option", { name: "Focused view" }).click();
-  await expect(eye).toHaveAttribute("aria-pressed", "false");
-});
