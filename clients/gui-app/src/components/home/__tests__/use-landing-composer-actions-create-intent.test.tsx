@@ -54,6 +54,11 @@ import {
 import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostFatalError } from "@traycer-clients/shared/host-transport/ws-rpc-client";
+import {
+  TEAM_MEMBERSHIP_REQUIRED,
+  TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+} from "@traycer-clients/shared/host-transport/local-open-auth";
 import {
   readStagedWorktreeIntent,
   stagedWorktreeIntentRevision,
@@ -342,16 +347,13 @@ function loseFirstAnswer() {
   return () => savedAtDispatch;
 }
 
-function retryFailure(
-  message: string,
-  fatalDetails: HostRpcError["fatalDetails"],
-): HostRpcError {
+function retryFailure(message: string): HostRpcError {
   return new HostRpcError({
     code: "RPC_ERROR",
     message,
     requestId: "req-retry",
     method: "epic.create",
-    fatalDetails,
+    fatalDetails: null,
   });
 }
 
@@ -1363,21 +1365,28 @@ describe("useLandingComposerActions durable create intent", () => {
       failure: () =>
         retryFailure(
           `Host '${TEST_HOST_ID}' does not expose a WebSocket endpoint`,
-          null,
         ),
       shown: ["Couldn’t confirm task creation. Retry to check."],
     },
     {
-      reply: "a computer that ended this person's access",
+      reply: "a computer of a team this person has left",
       failure: () =>
-        retryFailure("Host access was revoked", {
-          code: "UNAUTHORIZED",
-          reason: "Host access was revoked",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        }),
+        hostFatalError(
+          {
+            kind: "fatalError",
+            details: {
+              code: TEAM_MEMBERSHIP_REQUIRED,
+              reason: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          "req-retry",
+          "epic.create",
+          "beforeRequest",
+        ),
       shown: [
-        "Host access was revoked",
+        TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
         "Couldn’t confirm task creation. Retry to check.",
       ],
     },
@@ -1396,7 +1405,7 @@ describe("useLandingComposerActions durable create intent", () => {
     {
       reply: "the computer's own refusal",
       failure: () => {
-        const refusal = retryFailure("The task could not be created", null);
+        const refusal = retryFailure("The task could not be created");
         markTargetAnswer(refusal);
         return refusal;
       },
