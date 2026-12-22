@@ -36,6 +36,7 @@ import type {
   OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
 import {
+  isOpeningPendingConsume,
   selectOpeningHandoff,
   selectSettledFollowUpIds,
   selectUnsettledFollowUps,
@@ -183,6 +184,7 @@ export function useChatTileOpening(
     useShallow((state) => {
       if (!enabled) return null;
       const handoff = selectOpeningHandoff(state, chat);
+      if (isOpeningPendingConsume(state, handoff)) return null;
       return openingFieldsOf(handoff, selectSettledFollowUpIds(state, handoff));
     }),
   );

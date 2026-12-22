@@ -59,6 +59,7 @@ function makeCtx(
     failedSendRestoration: null,
     restorationHeld: false,
     deliveryMessageId: null,
+    openingSettled: false,
     ...overrides,
   };
 }
@@ -73,6 +74,20 @@ describe("nextHandoffTransition", () => {
     expect(nextHandoffTransition(handoff, makeCtx({}))).toEqual({
       kind: "noop",
     });
+  });
+
+  it("waitingChat with an already-settled opening stays on consume even after deliveryMessageId clears", () => {
+    const handoff = makeHandoff({
+      status: "waitingChat",
+      messageId: "msg-withdrawn",
+      clientActionId: "act-withdrawn",
+    });
+    expect(
+      nextHandoffTransition(
+        handoff,
+        makeCtx({ deliveryMessageId: null, openingSettled: true }),
+      ),
+    ).toEqual({ kind: "consume", clientActionId: null });
   });
 
   it("send when handoff is waitingChat and snapshot is loaded and canAct", () => {

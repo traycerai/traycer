@@ -80,6 +80,13 @@ export interface HandoffTransitionContext {
    * once it is withdrawn, and a second restorer either way.
    */
   readonly deliveryMessageId: string | null;
+  /**
+   * Whether final `consume()` already ran for this opening while desktop
+   * deletion failed or conflicted. Once settled, the opening is eligible only
+   * for cleanup and must never fall back to `send` if `deliveryMessageId`
+   * clears before storage deletion finishes.
+   */
+  readonly openingSettled: boolean;
 }
 
 /**
@@ -104,6 +111,10 @@ export function nextHandoffTransition(
 
   if (handoff === null || handoff.chatId !== ctx.nodeId) {
     return { kind: "noop" };
+  }
+
+  if (ctx.openingSettled) {
+    return { kind: "consume", clientActionId: null };
   }
 
   if (canConsumeBeforeWaitingChat(handoff, ctx)) {

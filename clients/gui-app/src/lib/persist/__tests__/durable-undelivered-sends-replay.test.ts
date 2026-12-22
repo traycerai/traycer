@@ -704,8 +704,29 @@ describe("undelivered sends on the desktop", () => {
       expect(fs.rejectedWriteData).toHaveLength(1);
       expect(hydrations).toBe(1);
 
+      // Even if a subsequent human message clears messageDelivery before disk
+      // cleanup succeeds, the withdrawn waitingChat opening must stay on
+      // cleanup and never re-send the original prompt.
+      const secondReload = Promise.withResolvers<void>();
+      const stopSecondWatch =
+        win.handoffs.useInitialChatHandoffStore.persist.onFinishHydration(
+          () => {
+            secondReload.resolve();
+          },
+        );
+      try {
+        act(() => {
+          handle.store.setState({ messageDelivery: null });
+        });
+        await secondReload.promise;
+        expect(sent.filter((frame) => frame.kind === "send")).toEqual([]);
+        expect(fs.rejectedWriteData).toHaveLength(2);
+      } finally {
+        stopSecondWatch();
+      }
+
       // Once disk writes recover, consume removes the opening without
-      // duplicating the restored follow-ups in the composer.
+      // duplicating the restored follow-ups or sending the original prompt.
       fs.failWrites = false;
       act(() => {
         handle.store.setState({ acceptedActions: {} });
@@ -718,10 +739,116 @@ describe("undelivered sends on the desktop", () => {
           ),
         ).toBeNull(),
       );
+      expect(sent.filter((frame) => frame.kind === "send")).toEqual([]);
       expect(draftText()).toBe("fix the login bug\nqueued after withdrawal");
       expect(main.read(recordKey(HANDOFFS, `${USER}\x1f${base.epicId}`))).toBe(
         UNDELIVERED_SEND_TOMBSTONE,
       );
+      expect(
+        win.handoffs.useInitialChatHandoffStore.getState().pendingConsumeKeys
+          .size,
+      ).toBe(0);
+    } finally {
+      stopHydrationWatch();
+      cleanup();
+      handle.dispose();
+    }
+  });
+
+  it("does not spin on reload when partial follow-up suffix compaction fails under persistent save errors", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const win = await openWindow(main, "w1");
+    const base = handoffFor("epic-partial", "partial");
+    const scope = { hostId: base.hostId, userId: USER, epicId: base.epicId };
+    expect(win.handoffs.registerInitialChatHandoff(base)).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .markChatCreated(scope, base.chatId),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore.getState().markWaitingChat(scope),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(scope, base.chatId, base.messageId, [
+          {
+            text: "first follow-up",
+            messageId: "follow-a",
+            clientActionId: "action-follow-a",
+            deliveryPolicy: "after_safe_point",
+          },
+          {
+            text: "second follow-up",
+            messageId: "follow-b",
+            clientActionId: "action-follow-b",
+            deliveryPolicy: "after_safe_point",
+          },
+        ]),
+    ).toBe(true);
+
+    const driver =
+      await import("@/hooks/chats/use-initial-chat-handoff-driver");
+    const restoreTarget =
+      await import("@/hooks/chats/test-support/plain-restore-target");
+    const sent: ChatSubscribeClientFrame[] = [];
+    const handle = await openDriverSession({
+      epicId: base.epicId,
+      chatId: base.chatId,
+      hostId: base.hostId ?? "host-a",
+      sent,
+      deliveryMessageId: base.messageId,
+      deliveryState: {
+        phase: "started",
+        turnId: "turn-1",
+        assistantMessageId: "assistant-1",
+      },
+    });
+    const realSendSeeded = handle.store.getState().sendSeededUserMessage;
+    handle.store.setState({
+      sendSeededUserMessage: (input) =>
+        input.messageId === "follow-b" ? null : realSendSeeded(input),
+    });
+
+    let hydrations = 0;
+    const firstReload = Promise.withResolvers<void>();
+    const stopHydrationWatch =
+      win.handoffs.useInitialChatHandoffStore.persist.onFinishHydration(() => {
+        hydrations += 1;
+        firstReload.resolve();
+      });
+    try {
+      fs.failWrites = true;
+      const draftTarget = restoreTarget.plainRestoreTarget(
+        base.epicId,
+        base.chatId,
+      );
+      const getDraftBlobBridgeSupported = (): boolean => false;
+      renderHook(() =>
+        driver.useInitialChatHandoffDriver({
+          handle,
+          nodeId: base.chatId,
+          draftTarget,
+          scope,
+          profileUserId: USER,
+          getDraftBlobBridgeSupported,
+          isQueueEditOpen: () => true,
+        }),
+      );
+
+      await firstReload.promise;
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]).toMatchObject({
+        kind: "send",
+        messageId: "follow-a",
+        deliveryPolicy: "after_safe_point",
+      });
+      // Compaction wrote [follow-b] once when follow-a settled; the reload of
+      // [follow-a, follow-b] must not repeat the failed write or resend follow-a.
+      expect(fs.rejectedWriteData).toHaveLength(1);
+      expect(hydrations).toBe(1);
     } finally {
       stopHydrationWatch();
       cleanup();

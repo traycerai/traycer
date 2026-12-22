@@ -33,6 +33,7 @@ import {
   type FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
+  isOpeningPendingConsume,
   releaseRestoredFollowUps,
   restoreTaskFollowUps,
   selectInitialChatHandoff,
@@ -139,17 +140,19 @@ export function useInitialChatHandoffDriver(
     getDraftBlobBridgeSupported,
     isQueueEditOpen,
   } = options;
-  const { handoff, hasUnsettledFollowUps } = useInitialChatHandoffStore(
-    useShallow((state) => {
-      const current = selectInitialChatHandoff(state, scope);
-      return {
-        handoff: current,
-        hasUnsettledFollowUps:
-          current?.chatId === nodeId &&
-          selectUnsettledFollowUps(state, current).length > 0,
-      };
-    }),
-  );
+  const { handoff, hasUnsettledFollowUps, openingSettled } =
+    useInitialChatHandoffStore(
+      useShallow((state) => {
+        const current = selectInitialChatHandoff(state, scope);
+        return {
+          handoff: current,
+          hasUnsettledFollowUps:
+            current?.chatId === nodeId &&
+            selectUnsettledFollowUps(state, current).length > 0,
+          openingSettled: isOpeningPendingConsume(state, current),
+        };
+      }),
+    );
   // A chat can confirm the folded first message before the task has a
   // snapshot. Its canvas and sidebar still need this window's opening.
   const taskReady = useMaybeEpicStore((state) => state.snapshotLoaded, true);
@@ -230,11 +233,13 @@ export function useInitialChatHandoffDriver(
         editing,
       ),
       deliveryMessageId: delivery?.messageId ?? null,
+      openingSettled,
     });
     if (step.kind !== "consume" || handoff === null) {
       failedPersistRef.current = null;
     }
     const holdOpeningConsume =
+      !openingSettled &&
       handoff?.opensNewTask === true &&
       !taskReady &&
       delivery?.state.phase !== "withdrawn";
@@ -268,6 +273,7 @@ export function useInitialChatHandoffDriver(
     isQueueEditOpen,
     messages,
     nodeId,
+    openingSettled,
     profileUserId,
     replaceDraftContent,
     retryRevision,
@@ -559,7 +565,7 @@ function deliverFollowUps(
       live.connectionStatus !== "open" ||
       connectionChatAccessVerdict(live).kind !== "allowed"
     )
-      return keepUnsentFollowUps(input, handoff, unsent);
+      return keepUnsentFollowUps(input, handoff, unsent, index > 0);
     const deliveryPolicy: ChatQueueDeliveryPolicy =
       item.deliveryPolicy === "after_safe_point" && live.steerProtocolSupported
         ? "after_safe_point"
@@ -594,18 +600,23 @@ function deliverFollowUps(
       );
       return true;
     }
-    return keepUnsentFollowUps(input, handoff, unsent);
+    return keepUnsentFollowUps(input, handoff, unsent, index > 0);
   }
   return true;
 }
 
-/** Leaves `unsent` as the handoff's follow-ups. Always `false`: not settled. */
+/**
+ * Leaves `unsent` as the handoff's follow-ups when this pass newly settled a
+ * prefix (`settledPrefixInPass`), avoiding a write-reload spin if desktop
+ * compaction fails. Always `false`: not settled.
+ */
 function keepUnsentFollowUps(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
   unsent: readonly TaskFollowUp[],
+  settledPrefixInPass: boolean,
 ): false {
-  if (handoff.messageId !== null && unsent.length !== handoff.followUps?.length)
+  if (settledPrefixInPass && handoff.messageId !== null)
     useInitialChatHandoffStore
       .getState()
       .attachFollowUps(input.scope, input.nodeId, handoff.messageId, unsent);

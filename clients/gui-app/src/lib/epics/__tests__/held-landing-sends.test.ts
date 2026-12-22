@@ -1233,6 +1233,7 @@ describe("desktop landing receipts and imported handoffs", () => {
             failedSendRestoration: null,
             restorationHeld: false,
             deliveryMessageId: null,
+            openingSettled: false,
           }),
         ).toEqual({ kind: "noop" });
         expect(host.asked).toEqual([epicId]);
