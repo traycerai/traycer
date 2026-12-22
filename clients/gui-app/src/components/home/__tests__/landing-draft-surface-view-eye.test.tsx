@@ -74,7 +74,7 @@ vi.mock("@/components/onboarding/first-task-guide", () => ({
 
 import { LandingDraftSurface } from "@/components/home/landing-draft-surface";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
-import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
 
 function setViewportWidth(width: number): void {
   Object.defineProperty(window, "innerWidth", {
@@ -105,13 +105,13 @@ beforeEach(() => {
     activeDraftId: null,
     pendingLandingDraftId: null,
   });
-  setNewBotsDetailedView(false);
+  setDefaultDetailedView(false);
 });
 
 afterEach(() => {
   cleanup();
   setViewportWidth(1280);
-  setNewBotsDetailedView(false);
+  setDefaultDetailedView(false);
   useSettingsStore.setState({ showGreeting: true, showRecentHistory: true });
   for (const draft of useLandingDraftStore.getState().drafts) {
     useLandingDraftStore.getState().deleteDraft(draft.id);

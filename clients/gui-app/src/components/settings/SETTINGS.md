@@ -4571,6 +4571,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       credential does not change which CLIs are installed, and re-probing every
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
+- `Message review` (section id `message-review`, route
+  `/settings/message-review`) is offered for a selected team. Verified team
+  admins can open its review queue, and development builds also offer the
+  screening policy editor.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
   `panels/permissions-settings-panel.tsx`) How much an agent may do on its own,
   and who reviews the rest; on Personal its subtitle reads "What your agents

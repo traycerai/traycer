@@ -5,6 +5,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
 } from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -39,9 +40,9 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import {
   setCourierDetailedView,
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
-  useNewBotsDetailedView,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -77,6 +78,7 @@ const THREAD_ID = "thread";
 afterEach(() => {
   cleanup();
   setCourierDetailedView(THREAD_ID, false);
+  setDefaultDetailedView(false);
   disposeAllChatSessions();
   coolAllEpics();
 });
@@ -108,13 +110,17 @@ const UNSENT_HISTORY: ReadonlyArray<ChatMessage> = [
 ];
 
 function renderItem(): void {
+  renderItemFor(THREAD_ID);
+}
+
+function renderItemFor(threadId: string): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_ID, {
       chatKind: "bot",
       hostId: HOST_ID,
       oldHistory: { version: 1, state: "new" },
     }),
-    chatProjection(THREAD_ID, {
+    chatProjection(threadId, {
       chatKind: "thread",
       threadOf: BOT_ID,
       hostId: HOST_ID,
@@ -134,7 +140,7 @@ function renderItem(): void {
   }
   render(
     <DetailedViewMenuItem
-      chat={{ chatId: THREAD_ID, hostId: HOST_ID, instanceId: "thread-tile" }}
+      chat={{ chatId: threadId, hostId: HOST_ID, instanceId: "thread-tile" }}
       onSwitched={() => undefined}
     />,
     {
@@ -144,12 +150,50 @@ function renderItem(): void {
 }
 
 function publish(messages: ReadonlyArray<ChatMessage>): void {
+  publishTo(messages, THREAD_ID);
+}
+
+function publishTo(
+  messages: ReadonlyArray<ChatMessage>,
+  threadId: string,
+): void {
   act(() => {
     publishCourierThreadSummary(
-      { hostId: HOST_ID, chatId: THREAD_ID },
+      { hostId: HOST_ID, chatId: threadId },
       courierThreadSummary(messages, new Set(), true),
     );
   });
+}
+
+function renderClassicItem(
+  chatId: string,
+  chatKind: "agent" | undefined,
+): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(chatId, {
+      hostId: HOST_ID,
+      oldHistory: { version: 1, state: "new" },
+      ...(chatKind === undefined ? {} : { chatKind }),
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  function Menu(props: { readonly children: ReactNode }): ReactNode {
+    return (
+      <EpicSessionContext.Provider value={handle}>
+        <DropdownMenu open>
+          <DropdownMenuContent>{props.children}</DropdownMenuContent>
+        </DropdownMenu>
+      </EpicSessionContext.Provider>
+    );
+  }
+  render(
+    <DetailedViewMenuItem
+      chat={{ chatId, hostId: HOST_ID, instanceId: `${chatId}-tile` }}
+      onSwitched={() => undefined}
+    />,
+    { wrapper: Menu },
+  );
 }
 
 describe("the phone drawer's Detailed view for a thread started on its own", () => {
@@ -191,6 +235,26 @@ describe("the phone drawer's Detailed view for a thread started on its own", () 
     expect(
       screen.queryByRole("menuitem", { name: "Leave detailed view" }),
     ).not.toBeNull();
+  });
+
+  it("lets an empty thread leave the Detailed default without changing it", () => {
+    const threadId = "never-switched-thread";
+    setDefaultDetailedView(true);
+    const defaultView = renderHook(() => useDefaultDetailedView());
+    renderItemFor(threadId);
+    publishTo([], threadId);
+
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Leave detailed view" }),
+    );
+
+    expect(defaultView.result.current).toBe(true);
+    expect(
+      screen.queryByRole("menuitem", { name: "Leave detailed view" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Detailed view" }),
+    ).toBeNull();
   });
 
   it("is offered for a thread with a send to the person", () => {
@@ -241,6 +305,25 @@ describe("the phone drawer's Detailed view for a thread started on its own", () 
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).not.toBeNull();
   });
+});
+
+describe("a non-courier chat's Detailed view menu item", () => {
+  it.each([
+    ["worker", "worker-no-menu", "agent"],
+    ["chat with no stated kind", "kindless-no-menu", undefined],
+  ] as const)(
+    "is absent for a %s under the Detailed default",
+    (_name, id, kind) => {
+      setDefaultDetailedView(true);
+      renderClassicItem(id, kind);
+      expect(
+        screen.queryByRole("menuitem", { name: "Detailed view" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("menuitem", { name: "Leave detailed view" }),
+      ).toBeNull();
+    },
+  );
 });
 
 describe("the phone drawer's Detailed view for an old bot chat", () => {
@@ -385,7 +468,7 @@ describe("the phone drawer's Detailed view for an empty bot", () => {
 
   afterEach(() => {
     setCourierDetailedView(EMPTY_BOT, false);
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
   });
 
   function Readers(): ReactNode {
@@ -395,7 +478,7 @@ describe("the phone drawer's Detailed view for an empty bot", () => {
           {useCourierDetailedView(EMPTY_BOT) ? "detailed" : "focused"}
         </span>
         <span data-testid="default">
-          {useNewBotsDetailedView() ? "detailed" : "focused"}
+          {useDefaultDetailedView() ? "detailed" : "focused"}
         </span>
       </>
     );

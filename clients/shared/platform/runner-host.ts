@@ -1236,6 +1236,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * shell; `null` everywhere else, since no other platform has the gesture.
    */
   readonly statusBarTap: IStatusBarTapHost | null;
+  /**
+   * The phone's long-press feedback: what the platform gives when a long
+   * press opens a menu or a selection. Present on the iOS and Android shells;
+   * `null` on desktop and in the browser, which have none to give.
+   */
+  readonly haptics: IHapticsHost | null;
 
   /** Follows no redirect. Never throws. */
   getTeamChatAutoArchive(
@@ -1508,6 +1514,11 @@ export interface ISystemBackHost {
 export interface IStatusBarTapHost {
   /** Fires once per tap on the status bar; carries nothing. */
   onTap(handler: () => void): Disposable;
+}
+
+export interface IHapticsHost {
+  /** One long-press feedback. Never throws; a device without haptics feels none. */
+  longPress(): void;
 }
 
 /**

@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { AttentionContext, tones } from "./task-attention";
+import { use, type ReactNode } from "react";
 import { ListFilter } from "lucide-react";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import { useHeaderMenuPlacement } from "@/components/layout/column-edge-context";
@@ -54,6 +55,7 @@ function BotsFilterMenu(props: {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const threadFilter = useTaskThreadFilter(tabId);
+  const { chats, counts, filter, setFilter } = use(AttentionContext);
   return (
     <DropdownMenu>
       {props.trigger}
@@ -64,6 +66,56 @@ function BotsFilterMenu(props: {
         avoidCollisions={props.avoidCollisions}
         className="w-max max-w-64"
       >
+        {chats.size > 0 && (
+          <>
+            <DropdownMenuRadioGroup
+              value={filter ?? "any"}
+              onValueChange={(value) =>
+                setFilter(
+                  value === "pending"
+                    ? "pending"
+                    : (tones.find((tone) => tone === value) ?? null),
+                )
+              }
+            >
+              <DropdownMenuRadioItem
+                value="any"
+                className={TOUCH_ROW_CLASS}
+                onSelect={keepMenuOpen}
+              >
+                Any status
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem
+                value="pending"
+                className={TOUCH_ROW_CLASS}
+                onSelect={keepMenuOpen}
+              >
+                All pending · {chats.size}
+              </DropdownMenuRadioItem>
+              {tones.map((tone) => {
+                const count = counts[tone];
+                return count === 0 ? null : (
+                  <DropdownMenuRadioItem
+                    value={tone}
+                    key={tone}
+                    className={TOUCH_ROW_CLASS}
+                    onSelect={keepMenuOpen}
+                  >
+                    {
+                      {
+                        "needs-you": "Needs you",
+                        failed: "Failed",
+                        unread: "Unread",
+                      }[tone]
+                    }{" "}
+                    · {count}
+                  </DropdownMenuRadioItem>
+                );
+              })}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuRadioGroup
           value={threadFilter}
           onValueChange={(value) => {

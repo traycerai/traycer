@@ -319,6 +319,7 @@ export function TaskDashboardAction(props: {
 }
 
 export function TaskDashboardMenuDialog(props: {
+  readonly viewTabId: string;
   readonly epicId: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -329,7 +330,12 @@ export function TaskDashboardMenuDialog(props: {
   if (hostId === null || !supported) return null;
   return (
     <StatusRowChromeBoundary label="task dashboard">
-      <TaskDashboardDialog key={hostId} client={client} {...props} />
+      <TaskDashboardDialog
+        hostId={hostId}
+        key={hostId}
+        client={client}
+        {...props}
+      />
     </StatusRowChromeBoundary>
   );
 }

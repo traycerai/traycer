@@ -1,9 +1,16 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createFakeMediaPeer,
   fakeMediaStream,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
+import { PipPreviewSurface } from "@/components/epic-canvas/pip/pip-preview-surface";
 import { usePipSharedVideoStream } from "@/lib/browser-view/pip/pip-video-plane";
 import {
   acquireBrowserMediaEntry,
@@ -61,6 +68,27 @@ function PipProbe(props: {
   const stream = usePipSharedVideoStream(props);
   renderedStreamIds.push(stream?.id ?? "");
   return <div data-testid="pip-probe" data-stream-id={stream?.id ?? ""} />;
+}
+
+function SharedPreview(props: {
+  readonly hostId: string;
+  readonly sessionId: string;
+  readonly tabId: string;
+}) {
+  const stream = usePipSharedVideoStream(props);
+  return (
+    <PipPreviewSurface
+      stream={stream}
+      preview={{
+        selectionId: "selected",
+        viewportEpoch: 7,
+        frameSize: { width: 270, height: 480 },
+        logicalViewport: { width: 360, height: 640 },
+        src: "blob:pip",
+        cursor: null,
+      }}
+    />
+  );
 }
 
 function probeStreamId(): string {
@@ -150,6 +178,41 @@ describe("PiP shared video stream", () => {
     expect(tile.recorder.sendSdpAnswerCalls.length).toBe(1);
     expect(tile.recorder.sendVideoPlaneStateCalls.length).toBe(0);
 
+    tile.release();
+  });
+
+  it("falls back and recovers without reporting live or replacing the tile peer", async () => {
+    const key = { hostId: "host-p", sessionId: "session-p", tabId: "tab-p" };
+    const tile = await tileWithLiveTrack({ key, streamId: "track-p" });
+    const snapshot = tile.entry.getSnapshot();
+    const view = render(<SharedPreview {...key} />);
+    const video = screen.getByTestId("agent-browser-pip-video");
+    if (!(video instanceof HTMLVideoElement))
+      throw new Error("expected shared video");
+    expect(video.srcObject).toBe(snapshot.stream);
+    const jpeg = screen.getByAltText("Browser preview");
+    const show = (width: number, height: number): void => {
+      Object.defineProperties(video, {
+        videoWidth: { configurable: true, value: width },
+        videoHeight: { configurable: true, value: height },
+      });
+      video.currentTime += 1;
+      fireEvent.timeUpdate(video);
+    };
+    show(720, 1280);
+    fireEvent.loadedData(video);
+    expect(jpeg.hidden).toBe(true);
+    show(428, 550);
+    expect(jpeg.hidden).toBe(false);
+    show(720, 1280);
+    expect(jpeg.hidden).toBe(true);
+    view.unmount();
+    expect(tile.entry.getSnapshot()).toBe(snapshot);
+    expect(peers).toMatchObject([{ closed: false }]);
+    expect(tile.recorder.sendSdpAnswerCalls).toHaveLength(1);
+    expect(tile.recorder.sendVideoPlaneStateCalls).toHaveLength(0);
+    tile.entry.reportFirstDecodedFrame();
+    expect(tile.recorder.sendVideoPlaneStateCalls).toHaveLength(1);
     tile.release();
   });
 

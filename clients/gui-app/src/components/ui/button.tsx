@@ -274,9 +274,20 @@ const buttonVariants = cva(
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",
+        // One action row of a phone bottom sheet: comfortable touch height,
+        // centred label, and an inset keyboard ring that never clips at edges.
+        "sheet-row":
+          "h-auto min-h-12 min-w-0 items-center justify-start gap-3 rounded-none px-5 py-3 text-left text-ui font-normal whitespace-normal focus-visible:ring-inset",
         // Text actions that must remain comfortable to tap on a phone.
         touch:
           "h-auto min-h-11 min-w-0 max-w-full gap-1.5 px-2 py-2 text-ui-xs whitespace-normal",
+        // One action inside a phone's floating Material selection pill.
+        "touch-pill":
+          "h-auto min-h-10 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-1.5 text-ui-sm font-normal whitespace-normal",
+        // One action inside iOS's floating selection capsule: 44px touch
+        // target with rounded-full ends and Safari-proportioned label padding.
+        "touch-callout":
+          "h-auto min-h-11 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-2 text-ui-sm font-normal whitespace-normal",
       },
     },
     defaultVariants: {

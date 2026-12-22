@@ -145,16 +145,6 @@ export function ScreencastSurface(props: {
         cursor={session.presentation === "live" ? session.agentCursor : null}
         frameSize={session.frameSize}
       />
-      {props.showLoader ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-background">
-          <AgentSpinningDots
-            className={undefined}
-            testId="screencast-connecting"
-            variant={undefined}
-            tone="muted"
-          />
-        </div>
-      ) : null}
       {props.videoSnapshot !== null && !video.active ? (
         <div
           className="pointer-events-none absolute inset-0 overflow-hidden"
@@ -176,6 +166,24 @@ export function ScreencastSurface(props: {
             }
             className="absolute inset-0 h-full w-full object-contain object-left-top"
             draggable={false}
+          />
+        </div>
+      ) : null}
+      {props.showLoader ? (
+        <div
+          className={cn(
+            "absolute inset-0 flex items-center justify-center",
+            session.presentation === "opening" &&
+              (image !== null || props.videoSnapshot !== null)
+              ? "bg-background/60"
+              : "bg-background",
+          )}
+        >
+          <AgentSpinningDots
+            className={undefined}
+            testId="screencast-connecting"
+            variant={undefined}
+            tone="muted"
           />
         </div>
       ) : null}

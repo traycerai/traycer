@@ -358,6 +358,9 @@ Gradle files embed install-layout hashes that go stale.
 - Import shared contracts; never redefine them. Unsupported capabilities are
   explicit no-ops/nulls on `IRunnerHost`.
 - Platform differences live in the native projects, launcher scripts, or
-  `pushRegistrationTarget` — never as branches inside the shared GUI.
+  `pushRegistrationTarget`; the shared GUI branches on
+  `getMobileAppPlatform()` only where it must match the phone's own native
+  controls or behaviour (the browser tile's touch selection and menus, the
+  row swipe tray).
 - Root type-safety rules apply. Tests under `__tests__/`, native plugins mocked
   at the package boundary.
