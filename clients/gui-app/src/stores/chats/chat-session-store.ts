@@ -5953,12 +5953,20 @@ export function createChatSessionStoreWithNotificationDependencies(
       /** Exact row ordinals retired for this target, or `null` when unknown. */
       readonly pendingOrdinals: readonly number[] | null;
       /**
-       * When a demoted span's row positions were unknown (unnamed mixed span),
-       * charging is deferred until a range minted after this sequence number
-       * actually serves this target, so unrelated single-row reads never spend
-       * its rounds while real repairs remain bounded by the cap.
+       * When a demoted span's row positions were unknown (unnamed mixed span
+       * or invalidated across a coordinate-space boundary), charging is
+       * deferred until a range minted after this sequence number actually
+       * serves this target, so unrelated single-row reads never spend its
+       * rounds while real repairs remain bounded by the cap.
        */
       readonly deferredChargeAfterSeq: number | null;
+      /**
+       * The most recently charged range request for this target, if minted at
+       * send time. Retained while still in flight so an intervening auxiliary
+       * snapshot cannot delete eligibility for the final round before its
+       * answer lands.
+       */
+      readonly lastChargedRequestId: string | null;
     }
 
     // Cold writes dropped before seating a replacement body (deferred cold-turn
@@ -5987,6 +5995,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           rounds: 0,
           pendingOrdinals: null,
           deferredChargeAfterSeq: null,
+          lastChargedRequestId: null,
         });
       } else if (writeMark > existing.writeMark) {
         target.set(id, { ...existing, writeMark });
@@ -5996,6 +6005,33 @@ export function createChatSessionStoreWithNotificationDependencies(
     const clearUnconfirmedColdWrites = (): void => {
       unconfirmedColdTurns.clear();
       unconfirmedColdMessages.clear();
+    };
+
+    const hasInFlightColdRepair = (entry: UnconfirmedColdWrite): boolean =>
+      entry.lastChargedRequestId !== null &&
+      hydrationRequestMarks.has(entry.lastChargedRequestId);
+
+    const invalidateUnconfirmedColdOrdinals = (): void => {
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        unconfirmedColdTurns.set(turnId, {
+          writeMark: entry.writeMark,
+          rounds: entry.rounds,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq:
+            entry.deferredChargeAfterSeq ?? mintedRangeSeq,
+          lastChargedRequestId: null,
+        });
+      }
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        unconfirmedColdMessages.set(messageId, {
+          writeMark: entry.writeMark,
+          rounds: entry.rounds,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq:
+            entry.deferredChargeAfterSeq ?? mintedRangeSeq,
+          lastChargedRequestId: null,
+        });
+      }
     };
 
     // `blockDelta` coalescing. Deltas accumulate here and are folded into a
@@ -6143,7 +6179,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
       }
-      const droppedTurnId = droppedColdTurnIdOf(entry, incomingMessages);
+      const droppedTurnId = eventTurnIdOf(entry.event) ?? entry.turnId;
       if (droppedTurnId !== null) {
         recordUnconfirmedColdWrite(
           unconfirmedColdTurns,
@@ -6262,7 +6298,9 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): TranscriptWindow => {
       const rounds = Math.max(entry.rounds, budgetForTurn(turnId).rounds);
       if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
-        unconfirmedColdTurns.delete(turnId);
+        if (!hasInFlightColdRepair(entry)) {
+          unconfirmedColdTurns.delete(turnId);
+        }
         return window;
       }
       if (!hasFreshSpanForTurn(window, turnId)) return window;
@@ -6282,6 +6320,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rounds,
         pendingOrdinals,
         deferredChargeAfterSeq,
+        lastChargedRequestId: entry.lastChargedRequestId,
       });
       if (turnId === activeTurnId) {
         catchUpBudget = { turnId, unsound: true, rounds };
@@ -6306,7 +6345,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           ? Math.max(entry.rounds, budgetForTurn(turnId).rounds)
           : entry.rounds;
       if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
-        unconfirmedColdMessages.delete(messageId);
+        if (!hasInFlightColdRepair(entry)) {
+          unconfirmedColdMessages.delete(messageId);
+        }
         return window;
       }
       const spanStarts = freshSpanStartOrdinalsForMessage(window, messageId);
@@ -6328,6 +6369,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rounds,
         pendingOrdinals,
         deferredChargeAfterSeq,
+        lastChargedRequestId: entry.lastChargedRequestId,
       });
       if (turnId !== null && turnId === activeTurnId) {
         catchUpBudget = { turnId, unsound: true, rounds };
@@ -6349,6 +6391,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
 
     const chargedColdWriteEntry = (input: {
+      readonly requestId: string;
       readonly entry: UnconfirmedColdWrite;
       readonly range: OrdinalRange;
       readonly turnId: string | null;
@@ -6375,16 +6418,21 @@ export function createChatSessionStoreWithNotificationDependencies(
         rounds: nextRounds,
         pendingOrdinals: null,
         deferredChargeAfterSeq: null,
+        lastChargedRequestId: input.requestId,
       };
     };
 
-    const chargeUnconfirmedColdWritesForRange = (
-      range: OrdinalRange,
-      chargedCatchUpTurnId: string | null,
-      chargedCatchUpRounds: number | null,
-    ): void => {
+    const chargeUnconfirmedColdWritesForRange = (input: {
+      readonly requestId: string;
+      readonly range: OrdinalRange;
+      readonly chargedCatchUpTurnId: string | null;
+      readonly chargedCatchUpRounds: number | null;
+    }): void => {
+      const { requestId, range, chargedCatchUpTurnId, chargedCatchUpRounds } =
+        input;
       for (const [turnId, entry] of [...unconfirmedColdTurns]) {
         const updated = chargedColdWriteEntry({
+          requestId,
           entry,
           range,
           turnId,
@@ -6398,6 +6446,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         const record = records.get(messageId)?.record;
         const turnId = record?.role === "assistant" ? record.turnId : null;
         const updated = chargedColdWriteEntry({
+          requestId,
           entry,
           range,
           turnId,
@@ -6439,6 +6488,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rounds: nextRounds,
         pendingOrdinals: null,
         deferredChargeAfterSeq: null,
+        lastChargedRequestId: null,
       });
       syncDeferredChargeBudget(turnId, nextRounds, activeTurnId);
       return nextRounds;
@@ -6449,7 +6499,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly turnId: string | null;
       readonly requestSeq: number;
       readonly activeTurnId: string | null;
-      readonly chargedTurnRounds: number | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
     }): void => {
       const entry = unconfirmedColdMessages.get(input.messageId);
       if (
@@ -6459,21 +6509,25 @@ export function createChatSessionStoreWithNotificationDependencies(
       ) {
         return;
       }
-      const baseRounds =
-        input.turnId !== null
-          ? Math.max(entry.rounds, budgetForTurn(input.turnId).rounds)
-          : entry.rounds;
+      const alreadyChargedTurnRounds =
+        input.turnId === null
+          ? undefined
+          : input.chargedRoundsByTurn.get(input.turnId);
       const nextRounds =
-        input.chargedTurnRounds !== null
-          ? Math.max(entry.rounds + 1, input.chargedTurnRounds)
-          : baseRounds + 1;
+        alreadyChargedTurnRounds !== undefined
+          ? Math.max(entry.rounds + 1, alreadyChargedTurnRounds)
+          : (input.turnId !== null
+              ? Math.max(entry.rounds, budgetForTurn(input.turnId).rounds)
+              : entry.rounds) + 1;
       unconfirmedColdMessages.set(input.messageId, {
         writeMark: entry.writeMark,
         rounds: nextRounds,
         pendingOrdinals: null,
         deferredChargeAfterSeq: null,
+        lastChargedRequestId: null,
       });
-      if (input.chargedTurnRounds === null && input.turnId !== null) {
+      if (alreadyChargedTurnRounds === undefined && input.turnId !== null) {
+        input.chargedRoundsByTurn.set(input.turnId, nextRounds);
         syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
       }
     };
@@ -6489,22 +6543,25 @@ export function createChatSessionStoreWithNotificationDependencies(
         return;
       }
       const activeTurnId = writingTurnId();
+      const chargedRoundsByTurn = new Map<string, number>();
       for (const message of response.messages) {
         if (message.role !== "assistant") continue;
-        const chargedTurnRounds =
-          message.turnId === null
-            ? null
-            : chargeDeferredColdTurnWrite(
-                message.turnId,
-                sentUnderMark.seq,
-                activeTurnId,
-              );
+        if (message.turnId !== null) {
+          const chargedTurnRounds = chargeDeferredColdTurnWrite(
+            message.turnId,
+            sentUnderMark.seq,
+            activeTurnId,
+          );
+          if (chargedTurnRounds !== null) {
+            chargedRoundsByTurn.set(message.turnId, chargedTurnRounds);
+          }
+        }
         chargeDeferredColdMessageWrite({
           messageId: message.messageId,
           turnId: message.turnId,
           requestSeq: sentUnderMark.seq,
           activeTurnId,
-          chargedTurnRounds,
+          chargedRoundsByTurn,
         });
       }
     };
@@ -6554,6 +6611,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const chargeCatchUpRepairForRange = (
+      requestId: string,
       range: OrdinalRange,
       repairs: boolean,
     ): void => {
@@ -6570,7 +6628,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           chargedRounds = catchUpBudget.rounds;
         }
       }
-      chargeUnconfirmedColdWritesForRange(range, chargedTurnId, chargedRounds);
+      chargeUnconfirmedColdWritesForRange({
+        requestId,
+        range,
+        chargedCatchUpTurnId: chargedTurnId,
+        chargedCatchUpRounds: chargedRounds,
+      });
     };
 
     const settleUnconfirmedColdMessageWrite = (input: {
@@ -9688,7 +9751,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         wait: writingTurnId() === null ? request : null,
       };
       hydrationRequestMarks.set(requestId, mark);
-      chargeCatchUpRepairForRange(next, repairs);
+      chargeCatchUpRepairForRange(requestId, next, repairs);
       sendLoadRange(client, request, declaration);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
@@ -13776,6 +13839,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // current, and carrying an exhausted budget across would deny the
           // next episode the rounds it is entitled to.
           forgetCatchUpBudget();
+          invalidateUnconfirmedColdOrdinals();
           imageWitnesses.invalidateAll();
           clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
@@ -21190,22 +21254,6 @@ function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
   return "turnId" in event && typeof event.turnId === "string"
     ? event.turnId
     : null;
-}
-
-function droppedColdTurnIdOf(
-  entry: { readonly event: OpenRuntimeEvent; readonly turnId: string | null },
-  incomingMessages: ReadonlyArray<OpenMessage>,
-): string | null {
-  const detachedTarget = detachedSubagentOwnerTarget(entry.event);
-  if (detachedTarget !== null) {
-    const owner = incomingMessages.find((message) =>
-      assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
-    );
-    if (owner !== undefined && owner.role === "assistant") {
-      return owner.turnId;
-    }
-  }
-  return eventTurnIdOf(entry.event) ?? entry.turnId;
 }
 
 function hasAssistantMessageForTurn(

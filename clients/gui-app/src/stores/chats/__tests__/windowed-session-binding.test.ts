@@ -6750,6 +6750,24 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
               sender: null,
             },
           ]);
+          const auxiliary = windowedSnapshot({
+            epoch: 1,
+            indexRevision: 4,
+            rowCount: 13,
+            tailFromOrdinal: 12,
+            tailMessages: [userMessage("u-12", 12)],
+            accumulatedFileChangeCount: 0,
+          });
+          harness.callbacks().onWindowedSnapshot({
+            ...auxiliary,
+            snapshot: {
+              ...auxiliary.snapshot,
+              tail: { ...auxiliary.snapshot.tail, rowIds: ["row-12"] },
+              runStatus: "running",
+              activeTurn: runningTurn("t-9"),
+            },
+          });
+          expect(harness.rangeRequests).toHaveLength(requestsBeforeRepair);
           harness.callbacks().onRange(
             rangeFrame({
               requestId: repairRequestId,
@@ -6770,6 +6788,223 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       }
     },
   );
+
+  it("does not spend a rebased turn's catch-up budget when its old ordinal is reassigned", () => {
+    const harness = createDeferredFlushHarness();
+    try {
+      const initial = windowedSnapshot({
+        epoch: 1,
+        indexRevision: 1,
+        rowCount: 11,
+        tailFromOrdinal: 11,
+        tailMessages: [],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      harness.callbacks().onSkeletonChunk({
+        kind: "skeletonChunk",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chunk: {
+          epoch: 1,
+          fromOrdinal: 0,
+          entries: Array.from({ length: 11 }, (_unused, ordinal) => ({
+            rowId: ordinal === 10 ? "steer:q-9" : `row-${ordinal}`,
+            createdAt: ordinal,
+            role: "user" as const,
+            byteLength: 64,
+            bodyDigest: `d${ordinal}`,
+          })),
+          isFinal: true,
+        },
+      });
+      streamTextDelta(harness, " latest");
+      const stale = assistantWithBlocks("assistant-10", 10, "t-9", [
+        textBlock("b-1", "before"),
+        {
+          type: "steer",
+          blockId: "steer-q-9",
+          timestamp: 2,
+          status: "completed",
+          queueItemId: "q-9",
+          messageId: "steer-msg-9",
+          content: CONTENT,
+          mode: "safe_point",
+          sender: null,
+        },
+      ]);
+      const mixed = windowedSnapshot({
+        epoch: 1,
+        indexRevision: 1,
+        rowCount: 11,
+        tailFromOrdinal: 9,
+        tailMessages: [userMessage("u-9", 9), stale],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...mixed,
+        snapshot: {
+          ...mixed.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      const rebased = windowedSnapshot({
+        epoch: 2,
+        indexRevision: null,
+        rowCount: 13,
+        tailFromOrdinal: 12,
+        tailMessages: [userMessage("u-12", 12)],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...rebased,
+        snapshot: {
+          ...rebased.snapshot,
+          tail: { ...rebased.snapshot.tail, rowIds: ["row-12"] },
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      harness.callbacks().onSkeletonChunk({
+        kind: "skeletonChunk",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chunk: {
+          epoch: 2,
+          fromOrdinal: 0,
+          entries: Array.from({ length: 13 }, (_unused, ordinal) => {
+            let rowId = `row-${ordinal}`;
+            if (ordinal === 8) rowId = "steer:q-9";
+            else if (ordinal === 10) rowId = "row-10-reassigned";
+            return {
+              rowId,
+              createdAt: ordinal,
+              role: "user" as const,
+              byteLength: 64,
+              bodyDigest: `d${ordinal}`,
+            };
+          }),
+          isFinal: true,
+        },
+      });
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      const readReassignedOrdinal = (revision: number | null) => {
+        if (revision !== null) {
+          harness.callbacks().onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 2,
+            rowCount: 13,
+            indexRevision: revision,
+            changes: [
+              {
+                type: "updated",
+                entries: [
+                  {
+                    ordinal: 10,
+                    entry: {
+                      rowId: "row-10-reassigned",
+                      createdAt: 10,
+                      role: "user",
+                      byteLength: 64,
+                      bodyDigest: `d10-${revision}`,
+                    },
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        harness.handle.store.getState().requestTranscriptOrdinal(10);
+        const requestId = harness.lastRangeRequestId();
+        expect(harness.rangeRequests.at(-1)).toMatchObject({
+          fromOrdinal: 10,
+          toOrdinal: 10,
+        });
+        harness.callbacks().onRange(
+          rangeFrame({
+            requestId,
+            epoch: 2,
+            fromOrdinal: 10,
+            rowIds: ["row-10-reassigned"],
+            messages: [userMessage("u-10-reassigned", 10)],
+          }),
+        );
+      };
+      readReassignedOrdinal(null);
+      readReassignedOrdinal(2);
+      readReassignedOrdinal(3);
+
+      harness.handle.store.getState().requestTranscriptOrdinal(8);
+      expect(harness.rangeRequests.at(-1)).toMatchObject({
+        fromOrdinal: 8,
+        toOrdinal: 8,
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const requestId = harness.lastRangeRequestId();
+        streamTextDelta(harness, ` more-${attempt}`);
+        const requestsBeforeRepair = harness.rangeRequests.length;
+        harness.callbacks().onRange(
+          rangeFrame({
+            requestId,
+            epoch: 2,
+            fromOrdinal: 8,
+            rowIds: ["steer:q-9"],
+            messages: [stale],
+          }),
+        );
+        expect(harness.rangeRequests.length).toBeGreaterThan(
+          requestsBeforeRepair,
+        );
+      }
+      const repairRequestId = harness.lastRangeRequestId();
+      const requestsBeforeRepair = harness.rangeRequests.length;
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: repairRequestId,
+          epoch: 2,
+          fromOrdinal: 8,
+          rowIds: ["steer:q-9"],
+          messages: [
+            assistantWithBlocks("assistant-10", 10, "t-9", [
+              textBlock("b-1", "before latest more-0 more-1"),
+              {
+                type: "steer",
+                blockId: "steer-q-9",
+                timestamp: 2,
+                status: "completed",
+                queueItemId: "q-9",
+                messageId: "steer-msg-9",
+                content: CONTENT,
+                mode: "safe_point",
+                sender: null,
+              },
+            ]),
+          ],
+        }),
+      );
+      harness.flushDeltas();
+      expect(publishedTurnText(harness)).toBe("before latest more-0 more-1");
+      expect(harness.rangeRequests.slice(requestsBeforeRepair)).toEqual([]);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
 
   it("repairs a detached subagent completion after a cold earlier-sliced range", () => {
     const harness = createDeferredFlushHarness();

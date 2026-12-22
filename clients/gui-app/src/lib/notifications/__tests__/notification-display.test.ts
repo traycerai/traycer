@@ -2501,7 +2501,6 @@ describe("dismissing resolved request.opened toasts", () => {
       "origin-host-1",
     );
     const capturedDisplay = capturedDisplays[0];
-    expect(capturedDisplay.feedOccurrences).toHaveLength(1);
     expect(typeof capturedDisplay.feedOccurrences?.[0]?.key).toBe("string");
     expect(capturedDisplay.feedOccurrences).toEqual([
       expect.objectContaining({
@@ -2517,7 +2516,6 @@ describe("dismissing resolved request.opened toasts", () => {
     };
 
     resetNotificationFeedDisplayReceiptsForTests();
-    resetNotificationRequestToastTracking();
     toastCalls.length = 0;
     toastDismissCalls.length = 0;
     displayForwardedForegroundNotification(forwardedDisplay, {
@@ -2531,7 +2529,6 @@ describe("dismissing resolved request.opened toasts", () => {
     expect(toastDismissCalls).toContain(relayedReplaceKey);
 
     resetNotificationFeedDisplayReceiptsForTests();
-    resetNotificationRequestToastTracking();
     toastCalls.length = 0;
     toastDismissCalls.length = 0;
     dismissResolvedRequestNotificationToasts(resolution);
