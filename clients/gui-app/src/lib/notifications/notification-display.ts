@@ -144,6 +144,16 @@ export function isResolvedRequestOpenedEntry(
   return entry.kind === "request.opened" && entry.resolvedAt !== null;
 }
 
+export function requestOpenedIdOfEntry(
+  entry: HostNotificationCloudEntryV212,
+): string | null {
+  if (entry.kind !== "request.opened") return null;
+  const sourceRef = nonEmptyId(entry.sourceRef);
+  if (sourceRef !== null) return sourceRef;
+  const known = knownFeedPayload(entry);
+  return known?.kind === "agent_request" ? nonEmptyId(known.requestId) : null;
+}
+
 function nonEmptyId(value: string | null | undefined): string | null {
   return value !== null && value !== undefined && value.length > 0
     ? value
@@ -270,7 +280,7 @@ function requestIdentityFromHostEntry(
 ): RequestNotificationIdentity | null {
   if (entry.kind !== "request.opened") return null;
   return buildRequestIdentity({
-    requestId: entry.sourceRef,
+    requestId: requestOpenedIdOfEntry(entry),
     cloudEntryId: null,
     hostNotificationId: { originHostId, id: entry.id },
   });
@@ -283,7 +293,7 @@ function requestIdentityFromCloudRow(
   // Use the unique occurrence id (`row.entryId`), never `row.coalesceKey`
   // which is a shared grouping key across replaced occurrences.
   return buildRequestIdentity({
-    requestId: row.entry.sourceRef,
+    requestId: requestOpenedIdOfEntry(row.entry),
     cloudEntryId: row.entryId,
     hostNotificationId: null,
   });

@@ -3420,6 +3420,111 @@ describe("<NotificationsSessionProvider />", () => {
     expect(notificationReplaceKey(requestRow)).toBe(toastId);
   });
 
+  it("dismisses a host request toast resolved only by a cloud row with null sourceRef", async () => {
+    const actualDisplay = await vi.importActual<
+      typeof import("@/lib/notifications/notification-display")
+    >("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    actualDisplay.resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
+    streamState.cloudFeedSupport = "supported";
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const publishCloudRows = (
+      version: number,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+    ): void => {
+      act(() => {
+        cloudSession.emitServerFrame({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows: [...rows],
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: rows.length,
+          },
+        });
+      });
+    };
+    publishCloudRows(0, []);
+
+    const requestId = "req-cross-null";
+    const hostRequest = {
+      id: "request.opened:host-wire-null",
+      updatedAt: 10,
+      readAt: null,
+      kind: "request.opened" as const,
+      sourceRef: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-cross-null",
+      chatId: "chat-cross-null",
+      payload: {
+        kind: "agent_request" as const,
+        epicId: "epic-cross-null",
+        chatId: "chat-cross-null",
+        chatTitle: "Chat",
+        taskTitle: "Task",
+        requestId,
+        requestKind: "input" as const,
+      },
+    };
+    await actualDisplay.displayHostChannelEmission(
+      [hostRequest],
+      {
+        showNotification: showNotificationMock,
+        playChime: vi.fn(),
+        onToastClick: vi.fn(),
+        notifies: () => true,
+      },
+      mockLocalHostEntry.hostId,
+    );
+    expect(showNotificationMock).toHaveBeenCalledTimes(1);
+    const toastId = showNotificationMock.mock.calls[0][0].replaceKey;
+    if (toastId === null) {
+      throw new Error("Expected the host request toast id");
+    }
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+
+    const cloudArrival = {
+      entryId: "cloud-entry-cross-null",
+      originHostId: mockLocalHostEntry.hostId,
+      coalesceKey: hostRequest.id,
+      entry: {
+        ...hostRequest,
+        id: "cloud-entry-cross-null",
+      },
+      presentation: { epicTitle: "Task", chatTitle: "Chat" },
+    };
+    publishCloudRows(1, [cloudArrival]);
+    expect(showNotificationMock).toHaveBeenCalledTimes(1);
+
+    publishCloudRows(2, [
+      {
+        ...cloudArrival,
+        entry: { ...cloudArrival.entry, updatedAt: 30, resolvedAt: 30 },
+      },
+    ]);
+
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledWith(toastId));
+  });
+
   it("clears tracked request toasts when the account signs out", async () => {
     const {
       displayNotificationRows,

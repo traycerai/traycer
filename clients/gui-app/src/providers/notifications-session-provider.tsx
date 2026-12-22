@@ -96,6 +96,7 @@ import {
   displayHostChannelEmission,
   isResolvedRequestOpenedEntry,
   playNotificationChime,
+  requestOpenedIdOfEntry,
   resetNotificationRequestToastTracking,
   type ResolvedRequestToastTarget,
   type ScopedHostNotificationId,
@@ -2040,8 +2041,9 @@ function resolvedRequestTargetFromEntries(
   const hostNotificationIds: ScopedHostNotificationId[] = [];
   for (const entry of entries) {
     if (!isResolvedRequestOpenedEntry(entry)) continue;
-    if (entry.sourceRef !== null) {
-      requestIds.push(entry.sourceRef);
+    const requestId = requestOpenedIdOfEntry(entry);
+    if (requestId !== null) {
+      requestIds.push(requestId);
     }
     hostNotificationIds.push({ originHostId, id: entry.id });
   }
@@ -2055,9 +2057,9 @@ function requestIdsFromHostById(
   const requestIds: string[] = [];
   for (const id of ids) {
     if (!Object.hasOwn(byId, id)) continue;
-    const entry = byId[id];
-    if (entry.kind === "request.opened" && entry.sourceRef !== null) {
-      requestIds.push(entry.sourceRef);
+    const requestId = requestOpenedIdOfEntry(byId[id]);
+    if (requestId !== null) {
+      requestIds.push(requestId);
     }
   }
   return requestIds;
@@ -2071,7 +2073,7 @@ function cloudRowRequestToastIdentity(
   // so removing a replaced row cannot suppress its successor sharing the same
   // grouping key.
   return {
-    requestId: row.entry.sourceRef,
+    requestId: requestOpenedIdOfEntry(row.entry),
     cloudEntryId: row.entryId,
   };
 }
@@ -2098,14 +2100,15 @@ function appendResolvedHostDeltaEntries(
 ): void {
   for (const entry of entries) {
     if (entry.kind !== "request.opened") continue;
+    const requestId = requestOpenedIdOfEntry(entry);
     if (entry.resolvedAt === null) {
-      if (entry.sourceRef !== null) {
-        unresolvedDeltaRequestIds.add(entry.sourceRef);
+      if (requestId !== null) {
+        unresolvedDeltaRequestIds.add(requestId);
       }
       continue;
     }
-    if (entry.sourceRef !== null) {
-      target.requestIds.push(entry.sourceRef);
+    if (requestId !== null) {
+      target.requestIds.push(requestId);
     }
     target.hostNotificationIds.push({ originHostId, id: entry.id });
   }
@@ -2222,11 +2225,9 @@ function resolvedRequestTargetFromHostFeedFrame(
       };
     case "upserted": {
       const resolved = isResolvedRequestOpenedEntry(frame.entry);
+      const requestId = resolved ? requestOpenedIdOfEntry(frame.entry) : null;
       return {
-        requestIds:
-          resolved && frame.entry.sourceRef !== null
-            ? [frame.entry.sourceRef]
-            : [],
+        requestIds: requestId === null ? [] : [requestId],
         cloudEntryIds: [],
         hostNotificationIds: scopeHostNotificationIds(
           originHostId,

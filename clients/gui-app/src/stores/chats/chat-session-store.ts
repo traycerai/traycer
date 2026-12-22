@@ -5941,7 +5941,39 @@ export function createChatSessionStoreWithNotificationDependencies(
     interface BufferedBlockDelta {
       readonly event: OpenRuntimeEvent;
       readonly turnId: string | null;
+      readonly writeMark: number;
     }
+
+    interface UnconfirmedColdWrite {
+      readonly writeMark: number;
+      readonly rounds: number;
+    }
+
+    // Cold writes dropped before seating a replacement body (deferred cold-turn
+    // deltas or cold image-resolution updates). Retained across rebased and
+    // back-to-back null-revision snapshots until a post-write range proves the
+    // body current, the turn/message genuinely disappears, or the bounded
+    // repair cap is reached.
+    const unconfirmedColdTurns = new Map<string, UnconfirmedColdWrite>();
+    const unconfirmedColdMessages = new Map<string, UnconfirmedColdWrite>();
+
+    const recordUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      writeMark: number,
+    ): void => {
+      const existing = target.get(id);
+      if (existing === undefined) {
+        target.set(id, { writeMark, rounds: 0 });
+      } else if (writeMark > existing.writeMark) {
+        target.set(id, { writeMark, rounds: existing.rounds });
+      }
+    };
+
+    const clearUnconfirmedColdWrites = (): void => {
+      unconfirmedColdTurns.clear();
+      unconfirmedColdMessages.clear();
+    };
 
     // `blockDelta` coalescing. Deltas accumulate here and are folded into a
     // single `set()` per coordinator tick (one animation frame in production)
@@ -6053,26 +6085,46 @@ export function createChatSessionStoreWithNotificationDependencies(
       applyBufferedDeltaBatch(batch);
     };
 
-    const EMPTY_TURN_IDS: ReadonlySet<string> = new Set();
+    const noteDroppedColdDelta = (
+      entry: BufferedBlockDelta,
+      incomingMessages: ReadonlyArray<OpenMessage>,
+    ): void => {
+      if (entry.event.type === "image_resolution.updated") {
+        imageWitnesses.record(entry.event.messageId, entry.event.entry);
+        recordUnconfirmedColdWrite(
+          unconfirmedColdMessages,
+          entry.event.messageId,
+          entry.writeMark,
+        );
+        return;
+      }
+      const droppedTurnId = droppedColdTurnIdOf(entry, incomingMessages);
+      if (droppedTurnId !== null) {
+        recordUnconfirmedColdWrite(
+          unconfirmedColdTurns,
+          droppedTurnId,
+          entry.writeMark,
+        );
+      }
+    };
 
     // Reconcile buffered deltas against an incoming range or snapshot body
     // BEFORE seating it. Outside deferral, every buffered delta drains as
     // before. While a snapshot is deferred, only deltas targeting a row that
     // is BOTH held in `before` and present in `incomingMessages` apply into
     // `before` (by their stamped `turnId`, never against a mismatched published
-    // `activeTurn`); deltas for a cold turn that `incomingMessages` is about
-    // to seat are dropped so they can neither mutate an unrelated turn nor
-    // replay onto the seated body (their turn IDs are returned so a snapshot
-    // seat can retire unproven rows for bounded catch-up, matching range
-    // catch-up); unmatched deltas stay buffered until their turn is served or
-    // deferral finishes.
+    // `activeTurn`); deltas for a cold row that `incomingMessages` is about
+    // to seat are dropped and recorded as unconfirmed cold writes so they can
+    // neither mutate an unrelated turn nor replay onto a current body while
+    // surviving across snapshot seats until proven current; unmatched deltas
+    // stay buffered until their turn is served or deferral finishes.
     const drainBufferedDeltasBeforeSeat = (
       incomingMessages: ReadonlyArray<OpenMessage>,
-    ): ReadonlySet<string> => {
-      if (bufferedDeltas.length === 0) return EMPTY_TURN_IDS;
+    ): void => {
+      if (bufferedDeltas.length === 0) return;
       if (deferredWindowedSnapshot === null) {
         drainBufferedDeltas();
-        return EMPTY_TURN_IDS;
+        return;
       }
       const state = get();
       const incomingAssistantTurnIds = new Set<string>();
@@ -6086,7 +6138,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       const toApply: BufferedBlockDelta[] = [];
       const retained: BufferedBlockDelta[] = [];
-      const droppedColdTurnIds = new Set<string>();
       const incoming = {
         messages: incomingMessages,
         assistantTurnIds: incomingAssistantTurnIds,
@@ -6103,20 +6154,16 @@ export function createChatSessionStoreWithNotificationDependencies(
         } else if (disposition === "retain") {
           retained.push(entry);
         } else {
-          const droppedTurnId = droppedColdTurnIdOf(entry, incomingMessages);
-          if (droppedTurnId !== null) {
-            droppedColdTurnIds.add(droppedTurnId);
-          }
+          noteDroppedColdDelta(entry, incomingMessages);
         }
       }
       bufferedDeltas = retained;
       applyBufferedDeltaBatch(toApply);
-      return droppedColdTurnIds;
     };
 
     const drainBufferedDeltasBeforeWindowedSnapshot = (
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
-    ): ReadonlySet<string> => {
+    ): void => {
       const currentWindow = get().transcriptWindow;
       if (
         snapshot.transcriptEpoch === currentWindow.epoch &&
@@ -6124,66 +6171,203 @@ export function createChatSessionStoreWithNotificationDependencies(
         !currentWindow.indexRevisionRebuilding &&
         snapshot.indexRevision < currentWindow.indexRevision
       ) {
-        return EMPTY_TURN_IDS;
+        return;
       }
-      return drainBufferedDeltasBeforeSeat(snapshot.tail.messages);
+      drainBufferedDeltasBeforeSeat(snapshot.tail.messages);
     };
 
     const clearBufferedDeltasForSnapshotBoundary = (
       rebased: boolean,
       window: TranscriptWindow,
     ): void => {
-      if (rebased || !isTailHydrated(window)) {
-        clearBufferedDeltas();
+      if (!rebased && isTailHydrated(window)) return;
+      for (const entry of bufferedDeltas) {
+        noteDroppedColdDelta(entry, []);
+      }
+      clearBufferedDeltas();
+    };
+
+    const pruneRemovedUnconfirmedColdWrites = (
+      window: TranscriptWindow,
+      activeTurnId: string | null,
+      rebased: boolean,
+    ): void => {
+      if (!isTailHydrated(window)) return;
+      for (const turnId of [...unconfirmedColdTurns.keys()]) {
+        if (
+          turnId !== activeTurnId &&
+          !hasAssistantMessageForTurn(window, turnId)
+        ) {
+          unconfirmedColdTurns.delete(turnId);
+        }
+      }
+      if (!rebased) return;
+      for (const messageId of [...unconfirmedColdMessages.keys()]) {
+        if (!window.records.messages.has(messageId)) {
+          unconfirmedColdMessages.delete(messageId);
+        }
       }
     };
 
-    // A same-epoch replacement snapshot can arrive sliced BEFORE a buffered
-    // write for a cold deferred turn. Because `drainBufferedDeltasBeforeSeat`
-    // dropped that unproven write to avoid replaying onto a current body,
-    // retire the newly seated fresh span into the stale tier so it remains
-    // visible while `requestPlannedHydration` immediately fetches an
-    // authoritative post-write range (and, when still active, keep the
-    // bounded catch-up budget armed so the repair replaces the stale copy).
-    const repairDroppedColdSnapshotTurns = (input: {
+    const retireUnconfirmedColdTurnSpan = (
+      window: TranscriptWindow,
+      turnId: string,
+      entry: UnconfirmedColdWrite,
+      activeTurnId: string | null,
+    ): TranscriptWindow => {
+      if (entry.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) return window;
+      const retiredOrdinals = freshRowOrdinalsForTurn(window, turnId);
+      if (retiredOrdinals.length === 0) return window;
+      const next = refreshDeferredTurn(window, turnId);
+      if (next === window) return window;
+      unconfirmedColdTurns.set(turnId, {
+        writeMark: entry.writeMark,
+        rounds: entry.rounds + 1,
+      });
+      if (turnId === activeTurnId) {
+        catchUpBudget = { turnId, unsound: true, rounds: entry.rounds };
+        pendingCatchUp = { turnId, ordinals: retiredOrdinals };
+      }
+      return next;
+    };
+
+    const retireUnconfirmedColdMessageSpan = (
+      window: TranscriptWindow,
+      messageId: string,
+      entry: UnconfirmedColdWrite,
+      activeTurnId: string | null,
+    ): TranscriptWindow => {
+      if (entry.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) return window;
+      const spanStarts = freshSpanStartOrdinalsForMessage(window, messageId);
+      if (spanStarts.length === 0) return window;
+      const next = refreshSeatedRows(window, spanStarts);
+      if (next === window) return window;
+      unconfirmedColdMessages.set(messageId, {
+        writeMark: entry.writeMark,
+        rounds: entry.rounds + 1,
+      });
+      const record = window.records.messages.get(messageId)?.record;
+      const turnId = record?.role === "assistant" ? record.turnId : null;
+      if (turnId !== null && turnId === activeTurnId) {
+        const budget = budgetForTurn(turnId);
+        const turnOrdinals = freshRowOrdinalsForTurn(window, turnId);
+        catchUpBudget = { turnId, unsound: true, rounds: budget.rounds };
+        pendingCatchUp = {
+          turnId,
+          ordinals: turnOrdinals.length > 0 ? turnOrdinals : spanStarts,
+        };
+      }
+      return next;
+    };
+
+    // A bulk replacement snapshot (same-epoch or rebased) can arrive sliced
+    // BEFORE a buffered cold write, and a second null-revision snapshot can
+    // cancel the first repair before it returns. Prune genuinely removed
+    // targets, then retire unproven fresh spans for every surviving cold write
+    // into the stale tier so `requestPlannedHydration` immediately fetches an
+    // authoritative post-write range.
+    const reconcileUnconfirmedColdSnapshotWrites = (input: {
       readonly window: TranscriptWindow;
       readonly snapshot: ChatWindowedSnapshotFrame["snapshot"];
-      readonly droppedColdTurnIds: ReadonlySet<string>;
       readonly snapshotAccepted: boolean;
       readonly rebased: boolean;
     }): TranscriptWindow => {
       if (
         !input.snapshotAccepted ||
-        input.rebased ||
-        input.droppedColdTurnIds.size === 0
+        (unconfirmedColdTurns.size === 0 && unconfirmedColdMessages.size === 0)
       ) {
         return input.window;
       }
       const activeTurnId = input.snapshot.activeTurn?.turnId ?? null;
+      pruneRemovedUnconfirmedColdWrites(
+        input.window,
+        activeTurnId,
+        input.rebased,
+      );
       let repaired = input.window;
-      for (const turnId of input.droppedColdTurnIds) {
-        const budget = budgetForTurn(turnId);
-        if (
-          turnId === activeTurnId &&
-          budget.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS
-        ) {
-          continue;
-        }
-        const retiredOrdinals = freshSpanStartOrdinalsForTurn(repaired, turnId);
-        if (retiredOrdinals.length === 0) continue;
-        const next = refreshDeferredTurn(repaired, turnId);
-        if (next === repaired) continue;
-        repaired = next;
-        if (turnId === activeTurnId) {
-          catchUpBudget = {
-            turnId,
-            unsound: true,
-            rounds: budget.rounds,
-          };
-          pendingCatchUp = { turnId, ordinals: retiredOrdinals };
-        }
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        repaired = retireUnconfirmedColdTurnSpan(
+          repaired,
+          turnId,
+          entry,
+          activeTurnId,
+        );
+      }
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        repaired = retireUnconfirmedColdMessageSpan(
+          repaired,
+          messageId,
+          entry,
+          activeTurnId,
+        );
       }
       return repaired;
+    };
+
+    const settleUnconfirmedColdRangeWrites = (input: {
+      readonly response: OpenChatRangeResponse;
+      readonly before: TranscriptWindow;
+      readonly seated: TranscriptWindow;
+      readonly sentUnderMark: HydrationRequestMark | undefined;
+    }): TranscriptWindow => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return input.seated;
+      }
+      const { response, before, seated, sentUnderMark } = input;
+      const activeTurnId = writingTurnId();
+      let next = seated;
+      for (const message of response.messages) {
+        if (message.role !== "assistant") continue;
+        if (message.turnId !== null) {
+          const turnEntry = unconfirmedColdTurns.get(message.turnId);
+          if (turnEntry !== undefined) {
+            const installed = rangeRecordsInstalled(
+              before,
+              seated,
+              response.messages,
+              message.turnId,
+            );
+            if (
+              sentUnderMark !== undefined &&
+              sentUnderMark.body >= turnEntry.writeMark &&
+              installed
+            ) {
+              unconfirmedColdTurns.delete(message.turnId);
+            } else if (message.turnId !== activeTurnId) {
+              next = retireUnconfirmedColdTurnSpan(
+                next,
+                message.turnId,
+                turnEntry,
+                activeTurnId,
+              );
+            }
+          }
+        }
+        const msgEntry = unconfirmedColdMessages.get(message.messageId);
+        if (msgEntry !== undefined) {
+          const seatedEntry = seated.records.messages.get(message.messageId);
+          const installed =
+            seatedEntry !== undefined && seatedEntry.servedAt > before.clock;
+          if (
+            sentUnderMark !== undefined &&
+            sentUnderMark.body >= msgEntry.writeMark &&
+            installed
+          ) {
+            unconfirmedColdMessages.delete(message.messageId);
+          } else {
+            next = retireUnconfirmedColdMessageSpan(
+              next,
+              message.messageId,
+              msgEntry,
+              activeTurnId,
+            );
+          }
+        }
+      }
+      return next;
     };
 
     // Coordinator ticks and non-seating consuming frames hold deltas while a
@@ -7707,6 +7891,15 @@ export function createChatSessionStoreWithNotificationDependencies(
             : entry,
         );
       }
+      const previousCold = unconfirmedColdTurns.get(previousTurnId);
+      if (previousCold !== undefined) {
+        unconfirmedColdTurns.delete(previousTurnId);
+        recordUnconfirmedColdWrite(
+          unconfirmedColdTurns,
+          nextTurnId,
+          previousCold.writeMark,
+        );
+      }
     };
 
     /** The mark a request was sent under, retired from the map. */
@@ -7793,11 +7986,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A deferred snapshot buffers deltas until its tail arrives. Even a
       // held sibling cannot absorb this write yet. Use the same bounded
       // catch-up as an index echo that arrived with no local copy.
+      const alreadyUnsound =
+        catchUpBudget?.turnId === turnId && catchUpBudget.unsound;
       if (
         echoWhileUnheld ||
         (deferredWindowedSnapshot !== null &&
           (turnId !== markedWriter ||
-            !holdsActiveTurnAssistantMessage(window, turnId)))
+            (!alreadyUnsound &&
+              !holdsActiveTurnAssistantMessage(window, turnId))))
       ) {
         catchUpBudget = {
           turnId,
@@ -10175,13 +10371,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         request,
         retryRows: unconfirmedInterviewRows,
       });
-      return settleActiveTurnCatchUp({
+      const caughtUp = settleActiveTurnCatchUp({
         response,
         before,
         seated,
         activeTurnId: writingTurnId(),
         markIsCurrent,
         turnOrdinals,
+      });
+      return settleUnconfirmedColdRangeWrites({
+        response,
+        before,
+        seated: caughtUp,
+        sentUnderMark,
       });
     };
 
@@ -11512,6 +11714,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The window itself is going: whatever body was seated in it is not
       // there to repair any more.
       forgetCatchUpBudget();
+      clearUnconfirmedColdWrites();
       clearResnapshotRequestTimer();
       forgetDeferredWindowedSnapshot();
       // The buffer belongs to the windowed line too. Left behind, the flag
@@ -13134,9 +13337,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // not replay covered deltas, and deferred writes for another turn never
         // mutate an older published turn. Skip a same-epoch straggler whose
         // transcript tail `seatWindowedSnapshot` will refuse.
-        const droppedColdTurnIds = drainBufferedDeltasBeforeWindowedSnapshot(
-          frame.snapshot,
-        );
+        drainBufferedDeltasBeforeWindowedSnapshot(frame.snapshot);
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
@@ -13237,10 +13438,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           imageWitnesses.invalidateAll();
           clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
-        window = repairDroppedColdSnapshotTurns({
+        window = reconcileUnconfirmedColdSnapshotWrites({
           window,
           snapshot: frame.snapshot,
-          droppedColdTurnIds,
           snapshotAccepted,
           rebased,
         });
@@ -14677,8 +14877,14 @@ export function createChatSessionStoreWithNotificationDependencies(
           const window = recordTurnWrite(writingTurn, false, before);
           if (window !== before) publishWindowedTranscript(window, null);
           withholdWrittenTurnUnavailableProof(writingTurn);
+        } else if (frame.event.type === "image_resolution.updated") {
+          bodyWriteMark += 1;
         }
-        bufferedDeltas.push({ event: frame.event, turnId: writingTurn });
+        bufferedDeltas.push({
+          event: frame.event,
+          turnId: writingTurn,
+          writeMark: bodyWriteMark,
+        });
         lease.requestFlush();
         // The `code: "auth"` error frame is the one live push that flips the
         // re-auth banner on mid-session. The failed turn's error block also
@@ -17953,6 +18159,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();
+        clearUnconfirmedColdWrites();
         clearResnapshotRequestTimer();
         clearUnconfirmedSendTimers();
         clearStreamCompletionWatchdog();
@@ -20656,22 +20863,63 @@ function droppedColdTurnIdOf(
   return eventTurnIdOf(entry.event) ?? entry.turnId;
 }
 
-function freshSpanStartOrdinalsForTurn(
+function hasAssistantMessageForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): boolean {
+  if (
+    window.liveMessages.some(
+      (message) => message.role === "assistant" && message.turnId === turnId,
+    )
+  ) {
+    return true;
+  }
+  for (const entry of window.records.messages.values()) {
+    if (entry.record.role === "assistant" && entry.record.turnId === turnId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function freshRowOrdinalsForTurn(
   window: TranscriptWindow,
   turnId: string,
 ): number[] {
   const ordinals: number[] = [];
   for (const span of window.spans) {
-    if (
-      span.messageIds.some((id) => {
-        const entry = window.records.messages.get(id);
-        return (
-          entry !== undefined &&
-          entry.record.role === "assistant" &&
-          entry.record.turnId === turnId
-        );
-      })
-    ) {
+    const holdsTurnRecord = span.messageIds.some((id) => {
+      const entry = window.records.messages.get(id);
+      return (
+        entry !== undefined &&
+        entry.record.role === "assistant" &&
+        entry.record.turnId === turnId
+      );
+    });
+    if (!holdsTurnRecord) continue;
+    let matchedInSpan = false;
+    for (let offset = 0; offset < span.rowIds.length; offset += 1) {
+      if (assistantRowTurnKey(span.rowIds[offset]) === turnId) {
+        ordinals.push(span.fromOrdinal + offset);
+        matchedInSpan = true;
+      }
+    }
+    if (!matchedInSpan) {
+      for (let offset = 0; offset < span.rowIds.length; offset += 1) {
+        ordinals.push(span.fromOrdinal + offset);
+      }
+    }
+  }
+  return ordinals;
+}
+
+function freshSpanStartOrdinalsForMessage(
+  window: TranscriptWindow,
+  messageId: string,
+): number[] {
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    if (span.messageIds.includes(messageId)) {
       ordinals.push(span.fromOrdinal);
     }
   }
@@ -20694,9 +20942,8 @@ function deferredSeatDeltaDisposition(
       (message) =>
         message.role === "assistant" && message.messageId === event.messageId,
     );
-    return heldInBefore || incoming.messageIds.has(event.messageId)
-      ? "apply"
-      : "retain";
+    if (heldInBefore) return "apply";
+    return incoming.messageIds.has(event.messageId) ? "drop" : "retain";
   }
   const detachedTarget = detachedSubagentOwnerTarget(event);
   if (detachedTarget !== null) {
