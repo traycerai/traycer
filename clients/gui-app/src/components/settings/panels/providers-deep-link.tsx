@@ -5,7 +5,10 @@ import {
   type ReactNode,
 } from "react";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
-import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
+import {
+  HOST_LISTS_BLOCKER_IDENTITY,
+  useSettingsHostEntry,
+} from "@/components/settings/host-scope/use-settings-host-entry";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -127,24 +130,32 @@ function ProvidersDeepLinkPlacing(props: {
   const [observation, setObservation] = useState(() => ({
     identity: entry.refusalIdentity,
     initialRefusalCount: entry.refusalCount,
+    initialListsErrorCount: entry.listsErrorCount,
     watching: false,
   }));
+  const isListsBlocker = entry.refusalIdentity === HOST_LISTS_BLOCKER_IDENTITY;
   const retainsWatching =
-    entry.refusalIdentity === null && observation.watching;
+    entry.refusalIdentity === null &&
+    observation.identity !== HOST_LISTS_BLOCKER_IDENTITY &&
+    observation.watching;
   const current =
     observation.identity === entry.refusalIdentity
       ? observation
       : {
+          ...observation,
           identity: entry.refusalIdentity,
-          initialRefusalCount: entry.refusalCount,
-          watching: !failed || retainsWatching,
+          initialRefusalCount: isListsBlocker
+            ? observation.initialListsErrorCount
+            : entry.refusalCount,
+          watching: (!isListsBlocker && !failed) || retainsWatching,
         };
   if (current !== observation) setObservation(current);
-  else if (!failed && !current.watching)
+  else if (!failed && !isListsBlocker && !current.watching)
     setObservation({ ...current, watching: true });
   const { watching, initialRefusalCount } = current;
   const readAgain = useEffectEvent(() => {
     entry.retryStatus?.();
+    entry.retryLists?.();
     entry.retry();
   });
   const endWait = useEffectEvent(() => {
@@ -154,19 +165,8 @@ function ProvidersDeepLinkPlacing(props: {
   });
   useLayoutEffect(() => {
     if (!failed) return;
-    if (
-      watching ||
-      entry.freshFailure ||
-      entry.refusalCount > initialRefusalCount
-    )
-      endWait();
+    if (watching || entry.refusalCount > initialRefusalCount) endWait();
     else readAgain();
-  }, [
-    failed,
-    watching,
-    entry.freshFailure,
-    initialRefusalCount,
-    entry.refusalCount,
-  ]);
+  }, [failed, watching, initialRefusalCount, entry.refusalCount]);
   return <SettingsPageLoading testId="providers-deep-link-pending" />;
 }

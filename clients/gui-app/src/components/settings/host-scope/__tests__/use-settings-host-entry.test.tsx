@@ -1380,7 +1380,7 @@ describe("Settings entry host resolution", () => {
       act(() => {
         rendered.result.current.retryLists();
       });
-      expect(harness.retryListsCalls).toBeGreaterThan(0);
+      expect(harness.retryListsCalls).toBe(1);
 
       harness.hosts = [
         {
@@ -1405,6 +1405,77 @@ describe("Settings entry host resolution", () => {
       });
     },
   );
+
+  it("surfaces failed primary lists on HostsPage when the named target is missing from directory and retries lists once per press", async () => {
+    entryClient = makeClient();
+    const target = {
+      ...targetOption("missing-until-retry", "remote"),
+      isLocalMachine: false,
+      connectable: false,
+    };
+    harness.hosts = [];
+    harness.listLoading = true;
+    harness.listsResolved = false;
+    harness.listsFailed = false;
+    useSettingsEnvironmentPickStore.setState({
+      pick: PERSONAL_PICK,
+      defaultPick: PERSONAL_PICK,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const rendered = renderHook(() => useHostScope(), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    act(() => carryViewedHostIntoSettingsScope(target.hostId));
+    rendered.rerender();
+
+    expect(rendered.result.current.isLoading).toBe(true);
+    expect(rendered.result.current.listsFailed).toBe(false);
+
+    harness.listLoading = false;
+    harness.listsResolved = true;
+    harness.listsFailed = true;
+    act(() => rendered.rerender());
+
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+      target.hostId,
+    );
+    expect(rendered.result.current.isLoading).toBe(false);
+    expect(rendered.result.current.listsFailed).toBe(true);
+
+    const view = render(
+      <HostScopeGate scope={rendered.result.current} skeleton={null}>
+        <div>Host panel</div>
+      </HostScopeGate>,
+    );
+    expect(screen.getByText("Couldn't load your hosts")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
+    expect(harness.retryListsCalls).toBe(1);
+
+    harness.hosts = [target];
+    harness.listsFailed = false;
+    harness.resolvedBindingHostIds = [target.hostId];
+    harness.personalMembershipHostIds = [target.hostId];
+    act(() => rendered.rerender());
+    view.rerender(
+      <HostScopeGate scope={rendered.result.current} skeleton={null}>
+        <div>Host panel</div>
+      </HostScopeGate>,
+    );
+
+    await waitFor(() => {
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    });
+    expect(rendered.result.current.hostId).toBe(target.hostId);
+    expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({
+      personal: { hostId: target.hostId, name: `Name ${target.hostId}` },
+    });
+  });
 
   it("holds an entry pending while its environment cannot be resolved", async () => {
     entryClient = makeClient();

@@ -223,6 +223,7 @@ export function hostOptionsFixture(
   const hosts = overrides.hosts ?? [
     hostScopeOptionFixture({ hostId: "host-a" }),
   ];
+  const listsFailed = overrides.listsFailed ?? false;
   return {
     hosts,
     readHosts: () => hosts,
@@ -230,7 +231,11 @@ export function hostOptionsFixture(
     directoryResolved: true,
     directoryFailed: false,
     listsResolved: true,
-    listsFailed: false,
+    listsFailed,
+    registryFetching: false,
+    sandboxListFetching: false,
+    listsRetrying: false,
+    listsErrorCount: listsFailed ? 1 : 0,
     retryLists: () => undefined,
     nowMs: 0,
     localHost: { running: false, settingUp: false, takingDown: false },

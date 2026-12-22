@@ -236,14 +236,16 @@ export function isOwnerPersonalSandbox(
   );
 }
 
-/**
- * Whether `host` can still settle as the signed-in person's own personal agent
- * sandbox once unread host-registry or sandbox-list facts arrive.
- */
-export function awaitsOwnerPersonalSandboxFacts(
+export interface OwnerPersonalSandboxFactReadiness {
+  readonly listsSettled: boolean;
+  readonly registryFetching: boolean;
+  readonly sandboxListFetching: boolean;
+}
+
+function eligiblePersonalSandbox(
   host: HostScopeOption | undefined,
   viewerId: string | null,
-): boolean {
+): HostScopeSandbox | null {
   const sandbox = host?.sandbox ?? null;
   if (
     host === undefined ||
@@ -253,10 +255,53 @@ export function awaitsOwnerPersonalSandboxFacts(
     !isActiveSandboxRecord(host, sandbox) ||
     !matchesPersonalAgentSandboxSummary(sandbox.summary, host.hostId)
   )
-    return false;
+    return null;
+  return sandbox;
+}
+
+/**
+ * Whether `host` still awaits an unread or in-flight host-registry owner or
+ * sandbox-list summary that could settle it as the signed-in person's own
+ * personal agent sandbox.
+ */
+function personalSandboxOwnerStatus(
+  host: HostScopeOption,
+  viewerId: string,
+): "owner" | "missing" | "foreign" {
   const owner = host.item?.owner ?? host.entry?.owner;
-  if (owner === undefined || owner === null) return host.item === null;
+  if (owner === undefined || owner === null) {
+    return host.item === null ? "missing" : "foreign";
+  }
+  return owner.kind === "user" && owner.id === viewerId ? "owner" : "foreign";
+}
+
+function factStillPending(
+  missing: boolean,
+  listsSettled: boolean,
+  sourceFetching: boolean,
+): boolean {
+  return missing && (!listsSettled || sourceFetching);
+}
+
+export function awaitsOwnerPersonalSandboxFacts(
+  host: HostScopeOption | undefined,
+  viewerId: string | null,
+  readiness: OwnerPersonalSandboxFactReadiness,
+): boolean {
+  const sandbox = eligiblePersonalSandbox(host, viewerId);
+  if (host === undefined || viewerId === null || sandbox === null) return false;
+  const ownerStatus = personalSandboxOwnerStatus(host, viewerId);
+  if (ownerStatus === "foreign") return false;
   return (
-    owner.kind === "user" && owner.id === viewerId && sandbox.summary === null
+    factStillPending(
+      ownerStatus === "missing",
+      readiness.listsSettled,
+      readiness.registryFetching,
+    ) ||
+    factStillPending(
+      sandbox.summary === null,
+      readiness.listsSettled,
+      readiness.sandboxListFetching,
+    )
   );
 }

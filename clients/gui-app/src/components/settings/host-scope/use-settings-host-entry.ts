@@ -3,12 +3,11 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
 import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
@@ -34,7 +33,6 @@ import {
 } from "@/hooks/environment/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
-import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -45,12 +43,16 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
+/** Refusal identity while the named entry is blocked on account host/sandbox lists. */
+export const HOST_LISTS_BLOCKER_IDENTITY = "host-lists";
+
 /** Resolves a named entry before letting any Settings host panel read. */
 export function useSettingsHostEntry(): {
   readonly failed: boolean;
-  readonly freshFailure: boolean;
+  readonly listsErrorCount: number;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
+  readonly retryLists: (() => void) | null;
   readonly retryStatus: (() => void) | null;
   readonly retry: () => void;
   /**
@@ -68,12 +70,6 @@ export function useSettingsHostEntry(): {
   const statusAbsent = useTargetStatusAbsent(targetHostId);
   const options = useHostOptions();
   const viewerId = useAuthStore(signedInUserId);
-  const listFailure = useHostOptionsListFailure({
-    targetHostId,
-    targetAct,
-    viewerId,
-    options,
-  });
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const status = useEnvironmentStatusModel(scope);
   const local = status.picker.localRows.find(
@@ -121,7 +117,7 @@ export function useSettingsHostEntry(): {
     targetHostId !== null,
   );
   const listsLoading =
-    !options.listsResolved || options.isLoading || listFailure.retrying;
+    !options.listsResolved || options.isLoading || options.listsRetrying;
   const listsSettled =
     options.listsResolved && !options.listsFailed && !listsLoading;
   const placement = resolveHostBindingPlacement({
@@ -130,6 +126,8 @@ export function useSettingsHostEntry(): {
     local,
     unread,
     listsSettled,
+    registryFetching: options.registryFetching,
+    sandboxListFetching: options.sandboxListFetching,
     bindings,
     viewerId,
   });
@@ -147,6 +145,8 @@ export function useSettingsHostEntry(): {
     placement,
     membership,
   });
+  const missingTargetBlocked =
+    targetHostId !== null && target === undefined && !listsSettled;
   const sandboxSummaryBlocked = isBlockedOnSandboxSummary({
     targetHostId,
     targetMissing,
@@ -155,6 +155,7 @@ export function useSettingsHostEntry(): {
     placement,
     membership,
   });
+  const listsBlocked = missingTargetBlocked || sandboxSummaryBlocked;
   // Host status, binding and membership arrive independently. The target
   // stays pending until they identify its environment or prove it cannot be
   // placed; an older answer must never complete or abandon a newer request.
@@ -190,14 +191,12 @@ export function useSettingsHostEntry(): {
   };
   const failure = buildEntryFailureReading({
     targetHostId,
-    targetAct,
     bindings,
     placement,
     membership,
     options,
     listsLoading,
-    sandboxSummaryBlocked,
-    listFailure,
+    listsBlocked,
     refusalCount,
     refusalIdentity,
   });
@@ -315,139 +314,6 @@ function settingsHostEntryUnread(
   );
 }
 
-interface HostOptionsListFailure {
-  readonly hasTrackedError: boolean;
-  readonly retrying: boolean;
-  readonly errorCount: number;
-  readonly failedDuringAct: boolean;
-  readonly noteUntrackedRetry: () => void;
-}
-
-function useHostOptionsListFailure(input: {
-  readonly targetHostId: string | null;
-  readonly targetAct: number;
-  readonly viewerId: string | null;
-  readonly options: Pick<HostOptions, "listsFailed">;
-}): HostOptionsListFailure {
-  const { targetHostId, targetAct, viewerId, options } = input;
-  const active = targetHostId !== null;
-  const queryClient = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      if (!active) return () => undefined;
-      return subscribeToQueryFamily(
-        queryClient,
-        isHostOptionsListQueryKey,
-        onChange,
-      );
-    },
-    [active, queryClient],
-  );
-  const snapshot = useSyncExternalStore(subscribe, () =>
-    active
-      ? readHostOptionsListFailureSnapshot(queryClient, viewerId)
-      : "0:0:0",
-  );
-  const [trackedPart, retryingPart, countPart] = snapshot.split(":");
-  const hasTrackedError = trackedPart === "1";
-  const retrying = retryingPart === "1";
-  const queryErrorCount = Number(countPart);
-  const [windowState, setWindowState] = useState(() => ({
-    act: targetAct,
-    initialQueryErrorCount: queryErrorCount,
-    startedUnfailed: !options.listsFailed,
-    untrackedRetries: 0,
-  }));
-  const currentWindow =
-    windowState.act === targetAct
-      ? windowState
-      : {
-          act: targetAct,
-          initialQueryErrorCount: queryErrorCount,
-          startedUnfailed: !options.listsFailed,
-          untrackedRetries: 0,
-        };
-  if (currentWindow !== windowState) setWindowState(currentWindow);
-  const noteUntrackedRetry = (): void => {
-    if (hasTrackedError) return;
-    queueMicrotask(() => {
-      setWindowState((prev) =>
-        prev.act !== targetAct
-          ? prev
-          : { ...prev, untrackedRetries: prev.untrackedRetries + 1 },
-      );
-    });
-  };
-  return {
-    hasTrackedError,
-    retrying,
-    errorCount: queryErrorCount + currentWindow.untrackedRetries,
-    failedDuringAct: hasTrackedError
-      ? queryErrorCount > currentWindow.initialQueryErrorCount
-      : currentWindow.startedUnfailed || currentWindow.untrackedRetries > 0,
-    noteUntrackedRetry,
-  };
-}
-
-function isHostOptionsListQueryKey(queryKey: readonly unknown[]): boolean {
-  if (queryKey.length === 2 && queryKey[0] === "host-picker") {
-    return queryKey[1] !== "missing";
-  }
-  if (queryKey[0] !== "auth" || queryKey[1] !== "registered-hosts") {
-    return false;
-  }
-  return (
-    queryKey.length === 4 ||
-    (queryKey.length === 5 && queryKey[2] === "sandboxes")
-  );
-}
-
-function isTrackedListQueryFailure(
-  queryKey: readonly unknown[],
-  viewerId: string | null,
-  state: {
-    readonly status: "pending" | "error" | "success";
-    readonly data: unknown;
-    readonly fetchStatus: "fetching" | "paused" | "idle";
-    readonly errorUpdateCount: number;
-  },
-): boolean {
-  if (!isHostOptionsListQueryKey(queryKey)) return false;
-  const sandboxList = queryKey.length === 5;
-  const userSlot = sandboxList ? queryKey[4] : queryKey[3];
-  if (queryKey[0] === "auth" && userSlot !== viewerId) return false;
-  if (
-    state.status === "pending" &&
-    state.fetchStatus !== "idle" &&
-    state.errorUpdateCount > 0
-  ) {
-    return true;
-  }
-  if (state.status !== "error") return false;
-  return !sandboxList || state.data === undefined;
-}
-
-function readHostOptionsListFailureSnapshot(
-  queryClient: QueryClient,
-  viewerId: string | null,
-): string {
-  let tracked = false;
-  let retrying = false;
-  let errorCount = 0;
-  for (const query of queryClient.getQueryCache().getAll()) {
-    const queryKey: unknown = query.queryKey;
-    if (
-      Array.isArray(queryKey) &&
-      isTrackedListQueryFailure(queryKey, viewerId, query.state)
-    ) {
-      tracked = true;
-      errorCount += query.state.errorUpdateCount;
-      if (query.state.fetchStatus !== "idle") retrying = true;
-    }
-  }
-  return `${tracked ? 1 : 0}:${retrying ? 1 : 0}:${errorCount}`;
-}
-
 type SettingsHostEntryResolution =
   | {
       readonly kind: "complete";
@@ -494,6 +360,8 @@ function resolveHostBindingPlacement(input: {
   readonly local: LocalPickerRow | undefined;
   readonly unread: boolean;
   readonly listsSettled: boolean;
+  readonly registryFetching: boolean;
+  readonly sandboxListFetching: boolean;
   readonly bindings: HostEnvironmentBindings;
   readonly viewerId: string | null;
 }): HostBindingPlacement {
@@ -507,9 +375,12 @@ function resolveHostBindingPlacement(input: {
       ? { kind: "team", environmentId: binding.environment.environmentId }
       : { kind: "personal" };
   const awaitsSandboxFacts =
-    !input.listsSettled &&
     candidate.kind === "personal" &&
-    awaitsOwnerPersonalSandboxFacts(target, viewerId);
+    awaitsOwnerPersonalSandboxFacts(target, viewerId, {
+      listsSettled: input.listsSettled,
+      registryFetching: input.registryFetching,
+      sandboxListFetching: input.sandboxListFetching,
+    });
   const ownerPersonalSandbox = ownerPersonalSandboxEntry(
     target,
     candidate,
@@ -562,7 +433,6 @@ function isBlockedOnSandboxSummary(input: {
 
 function buildEntryFailureReading(input: {
   readonly targetHostId: string | null;
-  readonly targetAct: number;
   readonly bindings: HostEnvironmentBindings;
   readonly placement: HostBindingPlacement;
   readonly membership: HostsRunningConfiguration & {
@@ -570,18 +440,18 @@ function buildEntryFailureReading(input: {
   };
   readonly options: Pick<
     HostOptions,
-    "listsResolved" | "listsFailed" | "retryLists"
+    "listsResolved" | "listsFailed" | "listsErrorCount" | "retryLists"
   >;
   readonly listsLoading: boolean;
-  readonly sandboxSummaryBlocked: boolean;
-  readonly listFailure: HostOptionsListFailure;
+  readonly listsBlocked: boolean;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
 }): {
   readonly failed: boolean;
-  readonly freshFailure: boolean;
+  readonly listsErrorCount: number;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
+  readonly retryLists: (() => void) | null;
   readonly retry: () => void;
 } {
   const {
@@ -590,37 +460,31 @@ function buildEntryFailureReading(input: {
     placement,
     membership,
     options,
-    sandboxSummaryBlocked,
-    listFailure,
+    listsBlocked,
   } = input;
+  const bindingFailed =
+    targetHostId !== null && bindings.failedHostIds.includes(targetHostId);
   const membershipFailed =
     placement.readsMembership && membership.state === "failed";
-  const sandboxSummaryFailed =
-    sandboxSummaryBlocked &&
+  const listsEntryFailed =
+    listsBlocked &&
     options.listsResolved &&
     options.listsFailed &&
     !input.listsLoading;
   return {
     failed:
       targetHostId !== null &&
-      (bindings.failedHostIds.includes(targetHostId) ||
-        membershipFailed ||
-        sandboxSummaryFailed),
-    freshFailure: sandboxSummaryFailed && listFailure.failedDuringAct,
-    refusalCount: sandboxSummaryBlocked
-      ? listFailure.errorCount
-      : input.refusalCount,
+      (bindingFailed || membershipFailed || listsEntryFailed),
+    listsErrorCount: options.listsErrorCount,
+    refusalCount: listsBlocked ? options.listsErrorCount : input.refusalCount,
     refusalIdentity:
-      sandboxSummaryBlocked && targetHostId !== null
-        ? `sandbox-summary:${targetHostId}:${input.targetAct}`
+      listsBlocked && targetHostId !== null
+        ? HOST_LISTS_BLOCKER_IDENTITY
         : input.refusalIdentity,
+    retryLists: listsEntryFailed ? options.retryLists : null,
     retry: () => {
-      bindings.retryFailed();
+      if (bindingFailed) bindings.retryFailed();
       if (membershipFailed) membership.retry();
-      if (sandboxSummaryBlocked && options.listsFailed) {
-        options.retryLists();
-        listFailure.noteUntrackedRetry();
-      }
     },
   };
 }
