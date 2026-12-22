@@ -650,7 +650,9 @@ describe("Move review", () => {
               sections: [
                 {
                   kind: "replaced",
-                  hostColumn: TEST_HOST_NAME,
+                  heading: "Replaced by Personal",
+                  description:
+                    "Personal's values will replace these on this host.",
                   rows: [
                     {
                       id: "shell",

@@ -10,7 +10,10 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useProviderSectionLayout } from "./use-provider-section-layout";
 import { ProviderSectionSelect } from "./provider-section-select";
-import type { ProviderTabKey } from "./provider-settings-tabs";
+import {
+  PROVIDER_DESCRIPTIONS,
+  type ProviderTabKey,
+} from "./provider-settings-tabs";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   SettingsDetailHeader,
@@ -43,39 +46,6 @@ const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
   plugins: "Plugins",
   skills: "Skills",
   modelProviders: "Model Providers",
-};
-
-const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
-  "claude-code": "Anthropic's Claude Code CLI.",
-  codex: "OpenAI's Codex CLI.",
-  opencode: "OpenCode CLI agent.",
-  cursor: "Cursor's coding agent, signed in with your Cursor API key.",
-  traycer:
-    "Traycer's managed harness uses the selected OpenCode CLI binary. Turning it on or off changes this computer only.",
-  openrouter:
-    "OpenRouter - OpenAI-compatible gateway authenticated with your OpenRouter API key.",
-  huggingface:
-    "Hugging Face - OpenAI-compatible router authenticated with your Hugging Face token.",
-  grok: "Grok agent - xAI's coding CLI via your SuperGrok / X subscription.",
-  qwen: "Qwen Code CLI agent.",
-  kiro: "Kiro agent - Kiro's coding CLI via login or KIRO_API_KEY.",
-  droid:
-    "Droid agent - Factory's coding CLI via your Factory account or API key.",
-  kimi: "Kimi agent - MoonshotAI's coding CLI via your Kimi account.",
-  copilot:
-    "GitHub Copilot CLI agent via your active Copilot subscription or policy.",
-  kilocode: "Kilo Code CLI agent via Kilo login or configured providers.",
-  amp: "Amp agent - Ampcode's coding CLI via your Amp account or API key.",
-  devin:
-    "Devin agent - Cognition's coding CLI via Windsurf/Devin login or API key.",
-  pi: "Pi agent - pi.dev coding agent via your configured model API key (BYOK).",
-  hermes: "Hermes Agent - Nous Research's coding CLI via your Hermes account.",
-  omp: "Oh My Pi - can1357's coding CLI via your linked provider subscriptions.",
-  reasonix:
-    "Reasonix - a coding CLI you point at your own model provider; keys live in Reasonix's own store, set up from its terminal wizard.",
-  antigravity: "Antigravity agent via your Google account.",
-  commandcode:
-    "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
 };
 
 export function ProvidersShell(props: {

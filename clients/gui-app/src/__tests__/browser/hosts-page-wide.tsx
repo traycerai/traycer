@@ -170,6 +170,7 @@ const BODIES: HostOverviewTabBodies = {
     "Keeps running after you quit Traycer, so agents on this computer carry on.",
     "Version 2.0.0, installed from the Traycer release channel.",
   ]),
+  updates: textBody("updates", ["Updates"]),
   providers: textBody("providers", ["Providers"]),
   variables: textBody("variables", ["Variables & shell"]),
   worktrees: textBody("worktrees", [

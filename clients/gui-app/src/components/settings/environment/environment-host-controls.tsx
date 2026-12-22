@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { cn } from "@/lib/utils";
@@ -446,19 +447,26 @@ export function HostOverrideDropdown(props: {
         }}
       >
         <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant={props.active === true ? "default" : "outline"}
-            aria-pressed={props.active}
-            disabled={candidateHosts.length === 0}
-            className="min-w-0 max-w-full"
-            size="sm"
-            data-testid={props.testId}
+          <TooltipWrapper
+            label={label}
+            side="top"
+            sideOffset={4}
+            align="center"
           >
-            <Monitor className="size-3.5 shrink-0" aria-hidden />
-            <span className="min-w-0 truncate">{label}</span>
-            <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-          </Button>
+            <Button
+              type="button"
+              variant={props.active === true ? "default" : "outline"}
+              aria-pressed={props.active}
+              disabled={candidateHosts.length === 0}
+              className="min-w-0 max-w-[min(100%,18rem)]"
+              size="sm"
+              data-testid={props.testId}
+            >
+              <Monitor className="size-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 truncate">{label}</span>
+              <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+            </Button>
+          </TooltipWrapper>
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="end"

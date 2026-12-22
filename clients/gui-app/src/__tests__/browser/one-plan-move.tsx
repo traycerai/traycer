@@ -13,7 +13,9 @@ const review: MoveReview = {
   sections: [
     {
       kind: "replaced",
-      hostColumn: "Studio",
+      heading: "Replaced by Personal",
+      description:
+        "These host settings will be replaced by Personal's values after the move.",
       rows: Array.from({ length: 24 }, (_, index) => ({
         id: String(index),
         label: `Tool ${String(index + 1)}`,

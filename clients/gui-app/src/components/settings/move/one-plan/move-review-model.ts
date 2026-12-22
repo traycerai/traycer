@@ -37,13 +37,20 @@ export type MoveReviewSection =
     }
   | {
       readonly kind: "replaced";
-      readonly hostColumn: string;
+      readonly heading: string;
+      readonly description: string;
       readonly rows: readonly MoveReviewReplacedRow[];
     }
   | {
-      readonly kind: "gain" | "stay" | "same";
+      readonly kind: "gain" | "same";
       readonly title: string;
       readonly names: readonly string[];
+    }
+  | {
+      readonly kind: "stay";
+      readonly heading: string;
+      readonly description: string;
+      readonly groups: readonly MoveReviewGroup[];
     }
   | {
       readonly kind: "move" | "keep" | "depart";
@@ -62,8 +69,9 @@ export interface MoveReview {
 }
 
 export const MOVES_HEADING = "Moves · shared with every host in Personal";
-export const REPLACED_HEADING = "Replaced, not kept";
-export const AFTER_THE_MOVE = "After the move";
+export const REPLACED_SETTING_COLUMN = "Setting";
+export const REPLACED_CURRENT_COLUMN = "Current";
+export const AFTER_THE_MOVE = "After move";
 export const CLEARED_ON_DEPARTURE = "Cleared on departure";
 export const PLAN_CHANGED_NOTICE =
   "Settings changed while this review was open — review the updated plan before confirming.";
@@ -286,40 +294,33 @@ function buildLocalMoveReview(
 
 function cloudReviewSubtitle(input: {
   readonly destinationKind: "personal" | "team";
-  readonly destinationName: string;
-  readonly hostName: string;
   readonly moveCount: number;
   readonly stayCount: number;
   readonly replacedCount: number;
   readonly sameCount: number;
 }): string | null {
-  const {
-    destinationKind,
-    destinationName,
-    hostName,
-    moveCount,
-    stayCount,
-    replacedCount,
-    sameCount,
-  } = input;
+  const { destinationKind, moveCount, stayCount, replacedCount, sameCount } =
+    input;
+  const movePart =
+    moveCount > 0
+      ? `${countWord(moveCount, "setting", "settings")} ${moveCount === 1 ? "moves" : "move"}`
+      : "";
   const stayPart =
-    stayCount > 0 ? `${String(stayCount)} stay on ${hostName}` : "";
+    stayCount > 0
+      ? `${countWord(stayCount, "item", "items")} ${stayCount === 1 ? "stays" : "stay"} host-only`
+      : "";
+  const replacedPart =
+    replacedCount > 0
+      ? `${countWord(replacedCount, "setting", "settings")} replaced`
+      : "";
+  const samePart =
+    sameCount > 0
+      ? `${countWord(sameCount, "setting", "settings")} already the same`
+      : "";
   const parts =
     destinationKind === "personal"
-      ? [
-          moveCount > 0 ? `${String(moveCount)} move` : "",
-          stayPart,
-          replacedCount > 0
-            ? `${String(replacedCount)} replaced by Personal's`
-            : "",
-        ]
-      : [
-          replacedCount > 0
-            ? `${String(replacedCount)} replaced by ${destinationName}'s`
-            : "",
-          stayPart,
-          sameCount > 0 ? `${String(sameCount)} already the same` : "",
-        ];
+      ? [movePart, stayPart, replacedPart]
+      : [replacedPart, stayPart, samePart];
   const subtitle = parts.filter((part) => part.length > 0).join(" · ");
   return subtitle.length > 0 ? subtitle : null;
 }
@@ -333,12 +334,13 @@ export function buildMoveReview(input: {
   const dn = destinationLabel(destination);
   const sections: MoveReviewSection[] = [];
   const remote = rowsIn(plan, "remote_access").at(0);
-  if (remote !== undefined)
+  if (remote !== undefined && (remote.before ?? "") !== (remote.after ?? "")) {
     sections.push({
       kind: "remote_access",
       before: remote.before ?? "",
       after: remote.after ?? "",
     });
+  }
   const base: MoveReviewBase = {
     title: `Move ${hostName} to ${dn}`,
     footer: plan.summary.footerNote,
@@ -359,7 +361,8 @@ export function buildMoveReview(input: {
   if (replaced.length > 0)
     sections.push({
       kind: "replaced",
-      hostColumn: `${hostName} now`,
+      heading: `Replaced by ${dn}`,
+      description: `${dn}'s values will replace these on this host.`,
       rows: replaced.map((row) => ({
         id: row.id,
         label: row.label,
@@ -378,8 +381,9 @@ export function buildMoveReview(input: {
   if (stays.length > 0)
     sections.push({
       kind: "stay",
-      title: `${String(stays.length)} stay on ${hostName}`,
-      names: reviewNames(stays),
+      heading: `Stays on this host only · ${countWord(stays.length, "item", "items")}`,
+      description: `These stay local to this host and aren't shared with ${dn}.`,
+      groups: groupsOf(stays, OWN_ORDER),
     });
   if (moves.length > 0)
     sections.push({
@@ -398,8 +402,6 @@ export function buildMoveReview(input: {
     ...base,
     subtitle: cloudReviewSubtitle({
       destinationKind: destination.kind,
-      destinationName: dn,
-      hostName,
       moveCount: moves.length,
       stayCount: stays.length,
       replacedCount: replaced.length,

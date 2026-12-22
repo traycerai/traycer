@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { isProviderKeyProviderId } from "@traycer-clients/shared/host-client/provider-api-key-change";
@@ -17,6 +18,7 @@ import {
 import { CloudProviderApiKeySection } from "./cloud-provider-api-key-section";
 import {
   PROVIDER_DISPLAY_NAMES,
+  type ProviderCliState,
   type ProviderId,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
@@ -73,7 +75,8 @@ import {
   resolveCloudProviderEnabled,
   usePutProviderEnvironmentItemMutation,
 } from "@/hooks/environment/use-provider-environment-items";
-import { useHostClient } from "@/lib/host";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
 import { ChevronDown } from "lucide-react";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
@@ -94,7 +97,6 @@ import {
   type EnvironmentPackHostMenu,
 } from "./team-provider-items";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
-import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import {
   EnvironmentNoProfileRateLimits,
   EnvironmentSelectedProfileLimits,
@@ -330,7 +332,6 @@ function EnvironmentProviders(
     setPersonalLogin,
   } = useSignInRequests(source);
   const [personalFocus, setPersonalFocus] = useState<string | null>(null);
-  const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [os, setOs] = useState<EnvironmentOs>("any");
   const [feedback, setFeedback] = useState<ProviderWriteIssue | null>(null);
   const onIssue = (issue: ConfigurationWriteIssue): void => {
@@ -407,7 +408,6 @@ function EnvironmentProviders(
     setSignInRequest(null);
     setPersonalLogin(null);
     setPersonalFocus(null);
-    setHostPickerOpen(false);
   };
   const { nextProvider, nextTab } = useProvidersDeepLinkSelection({
     providerId,
@@ -459,14 +459,8 @@ function EnvironmentProviders(
       <EnvironmentLocalSignIns {...localSignIns} inMenu={false} />
     ),
   };
-  const viewingComputer =
-    computers.find(
-      (computer) => computer.hostId === scope.viewingHost?.hostId,
-    ) ?? null;
-  const viewingProviderState = liveViewingProviderState(
-    viewingComputer,
-    providerId,
-  );
+  const { viewingComputer, viewingHostId, viewingProviderState, hostMenu } =
+    useResolvedViewingComputer(computers, scope, providerId);
   const matchedHostProfile = (rowKey: string): ProviderProfile | null =>
     matchedHostProfileForRow(viewingProviderState, rowKey, profileRowsById);
   const onSignInRateLimitProfile = (
@@ -486,7 +480,6 @@ function EnvironmentProviders(
       profileRowsById={profileRowsById}
       computer={viewingComputer}
       onSignInProfile={onSignInRateLimitProfile}
-      onOpenHostPicker={() => setHostPickerOpen(true)}
     />
   );
   const noProfiles = hasNoEnvironmentProfiles({
@@ -495,7 +488,6 @@ function EnvironmentProviders(
     records,
     providerId,
   });
-  const hostMenu = viewingHostMenu(viewingComputer, providerId);
   const headerAction = (
     <EnvironmentHeaderGlobalStatus
       viewingComputer={viewingComputer}
@@ -516,20 +508,13 @@ function EnvironmentProviders(
     preferredTab,
     selectedEnabled,
   });
-  const { provider: recorded, onLocationChange } = props;
-  useEffect(() => {
-    if (!userPicked) return;
-    if (
-      recorded?.providerId === providerId &&
-      recorded.environmentTab === activeTab
-    )
-      return;
-    onLocationChange({
-      providerId,
-      segment: hostSegmentOfTab(activeTab),
-      environmentTab: activeTab,
-    });
-  }, [userPicked, recorded, providerId, activeTab, onLocationChange]);
+  useSyncEnvironmentProviderLocation({
+    userPicked,
+    recorded: props.provider,
+    providerId,
+    activeTab,
+    onLocationChange: props.onLocationChange,
+  });
 
   const profiles = (
     <ConfigurationProfiles
@@ -544,7 +529,7 @@ function EnvironmentProviders(
         personal,
         canEditSignIns,
         providerId,
-        hostId: scope.viewingHost?.hostId ?? null,
+        hostId: viewingHostId,
         setPersonalLogin,
       })}
       matchedHostProfile={matchedHostProfile}
@@ -566,19 +551,13 @@ function EnvironmentProviders(
       items={items}
       packId={packId}
       pack={pack}
-      cliHosts={
-        selectedEnabled
-          ? {
-              hosts: overrideHosts,
-              choose: (id) =>
-                props.chooseHost(id, {
-                  providerId,
-                  segment: "cli",
-                  environmentTab: activeTab,
-                }),
-            }
-          : null
-      }
+      cliHosts={buildCliHostsAction({
+        selectedEnabled,
+        overrideHosts,
+        chooseHost: props.chooseHost,
+        providerId,
+        activeTab,
+      })}
       overrideHosts={overrideHosts}
       overrideSummary={overrideSummary.data}
       os={os}
@@ -595,7 +574,6 @@ function EnvironmentProviders(
       matchedHostProfile={matchedHostProfile}
       renderProfileLimits={renderSelectedProfileLimits}
       noProfiles={noProfiles}
-      onOpenHostPicker={() => setHostPickerOpen(true)}
       hostMenu={hostMenu}
     />
   );
@@ -605,7 +583,7 @@ function EnvironmentProviders(
   return (
     <EnvironmentHostsCompleteContext.Provider value={hostsComplete}>
       <TeamProviderRecordsContext.Provider value={records}>
-        <TeamViewingHostBinding unavailable={null}>
+        <TeamViewingHostBinding hostId={viewingHostId} unavailable={null}>
           {null}
         </TeamViewingHostBinding>
         <ProvidersShell
@@ -664,14 +642,7 @@ function EnvironmentProviders(
                         onIssue={onIssue}
                       />
                     }
-                    footer={
-                      <TeamViewingHostPicker
-                        changeLabel="Change reporting host"
-                        open={hostPickerOpen}
-                        onOpenChange={setHostPickerOpen}
-                        configurationName={environmentName}
-                      />
-                    }
+                    footer={null}
                     beforeTabs={null}
                     tabs={tabs}
                     activeTab={activeTab}
@@ -718,6 +689,119 @@ function EnvironmentProviders(
 interface ProviderWriteIssue {
   readonly providerId: ProviderId;
   readonly issue: NonNullable<ConfigurationWriteIssue>;
+}
+
+function useResolvedViewingComputer(
+  computers: readonly EnvironmentProviderComputer[],
+  scope: TeamViewingHost,
+  providerId: ProviderId,
+): {
+  readonly viewingComputer: EnvironmentProviderComputer | null;
+  readonly viewingHostId: string | null;
+  readonly viewingProviderState: ProviderCliState | undefined;
+  readonly hostMenu: EnvironmentPackHostMenu | null;
+} {
+  const viewingComputer = resolveViewingComputer(
+    computers,
+    scope.viewingHost?.hostId ?? null,
+  );
+  const viewingHostId = viewingComputer?.hostId ?? null;
+  const namedViewingClient = useHostClientForHostId(viewingHostId);
+  const viewingComputerClient = resolveViewingComputerClient(
+    viewingComputer,
+    scope,
+    namedViewingClient,
+  );
+  const viewingProviderState = liveViewingProviderState(
+    viewingComputer,
+    providerId,
+  );
+  const hostMenu = viewingHostMenu(
+    viewingComputer,
+    viewingComputerClient,
+    providerId,
+  );
+  return { viewingComputer, viewingHostId, viewingProviderState, hostMenu };
+}
+
+function resolveViewingComputer(
+  computers: readonly EnvironmentProviderComputer[],
+  viewingHostId: string | null,
+): EnvironmentProviderComputer | null {
+  const matched =
+    viewingHostId === null
+      ? null
+      : (computers.find((computer) => computer.hostId === viewingHostId) ??
+        null);
+  if (matched !== null && !matched.offline) return matched;
+  return (
+    computers.find((computer) => !computer.offline) ??
+    matched ??
+    computers.at(0) ??
+    null
+  );
+}
+
+function resolveViewingComputerClient(
+  viewingComputer: EnvironmentProviderComputer | null,
+  scope: TeamViewingHost,
+  namedClient: HostClient<HostRpcRegistry> | null,
+): HostClient<HostRpcRegistry> | null {
+  if (viewingComputer === null) return null;
+  if (
+    scope.viewingHost?.hostId === viewingComputer.hostId &&
+    scope.client !== null
+  ) {
+    return scope.client;
+  }
+  return namedClient;
+}
+
+function useSyncEnvironmentProviderLocation(input: {
+  readonly userPicked: boolean;
+  readonly recorded: SharedScope["provider"];
+  readonly providerId: ProviderId;
+  readonly activeTab: ProviderTabKey;
+  readonly onLocationChange: SharedScope["onLocationChange"];
+}): void {
+  const { userPicked, recorded, providerId, activeTab, onLocationChange } =
+    input;
+  useEffect(() => {
+    if (!userPicked) return;
+    if (
+      recorded?.providerId === providerId &&
+      recorded.environmentTab === activeTab
+    ) {
+      return;
+    }
+    onLocationChange({
+      providerId,
+      segment: hostSegmentOfTab(activeTab),
+      environmentTab: activeTab,
+    });
+  }, [userPicked, recorded, providerId, activeTab, onLocationChange]);
+}
+
+function buildCliHostsAction(input: {
+  readonly selectedEnabled: boolean;
+  readonly overrideHosts: ReadonlyArray<EnvironmentOverrideHost>;
+  readonly chooseHost: SharedScope["chooseHost"];
+  readonly providerId: ProviderId;
+  readonly activeTab: ProviderTabKey;
+}): {
+  readonly hosts: ReadonlyArray<EnvironmentOverrideHost>;
+  readonly choose: (id: string) => void;
+} | null {
+  if (!input.selectedEnabled) return null;
+  return {
+    hosts: input.overrideHosts,
+    choose: (id) =>
+      input.chooseHost(id, {
+        providerId: input.providerId,
+        segment: "cli",
+        environmentTab: input.activeTab,
+      }),
+  };
 }
 
 function ProviderWriteFeedback(props: {
@@ -1156,7 +1240,6 @@ function EnvironmentProviderTabSection(props: {
   readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
   readonly renderProfileLimits: (rowKey: string) => ReactNode;
   readonly noProfiles: boolean;
-  readonly onOpenHostPicker: () => void;
   readonly hostMenu: EnvironmentPackHostMenu | null;
 }): ReactNode {
   switch (props.tab) {
@@ -1187,7 +1270,6 @@ function EnvironmentProviderTabSection(props: {
               providerId={props.providerId}
               personal={props.personal}
               computer={props.viewingComputer}
-              onOpenHostPicker={props.onOpenHostPicker}
             />
           ) : null}
           {props.providerId === "traycer" ? (
@@ -1296,7 +1378,7 @@ function EnvironmentHeaderGlobalStatus(props: {
     return null;
   }
   return (
-    <TeamViewingHostBinding unavailable={null}>
+    <TeamViewingHostBinding hostId={viewingComputer.hostId} unavailable={null}>
       <EnvironmentProvidersGlobalStatus
         expectedEnvironmentId={source.environmentId}
         providers={viewingComputer.list?.providers ?? []}
@@ -1318,12 +1400,14 @@ function liveViewingProviderState(
 
 function viewingHostMenu(
   computer: EnvironmentProviderComputer | null,
+  client: HostClient<HostRpcRegistry> | null,
   providerId: ProviderId,
 ): EnvironmentPackHostMenu | null {
   const state = liveViewingProviderState(computer, providerId);
   if (computer === null || state === undefined) return null;
   return {
     hostId: computer.hostId,
+    client,
     packId: state.packId,
     managedVersions: state.managedVersions,
     managedVersionsUnavailable: state.managedVersionsUnavailable,

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { formatInstallDate } from "@/components/settings/panels/host-settings-panel-model";
 import { cn } from "@/lib/utils";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 
 /**
  * One installable host version, reduced to what a row shows.
@@ -67,13 +68,23 @@ export function HostVersionRows(props: {
    * reason.
    */
   readonly describedBy: string | null;
+  /** Flush inside a parent bordered card (e.g. VersionPicker) without adding a second border. */
+  readonly embedded?: boolean;
   readonly onInstall: (version: string) => void;
   readonly onInstallAnyway: (version: string) => void;
 }): ReactNode {
   const { rows } = props;
+  const embedded = props.embedded === true;
+  const compact = useSettingsDensity() === "compact";
+  const padX = embedded && !compact ? "px-5" : "px-4";
   if (rows.length === 0) {
     return (
-      <div className="text-ui-sm text-muted-foreground">
+      <div
+        className={cn(
+          "text-ui-sm text-muted-foreground",
+          embedded && `${padX} py-3`,
+        )}
+      >
         No versions available.
       </div>
     );
@@ -81,13 +92,17 @@ export function HostVersionRows(props: {
   return (
     <>
       <ul
-        className="flex flex-col divide-y divide-border/40 overflow-hidden rounded-md border border-border/40"
+        className={cn(
+          "flex flex-col divide-y divide-border/40",
+          !embedded && "overflow-hidden rounded-lg border border-border/60",
+        )}
         data-testid="host-version-rows"
       >
         {rows.map((row) => (
           <VersionRow
             key={row.version}
             row={row}
+            padX={padX}
             installing={props.installingVersion === row.version}
             // Any install in flight freezes every row, not just its own. These
             // all drive one detached swap on one host, and a second request
@@ -100,7 +115,10 @@ export function HostVersionRows(props: {
         ))}
       </ul>
       {props.totalCount > rows.length || props.showAll ? (
-        <div>
+        <div
+          data-version-rows-toggle-band=""
+          className={cn(embedded && `${padX} border-t border-border/40 py-2`)}
+        >
           <Button
             variant="ghost"
             size="sm"
@@ -117,6 +135,7 @@ export function HostVersionRows(props: {
 
 function VersionRow(props: {
   readonly row: HostVersionRow;
+  readonly padX: string;
   readonly installing: boolean;
   readonly disabled: boolean;
   readonly describedBy: string | null;
@@ -130,7 +149,12 @@ function VersionRow(props: {
     row.yanked ||
     (row.unavailableReason !== null && !canInstallAnyway);
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-ui-sm">
+    <li
+      className={cn(
+        "flex flex-col gap-2 py-2.5 text-ui-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4",
+        props.padX,
+      )}
+    >
       <VersionRowSummary row={row} />
       <TooltipWrapper
         label={row.unavailableDetail ?? row.unavailableReason ?? undefined}
@@ -138,7 +162,7 @@ function VersionRow(props: {
         sideOffset={undefined}
         align={undefined}
       >
-        <span className="inline-flex">
+        <span className="inline-flex shrink-0 self-end sm:self-center">
           <Button
             variant={canInstallAnyway ? "outline" : "secondary"}
             size="sm"
@@ -168,35 +192,39 @@ function VersionRow(props: {
   );
 }
 
-/** The row's leading half: the version, its pills, the date, and why not. */
+/** The row's leading half: version, pills & date on line 1, optional reason beneath. */
 function VersionRowSummary(props: { readonly row: HostVersionRow }): ReactNode {
   const { row } = props;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <span className="font-mono text-code-xs">v{row.version}</span>
-      {row.isLatest ? (
-        <VersionPill className="bg-success/40 text-success-foreground">
-          latest
-        </VersionPill>
-      ) : null}
-      {row.isInstalled ? (
-        <VersionPill className="bg-info/40 text-info-foreground">
-          installed
-        </VersionPill>
-      ) : null}
-      {row.yanked ? (
-        <VersionPill className="bg-destructive/40 text-destructive">
-          yanked
-        </VersionPill>
-      ) : null}
-      {row.newerData ? (
-        <VersionPill className="bg-destructive/40 text-destructive">
-          newer data
-        </VersionPill>
-      ) : null}
-      <span className="text-ui-xs text-muted-foreground">
-        {formatInstallDate(row.releasedAt)}
-      </span>
+    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="font-mono text-code-xs wrap-anywhere text-foreground">
+          v{row.version}
+        </span>
+        {row.isLatest ? (
+          <VersionPill className="bg-success/40 text-success-foreground">
+            latest
+          </VersionPill>
+        ) : null}
+        {row.isInstalled ? (
+          <VersionPill className="bg-info/40 text-info-foreground">
+            installed
+          </VersionPill>
+        ) : null}
+        {row.yanked ? (
+          <VersionPill className="bg-destructive/40 text-destructive">
+            yanked
+          </VersionPill>
+        ) : null}
+        {row.newerData ? (
+          <VersionPill className="bg-destructive/40 text-destructive">
+            newer data
+          </VersionPill>
+        ) : null}
+        <span className="text-ui-xs text-muted-foreground tabular-nums">
+          {formatInstallDate(row.releasedAt)}
+        </span>
+      </div>
       {row.unavailableReason === null ? null : (
         <span className="text-ui-xs text-muted-foreground">
           {row.unavailableReason}

@@ -37,6 +37,7 @@ import {
 
 type CapturedVersionManagerProps = {
   readonly hostId: string | null;
+  readonly client: object | null;
   readonly packId: string;
   readonly packDisplayName: string;
   readonly managedVersions: ProviderManagedVersions;
@@ -45,6 +46,7 @@ type CapturedVersionManagerProps = {
     readonly requiredMacos: string;
   }[];
   readonly runningMacos: string | null;
+  readonly environmentPin: null;
 };
 
 /**
@@ -1451,6 +1453,7 @@ describe("ProviderCliCandidatesSection: version menu capability gate", () => {
     expect(screen.getByTestId("version-manager-panel")).toBeDefined();
     expect(mocks.lastVersionManagerProps).toEqual({
       hostId: TEST_HOST_ID,
+      client: null,
       packId: "opencode",
       packDisplayName: "opencode CLI",
       managedVersions,

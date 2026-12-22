@@ -48,11 +48,18 @@ export function TeamGuide(): ReactNode {
   // answers `not_served` when it does not run this configuration.
   if (data?.outcome === "not_served")
     body = (
-      <TeamContentNeedsHost
-        content="guide"
-        teamName={name}
-        onPickHost={() => setPicking(true)}
-      />
+      <>
+        <TeamViewingHostPicker
+          open={picking}
+          onOpenChange={setPicking}
+          configurationName={name}
+        />
+        <TeamContentNeedsHost
+          content="guide"
+          teamName={name}
+          onPickHost={() => setPicking(true)}
+        />
+      </>
     );
   else if (read.failed && query.data === undefined)
     body = (
@@ -92,11 +99,6 @@ export function TeamGuide(): ReactNode {
   }
   return (
     <section className="flex h-full min-h-0 flex-col gap-3 p-5">
-      <TeamViewingHostPicker
-        open={picking}
-        onOpenChange={setPicking}
-        configurationName={name}
-      />
       <ConfigurationWriteFeedback issue={issue} />
       {body}
     </section>

@@ -12,7 +12,9 @@ import {
 } from "@/components/settings/panels/provider-pack-version-manager-panel";
 import { useProviderPackVersionManagerSupport } from "@/components/settings/panels/provider-pack-version-manager-capability";
 import { managedVersionsUnavailableMessage } from "@/components/settings/panels/provider-pack-version-manager-model";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
@@ -20,6 +22,7 @@ import {
 } from "@/components/ui/popover";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { Switch } from "@/components/ui/switch";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
@@ -55,6 +58,7 @@ const DEFAULT_PACK_POLICY: PackPolicyValue = {
  */
 export interface EnvironmentPackHostMenu {
   readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
   readonly packId: ProviderCliState["packId"];
   readonly managedVersions: ProviderCliState["managedVersions"];
   readonly managedVersionsUnavailable: ProviderCliState["managedVersionsUnavailable"];
@@ -140,16 +144,15 @@ function ManagedCliRow(props: {
 }): ReactNode {
   return (
     <div
-      className="overflow-hidden rounded-lg border border-border/60"
+      className="overflow-clip rounded-lg border border-border/60 bg-card/40"
       data-testid="environment-cli-managed"
     >
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(8rem,auto)_auto] items-center gap-2 border-b border-border/60 px-3 py-2 text-ui-xs font-medium text-muted-foreground">
+      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
         <span />
         <span>Path</span>
         <span className="text-right">Version</span>
-        <span />
       </div>
-      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(8rem,auto)_auto] items-center gap-2 px-3 py-2.5 text-ui-sm">
+      <div className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-ui-sm">
         <input
           type="radio"
           name="environment-cli-managed"
@@ -159,8 +162,10 @@ function ManagedCliRow(props: {
           onChange={() => undefined}
         />
         <span className="font-medium text-foreground">Managed</span>
-        {props.version}
-        {props.trailing}
+        <div className="flex items-center justify-end gap-1.5">
+          {props.version}
+          {props.trailing}
+        </div>
       </div>
     </div>
   );
@@ -181,6 +186,8 @@ function revisionIsNewer(next: number | null, known: number | null): boolean {
 function VersionMenuTrigger(props: {
   readonly data: VersionMenuData;
   readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly versionLabel: string;
   readonly environmentPin: EnvironmentPackPinSelection;
 }): ReactNode {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -200,14 +207,16 @@ function VersionMenuTrigger(props: {
       }}
     >
       <PopoverTrigger asChild>
-        <button
+        <Button
           ref={triggerRef}
           type="button"
+          variant="outline"
+          size="xs"
           aria-label={`${props.data.packDisplayName} version`}
-          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
-          <ChevronDown className="size-3.5" aria-hidden="true" />
-        </button>
+          <span className="font-mono">{props.versionLabel}</span>
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+        </Button>
       </PopoverTrigger>
       <PopoverContent
         layout="bare"
@@ -243,6 +252,7 @@ function VersionMenuTrigger(props: {
             refusedVersions={props.data.refusedVersions}
             runningMacos={props.data.runningMacos}
             hostId={props.hostId}
+            client={props.client}
             environmentPin={props.environmentPin}
           />
         )}
@@ -269,31 +279,33 @@ function ManagedVersionMenu(props: {
     managedVersionsUnavailable: props.host?.managedVersionsUnavailable,
     macosRequirement: props.host?.macosRequirement,
   });
+  const versionLabel = props.pinnedVersion ?? "Latest";
   return (
     <ManagedCliRow
       providerName={props.providerName}
       radioDisabled={props.radioDisabled}
       version={
-        <span className="text-right font-mono text-ui-xs text-muted-foreground">
-          {props.pinnedVersion ?? "Latest"}
-        </span>
+        data === null || hostId === null ? (
+          <span className="text-right font-mono text-ui-xs text-muted-foreground">
+            {versionLabel}
+          </span>
+        ) : (
+          <VersionMenuTrigger
+            data={data}
+            hostId={hostId}
+            client={props.host?.client ?? null}
+            versionLabel={versionLabel}
+            environmentPin={props.environmentPin}
+          />
+        )
       }
       trailing={
-        <div className="flex items-center justify-end gap-1">
-          {/* Which computers have not followed the pin, and why. */}
-          <ProviderRowDetails
-            kind="pack_policy"
-            itemKey={props.packId}
-            title={`${props.providerName} CLI`}
-          />
-          {data === null || hostId === null ? null : (
-            <VersionMenuTrigger
-              data={data}
-              hostId={hostId}
-              environmentPin={props.environmentPin}
-            />
-          )}
-        </div>
+        /* Which computers have not followed the pin, and why. */
+        <ProviderRowDetails
+          kind="pack_policy"
+          itemKey={props.packId}
+          title={`${props.providerName} CLI`}
+        />
       }
     />
   );

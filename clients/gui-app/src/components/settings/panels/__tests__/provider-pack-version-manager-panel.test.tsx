@@ -8,6 +8,10 @@ import type {
   ProvidersRefreshPackDiscoveryRequest,
   ProvidersRefreshPackDiscoveryResult,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  buildOverviewHostFixture,
+  type OverviewHostFixture,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { ProviderPackVersionManagerPanel } from "@/components/settings/panels/provider-pack-version-manager-panel";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { PROVIDER_PACK_VERSION_MANAGER_CAPABILITY_METHODS } from "@/components/settings/panels/provider-pack-version-manager-capability";
@@ -161,6 +165,7 @@ const mocks = vi.hoisted(() => {
   let useIsPending = false;
   let setPolicyIsPending = false;
   let checkIsPending = false;
+  let lastCheckClient: object | null | undefined = undefined;
   return {
     installMutate:
       vi.fn<
@@ -255,6 +260,12 @@ const mocks = vi.hoisted(() => {
     set checkIsPending(value: boolean) {
       checkIsPending = value;
     },
+    get lastCheckClient(): object | null | undefined {
+      return lastCheckClient;
+    },
+    set lastCheckClient(value: object | null | undefined) {
+      lastCheckClient = value;
+    },
   };
 });
 
@@ -285,36 +296,49 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   },
 }));
 
-vi.mock(
-  "@/hooks/providers/use-providers-install-pack-version-mutation",
-  () => ({
-    useProvidersInstallPackVersion: () => ({
-      mutate: mocks.installMutate,
-      isPending: mocks.installIsPending,
-    }),
-  }),
-);
+vi.mock("@/hooks/providers/use-providers-install-pack-version-mutation", () => {
+  const useHook = () => ({
+    mutate: mocks.installMutate,
+    isPending: mocks.installIsPending,
+  });
+  return {
+    useProvidersInstallPackVersion: useHook,
+    useProvidersInstallPackVersionForClient: useHook,
+  };
+});
 
-vi.mock("@/hooks/providers/use-providers-remove-pack-version-mutation", () => ({
-  useProvidersRemovePackVersion: () => ({
+vi.mock("@/hooks/providers/use-providers-remove-pack-version-mutation", () => {
+  const useHook = () => ({
     mutate: mocks.removeMutate,
     isPending: mocks.removeIsPending,
-  }),
-}));
+  });
+  return {
+    useProvidersRemovePackVersion: useHook,
+    useProvidersRemovePackVersionForClient: useHook,
+  };
+});
 
-vi.mock("@/hooks/providers/use-providers-use-pack-version-mutation", () => ({
-  useProvidersUsePackVersion: () => ({
+vi.mock("@/hooks/providers/use-providers-use-pack-version-mutation", () => {
+  const useHook = () => ({
     mutate: mocks.useMutate,
     isPending: mocks.useIsPending,
-  }),
-}));
+  });
+  return {
+    useProvidersUsePackVersion: useHook,
+    useProvidersUsePackVersionForClient: useHook,
+  };
+});
 
-vi.mock("@/hooks/providers/use-providers-set-pack-policy-mutation", () => ({
-  useProvidersSetPackPolicy: () => ({
+vi.mock("@/hooks/providers/use-providers-set-pack-policy-mutation", () => {
+  const useHook = () => ({
     mutate: mocks.setPolicyMutate,
     isPending: mocks.setPolicyIsPending,
-  }),
-}));
+  });
+  return {
+    useProvidersSetPackPolicy: useHook,
+    useProvidersSetPackPolicyForClient: useHook,
+  };
+});
 
 vi.mock(
   "@/hooks/providers/use-providers-refresh-pack-discovery-mutation",
@@ -323,6 +347,15 @@ vi.mock(
       mutate: mocks.checkMutate,
       isPending: mocks.checkIsPending,
     }),
+    useProvidersRefreshPackDiscoveryForClient: (
+      client: object | null | undefined,
+    ) => {
+      mocks.lastCheckClient = client;
+      return {
+        mutate: mocks.checkMutate,
+        isPending: mocks.checkIsPending,
+      };
+    },
   }),
 );
 
@@ -366,6 +399,7 @@ function renderPanel(options: {
       refusedVersions={[]}
       runningMacos={null}
       hostId={options.hostId}
+      client={null}
       packId="opencode"
       packDisplayName="opencode CLI"
       managedVersions={managed(options.available, options.managedOverrides)}
@@ -407,6 +441,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     mocks.useIsPending = false;
     mocks.setPolicyIsPending = false;
     mocks.checkIsPending = false;
+    mocks.lastCheckClient = undefined;
   });
 
   it("shows pending when hostId is null (scoped host not ready), not unsupported", () => {
@@ -1018,6 +1053,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed(rows, null)}
@@ -1035,6 +1071,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-2"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed(rows, null)}
@@ -1273,6 +1310,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
           refusedVersions={[]}
           runningMacos={null}
           hostId="host-1"
+          client={null}
           packId="opencode"
           packDisplayName="opencode CLI"
           managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1287,6 +1325,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
           refusedVersions={[]}
           runningMacos={null}
           hostId={next.hostId}
+          client={null}
           packId={next.packId}
           packDisplayName="another CLI"
           managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1321,6 +1360,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1337,6 +1377,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="codex"
         packDisplayName="codex CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1380,6 +1421,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1394,6 +1436,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="codex"
         packDisplayName="codex CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1740,6 +1783,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
       <ProviderPackVersionManagerPanel
         environmentPin={null}
         hostId="host-1"
+        client={null}
         packId="antigravity"
         packDisplayName="Antigravity CLI"
         managedVersions={managed(
@@ -1837,6 +1881,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
       <ProviderPackVersionManagerPanel
         environmentPin={null}
         hostId={args.hostId}
+        client={null}
         packId="antigravity"
         packDisplayName="Antigravity CLI"
         managedVersions={managed(
@@ -1977,6 +2022,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
         <ProviderPackVersionManagerPanel
           environmentPin={null}
           hostId="host-1"
+          client={null}
           packId="antigravity"
           packDisplayName="Antigravity CLI"
           managedVersions={managed(
@@ -2066,6 +2112,7 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
           <ProviderPackVersionManagerPanel
             environmentPin={null}
             hostId="host-a"
+            client={null}
             packId="claude"
             packDisplayName="claude CLI"
             managedVersions={managed(
@@ -2142,5 +2189,206 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
       expect(mocks.setPolicyMutate).not.toHaveBeenCalled();
       expect(mocks.checkMutate).not.toHaveBeenCalled();
     });
+  });
+
+  describe("environment pin mode with explicit client", () => {
+    afterEach(() => {
+      mocks.checkMutate.mockReset();
+    });
+
+    it("shows Check for updates routed through props.client, renders banner and row Use buttons, and runs without HostRuntimeProvider", async () => {
+      const user = userEvent.setup();
+      const fixture: OverviewHostFixture = buildOverviewHostFixture({
+        hostId: "host-a",
+        isLocalMachine: false,
+      });
+      const onSelectVersion = vi.fn();
+
+      render(
+        <ConfigurationSourceContext.Provider
+          value={{
+            kind: "pool",
+            configuration: "personal",
+            environmentId: "env-personal",
+            roomId: "room-personal",
+            providerHandle: null,
+            effectiveRole: "owner",
+          }}
+        >
+          <ProviderPackVersionManagerPanel
+            hostId="host-a"
+            client={fixture.client}
+            packId="claude"
+            packDisplayName="Claude Code CLI"
+            managedVersions={managed(
+              [
+                version({
+                  version: "2.1.0",
+                  current: true,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.2.0",
+                  installState: { status: "absent" },
+                }),
+              ],
+              {
+                pinnedVersion: "2.1.0",
+                updateAvailable: { version: "2.2.0" },
+              },
+            )}
+            refusedVersions={[]}
+            runningMacos={null}
+            environmentPin={{
+              pinnedVersion: "2.1.0",
+              pending: null,
+              onSelectVersion,
+            }}
+          />
+        </ConfigurationSourceContext.Provider>,
+      );
+
+      expect(mocks.lastCheckClient).toBe(fixture.client);
+
+      const bannerUse = screen.getByTestId("provider-pack-update-download");
+      expect(bannerUse.textContent).toBe("Use");
+      await user.click(bannerUse);
+      expect(onSelectVersion).toHaveBeenCalledWith("2.2.0");
+
+      const rowUse = screen.getByRole("button", {
+        name: rowActionName("Use", "2.2.0"),
+      });
+      expect(rowUse.textContent).toBe("Use");
+      await user.click(rowUse);
+      expect(onSelectVersion).toHaveBeenCalledWith("2.2.0");
+
+      const checkButton = screen.getByTestId("provider-pack-discovery-check");
+      expect(checkButton.textContent).toBe("Check for updates");
+      await user.click(checkButton);
+      expect(mocks.checkMutate).toHaveBeenCalledWith(
+        { packId: "claude" },
+        expect.any(Object),
+      );
+    });
+
+    it("fails closed when updateAvailable.version is absent from available versions in environment pin mode", async () => {
+      const user = userEvent.setup();
+      const onSelectVersion = vi.fn();
+      render(
+        <ProviderPackVersionManagerPanel
+          hostId="host-a"
+          client={null}
+          packId="claude"
+          packDisplayName="Claude Code CLI"
+          managedVersions={managed(
+            [
+              version({
+                version: "2.1.0",
+                current: true,
+                installState: { status: "installed" },
+              }),
+            ],
+            {
+              pinnedVersion: "2.1.0",
+              updateAvailable: { version: "2.3.0" },
+            },
+          )}
+          refusedVersions={[]}
+          runningMacos={null}
+          environmentPin={{
+            pinnedVersion: "2.1.0",
+            pending: null,
+            onSelectVersion,
+          }}
+        />,
+      );
+
+      const bannerUse = screen.getByTestId("provider-pack-update-download");
+      expect(bannerUse.textContent).toBe("Use");
+      expect(bannerUse.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.getByTestId("provider-pack-update-banner-disabled-reason")
+          .textContent,
+      ).toBe(
+        "Can't confirm this version is fetchable — reconnect to check updates",
+      );
+
+      await user.click(bannerUse);
+      expect(onSelectVersion).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        certification: "yanked" as const,
+        reason: "Withdrawn by publisher",
+      },
+      {
+        certification: "below-security-floor" as const,
+        reason: "Below the publisher's security minimum",
+      },
+      {
+        certification: "host-ineligible" as const,
+        reason: "This Traycer release cannot drive this version",
+      },
+      {
+        certification: "uncertified" as const,
+        reason: "No longer published · remains on disk",
+      },
+    ])(
+      "disables banner Use when updateAvailable.version is $certification in environment pin mode",
+      async ({ certification, reason }) => {
+        const user = userEvent.setup();
+        const onSelectVersion = vi.fn();
+        render(
+          <ProviderPackVersionManagerPanel
+            hostId="host-a"
+            client={null}
+            packId="claude"
+            packDisplayName="Claude Code CLI"
+            managedVersions={managed(
+              [
+                version({
+                  version: "2.1.0",
+                  current: true,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.2.0",
+                  certification,
+                  installState: { status: "absent" },
+                }),
+              ],
+              {
+                pinnedVersion: "2.1.0",
+                updateAvailable: { version: "2.2.0" },
+              },
+            )}
+            refusedVersions={[]}
+            runningMacos={null}
+            environmentPin={{
+              pinnedVersion: "2.1.0",
+              pending: null,
+              onSelectVersion,
+            }}
+          />,
+        );
+
+        const bannerUse = screen.getByTestId("provider-pack-update-download");
+        expect(bannerUse.textContent).toBe("Use");
+        expect(bannerUse.hasAttribute("disabled")).toBe(true);
+        expect(
+          screen.getByTestId("provider-pack-update-banner-disabled-reason")
+            .textContent,
+        ).toBe(reason);
+        expect(
+          screen
+            .getByRole("button", { name: rowActionName("Use", "2.2.0") })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+
+        await user.click(bannerUse);
+        expect(onSelectVersion).not.toHaveBeenCalled();
+      },
+    );
   });
 });
