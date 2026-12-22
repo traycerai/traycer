@@ -1901,7 +1901,6 @@ function TaskThreadRow(props: {
   }
   return (
     <ManagedThreadRow
-      archived={false}
       epicId={props.epicId}
       tabId={props.tabId}
       chatId={thread.chat.id}
@@ -2137,7 +2136,6 @@ function ArchivedThreadRow(props: {
   }
   return (
     <ManagedThreadRow
-      archived
       epicId={props.epicId}
       tabId={props.tabId}
       chatId={thread.id}

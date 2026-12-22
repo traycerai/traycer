@@ -51,7 +51,6 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
  * renamed, an input stands in its place.
  */
 export function ManagedThreadRow(props: {
-  readonly archived: boolean;
   readonly epicId: string;
   /** The panel's view tab, whose saved tab titles a landed rename updates. */
   readonly tabId: string;
@@ -89,7 +88,6 @@ export function ManagedThreadRow(props: {
     holdArchive: hold,
   });
   const pressOpensMenu = useRowPressOpensMenu();
-  const inlineMove = props.archived || pressOpensMenu;
   // The phone's drawer with a mouse: shown without a hover.
   const revealed = useTaskPanelDrawerClose() !== null;
   const { deletion } = manage;
@@ -123,7 +121,6 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
-              inlineMove={inlineMove}
               onPlacement={setAction}
               epicId={epicId}
               chatId={chatId}
@@ -167,7 +164,6 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
-            inlineMove={inlineMove}
             onPlacement={setAction}
             epicId={epicId}
             chatId={chatId}
@@ -250,7 +246,6 @@ export function ManagedThreadRow(props: {
  * offers no archive entry at all.
  */
 function ThreadRowMenuContent(props: {
-  readonly inlineMove: boolean;
   readonly onPlacement: (action: "move" | "promote") => void;
   readonly epicId: string;
   readonly chatId: string;
@@ -310,26 +305,21 @@ function ThreadRowMenuContent(props: {
         beforeDelete:
           movable && supported
             ? [
-                ...(props.inlineMove
-                  ? [
-                      {
-                        kind: "item",
-                        id: "move",
-                        label: "Move thread…",
-                        icon: <FolderInput className="size-3.5" />,
-                        disabled:
-                          !canMutate ||
-                          manage.writeRoutes.rename !== "registry-rpc",
-                        disabledTooltip: null,
-                        variant: "default",
-                        testIds: {
-                          dropdown: `thread-move-${chatId}`,
-                          context: `thread-context-move-${chatId}`,
-                        },
-                        onSelect: () => props.onPlacement("move"),
-                      } satisfies SidebarRowMenuEntry,
-                    ]
-                  : []),
+                {
+                  kind: "item",
+                  id: "move",
+                  label: "Move thread…",
+                  icon: <FolderInput className="size-3.5" />,
+                  disabled:
+                    !canMutate || manage.writeRoutes.rename !== "registry-rpc",
+                  disabledTooltip: null,
+                  variant: "default",
+                  testIds: {
+                    dropdown: `thread-move-${chatId}`,
+                    context: `thread-context-move-${chatId}`,
+                  },
+                  onSelect: () => props.onPlacement("move"),
+                },
                 {
                   kind: "item",
                   id: "promote",

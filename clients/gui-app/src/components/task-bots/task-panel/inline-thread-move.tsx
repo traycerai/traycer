@@ -21,6 +21,10 @@ export function ThreadMovePending() {
   );
 }
 
+function focusDestination(select: HTMLSelectElement | null) {
+  select?.focus({ preventScroll: true });
+}
+
 export function InlineThreadMove({
   epicId,
   chatId,
@@ -48,6 +52,7 @@ export function InlineThreadMove({
   return (
     <div className="flex w-full items-center gap-1">
       <select
+        ref={focusDestination}
         className="min-w-0 flex-1 bg-background text-ui-sm"
         aria-label="Move thread to"
         disabled={!choices.length || mutation.isPending}
