@@ -123,8 +123,10 @@ identical. Use the same transition if the serving peer loses the old scope or
 cannot account for its changes. Preserve genuine access refusals.
 
 Call `previewArchivedBotsAnswerForRequest` at publication with the accepted
-first page, current cursor and held rows, current task and replica mode, and
-capture a local generation at dispatch. Invalidation, resume and authority changes retire old roots and
+first page, current cursor, last accepted row (`lastRow`), set of accepted
+winner IDs (`heldChatIds`), current task and replica mode. Update the boundary
+and add IDs to that same set when appending a page. Clear both with the prefix.
+Capture a local generation at dispatch. Invalidation, resume and authority changes retire old roots and
 dependent threads and fence in-flight replies. A thread reset or invalidation
 of a retained archived parent also retires that root view. The two methods
 have independent tokens. A root count and a later thread page can describe

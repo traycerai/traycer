@@ -1,4 +1,5 @@
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { BotPreview } from "./archive-bot-session";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import { CHAT_RECORD_SELECT_LIST_MINOR } from "@traycer/protocol/host/epic/chat-records";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -9,10 +10,12 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type {
   ArchivedThreadPreviewParent as Parent,
   ArchivedThreadPreviewRow as Row,
-  PreviewArchivedThreadsResponse,
 } from "@traycer/protocol/host/epic/archived-thread-preview";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { hostQueryOptions } from "@/hooks/host/use-host-queries";
+import {
+  hostQueryOptions,
+  type HostRequestSpec,
+} from "@/hooks/host/use-host-queries";
 import {
   readHostMethodSchemaVersion,
   useHostMethodSchemaVersion,
@@ -55,15 +58,18 @@ import {
   type ThreadPreviewSurface,
 } from "./archive-thread-session";
 
+const ROOT_METHOD = "epic.previewArchivedBots";
 const METHOD = "epic.previewArchivedThreads";
 const EMPTY: ReadonlyMap<string, ThreadPreview> = new Map();
 const idle: ThreadPreviewSurface = {
+  bots: null,
   subscribe: () => () => {},
   getSnapshot: () => EMPTY,
   setDemand: () => {},
 };
 
 interface Connection {
+  readonly rootsSupported: boolean;
   readonly runner: IRunnerHost | null;
   readonly handle: OpenEpicStoreHandle;
   readonly client: HostClient<HostRpcRegistry>;
@@ -117,7 +123,9 @@ function connected(source: Connection): boolean {
     readiness.hostId === servingHostId &&
     readiness.requestContextUserId === viewerUserId &&
     scopedReads(readHostMethodSchemaVersion(servingHostId, LIST)) &&
-    readHostMethodSupport(servingHostId, METHOD) === true
+    readHostMethodSupport(servingHostId, METHOD) === true &&
+    (!source.rootsSupported ||
+      readHostMethodSupport(servingHostId, ROOT_METHOD) === true)
   );
 }
 
@@ -143,6 +151,7 @@ function eligible(
   handle: OpenEpicStoreHandle,
   identity: Parent,
   parentId: string | null,
+  archived: boolean,
 ): boolean {
   const state = handle.store.getState();
   const { chatId, ownerUserId, originHostId } = identity;
@@ -152,7 +161,7 @@ function eligible(
     const key = chatRecordKey(ownerUserId, chatId);
     const refs = state.chatRecordRefs;
     return (
-      parentId !== null &&
+      archived &&
       !Object.hasOwn(refs.removedAt, chatId) &&
       !Object.hasOwn(refs.withdrawnAt, key) &&
       (!Object.hasOwn(refs.byKey, key) ||
@@ -167,7 +176,8 @@ function eligible(
   )
     return false;
   return parentId === null
-    ? held.archivedAt === null && taskChatRole(state, chatId) === "bot"
+    ? (held.archivedAt !== null) === archived &&
+        taskChatRole(state, chatId) === "bot"
     : held.archivedAt !== null &&
         held.threadOf === parentId &&
         taskChatRole(state, chatId) === "thread";
@@ -177,6 +187,53 @@ const sessions = new WeakMap<
   OpenEpicStoreHandle,
   { source: Connection; session: ArchiveThreadSession }
 >();
+
+type PreviewRequest =
+  | HostRequestSpec<HostRpcRegistry, typeof METHOD>
+  | HostRequestSpec<HostRpcRegistry, typeof ROOT_METHOD>;
+
+async function readPreview(
+  source: Connection,
+  request: PreviewRequest,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const { client, queryClient, servedByCloud } = source;
+  const options = hostQueryOptions<
+    HostRpcRegistry,
+    PreviewRequest["method"],
+    unknown
+  >(
+    {
+      client,
+      requests: [],
+      // A superseded request must never be joined by a new generation.
+      cacheKeyIdentity: crypto.randomUUID(),
+      options: {
+        retry: false,
+        staleTime: 0,
+        gcTime: 0,
+        refetchOnWindowFocus: false,
+      },
+      preflight: () => {
+        if (signal.aborted || !connected(source))
+          throw new Error("The archive request is no longer current.");
+      },
+      mapResponse: ({ response }) => response,
+    },
+    request,
+    { readiness: readHostReadiness(client), servedByCloud },
+    queryClient,
+  );
+  const abort = () => {
+    void queryClient.cancelQueries({ queryKey: options.queryKey, exact: true });
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await queryClient.fetchQuery(options);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
 
 function sessionFor(source: Connection): ArchiveThreadSession {
   const {
@@ -190,6 +247,7 @@ function sessionFor(source: Connection): ArchiveThreadSession {
   const cached = sessions.get(handle);
   if (
     cached &&
+    cached.source.rootsSupported === source.rootsSupported &&
     cached.source.runner === source.runner &&
     cached.source.client === client &&
     cached.source.queryClient === queryClient &&
@@ -201,11 +259,15 @@ function sessionFor(source: Connection): ArchiveThreadSession {
   )
     return cached.session;
 
-  function current(parent: Parent, rows: readonly Row[]): boolean {
+  function current(
+    parent: Parent,
+    rows: readonly Row[],
+    archived: boolean,
+  ): boolean {
     return (
       connected(source) &&
-      eligible(handle, parent, null) &&
-      rows.every((row) => eligible(handle, row, parent.chatId))
+      eligible(handle, parent, null, archived) &&
+      rows.every((row) => eligible(handle, row, parent.chatId, true))
     );
   }
 
@@ -214,52 +276,17 @@ function sessionFor(source: Connection): ArchiveThreadSession {
     viewerUserId,
     servingHostId,
     current,
-    async read(request, signal) {
-      const parents =
-        request.kind === "first" ? request.parents : [request.parent];
-      const options = hostQueryOptions<
-        HostRpcRegistry,
-        typeof METHOD,
-        PreviewArchivedThreadsResponse
-      >(
-        {
-          client,
-          requests: [],
-          // A superseded request must never be joined by a new generation.
-          cacheKeyIdentity: crypto.randomUUID(),
-          options: {
-            retry: false,
-            staleTime: 0,
-            gcTime: 0,
-            refetchOnWindowFocus: false,
-          },
-          preflight: () => {
-            if (
-              signal.aborted ||
-              !parents.every((parent) => current(parent, []))
-            ) {
-              throw new Error("The archive request is no longer current.");
-            }
-          },
-          mapResponse: ({ response }) => response,
-        },
-        { method: METHOD, params: request },
-        { readiness: readHostReadiness(client), servedByCloud },
-        queryClient,
-      );
-      const abort = () => {
-        void queryClient.cancelQueries({
-          queryKey: options.queryKey,
-          exact: true,
-        });
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      try {
-        return await queryClient.fetchQuery(options);
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-    },
+    read: (params, signal) =>
+      readPreview(source, { method: METHOD, params }, signal),
+    bots: source.rootsSupported
+      ? {
+          read: (params, signal) =>
+            readPreview(source, { method: ROOT_METHOD, params }, signal),
+          current: (rows) =>
+            connected(source) &&
+            rows.every((row) => eligible(handle, row, null, true)),
+        }
+      : undefined,
   });
   sessions.set(handle, { source, session });
   return session;
@@ -393,6 +420,8 @@ function surfaceFor(source: Connection): ThreadPreviewSurface {
   };
 }
 
+const noRoots = () => null;
+
 export function useArchiveThreadPreviews(enabled: boolean) {
   const handle = useMaybeOpenEpicHandle();
   const client = useEpicSessionHostClient();
@@ -400,6 +429,7 @@ export function useArchiveThreadPreviews(enabled: boolean) {
     useReactiveHostReadiness(client);
   const runner = useRunnerHostOrNull();
   const listVersion = useHostMethodSchemaVersion(hostId, LIST);
+  const rootsSupported = useHostSupportsMethod(hostId, ROOT_METHOD);
   const supported =
     useHostSupportsMethod(hostId, METHOD) && scopedReads(listVersion);
   const queryClient = useQueryClient();
@@ -424,6 +454,7 @@ export function useArchiveThreadPreviews(enabled: boolean) {
     )
       return idle;
     return surfaceFor({
+      rootsSupported,
       runner,
       handle,
       client,
@@ -441,6 +472,7 @@ export function useArchiveThreadPreviews(enabled: boolean) {
     client,
     canExecute,
     supported,
+    rootsSupported,
     hostId,
     viewer,
     requestContextUserId,
@@ -450,8 +482,13 @@ export function useArchiveThreadPreviews(enabled: boolean) {
     servedByCloud,
   ]);
   const entries = useSyncExternalStore(surface.subscribe, surface.getSnapshot);
+  const bots = useSyncExternalStore<BotPreview | null>(
+    surface.bots?.subscribe ?? idle.subscribe,
+    surface.bots?.getSnapshot ?? noRoots,
+  );
   return useMemo(
-    () => (surface === idle ? null : { entries, setDemand: surface.setDemand }),
-    [surface, entries],
+    () =>
+      surface === idle ? null : { entries, setDemand: surface.setDemand, bots },
+    [surface, entries, bots],
   );
 }

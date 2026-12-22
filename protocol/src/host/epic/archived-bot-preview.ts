@@ -227,8 +227,9 @@ export type ArchivedBotPreviewAuthority = {
     readonly rows: readonly ArchivedBotPreviewRow[];
     readonly next: string | null;
   } | null;
-  /** All accepted rows in display order, including the first page. */
-  readonly heldRows: readonly ArchivedBotPreviewRow[];
+  /** Boundary and exact winners from the same accepted prefix. */
+  readonly lastRow: ArchivedBotPreviewRow | null;
+  readonly heldChatIds: ReadonlySet<string>;
 };
 
 function agreesWithPrefix(
@@ -243,17 +244,12 @@ function agreesWithPrefix(
       JSON.stringify(first.rows) === JSON.stringify(reply.rows)
     );
   }
-  const before = authority.heldRows.at(-1);
+  const before = authority.lastRow;
   const first = reply.rows[0];
-  if (
-    before === undefined ||
-    first === undefined ||
-    !ranksBefore(before, first)
-  ) {
+  if (before === null || first === undefined || !ranksBefore(before, first)) {
     return false;
   }
-  const held = new Set(authority.heldRows.map((row) => row.chatId));
-  return reply.rows.every((row) => !held.has(row.chatId));
+  return reply.rows.every((row) => !authority.heldChatIds.has(row.chatId));
 }
 
 /**

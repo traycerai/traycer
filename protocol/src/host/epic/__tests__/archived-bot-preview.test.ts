@@ -55,7 +55,8 @@ const firstAuthority: ArchivedBotPreviewAuthority = {
   currentGeneration: 1,
   currentView: null,
   currentCursor: null,
-  heldRows: [],
+  lastRow: null,
+  heldChatIds: new Set(),
   firstPage: null,
 };
 
@@ -180,7 +181,8 @@ describe("epic.previewArchivedBots@1.0", () => {
     currentView: firstPage.view,
     currentCursor: firstPage.next,
     firstPage: { rows, next: firstPage.next },
-    heldRows: rows,
+    lastRow: rows[2],
+    heldChatIds: new Set(rows.map((held) => held.chatId)),
   };
   const repeatedPage = {
     ...firstPage,
@@ -212,7 +214,8 @@ describe("epic.previewArchivedBots@1.0", () => {
       previewArchivedBotsAnswerForRequest(repeatedFirst, repeatedPage, {
         ...heldAuthority,
         firstPage: null,
-        heldRows: [],
+        lastRow: null,
+        heldChatIds: new Set(),
         currentCursor: null,
       }),
     ).toBeNull();
@@ -256,6 +259,32 @@ describe("epic.previewArchivedBots@1.0", () => {
     { reason: "is empty after a positive next", rows: [] },
   ])("rejects a suffix that $reason", ({ rows: pageRows }) => {
     expect(pair(continuing, { ...suffix, rows: pageRows })).toBeNull();
+  });
+
+  it("rejects a suffix that repeats an ID held far from the boundary, whatever the last held row is", () => {
+    // `bot-distant` was accepted on an earlier page; only its ID is held.
+    const distant = {
+      ...heldAuthority,
+      heldChatIds: new Set([...heldAuthority.heldChatIds, "bot-distant"]),
+    };
+    const repeats = {
+      ...suffix,
+      rows: [{ ...row, chatId: "bot-distant", archivedAt: 17 }],
+    };
+    expect(
+      previewArchivedBotsAnswerForRequest(continuing, repeats, distant),
+    ).toBeNull();
+    expect(
+      previewArchivedBotsAnswerForRequest(continuing, suffix, distant),
+    ).toEqual(suffix);
+    // A different last row moves the boundary the suffix must follow.
+    const later = {
+      ...distant,
+      lastRow: { ...row, chatId: "bot-e", archivedAt: 16 },
+    };
+    expect(
+      previewArchivedBotsAnswerForRequest(continuing, suffix, later),
+    ).toBeNull();
   });
 
   it("distinguishes explicit expiry and unavailability from certified EOF", () => {
