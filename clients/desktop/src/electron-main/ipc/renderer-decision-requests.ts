@@ -13,6 +13,7 @@ export interface RendererDecisionWaiter<TDecision> {
   timer: NodeJS.Timeout | undefined;
   acknowledgedAtMs: number | undefined;
   readonly answerTimeoutMs: number | undefined;
+  sent: boolean;
 }
 
 /**
@@ -121,7 +122,7 @@ export class RendererDecisionRequests<TDecision> {
         this.onAbandoned?.(waiter);
         waiter.reject(new Error(this.messages.notAcknowledged));
       }, this.serviceAckTimeoutMs);
-      this.waiters.push({
+      const waiter: RendererDecisionWaiter<TDecision> = {
         requestId,
         windowId: target.windowId,
         resolve,
@@ -129,14 +130,20 @@ export class RendererDecisionRequests<TDecision> {
         timer: serviceTimer,
         acknowledgedAtMs: undefined,
         answerTimeoutMs: options.answerTimeoutMs,
-      });
+        sent: false,
+      };
+      this.waiters.push(waiter);
       this.revealTarget(target.windowId);
+      if (!this.waiters.includes(waiter)) {
+        return;
+      }
+      waiter.sent = true;
       if (send(target.windowId, requestId)) {
         return;
       }
-      const waiter = this.remove(requestId);
-      if (waiter !== null) {
-        waiter.reject(new Error(this.messages.cannotReceive));
+      const removed = this.remove(requestId);
+      if (removed !== null) {
+        removed.reject(new Error(this.messages.cannotReceive));
       }
     });
   }
@@ -199,6 +206,26 @@ export class RendererDecisionRequests<TDecision> {
     return waiter;
   }
 
+  /**
+   * Resolve `windowId`'s pending request with `decision` and notify the
+   * renderer that the prompt is withdrawn (when it was already sent).
+   */
+  resolveWindowAndWithdraw(windowId: string, decision: TDecision): boolean {
+    const waiterIndex = this.waiters.findIndex(
+      (entry) => entry.windowId === windowId,
+    );
+    if (waiterIndex === -1) {
+      return false;
+    }
+    const waiter = this.waiters.splice(waiterIndex, 1)[0];
+    clearTimeout(waiter.timer);
+    if (waiter.sent) {
+      this.onAbandoned?.(waiter);
+    }
+    waiter.resolve(decision);
+    return true;
+  }
+
   /** Reject `windowId`'s pending request with `error`. */
   rejectWindow(windowId: string, error: Error): void {
     this.rejectWhere((waiter) => waiter.windowId === windowId, error);
@@ -257,7 +284,9 @@ export class RendererDecisionRequests<TDecision> {
         continue;
       }
       clearTimeout(waiter.timer);
-      this.onAbandoned?.(waiter);
+      if (waiter.sent) {
+        this.onAbandoned?.(waiter);
+      }
       waiter.reject(error);
     }
     this.waiters.length = 0;

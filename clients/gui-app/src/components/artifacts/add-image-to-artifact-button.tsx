@@ -43,11 +43,6 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
-import {
-  isUnsyncedExitFenceHeld,
-  rollbackAdmittedBodyWrite,
-  runEpicWrite,
-} from "@/lib/windows/unsynced-exit-fence";
 
 export type AddToArtifactImageSource =
   | { readonly kind: "client"; readonly url: string }
@@ -64,9 +59,6 @@ export type AddToArtifactImageSource =
  * A hold that a replacement overtook is released and taken again on the
  * successor, and so is one the retired session refused while it was torn
  * down. The body stays held until `write` settles.
- *
- * The write is refused while an exit has input fenced, and it is registered as
- * an admitted write otherwise, so an exit waits for its commit or rollback.
  */
 async function writeToMountedBody(
   handle: OpenEpicStoreHandle,
@@ -104,8 +96,7 @@ async function writeToMountedBody(
     const mounted = registry.peek(handle.epicId) ?? session;
     if (mounted === session) {
       try {
-        if (isUnsyncedExitFenceHeld()) throw new Error("Please try again.");
-        await runEpicWrite(() => write(body.fragment));
+        await write(body.fragment);
       } finally {
         body.release();
       }
@@ -194,7 +185,7 @@ export function AddImageToArtifactButton(props: {
             ),
           );
         } catch (error) {
-          rollbackAdmittedBodyWrite(rollback);
+          rollback();
           throw error;
         }
       });

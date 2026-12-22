@@ -352,7 +352,6 @@ interface HeldBodyRestoreState {
   readonly pending: Set<HeldBodyClaim>;
   read: {
     readonly gate: Promise<void>;
-    readonly done: Promise<void>;
     failed: boolean;
   } | null;
   again: boolean;
@@ -728,17 +727,8 @@ export interface UnsyncedEditsEntry {
  * wire does not need, and because a name for "the row before it is narrowed"
  * is what keeps `toWireEntry` an explicit projection rather than a spread.
  */
-export interface UnsyncedExitRow extends UnsyncedEditsEntry {
-  readonly workRevision: string;
-}
-
-type UnsyncedRow = UnsyncedExitRow;
-
-const rendererWorkIdentity = globalThis.crypto.randomUUID();
-
 function liveWorkRevision(state: OpenEpicState): string {
   return JSON.stringify([
-    rendererWorkIdentity,
     state.ingestFenceIdentity,
     state.localRootEditRevision,
     state.localBodyEditRevision,
@@ -746,16 +736,6 @@ function liveWorkRevision(state: OpenEpicState): string {
       command.state === "pending" ? [command.commandId] : [],
     ),
   ]);
-}
-
-function toWireEntry(row: UnsyncedRow): UnsyncedEditsEntry {
-  return {
-    epicId: row.epicId,
-    title: row.title,
-    queueSize: row.queueSize,
-    isDirty: row.isDirty,
-    unsyncable: row.unsyncable,
-  };
 }
 
 /** A detached handle that still owns work the person may recover or discard. */
@@ -946,12 +926,6 @@ export class OpenEpicSessionRegistry {
     RendererBodyCutRef,
     OpenEpicStoreHandle
   >();
-  /**
-   * How many owed cuts each Epic has ever added. The revision of work only a
-   * cut still holds: it moves with new words and never as they are covered, so
-   * an exit answer does not go stale while the work drains.
-   */
-  private readonly bodyCutRevisions = new Map<string, number>();
   private readonly bodyProgressFences = new Set<string>();
   private readonly bodyHandoffs = new Set<string>();
   private readonly bodyHandoffWaiters = new Map<string, Set<() => void>>();
@@ -1388,10 +1362,6 @@ export class OpenEpicSessionRegistry {
     if (live !== null && live.userId !== userId) return;
     const room = this.ensureBodyProgress(epicId, artifactId, userId);
     if (room === null) return;
-    this.bodyCutRevisions.set(
-      epicId,
-      (this.bodyCutRevisions.get(epicId) ?? 0) + 1,
-    );
     this.bodyCutOrigins.set(cut, handle);
     room.driver.add(cut);
     this.heldBodyJournal?.hold(userId, epicId, cut);
@@ -1677,9 +1647,7 @@ export class OpenEpicSessionRegistry {
     if (!journal) return;
     const { epicId } = handle;
     const gate = Promise.withResolvers<void>();
-    const done = Promise.withResolvers<void>();
-    const read = { gate: gate.promise, done: done.promise, failed: false };
-    let failure: unknown;
+    const read = { gate: gate.promise, failed: false };
     const deadline = opening
       ? this.environment.clock.monotonicNow() + HELD_BODY_RESTORE_HOLD_MS
       : null;
@@ -1693,7 +1661,6 @@ export class OpenEpicSessionRegistry {
     );
     if (opening) handle.holdBodyInstallsUntil?.(gate.promise);
     state.read = read;
-    void done.promise.catch(() => undefined);
     void journal
       .take(state.userId, epicId)
       .then((bodies) => {
@@ -1718,17 +1685,12 @@ export class OpenEpicSessionRegistry {
             stop: () => undefined,
           };
           state.pending.add(claim);
-          this.bodyCutRevisions.set(
-            epicId,
-            (this.bodyCutRevisions.get(epicId) ?? 0) + 1,
-          );
           this.installClaim(state, claim, live);
         }
         this.sessions.notify();
       })
       .catch((cause: unknown) => {
         read.failed = true;
-        failure = cause;
         appLogger.warn(
           "[open-epic-session-registry] kept edits could not be read",
           { epicId, error: describeLogError(cause) },
@@ -1744,8 +1706,6 @@ export class OpenEpicSessionRegistry {
           this.retakeHeldBodies(state.userId, epicId);
         }
         this.sessions.notify();
-        if (read.failed) done.reject(failure);
-        else done.resolve();
       });
   }
 
@@ -3136,17 +3096,12 @@ export class OpenEpicSessionRegistry {
   }
 
   /** One row per task across its live handle, retained replicas and held documents. */
-  private collectUnsyncedRows(
-    forExit: boolean,
-    requireHostAck: boolean,
-  ): UnsyncedRow[] {
-    const keptBodiesAreSafe = forExit && !requireHostAck;
+  private collectUnsyncedRows(forExit: boolean): UnsyncedEditsEntry[] {
     const epics = new Set([
       ...this.sessions.list().map((session) => session.epicId),
       ...this.retained.keys(),
       ...this.bodyProgress.keys(),
       ...(forExit ? this.owedWrites.keys() : []),
-      ...(requireHostAck ? this.heldBodyRestores.keys() : []),
     ]);
     return Array.from(epics).flatMap((epicId) => {
       const live = this.peek(epicId);
@@ -3156,22 +3111,10 @@ export class OpenEpicSessionRegistry {
       if (live) handles.unshift(live);
       const queueSize = sumRetainedQueueSize(retained) + work.queueSize;
       const owesWrite = forExit && this.owedWrites.has(epicId);
-      const pendingRestore =
-        requireHostAck &&
-        (this.heldBodyRestores.get(epicId)?.pending.size ?? 0) > 0;
       if (!owesWrite) {
-        if (
-          !pendingRestore &&
-          !this.bodyProgress.has(epicId) &&
-          !retained.length &&
-          !work.dirty
-        )
+        if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
           return [];
-        if (
-          keptBodiesAreSafe &&
-          !queueSize &&
-          this.onlyKeptBodyWork(epicId, handles)
-        )
+        if (forExit && !queueSize && this.onlyKeptBodyWork(epicId, handles))
           return [];
       }
       return [
@@ -3185,34 +3128,10 @@ export class OpenEpicSessionRegistry {
             ),
             epicId,
           ),
-          workRevision: this.unsyncedWorkRevision(
-            epicId,
-            handles,
-            requireHostAck,
-          ),
-          unsyncable: this.isUnsyncableWork(
-            epicId,
-            live,
-            retained,
-            owesWrite || pendingRestore,
-          ),
+          unsyncable: this.isUnsyncableWork(epicId, live, retained, owesWrite),
         },
       ];
     });
-  }
-
-  private unsyncedWorkRevision(
-    epicId: string,
-    handles: readonly OpenEpicStoreHandle[],
-    requireHostAck: boolean,
-  ): string {
-    const revision = this.bodyCutRevisions.get(epicId) ?? 0;
-    return JSON.stringify([
-      ...(handles.length
-        ? handles.map((handle) => liveWorkRevision(handle.store.getState()))
-        : [rendererWorkIdentity, revision]),
-      ...(requireHostAck ? [revision] : []),
-    ]);
   }
 
   private isUnsyncableWork(
@@ -3284,72 +3203,15 @@ export class OpenEpicSessionRegistry {
     // that changes when an unrelated epic's title does. The walk is bounded by
     // `maxLive` (5) plus retentions and this is a gate on a user gesture, so it
     // stays unmemoized rather than borrowing an invalidation it does not fit.
-    return this.collectUnsyncedRows(false, false).some(
-      (row) => row.epicId === epicId,
-    );
+    return this.collectUnsyncedRows(false).some((row) => row.epicId === epicId);
   }
 
-  /**
-   * Snapshot of every epic with unsynced edits anywhere - live session or
-   * retained buffer.
-   * Keyed by epicId; value carries the best-available title (live Y.Doc
-   * title, falling back to snapshot-meta epicLight). Empty array means
-   * every tab is either fully synced or has no unresolved local dirty state.
-   */
-  getUnsyncedExitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
-    return this.collectUnsyncedRows(true, false);
-  }
-
-  /** Ordinary Quit asks before leaving work only stored on this device. */
-  getUnsyncedQuitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
-    return this.collectUnsyncedRows(true, true);
-  }
-
-  /**
-   * Quit counts edits saved on this device that still need to sync, whether
-   * queued or sent. A partial acknowledgement reduces the count even when
-   * the task row stays the same. A pending restore still needs local work,
-   * so it disables the timeout across all tasks.
-   */
-  countJournaledCutsAwaitingSync(): number {
-    const journal = this.heldBodyJournal;
-    if (!journal || this.retainedCount > 0) return 0;
-    for (const state of this.heldBodyRestores.values())
-      if (state.pending.size > 0) return 0;
-    let count = 0;
-    for (const rooms of this.bodyProgress.values()) {
-      for (const room of rooms.values()) {
-        if (room.carrySources.size || room.refusedInstall) continue;
-        for (const cut of room.driver.cuts())
-          if (journal.isStored(cut)) count++;
-      }
-    }
-    return count;
-  }
-
-  /** Wait for the device copies being read before reviewing Quit. */
-  async waitForHeldBodyReads(): Promise<void> {
-    for (;;) {
-      const reads = Array.from(this.heldBodyRestores.values()).flatMap(
-        (state) => (state.read === null ? [] : [state.read.done]),
-      );
-      if (reads.length === 0) return;
-      await Promise.all(reads);
-    }
-  }
-
-  hasUnresolvedHeldBodyReads(): boolean {
-    return Array.from(this.heldBodyRestores.values()).some(
-      (state) => state.read !== null,
-    );
+  flushHeldBodyJournal(): Promise<void> {
+    return this.heldBodyJournal?.flush() ?? Promise.resolve();
   }
 
   getUnsyncedEdits(): ReadonlyArray<UnsyncedEditsEntry> {
-    // Mapped rather than returned as-is: `UnsyncedRow` is structurally
-    // assignable to `UnsyncedEditsEntry`, so handing the walk's rows straight
-    // back would put `unsyncable` on the object at RUNTIME and send it over
-    // IPC, which is the thing the split exists to prevent.
-    const out = this.collectUnsyncedRows(true, false).map(toWireEntry);
+    const out = this.collectUnsyncedRows(true);
     // EVERY wire field is in the key. `unsyncable` was missing once: a dirty
     // live session re-pointed into a retained buffer with a clean replacement
     // leaves `queueSize` / `isDirty` / `title` unchanged while `unsyncable`
@@ -3375,9 +3237,7 @@ export class OpenEpicSessionRegistry {
    * Tasks whose work needs confirmation before restarting to install an update.
    */
   unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-    return this.collectUnsyncedRows(true, false)
-      .filter((row) => row.unsyncable)
-      .map(toWireEntry);
+    return this.collectUnsyncedRows(true).filter((row) => row.unsyncable);
   }
 
   subscribe(listener: () => void): () => void {

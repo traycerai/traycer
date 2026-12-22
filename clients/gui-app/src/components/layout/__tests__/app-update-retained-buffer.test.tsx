@@ -329,7 +329,6 @@ function installOtherWindowUnsyncable(
         isDirty: true,
         unsyncable: true,
       })),
-      otherWindowsUnknown: false,
     }),
   );
 }
@@ -343,7 +342,6 @@ function installAppLifecycle(
       readonly isDirty: boolean;
       readonly unsyncable: boolean;
     }>;
-    readonly otherWindowsUnknown: boolean;
   }>,
 ): () => void {
   const target = window as Window & WindowWithRunnerHost;
@@ -475,11 +473,7 @@ describe("app update install vs a retained unsynced buffer", () => {
     }
   });
 
-  it("a REJECTED app-wide check fails closed: prompts (naming the unchecked windows) instead of installing on this window's answer", async () => {
-    // Window A has nothing local; window B holds a retained
-    // buffer; the IPC that would have said so rejects. The old fallback took
-    // A's own "nothing" as the app's answer and installed - destroying B's
-    // work. A failed check is not a clean check.
+  it("falls back to local unsyncable work when the app-wide IPC check rejects", async () => {
     const restore = installAppLifecycle(() =>
       Promise.reject(new Error("ipc: main is not answering")),
     );
@@ -495,55 +489,33 @@ describe("app update install vs a retained unsynced buffer", () => {
       fireEvent.click(await screen.findByTestId("app-update-header-button"));
 
       await waitFor(() => {
-        expect(useDesktopDialogStore.getState().activeDialog).toBe(
-          "update-unsynced-confirm",
-        );
+        expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
       });
-      expect(bridge.installUpdate).not.toHaveBeenCalled();
-      const dialog = useDesktopDialogStore.getState();
-      // Nothing local to name, and the prompt must say WHY it is up anyway.
-      expect(dialog.updateUnsyncedEpics).toEqual([]);
-      expect(dialog.updateUnsyncedOtherWindowsUnknown).toBe(true);
+      expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
     } finally {
       errorSpy.mockRestore();
       restore();
     }
   });
 
-  it("a RESOLVED app-wide check that main marked incomplete also fails closed", async () => {
-    // The renderer half: the IPC did not reject - main answered,
-    // and answered "no unsyncable epics". What it ALSO said is that a window
-    // missed its fresh-snapshot deadline and its cached row stood in, so that
-    // empty list is a lower bound, not a census.
-    //
-    // Distinct from the rejection arm above in exactly the way that matters:
-    // there, the failure is visible as a thrown error and any conservative
-    // handler catches it. Here the promise RESOLVES, so a door that reads only
-    // the payload sees a clean, complete-looking "nothing to lose" and
-    // installs. Flattening main's flag to `false` is the whole defect.
+  it("prompts for local unsyncable work even if the app-wide IPC check rejects", async () => {
+    const live = seedRetainedBuffer(false);
+    assertRetainedPremise(live, false);
     const restore = installAppLifecycle(() =>
-      Promise.resolve({ epics: [], otherWindowsUnknown: true }),
+      Promise.reject(new Error("ipc: main is not answering")),
     );
+    const errorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
     try {
-      // Premise: this window holds nothing either, so the ONLY thing standing
-      // between the click and an install is the flag under test.
-      expect(__getOpenEpicRegistryForTests().getUnsyncedEdits().length).toBe(0);
-
       const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
       renderWithHost(<AppUpdateHeaderButton layout="icon" />, bridge);
 
       fireEvent.click(await screen.findByTestId("app-update-header-button"));
 
-      await waitFor(() => {
-        expect(useDesktopDialogStore.getState().activeDialog).toBe(
-          "update-unsynced-confirm",
-        );
-      });
-      expect(bridge.installUpdate).not.toHaveBeenCalled();
-      expect(
-        useDesktopDialogStore.getState().updateUnsyncedOtherWindowsUnknown,
-      ).toBe(true);
+      await expectPromptedInsteadOfInstalling(bridge, EPIC_ID);
     } finally {
+      errorSpy.mockRestore();
       restore();
     }
   });

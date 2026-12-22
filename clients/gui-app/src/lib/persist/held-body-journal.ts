@@ -80,6 +80,7 @@ export interface HeldBodyJournal {
   ): void;
   abandon(body: ClaimedBody): void;
   forgetHeld(): void;
+  flush(): Promise<void>;
 }
 
 function currentClearRevision(): number {
@@ -780,6 +781,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
       activeTasks.clear();
       for (const scope of claims.values())
         closeTask(scope.account, scope.epic, false);
+    },
+
+    flush() {
+      return chain;
     },
   };
 }

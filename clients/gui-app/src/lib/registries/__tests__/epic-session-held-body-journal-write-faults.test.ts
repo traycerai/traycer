@@ -77,4 +77,34 @@ describe("failed and refused journal writes", () => {
       expect(second.occurrences(shown, MORE)).toBe(1);
     });
   }, 20_000);
+
+  it("heldBodyJournal.flush() awaits an in-flight write and resolves immediately after a failed-idle drain", async () => {
+    const name = nextName();
+    const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
+    const world = await startWorld({ name, userId: FIRST_ACCOUNT });
+    const registry = world.registry.__getOpenEpicRegistryForTests();
+
+    // 1. In-flight write: flush() waits until the held IndexedDB write commits.
+    const pending = faults.holdNextWrite();
+    let flushed = false;
+    await world.rig.type(world.edits.append(0, WORDS));
+    await waitFor(() => expect(pending.parked()).toBe(true));
+    const flushPromise = registry.flushHeldBodyJournal().then(() => {
+      flushed = true;
+    });
+    await Promise.resolve();
+    expect(flushed).toBe(false);
+    pending.release();
+    await flushPromise;
+    expect(flushed).toBe(true);
+    expect(await journalKeys()).toHaveLength(1);
+
+    // 2. Failed-idle drain: flush() resolves without rejecting or re-triggering broken writes.
+    faults.arm(() => true);
+    await world.rig.type(world.edits.append(0, MORE));
+    await waitFor(() => expect(faults.writes()).toBeGreaterThan(0));
+    const writesAfterFailure = faults.writes();
+    await expect(registry.flushHeldBodyJournal()).resolves.toBeUndefined();
+    expect(faults.writes()).toBe(writesAfterFailure);
+  }, 20_000);
 });

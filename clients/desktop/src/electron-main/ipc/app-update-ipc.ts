@@ -4,10 +4,7 @@ import type {
   DesktopAppUpdateCheckIntent,
   DesktopAppUpdateSnapshot,
 } from "../../ipc-contracts/app-update-types";
-import type {
-  AppUpdateInstallRequest,
-  CrossWindowUnsyncableReport,
-} from "../../ipc-contracts/app-lifecycle-types";
+import type { AppUpdateInstallRequest } from "../../ipc-contracts/app-lifecycle-types";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -111,9 +108,9 @@ async function confirmInstall(
   target: IpcWindowRecord,
   onPromptSent: () => void,
 ): Promise<boolean> {
-  let shown = await readCrossWindowUnsyncableReport(bridge);
-  if (shown.epics.length === 0 && !shown.otherWindowsUnknown) return true;
-  for (;;) {
+  const report = await readCrossWindowUnsyncableReport(bridge);
+  if (report.epics.length === 0) return true;
+  try {
     const decision = await bridge.quitDecisions.request(
       target,
       (windowId, requestId) => {
@@ -126,7 +123,7 @@ async function confirmInstall(
         const sent = bridge.safeSendToWindow(
           windowId,
           RunnerHostEvent.appUpdateInstallRequested,
-          { requestId, ...shown } satisfies AppUpdateInstallRequest,
+          { requestId, ...report } satisfies AppUpdateInstallRequest,
         );
         if (sent) onPromptSent();
         return sent;
@@ -134,20 +131,10 @@ async function confirmInstall(
       // The update dialog host can answer on the sign-in surface as well.
       { requireReady: false },
     );
-    if (decision !== "userConfirmedDiscard") return false;
-    const fresh = await readCrossWindowUnsyncableReport(bridge);
-    if (coversUpdateReport(shown, fresh)) return true;
-    shown = fresh;
+    return decision === "userConfirmedDiscard";
+  } catch {
+    return false;
   }
-}
-
-function coversUpdateReport(
-  shown: CrossWindowUnsyncableReport,
-  fresh: CrossWindowUnsyncableReport,
-): boolean {
-  if (fresh.otherWindowsUnknown && !shown.otherWindowsUnknown) return false;
-  const shownIds = new Set(shown.epics.map((row) => row.epicId));
-  return fresh.epics.every((row) => shownIds.has(row.epicId));
 }
 
 function parseAppUpdateCheckIntent(

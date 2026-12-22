@@ -306,6 +306,25 @@ export function getOpenEpicRegistry(): OpenEpicSessionRegistry {
   return registry;
 }
 
+/**
+ * Awaits any in-flight `heldBodyJournal` write up to `timeoutMs`, clearing its
+ * timer on settle so review/reload/teardown paths never stall past main's IPC
+ * deadline or leak timers.
+ */
+export function boundedFlushHeldBodyJournal(
+  targetRegistry: OpenEpicSessionRegistry,
+  timeoutMs: number,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = globalThis.setTimeout(resolve, timeoutMs);
+    const done = (): void => {
+      globalThis.clearTimeout(timer);
+      resolve();
+    };
+    void targetRegistry.flushHeldBodyJournal().then(done, done);
+  });
+}
+
 export function getEpicSessionHostId(epicId: string): string | null {
   const handle = registry.peek(epicId);
   return handle === null ? null : getEpicSessionHandleHostId(handle);

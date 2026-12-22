@@ -109,6 +109,7 @@ import {
   revealHiddenWindowForStopping,
 } from "./quit-stay-open";
 import { RunnerIpcBridge } from "../ipc/register-runner-ipc";
+import { readCrossWindowUnsyncableReport } from "../ipc/lifecycle-ipc";
 import {
   CLOSE_TO_TRAY_NOTICE_FILE_NAME,
   CloseToTray,
@@ -926,59 +927,50 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       },
     });
     try {
-      if (!(await attempt.run(() => true))) return;
-      const sealed = await attempt.seal();
-      if (sealed === undefined) return;
-      let closeRequested = false;
-      try {
-        if (
-          shellQuitState.isQuitting() ||
-          windowRegistry?.getWindowById(windowId) !== window ||
-          window.isDestroyed()
-        )
-          return;
-        closing = true;
-        if (!sealed.nativeClose) {
-          await bridge.requestWindowUnsyncedSnapshots(
-            windowId,
-            QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-            { reviewOnly: false },
-          );
-        }
-        const ownsBrowserGuests =
-          bridge.needsFinalBrowserCaptureForWindow(windowId);
-        if (ownsBrowserGuests) {
-          await bridge
-            .captureFinalBrowserStateForWindow(windowId)
-            .catch((error: unknown) => {
-              log.warn(
-                "[desktop] final browser capture failed during window close",
-                { windowId, error },
-              );
-            });
-        }
-        closing =
-          windowRegistry?.getWindowById(windowId) === window &&
-          !window.isDestroyed() &&
-          authorize();
-        if (!closing) return;
-        // Nothing is awaited between the decision and the close, so no work can
-        // reach the window after it was found free to go.
-        const guestsClosed = ownsBrowserGuests
-          ? bridge.closeBrowserGuestsForWindow(windowId)
-          : Promise.resolve();
-        close(sealed.nativeClose);
-        closeRequested = true;
-        await guestsClosed.catch((error: unknown) => {
-          log.warn("[desktop] closing a window's browser tabs failed", {
-            windowId,
-            error,
-          });
-        });
-      } finally {
-        // Native close can return before the renderer actually unloads.
-        if (!closeRequested) sealed.release();
+      const outcome = await attempt.check();
+      if (outcome === "cancelled") return;
+      const nativeClose = outcome === "native-close";
+      if (
+        shellQuitState.isQuitting() ||
+        windowRegistry?.getWindowById(windowId) !== window ||
+        window.isDestroyed()
+      )
+        return;
+      closing = true;
+      if (!nativeClose) {
+        await bridge.requestWindowUnsyncedSnapshots(
+          windowId,
+          QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+          { reviewOnly: false },
+        );
       }
+      const ownsBrowserGuests =
+        bridge.needsFinalBrowserCaptureForWindow(windowId);
+      if (ownsBrowserGuests) {
+        await bridge
+          .captureFinalBrowserStateForWindow(windowId)
+          .catch((error: unknown) => {
+            log.warn(
+              "[desktop] final browser capture failed during window close",
+              { windowId, error },
+            );
+          });
+      }
+      closing =
+        windowRegistry?.getWindowById(windowId) === window &&
+        !window.isDestroyed() &&
+        authorize();
+      if (!closing) return;
+      const guestsClosed = ownsBrowserGuests
+        ? bridge.closeBrowserGuestsForWindow(windowId)
+        : Promise.resolve();
+      close(nativeClose);
+      await guestsClosed.catch((error: unknown) => {
+        log.warn("[desktop] closing a window's browser tabs failed", {
+          windowId,
+          error,
+        });
+      });
     } finally {
       if (!closing) attempt.restorePresentation();
       bridge.windowCloseAttempts.delete(windowId);
@@ -2066,11 +2058,40 @@ function wireAppLifecycle(
     },
   });
   services.bridge.disposeFns.push(
-    registerRelocationExitGate(
-      async () =>
-        !services.quitState.isQuitting() &&
-        (await runUnsyncedEditsGate(services.bridge)) === "proceed",
-    ),
+    registerRelocationExitGate(async () => {
+      if (services.quitState.isQuitting()) return false;
+      const approved = await services.bridge.unsyncedExitGate.run(
+        {
+          kind: "custom",
+          windowId: null,
+          confirm: async () => {
+            if (services.quitState.isQuitting()) return false;
+            const report = await readCrossWindowUnsyncableReport(
+              services.bridge,
+            );
+            if (services.quitState.isQuitting()) return false;
+            if (report.epics.length === 0) return true;
+            const titles = report.epics.map((epic) => epic.title).join(", ");
+            const subject =
+              report.epics.length === 1
+                ? "1 task has changes"
+                : `${report.epics.length} tasks have changes`;
+            const { response } = await dialog.showMessageBox({
+              type: "warning",
+              message: "Move to Applications and discard unsaved work?",
+              detail: `${subject} that are not saved. Moving restarts Traycer and discards them: ${titles}.`,
+              buttons: ["Cancel", "Move and discard"],
+              defaultId: 0,
+              cancelId: 0,
+              noLink: true,
+            });
+            return response === 1 && !services.quitState.isQuitting();
+          },
+        },
+        () => true,
+      );
+      return approved === true;
+    }),
   );
 
   const teardownShellObservers = (): void => {
@@ -2083,6 +2104,7 @@ function wireAppLifecycle(
 
   const authorizeQuitAfterFlush = async (
     commit: () => boolean,
+    drainRenderer: boolean,
   ): Promise<boolean> => {
     const finalBrowserCapture =
       state.bridge?.captureFinalBrowserState() ?? Promise.resolve();
@@ -2092,9 +2114,11 @@ function wireAppLifecycle(
       ) ?? Promise.resolve();
     try {
       await Promise.all([
-        state.bridge?.requestFreshUnsyncedSnapshot(
-          QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-        ),
+        drainRenderer
+          ? state.bridge?.requestFreshUnsyncedSnapshot(
+              QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+            )
+          : Promise.resolve(),
         finishedRecordings.catch((error: unknown) => {
           log.warn(
             "[desktop] finishing a soundtrack recording failed - quitting anyway",
@@ -2154,18 +2178,11 @@ function wireAppLifecycle(
       services.tray?.setQuitStopping(stopping);
     },
     revealDelayMs: QUIT_STOPPING_REVEAL_DELAY_MS,
-    createUnsyncedEditsGate: () => {
-      const attempt = services.bridge.unsyncedExitGate.createAttempt({
+    createUnsyncedEditsGate: () =>
+      services.bridge.unsyncedExitGate.createAttempt({
         kind: "quit",
         timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-      });
-      return {
-        check: async () => (await attempt.run(() => true)) === true,
-        seal: async () => (await attempt.seal())?.release,
-        restorePresentation: attempt.restorePresentation,
-        windowJoined: attempt.windowJoined,
-      };
-    },
+      }),
     // Never START a new host mutation this late - only drain whatever
     // `HostController` mutation is already in flight (bounded), so the
     // desktop doesn't swap its own bytes out from under a subprocess
@@ -2227,7 +2244,7 @@ function wireAppLifecycle(
     }
     if (state.bridge === null) {
       event.preventDefault();
-      void authorizeQuitAfterFlush(() => true);
+      void authorizeQuitAfterFlush(() => true, false);
       return;
     }
 
@@ -2246,22 +2263,6 @@ function wireAppLifecycle(
       quitGate.release();
     }
   });
-}
-
-/**
- * The existing unsynced-edits intercept, as the quit transaction's first
- * step: `proceed` when nothing is unsynced after a fresh query or the user
- * chose to quit anyway, `stay-open` when they cancelled or the intercept
- * failed (the safe direction for an answer nothing here understood).
- */
-async function runUnsyncedEditsGate(
-  bridge: RunnerIpcBridge,
-): Promise<"proceed" | "stay-open"> {
-  const result = await bridge.unsyncedExitGate.run(
-    { kind: "quit", timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS },
-    () => "proceed" as const,
-  );
-  return result ?? "stay-open";
 }
 
 /**

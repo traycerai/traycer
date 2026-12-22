@@ -197,4 +197,82 @@ describe("WindowReloadProvider", () => {
       for (const cleanup of publisherCleanups) cleanup();
     }
   });
+
+  it("confirms a clean reload synchronously without awaiting the journal flush", () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const flushSpy = vi.spyOn(registry, "flushHeldBodyJournal");
+    const menu = createReloadMenu();
+    const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+    renderProvider(runnerHost, null);
+
+    act(() => menu.emit("view.reload", "reload-clean"));
+
+    expect(menu.respondToWindowReload).toHaveBeenCalledExactlyOnceWith(
+      "reload-clean",
+      "confirm",
+    );
+    expect(flushSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText("You have unsynced changes.")).toBeNull();
+  });
+
+  it("awaits heldBodyJournal flush on a dirty reload and confirms silently if the flush clears edits", async () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const mutable = buildMutableDirtyHandle("epic-journaled");
+    registry.acquire("epic-journaled", () => mutable.handle);
+    mutable.setDirty(true);
+
+    const flushDeferred = Promise.withResolvers<void>();
+    vi.spyOn(registry, "flushHeldBodyJournal").mockImplementation(
+      () => flushDeferred.promise,
+    );
+    const menu = createReloadMenu();
+    const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+    renderProvider(runnerHost, null);
+
+    act(() => menu.emit("view.reload", "reload-flushing"));
+    expect(menu.respondToWindowReload).not.toHaveBeenCalled();
+    expect(screen.queryByText("You have unsynced changes.")).toBeNull();
+
+    await act(async () => {
+      mutable.setDirty(false);
+      flushDeferred.resolve();
+      await flushDeferred.promise;
+    });
+
+    expect(menu.respondToWindowReload).toHaveBeenCalledExactlyOnceWith(
+      "reload-flushing",
+      "confirm",
+    );
+    expect(screen.queryByText("You have unsynced changes.")).toBeNull();
+  });
+
+  it.each(["cancelReload", "unmount"] as const)(
+    "drops stale reload response when %s happens mid-flush",
+    async (interruption) => {
+      const registry = __getOpenEpicRegistryForTests();
+      registry.acquire("epic-race", () => buildDirtyHandle("epic-race"));
+      const flushDeferred = Promise.withResolvers<void>();
+      vi.spyOn(registry, "flushHeldBodyJournal").mockImplementation(
+        () => flushDeferred.promise,
+      );
+      const menu = createReloadMenu();
+      const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+      const view = renderProvider(runnerHost, null);
+
+      act(() => menu.emit("view.reload", "reload-interrupted"));
+      if (interruption === "cancelReload") {
+        act(() => menu.emit("view.cancelReload", "reload-interrupted"));
+      } else {
+        view.unmount();
+      }
+
+      await act(async () => {
+        flushDeferred.resolve();
+        await flushDeferred.promise;
+      });
+
+      expect(menu.respondToWindowReload).not.toHaveBeenCalled();
+      expect(screen.queryByText("You have unsynced changes.")).toBeNull();
+    },
+  );
 });

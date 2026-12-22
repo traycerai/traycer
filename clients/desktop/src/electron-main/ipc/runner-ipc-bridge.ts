@@ -41,7 +41,6 @@ import type {
   QuitDecision,
   QuitRequest,
   UnsyncedEditsSnapshot,
-  UnsyncedEditsSnapshotEntry,
 } from "../../ipc-contracts/app-lifecycle-types";
 import { UnsyncedExitGate } from "./unsynced-exit-gate";
 import type {
@@ -776,16 +775,11 @@ export type RunnerIpcBridgeOptions =
 
 interface FreshSnapshotWaiter {
   readonly windowId: string;
-  readonly resolve: (
-    snapshot: UnsyncedEditsSnapshot,
-    heldFenceId: string | undefined,
-  ) => void;
+  readonly resolve: (snapshot: UnsyncedEditsSnapshot) => void;
   /**
-   * Settles the same promise as "did not answer" - the shape
-   * `requestFreshUnsyncedSnapshotForWindow`'s own timeout branch produces
-   * (cached ambient snapshot, `fresh: false`). `resolve` above always means
-   * the renderer actually replied, so dispose()/`pruneClosedWindowState()`
-   * cannot reuse it without lying about freshness; they call this instead.
+   * Settles the same promise as "did not answer" - the cached ambient snapshot
+   * fallback used by dispose(), markRendererUnavailable(), and
+   * pruneClosedWindowState().
    */
   readonly resolveStale: () => void;
 }
@@ -843,9 +837,7 @@ function runnerIpcFaultLog(
 
 export interface WindowUnsyncedSnapshot {
   readonly record: IpcWindowRecord;
-  readonly heldFenceId?: string;
   readonly snapshot: UnsyncedEditsSnapshot;
-  readonly fresh: boolean;
 }
 
 /**
@@ -895,46 +887,34 @@ export class RunnerIpcBridge {
   // flag - the signal is a payload-free nudge, so repeated arrivals collapse.
   pendingAuthReturnSignal = false;
   readonly appLifecycleReadyWindowIds = new Set<string>();
-  readonly exitFenceCapableWindowIds = new Set<string>();
   readonly windowCloseAttempts = new Map<string, Promise<void>>();
   readonly unsyncedEditsSnapshots = new Map<string, UnsyncedEditsSnapshot>();
-  private readonly legacyWorkRevisions = new Map<
-    string,
-    Map<string, { signature: string; revision: number }>
-  >();
-  private nextWorkRevision = 0;
-  private readonly rendererEpochs = new Map<string, number>();
+  private readonly unsyncedSnapshotListeners = new Set<() => void>();
+  private disposed = false;
+
+  isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  onUnsyncedSnapshotsChanged(listener: () => void): () => void {
+    this.unsyncedSnapshotListeners.add(listener);
+    return () => {
+      this.unsyncedSnapshotListeners.delete(listener);
+    };
+  }
+
+  private emitUnsyncedSnapshotsChanged(): void {
+    for (const listener of Array.from(this.unsyncedSnapshotListeners)) {
+      listener();
+    }
+  }
 
   recordUnsyncedSnapshot(
     windowId: string,
     snapshot: UnsyncedEditsSnapshot,
   ): void {
-    const previous = this.legacyWorkRevisions.get(windowId);
-    const current = new Map<string, { signature: string; revision: number }>();
-    for (const row of snapshot) {
-      if (!row.isDirty || row.workRevision !== undefined) continue;
-      const signature = JSON.stringify(row);
-      const last = previous?.get(row.epicId);
-      const revision =
-        last?.signature === signature ? last.revision : ++this.nextWorkRevision;
-      current.set(row.epicId, { signature, revision });
-    }
-    if (snapshot.some((row) => row.workRevision !== undefined)) {
-      this.exitFenceCapableWindowIds.add(windowId);
-    }
-    this.legacyWorkRevisions.set(windowId, current);
     this.unsyncedEditsSnapshots.set(windowId, snapshot);
-  }
-
-  workRevision(
-    windowId: string,
-    row: UnsyncedEditsSnapshotEntry,
-  ): string | number {
-    return (
-      row.workRevision ??
-      this.legacyWorkRevisions.get(windowId)?.get(row.epicId)?.revision ??
-      JSON.stringify(row)
-    );
+    this.emitUnsyncedSnapshotsChanged();
   }
 
   readonly unsyncedExitGate = new UnsyncedExitGate(this);
@@ -1382,59 +1362,41 @@ export class RunnerIpcBridge {
   }
 
   /**
-   * Mints a `requestId`, asks the renderer for a fresh registry snapshot via
-   * `getFreshUnsyncedSnapshot`, and resolves with the matching
-   * `freshUnsyncedSnapshotResponse`. On timeout the cached ambient snapshot
-   * (most-recent `setUnsyncedEditsSnapshot` push) is returned as a fallback
-   * and the cache is left untouched. On a fresh reply the cache is replaced
-   * so follow-up `hasUnsyncedEdits()` / `getUnsyncedEditsSnapshot()` reads
-   * see the authoritative state.
+   * Teardown drain: asks every ready window for a fresh snapshot with
+   * `reviewOnly: false` so reading positions, held-body journal, projections,
+   * tabs, and file recovery flush before exit. Falls back to the cached
+   * ambient snapshot per window on timeout.
    */
   requestFreshUnsyncedSnapshot(
     timeoutMs: number,
   ): Promise<UnsyncedEditsSnapshot> {
-    return this.requestFreshUnsyncedSnapshotWithFidelity(timeoutMs).then(
-      (result) => result.snapshot,
+    return this.requestWindowUnsyncedSnapshots(null, timeoutMs, {
+      reviewOnly: false,
+    }).then((results) =>
+      aggregateUnsyncedSnapshots(results.map((result) => result.snapshot)),
     );
   }
 
   /**
-   * `requestFreshUnsyncedSnapshot` plus the one fact it discards: whether
-   * EVERY window actually answered.
-   *
-   * The fan-out above resolves a non-answering window with its cached ambient
-   * row, which is the right default for the quit path - that path is racing an
-   * OS shutdown and a stale row is strictly better than blocking on a wedged
-   * renderer. It is the wrong default for a caller that has to decide whether
-   * destroying work is authorized, because a silent fallback is
-   * indistinguishable from a window that genuinely holds nothing, and the two
-   * lead to opposite decisions.
-   *
-   * So the fallback is reported rather than hidden, and the caller decides
-   * what it means. `installUpdate()` treats it as unknown-and-therefore-ask;
-   * see `unsyncableWorkAcrossWindows`.
+   * Fast pre-check poll: asks every ready window with `reviewOnly: true`
+   * (bounded journal flush only, no projection/tab/file flushes) and falls
+   * back to cached ambient snapshots on timeout.
    */
-  requestFreshUnsyncedSnapshotWithFidelity(timeoutMs: number): Promise<{
-    readonly snapshot: UnsyncedEditsSnapshot;
-    readonly anyWindowStale: boolean;
-  }> {
+  requestFreshUnsyncedSnapshotForReview(
+    timeoutMs: number,
+  ): Promise<UnsyncedEditsSnapshot> {
     return this.requestWindowUnsyncedSnapshots(null, timeoutMs, {
-      reviewOnly: false,
-    }).then((results) => ({
-      snapshot: aggregateUnsyncedSnapshots(
-        results.map((result) => result.snapshot),
-      ),
-      anyWindowStale: results.some((result) => !result.fresh),
-    }));
+      reviewOnly: true,
+    }).then((results) =>
+      aggregateUnsyncedSnapshots(results.map((result) => result.snapshot)),
+    );
   }
 
   requestWindowUnsyncedSnapshots(
     windowId: string | null,
     timeoutMs: number,
     options: {
-      readonly fenceId?: string;
       readonly reviewOnly: boolean;
-      readonly requireHostAck?: boolean;
     },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
     const records = this.windowRegistry
@@ -1442,25 +1404,12 @@ export class RunnerIpcBridge {
       .filter((record) => windowId === null || record.windowId === windowId);
     return Promise.all(
       records.flatMap((record) => {
-        if (this.appLifecycleReadyWindowIds.has(record.windowId)) {
-          return [
-            this.requestWindowSnapshot(record, timeoutMs, options).then(
-              (result) => ({ record, ...result }),
-            ),
-          ];
-        }
-        // A previously ready renderer may still have a cached dirty snapshot.
-        // Quit also needs an answer for a window that has not reported ready.
-        const snapshot = this.unsyncedEditsSnapshots.get(record.windowId);
-        return snapshot === undefined && options.requireHostAck !== true
-          ? []
-          : [
-              Promise.resolve({
-                record,
-                snapshot: snapshot ?? [],
-                fresh: false,
-              }),
-            ];
+        if (!this.appLifecycleReadyWindowIds.has(record.windowId)) return [];
+        return [
+          this.requestWindowSnapshot(record, timeoutMs, options).then(
+            (snapshot) => ({ record, snapshot }),
+          ),
+        ];
       }),
     );
   }
@@ -1584,16 +1533,10 @@ export class RunnerIpcBridge {
    * Counts the renderer resets of a window. A fence is held by one renderer:
    * a changed count means the renderer that answered is gone.
    */
-  rendererEpoch(windowId: string): number {
-    return this.rendererEpochs.get(windowId) ?? 0;
-  }
-
   markRendererUnavailable(windowId: string): void {
-    this.rendererEpochs.set(windowId, this.rendererEpoch(windowId) + 1);
     this.sandboxArtifacts.dropWindow(windowId);
     this.appLifecycleReadyWindowIds.delete(windowId);
-    this.exitFenceCapableWindowIds.delete(windowId);
-    this.legacyWorkRevisions.delete(windowId);
+    const removed = this.unsyncedEditsSnapshots.delete(windowId);
     // The reset renderer's preload realm is gone with its subscribers; a
     // reloaded one reports `listening` again when its modal re-subscribes.
     this.hostQuitListeningWindowIds.delete(windowId);
@@ -1609,12 +1552,16 @@ export class RunnerIpcBridge {
     this.settleFreshSnapshotWaitersAsStale(
       (waiter) => waiter.windowId === windowId,
     );
+    if (removed) {
+      this.emitUnsyncedSnapshotsChanged();
+    }
   }
 
   requestQuitDecision(
     target: IpcWindowRecord | null,
     kind: QuitRequest["kind"],
     snapshot: UnsyncedEditsSnapshot,
+    aggregated: boolean,
   ): Promise<QuitDecision> {
     let requestId: string | undefined;
     const contents = kind === "quit" ? target?.window.webContents : undefined;
@@ -1639,6 +1586,7 @@ export class RunnerIpcBridge {
             {
               requestId: id,
               kind,
+              aggregated,
               snapshot,
             } satisfies QuitRequest,
           );
@@ -1690,6 +1638,10 @@ export class RunnerIpcBridge {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.unsyncedEditsSnapshots.clear();
+    this.appLifecycleReadyWindowIds.clear();
+    this.unsyncedSnapshotListeners.clear();
     this.beginMarkedDraftMove = null;
     this.sandboxArtifacts.dispose();
     if (this.options.tray !== null) {
@@ -1848,23 +1800,12 @@ export class RunnerIpcBridge {
     record: IpcWindowRecord,
     timeoutMs: number,
     options: {
-      readonly fenceId?: string;
       readonly reviewOnly: boolean;
-      readonly requireHostAck?: boolean;
     },
-  ): Promise<{
-    readonly snapshot: UnsyncedEditsSnapshot;
-    readonly fresh: boolean;
-    readonly heldFenceId?: string;
-  }> {
+  ): Promise<UnsyncedEditsSnapshot> {
     const requestId = randomUUID();
-    const cachedFallback = (): {
-      readonly snapshot: UnsyncedEditsSnapshot;
-      readonly fresh: boolean;
-    } => ({
-      snapshot: this.unsyncedEditsSnapshots.get(record.windowId) ?? [],
-      fresh: false,
-    });
+    const cachedFallback = (): UnsyncedEditsSnapshot =>
+      this.unsyncedEditsSnapshots.get(record.windowId) ?? [];
     return new Promise((resolve) => {
       let settled = false;
       const timer = setTimeout(() => {
@@ -1881,15 +1822,11 @@ export class RunnerIpcBridge {
       }, timeoutMs);
       this.freshSnapshotWaiters.set(requestId, {
         windowId: record.windowId,
-        resolve: (snapshot, heldFenceId) => {
+        resolve: (snapshot) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve({
-            snapshot,
-            fresh: true,
-            ...(heldFenceId === undefined ? {} : { heldFenceId }),
-          });
+          resolve(snapshot);
         },
         resolveStale: () => {
           if (settled) return;
@@ -1905,11 +1842,7 @@ export class RunnerIpcBridge {
           RunnerHostEvent.getFreshUnsyncedSnapshot,
           {
             requestId,
-            ...(options.fenceId === undefined
-              ? {}
-              : { fenceId: options.fenceId }),
             ...(options.reviewOnly ? { reviewOnly: true } : {}),
-            ...(options.requireHostAck ? { requireHostAck: true } : {}),
           },
         )
       ) {
@@ -1925,18 +1858,6 @@ export class RunnerIpcBridge {
         resolve(cachedFallback());
       }
     });
-  }
-
-  releaseUnsyncedExitFence(windowId: string | null, fenceId: string): void {
-    for (const record of this.windowRegistry.records()) {
-      if (windowId === null || record.windowId === windowId) {
-        this.safeSendToWindow(
-          record.windowId,
-          RunnerHostEvent.releaseUnsyncedExitFence,
-          fenceId,
-        );
-      }
-    }
   }
 
   safeSendToWindow(
@@ -2122,11 +2043,11 @@ export class RunnerIpcBridge {
       this.windowRegistry.records().map((record) => record.windowId),
     );
     this.sandboxArtifacts.retainWindows(liveWindowIds);
+    let removedSnapshot = false;
     for (const windowId of this.unsyncedEditsSnapshots.keys()) {
       if (!liveWindowIds.has(windowId)) {
         this.unsyncedEditsSnapshots.delete(windowId);
-        this.exitFenceCapableWindowIds.delete(windowId);
-        this.legacyWorkRevisions.delete(windowId);
+        removedSnapshot = true;
       }
     }
     for (const windowId of this.appLifecycleReadyWindowIds) {
@@ -2148,6 +2069,9 @@ export class RunnerIpcBridge {
     this.settleFreshSnapshotWaitersAsStale(
       (waiter) => !liveWindowIds.has(waiter.windowId),
     );
+    if (removedSnapshot) {
+      this.emitUnsyncedSnapshotsChanged();
+    }
     // The jar-plane streams go with their window too. Each is the Electron
     // lifecycle owner for the native tabs that window held, so one left open
     // would hold their placement against a window that is gone.

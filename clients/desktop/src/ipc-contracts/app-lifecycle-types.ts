@@ -11,7 +11,6 @@ export interface UnsyncedEditsSnapshotEntry {
   readonly title: string;
   readonly queueSize: number;
   readonly isDirty: boolean;
-  readonly workRevision?: string;
   /**
    * Whether some part of this row can NEVER sync - a buffer retained across a
    * host re-point, whose transport was detached and for which no local
@@ -49,6 +48,7 @@ export interface QuitRequest {
   readonly requestId: string;
   readonly snapshot: UnsyncedEditsSnapshot;
   readonly kind: "quit" | "close-window";
+  readonly aggregated: boolean;
 }
 
 export interface QuitRequestWithdrawal {
@@ -68,15 +68,11 @@ export interface QuitDecisionResponse {
  */
 export interface FreshUnsyncedSnapshotRequest {
   readonly requestId: string;
-  readonly fenceId?: string;
   readonly reviewOnly?: boolean;
-  readonly requireHostAck?: boolean;
 }
 
 export interface FreshUnsyncedSnapshotResponse {
   readonly requestId: string;
-  readonly supportsExitFence?: boolean;
-  readonly heldFenceId?: string;
   readonly snapshot: UnsyncedEditsSnapshot;
 }
 
@@ -97,7 +93,6 @@ export interface AppLifecycleBridge {
   onGetFreshUnsyncedSnapshot(
     handler: (request: FreshUnsyncedSnapshotRequest) => void,
   ): Disposable;
-  onReleaseUnsyncedExitFence(handler: (fenceId: string) => void): Disposable;
   respondFreshUnsyncedSnapshot(
     reply: FreshUnsyncedSnapshotResponse,
   ): Promise<void>;
@@ -113,22 +108,11 @@ export interface AppLifecycleBridge {
 }
 
 /**
- * The cross-window unsyncable answer, WITH its own fidelity.
- *
- * Deliberately not a bare array. The caller is deciding whether to destroy
- * work, and for that decision "no window reported anything" and "a window did
- * not answer" are opposite conclusions that a bare empty array renders
- * identical. Main can only ever fall back to a cached row for a window that
- * missed its deadline, so the fallback is named here and travels with the
- * data rather than being resolved silently at the boundary.
+ * Every Epic holding work that cannot survive an update or move relaunch
+ * across ready windows (falling back to cached ambient snapshots on timeout).
  */
 export interface CrossWindowUnsyncableReport {
   readonly epics: UnsyncedEditsSnapshot;
-  /**
-   * At least one window did not answer this round and its cached row stood in.
-   * Whatever `epics` names is then only a LOWER BOUND on the work at risk.
-   */
-  readonly otherWindowsUnknown: boolean;
 }
 
 export interface AppUpdateInstallRequest extends CrossWindowUnsyncableReport {

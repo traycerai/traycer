@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -165,6 +164,11 @@ vi.mock("../../windows/window-factory", async () => {
     createMainWindow: (options: { readonly windowId: string }) => {
       const window = new Window(options.windowId, shell.nextWebContentsId);
       shell.nextWebContentsId += 1;
+      window.on("focus", () => {
+        for (const other of bootWindows()) {
+          if (other !== window) other.blur();
+        }
+      });
       shell.windows.push(window);
       return window;
     },
@@ -567,9 +571,7 @@ function invoke(
   return Promise.resolve(
     handler(
       {
-        sender: Object.assign(new EventEmitter(), {
-          id: window.webContents.id,
-        }),
+        sender: window.webContents,
         senderFrame: { parent: null },
       },
       ...args,
@@ -582,7 +584,14 @@ const WORDS: UnsyncedEditsSnapshotEntry = {
   title: "Words no server has confirmed",
   queueSize: 3,
   isDirty: true,
-  workRevision: "words-1",
+  unsyncable: false,
+};
+
+const OTHER_WORDS: UnsyncedEditsSnapshotEntry = {
+  epicId: "epic-other",
+  title: "Other unconfirmed words",
+  queueSize: 1,
+  isDirty: true,
   unsyncable: false,
 };
 
@@ -746,6 +755,105 @@ describe("quit with several windows", () => {
     expect(a.quitQuestions).toHaveLength(0);
     expect(b.quitQuestions).toHaveLength(0);
   });
+
+  it("shows one aggregated modal in the MRU dirty window when two windows hold words", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], [OTHER_WORDS]);
+    b.answer = "userConfirmedDiscard";
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(a.quitQuestions).toHaveLength(0);
+    expect(b.quitQuestions).toHaveLength(1);
+    expect(b.quitAggregated).toEqual([true]);
+    expect(b.quitEpicIds[0]).toEqual(["epic-words", "epic-other"]);
+    expect(shell.dialogCalls).toEqual([]);
+  });
+
+  it.each(["clears", "closes", "crashes"] as const)(
+    "aggregated quit modal stays open when MRU clears locally, then withdraws and quits once the other dirty window %s",
+    async (otherResolution) => {
+      const { a, b } = await bootTwoWindows([WORDS], [OTHER_WORDS]);
+      b.answer = "hold";
+
+      shell.quit();
+      await vi.waitFor(() => {
+        expect(b.heldCount).toBe(1);
+      }, UNTIL_SETTLED);
+      expect(a.quitQuestions).toHaveLength(0);
+
+      // Clearing MRU window B locally must not auto-proceed while A still holds words.
+      await b.push([]);
+      expect(shell.quitCompleted).toBe(0);
+      expect(b.withdrawnRequestIds).toEqual([]);
+
+      if (otherResolution === "clears") {
+        await a.push([]);
+      } else if (otherResolution === "closes") {
+        a.window.destroy();
+      } else {
+        a.window.emitWebContents("render-process-gone");
+      }
+
+      expect(await quitOutcome()).toBe("app quit");
+      expect(b.withdrawnRequestIds).toHaveLength(1);
+      expect(shell.dialogCalls).toEqual([]);
+    },
+  );
+
+  it("falls back to ambient snapshots on timeout with zero 'could not check' boxes", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], []);
+    a.suppressFreshReply = true;
+    b.suppressFreshReply = true;
+    a.answer = "userConfirmedDiscard";
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(a.quitQuestions).toHaveLength(1);
+    expect(b.quitQuestions).toHaveLength(0);
+    expect(shell.dialogCalls).toEqual([]);
+  });
+
+  it("skips a window that never mounted the lifecycle bridge and quits without a system box", async () => {
+    const { runDesktopStartup } = await import("../desktop-startup");
+    await runDesktopStartup();
+    expect(bootWindows()).toHaveLength(1);
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.dialogCalls).toEqual([]);
+  });
+
+  it("cancelling Quit restores hidden window visibility and focus, keeps browser guests alive, and later Quit asks afresh", async () => {
+    const { a, b } = await bootTwoWindows([], [WORDS]);
+    await invoke(
+      RunnerHostInvoke.windowsRequestFocus,
+      a.window,
+      a.window.windowId,
+    );
+    b.window.hide();
+    shell.nativeTabWindows.add(b.window.windowId);
+    b.answer = "userCancelled";
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app stayed open");
+    expect(b.window.isVisible()).toBe(false);
+    expect(b.window.isFocused()).toBe(false);
+    expect(a.window.isVisible()).toBe(true);
+    expect(a.window.isFocused()).toBe(true);
+    expect(shell.captureStarted).toBe(0);
+
+    shell.quitStayedOpen = 0;
+    await b.push([WORDS, OTHER_WORDS]);
+    b.answer = "userConfirmedDiscard";
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(b.quitEpicIds.at(-1)).toEqual(["epic-words", "epic-other"]);
+  });
 });
 
 type CloseTrigger =
@@ -793,7 +901,7 @@ describe("closing a window", () => {
       // Its words are still there for the rest of the app to see.
       expect(
         await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, b.window),
-      ).toEqual({ epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false });
+      ).toEqual({ epics: [UNSYNCABLE_WORDS] });
     },
   );
 
@@ -843,6 +951,99 @@ describe("closing a window", () => {
       expect(b.quitQuestions).toHaveLength(0);
     });
   });
+
+  it.each([
+    { label: "Close anyway", response: 0, destroyed: true },
+    { label: "Keep open", response: 1, destroyed: false },
+  ])(
+    "wedged dirty window falls back to one native prompt ($label) without touching sibling windows",
+    async ({ response, destroyed }) => {
+      const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+      a.wedged = true;
+      shell.dialogResponse = response;
+      const gone = closed(a.window);
+
+      a.window.close();
+
+      await vi.waitFor(() => {
+        expect(shell.dialogCalls).toHaveLength(1);
+      }, UNTIL_SETTLED);
+      if (destroyed) {
+        await gone;
+      } else {
+        await vi.waitFor(() => {
+          expect(a.window.isDestroyed()).toBe(false);
+        }, UNTIL_SETTLED);
+      }
+      expect(a.window.isDestroyed()).toBe(destroyed);
+      expect(b.window.isDestroyed()).toBe(false);
+      expect(shell.dialogCalls).toHaveLength(1);
+    },
+  );
+
+  it.each(["render-process-gone", "did-navigate"] as const)(
+    "closes without a native box when the renderer emits %s while the close prompt is open",
+    async (event) => {
+      const { a } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+      a.answer = "hold";
+      const gone = closed(a.window);
+
+      a.window.close();
+      await vi.waitFor(() => {
+        expect(a.heldCount).toBe(1);
+      }, UNTIL_SETTLED);
+
+      a.window.emitWebContents(event);
+      await gone;
+
+      expect(a.window.isDestroyed()).toBe(true);
+      expect(shell.dialogCalls).toEqual([]);
+    },
+  );
+
+  it("cancelling a hidden window's close restores visibility and focus, keeps browser guests alive, and a later close asks afresh", async () => {
+    const { a, b } = await bootTwoWindows([], [WORDS]);
+    await invoke(
+      RunnerHostInvoke.windowsRequestFocus,
+      a.window,
+      a.window.windowId,
+    );
+    b.window.hide();
+    shell.nativeTabWindows.add(b.window.windowId);
+    b.answer = "userCancelled";
+
+    await invoke(
+      RunnerHostInvoke.windowsRequestClose,
+      a.window,
+      b.window.windowId,
+    );
+    await vi.waitFor(() => {
+      expect(b.answers).toEqual(["userCancelled"]);
+      expect(b.window.isVisible()).toBe(false);
+      expect(a.window.isFocused()).toBe(true);
+    }, UNTIL_SETTLED);
+
+    expect(b.window.isDestroyed()).toBe(false);
+    expect(b.window.isVisible()).toBe(false);
+    expect(b.window.isFocused()).toBe(false);
+    expect(a.window.isVisible()).toBe(true);
+    expect(a.window.isFocused()).toBe(true);
+    expect(shell.captureStarted).toBe(0);
+
+    await b.push([WORDS, OTHER_WORDS]);
+    const gone = closed(b.window);
+    b.answer = "userConfirmedDiscard";
+    await vi.waitFor(async () => {
+      await invoke(
+        RunnerHostInvoke.windowsRequestClose,
+        a.window,
+        b.window.windowId,
+      );
+      expect(b.quitEpicIds.length).toBeGreaterThanOrEqual(2);
+    }, UNTIL_SETTLED);
+    await gone;
+    expect(b.quitEpicIds.at(-1)).toEqual(["epic-words", "epic-other"]);
+  });
 });
 
 describe("a relaunch", () => {
@@ -865,23 +1066,133 @@ describe("a relaunch", () => {
     await maybePromptRelocateToApplications();
   }
 
-  it("Move to Applications is vetoed before the move when a window holds words", async () => {
-    const { a } = await bootTwoWindows([WORDS], []);
-    a.answer = "userCancelled";
+  it("Move to Applications relaunches immediately when only syncable/journaled words exist", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], []);
 
     await acceptMoveToApplications();
-    // The veto comes before Electron's move: no move has been started.
-    expect(shell.relocationMoves).toBe(0);
-    await vi.waitFor(() => {
-      expect(a.answers).toEqual(["userCancelled"]);
-    }, UNTIL_SETTLED);
 
-    expect(shell.relocationMoves).toBe(0);
-    expect(shell.quitCompleted).toBe(0);
-    expect(a.quitQuestions).toHaveLength(1);
+    expect(shell.relocationMoves).toBe(1);
+    expect(await quitOutcome()).toBe("app quit");
+    expect(a.quitQuestions).toHaveLength(0);
+    expect(b.quitQuestions).toHaveLength(0);
+    // Only the initial "Move to Applications Folder" prompt showed.
+    expect(shell.dialogCalls).toHaveLength(1);
   });
 
-  it("a direct installUpdate request asks in the window that asked, and installs nothing once the person cancels", async () => {
+  it.each([
+    { label: "Cancel", response: 0, moved: 0, quit: false },
+    { label: "Move and discard", response: 1, moved: 1, quit: true },
+  ])(
+    "Move to Applications shows a relocation-specific native confirm for unsyncable work ($label)",
+    async ({ response, moved, quit }) => {
+      const { a } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+      shell.dialogDeferred = true;
+
+      const movePromise = acceptMoveToApplications();
+      await vi.waitFor(() => {
+        expect(shell.pendingDialogs).toHaveLength(1);
+      }, UNTIL_SETTLED);
+      // Accept the initial "Move to Applications Folder" dialog.
+      shell.pendingDialogs[0].resolve({ response: 0 });
+
+      await vi.waitFor(() => {
+        expect(shell.pendingDialogs).toHaveLength(2);
+      }, UNTIL_SETTLED);
+      expect(shell.dialogCalls[1]).toMatchObject({
+        type: "warning",
+        message: "Move to Applications and discard unsaved work?",
+        buttons: ["Cancel", "Move and discard"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      shell.pendingDialogs[1].resolve({ response });
+      await movePromise;
+
+      expect(shell.relocationMoves).toBe(moved);
+      expect(a.quitQuestions).toHaveLength(0);
+      if (quit) {
+        expect(await quitOutcome()).toBe("app quit");
+      } else {
+        expect(shell.quitCompleted).toBe(0);
+      }
+    },
+  );
+
+  it("Move to Applications aborts when a concurrent Quit is already in flight on entry", async () => {
+    await bootTwoWindows([], []);
+    shell.quitMode = "ask";
+    shell.hostRunning = true;
+    shell.dialogDeferred = true;
+
+    shell.quit();
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
+
+    const movePromise = acceptMoveToApplications();
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(2);
+    }, UNTIL_SETTLED);
+    // Accept "Move to Applications Folder" while Host Quit is still in flight.
+    shell.pendingDialogs[1].resolve({ response: 0 });
+    await movePromise;
+
+    expect(shell.relocationMoves).toBe(0);
+    // Cancel Host Quit so no background quit leaks after the test.
+    shell.pendingDialogs[0].resolve({ response: 2 });
+    expect(await quitOutcome()).toBe("app stayed open");
+  });
+
+  it("Move to Applications aborts when a concurrent relaunch Quit starts while the clean check is running", async () => {
+    const { a } = await bootTwoWindows([], []);
+    a.suppressFreshReply = true;
+    shell.dialogDeferred = true;
+
+    const movePromise = acceptMoveToApplications();
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
+    // Accept Move; the relocation gate enters readCrossWindowUnsyncableReport.
+    shell.pendingDialogs[0].resolve({ response: 0 });
+    await vi.waitFor(() => {
+      expect(
+        a.window.messagesOn(RunnerHostEvent.getFreshUnsyncedSnapshot),
+      ).toHaveLength(1);
+    }, UNTIL_SETTLED);
+
+    // A concurrent relaunch Quit raises quitting state before the check completes.
+    shell.installing = true;
+    shell.quit();
+    await movePromise;
+
+    expect(shell.relocationMoves).toBe(0);
+    expect(await quitOutcome()).toBe("app quit");
+  });
+
+  it("Move to Applications aborts when a concurrent relaunch Quit starts while the unsyncable confirm is open", async () => {
+    await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    shell.dialogDeferred = true;
+
+    const movePromise = acceptMoveToApplications();
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
+    shell.pendingDialogs[0].resolve({ response: 0 });
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(2);
+    }, UNTIL_SETTLED);
+
+    // Concurrent relaunch Quit starts while the native relocation confirm is open.
+    shell.installing = true;
+    shell.quit();
+    shell.pendingDialogs[1].resolve({ response: 1 });
+    await movePromise;
+
+    expect(shell.relocationMoves).toBe(0);
+    expect(await quitOutcome()).toBe("app quit");
+  });
+
+  it("a direct installUpdate request asks in the window that asked using reviewOnly polling, and installs nothing once the person cancels", async () => {
     const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
     b.installAnswer = "userCancelled";
 
@@ -889,26 +1200,56 @@ describe("a relaunch", () => {
 
     // The update confirmation reaches the initiating window (B), carrying the
     // app-wide rows - A's retained Epic included - and nobody else is asked.
-    expect(b.installPrompts).toEqual([
-      { epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false },
-    ]);
+    expect(b.installPrompts).toEqual([{ epics: [UNSYNCABLE_WORDS] }]);
     expect(
       a.window.messagesOn(RunnerHostEvent.appUpdateInstallRequested),
     ).toHaveLength(0);
     expect(a.quitQuestions).toHaveLength(0);
-    // Cancelled: nothing was handed to the updater and the app is still open.
-    // The app-wide check below is a round trip through every window, so by the
-    // time it answers the cancelled install has had its say.
+    expect(a.freshReads.every((read) => read.reviewOnly)).toBe(true);
+    expect(b.freshReads.every((read) => read.reviewOnly)).toBe(true);
     await vi.waitFor(() => {
       expect(b.answers).toEqual(["userCancelled"]);
     }, UNTIL_SETTLED);
     expect(
       await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, b.window),
-    ).toEqual({ epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false });
+    ).toEqual({ epics: [UNSYNCABLE_WORDS] });
     expect(shell.installing).toBe(false);
     expect(shell.quitRequests).toBe(0);
     expect(shell.quitCompleted).toBe(0);
   });
+
+  it("confirming installUpdate proceeds in one click with no re-confirm loop and drains the renderer once on relaunch", async () => {
+    const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    // Even if window A misses the 500ms review poll, ambient rows still catch
+    // its unsyncable work and confirming installs immediately with zero loop.
+    a.suppressFreshReply = true;
+    b.installAnswer = "userConfirmedDiscard";
+
+    await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.installing).toBe(true);
+    expect(b.installPrompts).toEqual([{ epics: [UNSYNCABLE_WORDS] }]);
+    expect(shell.dialogCalls).toEqual([]);
+    // Exactly one teardown drain (reviewOnly: false) on relaunch, not two.
+    const teardownDrains = b.freshReads.filter((read) => !read.reviewOnly);
+    expect(teardownDrains).toHaveLength(1);
+  });
+
+  it.each(["render-process-gone", "did-navigate"] as const)(
+    "installUpdate ignores a dirty window that emitted %s and installs without prompting",
+    async (event) => {
+      const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+      a.window.emitWebContents(event);
+
+      await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+
+      expect(await quitOutcome()).toBe("app quit");
+      expect(shell.installing).toBe(true);
+      expect(b.installPrompts).toEqual([]);
+      expect(shell.dialogCalls).toEqual([]);
+    },
+  );
 
   // GUARD: today's rule - the update door asks only for work that can never
   // sync; a dirty session that can still drain installs with no prompt.
@@ -962,67 +1303,24 @@ describe("a renderer that acknowledges the close question and then wedges", () =
   });
 });
 
-describe("words that appear after the last unsynced check", () => {
-  it("a quit is not decided on a stale answer when a window acquires words while the host question is open: the one system box shows and Cancel keeps the app open", async () => {
+describe("single-pass Host Quit commit", () => {
+  it("approving Host Quit exits immediately with no post-approval system box", async () => {
     const { a, b } = await bootTwoWindows([], []);
-    b.answer = "userCancelled";
     shell.quitMode = "ask";
     shell.hostRunning = true;
     shell.dialogDeferred = true;
 
     shell.quit();
-    // Both windows were clean, so the gate passed, and the host question (main
-    // asks it natively here: no window listens for the modal) is now open.
     await vi.waitFor(() => {
       expect(shell.pendingDialogs).toHaveLength(1);
     }, UNTIL_SETTLED);
     await b.push([WORDS]);
-    // The person approves the host question: keep the host running and quit.
+    // Approve the Host Quit prompt: keep the host running and quit.
     shell.pendingDialogs[0].resolve({ response: 0 });
 
-    // The last check finds words nobody was asked about, so the attempt shows
-    // the one system box instead of quitting on the earlier clean answer.
-    await vi.waitFor(() => {
-      expect(shell.pendingDialogs).toHaveLength(2);
-    }, UNTIL_SETTLED);
-    expect(shell.dialogCalls.at(-1)).toMatchObject({
-      type: "warning",
-      message: "Traycer could not check for unsaved changes.",
-      buttons: ["Quit anyway", "Cancel"],
-    });
-    expect(shell.quitCompleted).toBe(0);
-    shell.pendingDialogs[1].resolve({ response: 1 });
-
-    expect(await quitOutcome()).toBe("app stayed open");
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.dialogCalls).toHaveLength(1);
     expect(a.quitQuestions).toHaveLength(0);
-  });
-
-  it("a window that acquires words after the last read is asked, or stays open, before its browser sessions are torn down", async () => {
-    const { b } = await bootTwoWindows([], []);
-    b.answer = "hold";
-    shell.nativeTabWindows.add(b.window.windowId);
-    // The window reads as clean, and the person types the instant after.
-    b.typeAfterFreshReply = [WORDS];
-
-    b.window.close();
-    await vi.waitFor(() => {
-      expect(b.quitQuestions.length > 0 || b.window.isDestroyed()).toBe(true);
-    }, UNTIL_SETTLED);
-    // Teardown may only follow the last answer.
-    expect(shell.captureStarted).toBe(0);
-    expect(b.window.isDestroyed()).toBe(false);
-    await vi.waitFor(() => {
-      expect(b.heldCount).toBe(1);
-    }, UNTIL_SETTLED);
-    await b.answerHeld("userCancelled");
-    // A close made while the refused one is still finishing only joins it, so
-    // the person's question reaching them again is the settle point.
-    await vi.waitFor(() => {
-      b.window.close();
-      expect(b.heldCount).toBe(1);
-    }, UNTIL_SETTLED);
-
-    expect(shell.captureStarted).toBe(0);
-    expect(b.window.isDestroyed()).toBe(false);
+    expect(b.quitQuestions).toHaveLength(0);
   });
 });
