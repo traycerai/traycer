@@ -68,7 +68,7 @@ export function SandboxTile(props: {
           onClick={props.onSelect}
         />
       )}
-      <div className="flex min-h-6 min-w-0 items-center gap-2">
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2">
         {state === undefined ? null : (
           <span className={cn("flex shrink-0", DOT_TONE[state.tone])}>
             <SandboxStateDot dot={state.dot} />
@@ -77,7 +77,7 @@ export function SandboxTile(props: {
         <span
           data-testid="sandbox-status-row-name"
           className={cn(
-            "min-w-0 flex-1 truncate text-ui-sm",
+            "min-w-0 flex-1 basis-24 text-ui-sm wrap-anywhere",
             quiet
               ? "font-medium text-muted-foreground"
               : "font-semibold text-foreground",
@@ -86,7 +86,7 @@ export function SandboxTile(props: {
           {props.name}
         </span>
         {props.actions === null ? null : (
-          <div className="relative z-20 flex shrink-0 items-center">
+          <div className="relative z-20 flex max-w-full items-center">
             {props.actions}
           </div>
         )}
@@ -95,7 +95,7 @@ export function SandboxTile(props: {
         {props.worker}
       </div>
       <div className="flex min-h-4 min-w-0 items-baseline justify-between gap-2 pr-1 text-ui-xs text-muted-foreground">
-        <span className="min-w-0 truncate">
+        <span className="min-w-0">
           {pills.map((pill, index) => (
             <Fragment key={pill.word}>
               {index === 0 ? null : " · "}

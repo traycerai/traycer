@@ -522,11 +522,31 @@ function isSandboxCreatedSegment(
  * part (`assistant-turn-parts.ts`) is one, so a group never spans two parts.
  */
 function endsSandboxGroup(segment: MessageSegment): boolean {
-  if (segment.kind === "text" || segment.kind === "interview") return true;
+  switch (segment.kind) {
+    case "text":
+    case "interview":
+      return true;
+    case "approval":
+    case "file_change":
+      return segment.request !== undefined;
+    case "tool":
+      return (
+        segment.request !== undefined ||
+        segment.feedbackDraft !== null ||
+        isProposalCard(segment) ||
+        segment.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+      );
+    default:
+      return false;
+  }
+}
+
+function isProposalCard(segment: ToolSegment): boolean {
   return (
-    segment.kind === "tool" &&
-    (segment.request !== undefined ||
-      segment.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT)
+    segment.connectorProposal !== undefined ||
+    segment.deferredTriggerProposal !== undefined ||
+    segment.triggerProposal !== undefined ||
+    segment.sandboxSetupProposal !== undefined
   );
 }
 
@@ -536,13 +556,7 @@ function endsSandboxGroup(segment: MessageSegment): boolean {
  * "Used N tools".
  */
 function isHostMadeCard(segment: ToolSegment): boolean {
-  return (
-    segment.connectorProposal !== undefined ||
-    segment.deferredTriggerProposal !== undefined ||
-    segment.triggerProposal !== undefined ||
-    segment.sandboxSetupProposal !== undefined ||
-    segment.skillChange !== undefined
-  );
+  return isProposalCard(segment) || segment.skillChange !== undefined;
 }
 
 function shouldPromoteToolSegment(

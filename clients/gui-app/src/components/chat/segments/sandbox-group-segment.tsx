@@ -142,8 +142,9 @@ function SandboxTiles(props: {
 }
 
 /**
- * How many are coming up, and what they cost today once none is. Only a
- * listed sandbox has a cost, so a card with none asks for no costs.
+ * How many are coming up, and what they cost today once none is. The cost list
+ * drops a destroyed sandbox, so a card that lost one shows no total rather
+ * than one that leaves its cost out.
  */
 function SandboxGroupStatus(props: {
   readonly sandboxes: ReadonlyArray<GroupedSandbox>;
@@ -173,7 +174,7 @@ function SandboxGroupStatus(props: {
       </span>
     );
   }
-  return listed.length === 0 ? null : (
+  return listed.length < props.sandboxes.length ? null : (
     <SandboxGroupCost sandboxIds={listed.map((summary) => summary.id)} />
   );
 }
@@ -275,25 +276,29 @@ function DestroyedSandboxes(props: {
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <div className="px-2 py-1">
-        <CollapsibleTrigger
-          variant="quiet"
-          className="flex w-full min-w-0 items-center text-left text-ui-sm"
-        >
-          <Box aria-hidden className="size-4 shrink-0" />
-          <span className="shrink-0 font-medium">
-            {sandboxCountLabel(sandboxes.length)}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-ui-xs">Destroyed</span>
-          <ChevronRight
-            aria-hidden
-            className={cn(
-              "size-3.5 shrink-0 transition-transform",
-              open && "rotate-90",
-            )}
-          />
-        </CollapsibleTrigger>
-      </div>
+      <SandboxAnchors sandboxes={sandboxes}>
+        <div className="px-2 py-1">
+          <CollapsibleTrigger
+            variant="quiet"
+            className="flex w-full min-w-0 items-center text-left text-ui-sm"
+          >
+            <Box aria-hidden className="size-4 shrink-0" />
+            <span className="shrink-0 font-medium">
+              {sandboxCountLabel(sandboxes.length)}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-ui-xs">
+              Destroyed
+            </span>
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0 transition-transform",
+                open && "rotate-90",
+              )}
+            />
+          </CollapsibleTrigger>
+        </div>
+      </SandboxAnchors>
       <CollapsibleContent>
         <ul className="m-0 list-none border-t border-border/40 px-3 py-1.5">
           {sandboxes.map(({ segment, presence }) => (
@@ -318,6 +323,21 @@ function DestroyedSandboxes(props: {
         </ul>
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+/** Lands a jump to any of the sandboxes on the one thing drawn for them all. */
+function SandboxAnchors(props: {
+  readonly sandboxes: ReadonlyArray<GroupedSandbox>;
+  readonly children: ReactNode;
+}): ReactNode {
+  return props.sandboxes.reduce(
+    (inner, { segment }) => (
+      <ChatBlockNavigationAnchor blockId={segment.id}>
+        {inner}
+      </ChatBlockNavigationAnchor>
+    ),
+    props.children,
   );
 }
 

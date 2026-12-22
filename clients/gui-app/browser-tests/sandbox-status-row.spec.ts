@@ -229,7 +229,17 @@ for (const { width, across } of [
           elements.map((element) => {
             const { top, left, right, height } =
               element.getBoundingClientRect();
-            return { top, left, right, height };
+            const name = element.querySelector<HTMLElement>(
+              '[data-testid="sandbox-status-row-name"]',
+            );
+            return {
+              top,
+              left,
+              right,
+              height,
+              overflow: element.scrollWidth - element.clientWidth,
+              nameWidth: name?.offsetWidth ?? 0,
+            };
           }),
         );
       const rows = Map.groupBy(tiles, (tile) => Math.round(tile.top));
@@ -248,11 +258,15 @@ for (const { width, across } of [
         expect(
           Math.abs(row[row.length - 1].right - rightOf(outer)),
         ).toBeLessThanOrEqual(1);
+        const heights = row.map((tile) => tile.height);
+        expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(
+          1,
+        );
       }
-      const heights = tiles.map((tile) => tile.height);
-      expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(
-        1,
-      );
+      for (const tile of tiles) {
+        expect(tile.overflow).toBeLessThanOrEqual(0);
+        expect(tile.nameWidth).toBeGreaterThan(90);
+      }
     }
   });
 }

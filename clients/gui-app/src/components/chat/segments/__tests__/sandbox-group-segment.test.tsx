@@ -51,6 +51,7 @@ import {
 } from "../../../../../__tests__/create-fake-runner-host";
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { queryMountedChatBlock } from "@/components/chat/chat-navigation-highlight";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { SandboxGroupSegment } from "@/components/chat/segments/sandbox-group-segment";
@@ -1869,6 +1870,12 @@ describe("a card of several sandboxes", () => {
         .getAllByTestId("sandbox-tile-cost")
         .map((cost) => cost.textContent),
     ).toEqual(["$0.019", "$0.018"]);
+
+    // The cost list drops a destroyed sandbox, so the rest are no total.
+    serveList([row("a", {})]);
+    await act(() => queryClient.refetchQueries());
+    await waitFor(() => expect(names()).toEqual(["a", "stamped-b"]));
+    expect(headerStatus()).toBeNull();
   });
 
   it("puts the size on each tile when they differ", async () => {
@@ -1906,6 +1913,13 @@ describe("a card of several sandboxes", () => {
     );
     await act(() => queryClient.refetchQueries());
 
+    // A jump to either sandbox's block still finds where to land.
+    await region("card").findByText("2 sandboxes");
+    for (const blockId of ["block-a", "block-b"]) {
+      expect(
+        queryMountedChatBlock(document.body, blockId)?.textContent,
+      ).toContain("2 sandboxes");
+    }
     expect(await destroyedLinesOf("card")).toEqual([
       "stamped-aBy you",
       "stamped-bBy you",

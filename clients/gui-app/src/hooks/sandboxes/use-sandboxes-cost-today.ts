@@ -3,9 +3,9 @@ import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * What the sandboxes cost today together, in millicredits: the sum over those
- * the cost list holds, and `null` when it holds none of them or could not be
- * read.
+ * What the sandboxes cost today together, in millicredits, and `null` when the
+ * cost list could not be read or is missing one of them: a sum over the rest
+ * would understate it.
  */
 export function useSandboxesCostToday(
   sandboxIds: ReadonlyArray<string>,
@@ -17,7 +17,7 @@ export function useSandboxesCostToday(
   const held = (costs.data?.sandboxes ?? []).filter((row) =>
     sandboxIds.includes(row.sandboxId),
   );
-  return held.length === 0
+  return held.length < sandboxIds.length
     ? null
     : held.reduce((total, row) => total + row.todayMillicredits, 0);
 }

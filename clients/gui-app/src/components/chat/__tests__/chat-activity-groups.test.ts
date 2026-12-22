@@ -15,6 +15,7 @@ import {
   questionInput,
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
+import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import type {
   AgentMessageSend,
@@ -83,6 +84,26 @@ describe("created sandboxes", () => {
       {
         ...toolSegment("message", "traycer_request_input", {}),
         request: stampOf("request-1", questionInput(null, []), null),
+      },
+    ],
+    [
+      "a permission request",
+      {
+        id: "message",
+        kind: "approval" as const,
+        toolName: "traycer_sandbox_create",
+        description: null,
+        inputSummary: null,
+        inputDetail: null,
+        decision: null,
+        request: stampOf("request-1", questionInput(null, []), null),
+      },
+    ],
+    [
+      "a setup proposal",
+      {
+        ...toolSegment("message", "sandbox_setup_propose", {}),
+        sandboxSetupProposal: sandboxSetupProposalStamp,
       },
     ],
   ])("start a new card after %s", (_label, message) => {

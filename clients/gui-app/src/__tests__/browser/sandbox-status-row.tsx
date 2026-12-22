@@ -5,6 +5,7 @@ import {
   SandboxStatusRow,
   SandboxStatusRowButtonsView,
 } from "@/components/sandboxes/sandbox-status-row";
+import { Button } from "@/components/ui/button";
 import { SandboxTile } from "@/components/sandboxes/sandbox-tile";
 import { SandboxTileList } from "@/components/sandboxes/sandbox-tile-list";
 import {
@@ -289,7 +290,18 @@ export function Tiles(props: { readonly width: string }): ReactElement {
                   shape={null}
                   cost="$0.019"
                   onSelect={() => undefined}
-                  actions={null}
+                  actions={
+                    // As a wait for capacity whose cancel failed: longer than
+                    // the room beside a name.
+                    item.id === "suspended" ? (
+                      <span className="inline-flex flex-wrap items-center gap-2 text-ui-xs">
+                        <Button type="button" variant="outline" size="sm">
+                          Cancel
+                        </Button>
+                        <span>Couldn&apos;t cancel the wait. Try again.</span>
+                      </span>
+                    ) : null
+                  }
                   notice={null}
                   quiet={item.quiet}
                 />
