@@ -8960,4 +8960,230 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     expect(servingTrace(authority.events, from)).toEqual([]);
     authority.dispose();
   });
+
+  it("clears finalStop on a successful local ensure after >64 s away without looping, while keeping the stopped instance fenced", async () => {
+    type EnsureOutcome =
+      | { readonly ok: true }
+      | {
+          readonly ok: false;
+          readonly reason: string;
+          readonly deferred: boolean;
+        };
+    const clock = createFakeAuthorityClock(0);
+    const outage = controllableOutage();
+    const pendingEnsures: PromiseWithResolvers<EnsureOutcome>[] = [];
+    let ensureCalls = 0;
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      localHostEnsure: {
+        ensureReady: () => {
+          ensureCalls += 1;
+          const request = Promise.withResolvers<EnsureOutcome>();
+          pendingEnsures.push(request);
+          return request.promise;
+        },
+      },
+      localHostOutage: outage.signal,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+
+    async function settleNextEnsure(outcome: EnsureOutcome): Promise<void> {
+      const request = pendingEnsures.shift();
+      if (request === undefined) throw new Error("expected a pending ensure");
+      outage.set(true);
+      outage.set(false);
+      request.resolve(outcome);
+      await request.promise;
+    }
+
+    function localLeaseTransitions(from: number): string[] {
+      const statuses: string[] = [];
+      for (const event of authority.events.slice(from)) {
+        if (event.kind !== "leases") continue;
+        const status = findLease(event.leases, "L")?.status;
+        if (status !== undefined && statuses[statuses.length - 1] !== status) {
+          statuses.push(status);
+        }
+      }
+      return statuses;
+    }
+
+    poolOpen(authority, window);
+    const fromStart = authority.events.length;
+    establish(authority, window, "L", "instance-1");
+    await settleNextEnsure({ ok: true });
+    expect(serving(authority)).toEqual(OWN);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+
+    // Graceful host shutdown: session closes and final-stop arrives for instance-1.
+    clock.advance(1_000);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "instance-1", "lost", clock.now()),
+    );
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    expect(engine.snapshot().departedHostIds).toEqual(["L"]);
+
+    // Host stays down for 69 s (> 64 s, so no lingering session survives).
+    clock.advance(9_000);
+    await settleNextEnsure({
+      ok: false,
+      reason: "not-service-run",
+      deferred: true,
+    });
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    await settleNextEnsure({
+      ok: false,
+      reason: "not-service-run",
+      deferred: true,
+    });
+
+    // At 69 s after final-stop the host is back when the retry hold expires.
+    const ensuresBeforeReturn = ensureCalls;
+    const eventsAtReturn = authority.events.length;
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+
+    let drained = 0;
+    while (pendingEnsures.length > 0 && drained < 20) {
+      drained += 1;
+      await settleNextEnsure({ ok: true });
+    }
+
+    expect(ensureCalls - ensuresBeforeReturn).toBe(1);
+    expect(pendingEnsures).toHaveLength(0);
+    expect(localLeaseTransitions(eventsAtReturn)).toEqual([
+      "restarting-expected",
+      "dead",
+      "connecting",
+    ]);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
+
+    // Late frames from the stopped process remain fenced by stoppedHostInstanceIds.
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    engine.ingestEvidence("window", window, {
+      kind: "dial",
+      hostId: "L",
+      attemptId: "late-old-dial",
+      absentParkId: null,
+      outcome: "success",
+      transportKind: "local-ws",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    establish(authority, window, "L", "instance-1");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
+    expect(ensureCalls - ensuresBeforeReturn).toBe(1);
+
+    // A session from the new host process restores readiness and returns servingPeer.
+    establish(authority, window, "L", "instance-2");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    clock.advance(1);
+    expect(serving(authority)).toEqual(OWN);
+    expect(servingTrace(authority.events, fromStart)).toEqual([
+      "L",
+      "pool",
+      "L",
+    ]);
+    expect(ensureCalls - ensuresBeforeReturn).toBe(1);
+
+    authority.dispose();
+  });
+
+  it("keeps unscoped local-ws sockets from making a draining old host ready when ensure returns ok before /rpc closes", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      localHostEnsure: ensure.port,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+
+    poolOpen(authority, window);
+    establish(authority, window, "L", "instance-1");
+    // Unscoped raw unary /rpc socket (LocalHostLiveness, hostInstanceId === undefined).
+    engine.ingestEvidence("window", window, {
+      kind: "session",
+      hostId: "L",
+      sessionId: "local-ws:rpc-1",
+      transition: "established",
+      transportKind: "local-ws",
+      at: clock.now(),
+    });
+    await ensure.resolve(true);
+    expect(serving(authority)).toEqual(OWN);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+
+    // Stream tears down and announces final-stop, while /rpc (and pid.json) is still draining.
+    clock.advance(1_000);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "instance-1", "lost", clock.now()),
+    );
+    engine.ingestEvidence("window", window, {
+      kind: "final-stop",
+      hostId: "L",
+      hostInstanceId: "instance-1",
+      at: clock.now(),
+    });
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+    expect(ensure.calls.count).toBe(2);
+
+    // Shutdown-drain window (~500 ms): ensure probes the draining old host and returns ok,
+    // and another unscoped /rpc socket opens before rpcHandle.close() finishes.
+    clock.advance(400);
+    await ensure.resolve(true);
+    engine.ingestEvidence("window", window, {
+      kind: "session",
+      hostId: "L",
+      sessionId: "local-ws:rpc-2",
+      transition: "established",
+      transportKind: "local-ws",
+      at: clock.now(),
+    });
+
+    // Lease moves out of dead without looping, and never becomes ready on unscoped /rpc sockets.
+    expect(ensure.calls.count).toBe(2);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
+    expect(serving(authority)).toEqual({ kind: "pool" });
+
+    // Only an authenticated replacement OPEN_ACK lifts the fence and restores readiness.
+    establish(authority, window, "L", "instance-2");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(serving(authority)).toEqual(OWN);
+
+    authority.dispose();
+  });
 });

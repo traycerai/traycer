@@ -566,6 +566,16 @@ interface HostEvidence {
   /** Authority-local deadline of the current tombstone episode, if any. */
   restartEpisodeEndsAt: number | null;
   finalStop: boolean;
+  /**
+   * Blocks unauthenticated raw sockets (`hostInstanceId === undefined`, such as
+   * `ws-rpc-client`'s `LocalHostLiveness`) from counting as live sessions after
+   * `final-stop` until an authenticated replacement `OPEN_ACK` arrives. Kept
+   * separate from `finalStop` so a local `ensure` returning `ok` (including
+   * during the old host's shutdown drain before `/rpc` closes) moves the lease
+   * to `connecting` without letting a lingering raw `/rpc` socket promote it
+   * to `ready`.
+   */
+  awaitingAuthenticatedSession: boolean;
   /** Retain terminal IDs through recovery so delayed proof cannot revive them. */
   readonly stoppedHostInstanceIds: Set<string>;
   /**
@@ -603,6 +613,7 @@ function emptyHostEvidence(): HostEvidence {
     compat: null,
     restartEpisodeEndsAt: null,
     finalStop: false,
+    awaitingAuthenticatedSession: false,
     stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
@@ -1437,7 +1448,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private hasLiveSession(hostId: string): boolean {
     return this.hasMatchingLiveSession(
       hostId,
-      this.evidence.get(hostId)?.finalStop === true,
+      this.evidence.get(hostId)?.awaitingAuthenticatedSession === true,
     );
   }
 
@@ -1567,6 +1578,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // listeners. Only an authenticated replacement session clears the stop.
     if (sessionEstablished && hostInstanceId !== undefined) {
       evidence.finalStop = false;
+      evidence.awaitingAuthenticatedSession = false;
     }
     // The latch, set at the one funnel every proof kind already passes
     // through, so no producer has to remember it separately.
@@ -1907,6 +1919,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // The order in which earlier dials and tear-down reports arrived is inert.
     if (!this.hasMatchingLiveSession(hostId, true)) {
       evidence.finalStop = true;
+      evidence.awaitingAuthenticatedSession = true;
     }
   }
 
@@ -3245,7 +3258,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // reporting that it converged the host to ready, in-process. Without it
       // the stale refusal streak would keep the lease `dead` until something
       // happened to dial the host - and while a remote is serving, nothing
-      // would.
+      // would. It also retires `finalStop` for a local computer coming back
+      // after every lingering session closed; `awaitingAuthenticatedSession`
+      // and `stoppedHostInstanceIds` stay armed until an authenticated
+      // replacement `OPEN_ACK` arrives.
+      this.hostEvidence(token.hostId).finalStop = false;
       this.onHostProvedAlive(token.hostId, undefined, false);
       // F5: STABILITY STARTS AT PROOF OF LIFE, not at the request.
       // `trackUsability` refreshes the mark on every transaction while the
