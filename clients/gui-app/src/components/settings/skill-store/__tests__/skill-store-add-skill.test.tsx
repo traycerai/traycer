@@ -360,9 +360,14 @@ describe("Add skill dialog", () => {
       ),
     ]);
     await within(dialog).findByText("deploy-notes");
-    const changes = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(changes)).toBe("Supervised");
-    expect(changes.hasAttribute("disabled")).toBe(true);
+    await waitFor(() => {
+      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+        "Supervised",
+      );
+    });
+    expect(
+      labeledModeSelectOf(dialog, "Changes").hasAttribute("disabled"),
+    ).toBe(true);
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
@@ -388,10 +393,13 @@ describe("Add skill dialog", () => {
       ),
     ]);
     await within(dialog).findByText("deploy-notes");
-    const changes = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(changes)).toBe("Supervised");
+    await waitFor(() => {
+      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+        "Supervised",
+      );
+    });
 
-    await user.click(changes);
+    await user.click(labeledModeSelectOf(dialog, "Changes"));
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
     ).toEqual([

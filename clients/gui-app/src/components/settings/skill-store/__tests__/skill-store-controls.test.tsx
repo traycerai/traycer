@@ -174,14 +174,13 @@ describe("a skill's setting dropdown follows its reviewer flag alone, and Remove
 
     chooseSkillMode(dialog, "supervised");
     await findNotice("Set to Supervised.");
-    const restore = within(dialog).getByRole("button", {
-      name: "Restore this version",
-    });
+    const restore = () =>
+      within(dialog).getByRole("button", { name: "Restore this version" });
     await waitFor(() => {
-      expect(restore.hasAttribute("aria-disabled")).toBe(false);
-      expect(restore.hasAttribute("disabled")).toBe(false);
+      expect(restore().hasAttribute("aria-disabled")).toBe(false);
+      expect(restore().hasAttribute("disabled")).toBe(false);
     });
-    await user.click(restore);
+    await user.click(restore());
 
     await findNotice("Restored");
     expect(shell.writes().at(-1)).toEqual({
