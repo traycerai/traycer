@@ -41,11 +41,14 @@ import {
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { SettingsMasterDetail } from "@/components/settings/settings-master-detail";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import {
+  OverflowButtonTooltip,
+  TruncatedTextWithTooltip,
+} from "@/components/settings/truncated-text-with-tooltip";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -2053,64 +2056,5 @@ function CloudHostsPreviewSection(props: {
         })}
       </div>
     </section>
-  );
-}
-
-function TruncatedTextWithTooltip(props: {
-  readonly text: string;
-  readonly className: string;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLSpanElement | null>(null);
-  return (
-    <TooltipWrapper
-      label={props.text}
-      side="top"
-      sideOffset={4}
-      align="center"
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) {
-          setOpen(false);
-          return;
-        }
-        const el = ref.current;
-        setOpen(el !== null && el.scrollWidth > el.clientWidth);
-      }}
-    >
-      <span ref={ref} className={props.className}>
-        {props.text}
-      </span>
-    </TooltipWrapper>
-  );
-}
-
-function OverflowButtonTooltip(props: {
-  readonly label: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLSpanElement | null>(null);
-  return (
-    <TooltipWrapper
-      label={props.label}
-      side="top"
-      sideOffset={4}
-      align="center"
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) {
-          setOpen(false);
-          return;
-        }
-        const host = containerRef.current;
-        const target = host?.querySelector<HTMLElement>(".truncate") ?? host;
-        setOpen(target !== null && target.scrollWidth > target.clientWidth);
-      }}
-    >
-      <span ref={containerRef} className="inline-flex max-w-full min-w-0">
-        {props.children}
-      </span>
-    </TooltipWrapper>
   );
 }

@@ -47,6 +47,7 @@ import type {
   SettingsSidebarMode,
   SettingsSidebarVariant,
 } from "@/components/settings/settings-sidebar";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -231,9 +232,10 @@ function EnvironmentGroup(
           className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <ArrowLeft className="size-3 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">
-            {`${returnTarget.envLabel} · This Mac`}
-          </span>
+          <TruncatedTextWithTooltip
+            text={`${returnTarget.envLabel} · This Mac`}
+            className="min-w-0 truncate"
+          />
         </button>
       )}
       {status.moved === null ? null : (
@@ -278,7 +280,12 @@ function useSwitcherDisplay(input: {
     const localRow = input.localRows.find((row) => row.hostId === pick.hostId);
     return {
       tileKind: "local",
-      titleNode: <span className="min-w-0 truncate">{pick.hostName}</span>,
+      titleNode: (
+        <TruncatedTextWithTooltip
+          text={pick.hostName}
+          className="min-w-0 truncate"
+        />
+      ),
       subtitle: localRow?.kind === "setup" ? localRow.subtitle : "Local",
     };
   }
@@ -297,7 +304,10 @@ function useSwitcherDisplay(input: {
         teamLabel === null ? (
           <InvitedTeamNameLabel environmentId={pick.environmentId} />
         ) : (
-          <span className="min-w-0 truncate">{teamLabel}</span>
+          <TruncatedTextWithTooltip
+            text={teamLabel}
+            className="min-w-0 truncate"
+          />
         ),
       subtitle: viewOnly ? "Team · View only" : "Team",
     };

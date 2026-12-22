@@ -2026,6 +2026,10 @@ export function HostOverviewPanel(props: {
               //
               // Otherwise today's staged-wait force.
               onForceUpdate: localForegroundRun ? null : parkForceControl,
+              onInstallationHelp:
+                cliFloorBlocked && props.tab !== "updates"
+                  ? () => setDoctorOpen(true)
+                  : null,
               foregroundHeldFinish,
             }
       }

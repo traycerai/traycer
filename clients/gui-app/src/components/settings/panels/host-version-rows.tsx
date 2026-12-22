@@ -82,7 +82,8 @@ export function HostVersionRows(props: {
       <div
         className={cn(
           "text-ui-sm text-muted-foreground",
-          embedded && `${padX} py-3`,
+          embedded && padX,
+          embedded && "py-3",
         )}
       >
         No versions available.
@@ -117,7 +118,10 @@ export function HostVersionRows(props: {
       {props.totalCount > rows.length || props.showAll ? (
         <div
           data-version-rows-toggle-band=""
-          className={cn(embedded && `${padX} border-t border-border/40 py-2`)}
+          className={cn(
+            embedded && "border-t border-border/40 py-2",
+            embedded && padX,
+          )}
         >
           <Button
             variant="ghost"

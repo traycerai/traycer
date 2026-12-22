@@ -2224,7 +2224,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(stay.textContent).not.toContain("host-mcp-6");
   });
 
-  it("hides Who can reach this host when remote_access is unchanged", async () => {
+  it("keeps Who can reach this host visible when moving between two same-named teams with different environment ids", async () => {
     mountRoutesDialog({
       snapshot: makeEffectiveSnapshot({
         hostId: TEST_HOST_ID,
@@ -2271,8 +2271,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     });
     await screen.findByTestId("one-plan-move-review-body");
     expect(
-      screen.queryByTestId("one-plan-move-section-remote-access"),
-    ).toBeNull();
+      screen.getByTestId("one-plan-move-section-remote-access"),
+    ).toBeTruthy();
   });
 
   it("includes nouns in every team-move review subtitle clause (replaced, stay, already the same)", async () => {

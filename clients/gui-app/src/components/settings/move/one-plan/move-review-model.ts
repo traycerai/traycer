@@ -325,6 +325,13 @@ function cloudReviewSubtitle(input: {
   return subtitle.length > 0 ? subtitle : null;
 }
 
+function remoteAccessChanged(plan: OnePlanMovePlan, remote: MoveRow): boolean {
+  return (
+    (remote.before ?? "") !== (remote.after ?? "") ||
+    plan.direction === "team_to_team"
+  );
+}
+
 export function buildMoveReview(input: {
   readonly plan: OnePlanMovePlan;
   readonly hostName: string;
@@ -334,7 +341,7 @@ export function buildMoveReview(input: {
   const dn = destinationLabel(destination);
   const sections: MoveReviewSection[] = [];
   const remote = rowsIn(plan, "remote_access").at(0);
-  if (remote !== undefined && (remote.before ?? "") !== (remote.after ?? "")) {
+  if (remote !== undefined && remoteAccessChanged(plan, remote)) {
     sections.push({
       kind: "remote_access",
       before: remote.before ?? "",
