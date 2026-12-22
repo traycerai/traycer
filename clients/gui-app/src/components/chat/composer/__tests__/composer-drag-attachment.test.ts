@@ -632,6 +632,13 @@ describe("mentionAttachmentFromDragSource for a chat's changed file", () => {
       }),
     },
     {
+      what: "a relative path, which names no folder",
+      tile: makeSnapshotCumulativeDiffTile({
+        ...CHAT,
+        filePath: "packages/app/src/a.ts",
+      }),
+    },
+    {
       what: "a file on another computer",
       tile: makeSnapshotCumulativeDiffTile({
         ...CHAT,

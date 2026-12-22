@@ -40,7 +40,7 @@ import {
   sameChatIdentity,
   taskChatIdentity,
 } from "@/components/task-bots/chat-authority";
-import { getBasename } from "@/lib/path/cross-platform-path";
+import { getBasename, isAbsolutePath } from "@/lib/path/cross-platform-path";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { workspaceFileRefFromLinkPath } from "@/components/epic-canvas/workspace-file/workspace-file-link-ref";
 import {
@@ -264,9 +264,10 @@ function gitDiffMention(
 }
 
 /**
- * The file a chat changed, when it is in one of the box's folders. Neither a
- * diff of many files nor an artifact's diff (`snapshot-hash`) is one file the
- * @-menu offers.
+ * The file a chat changed, when it is in one of the box's folders; a relative
+ * path, which an imported chat can hold, does not say which folder it is in.
+ * Neither a diff of many files nor an artifact's diff (`snapshot-hash`) is one
+ * file the @-menu offers.
  */
 function snapshotDiffMention(
   tile: SnapshotDiffTileRef,
@@ -279,6 +280,7 @@ function snapshotDiffMention(
   ) {
     return null;
   }
+  if (!isAbsolutePath(tile.diff.filePath)) return null;
   const file = workspaceFileRefFromLinkPath(
     target.hostId,
     target.mentionRoots,

@@ -22,7 +22,7 @@ export function OpenableArtifactTitle(props: {
       epicId: useOpenEpicId(),
       viewTabId: useEpicViewTabId(),
       identity: display.artifact,
-      enabled: true,
+      enabled: display.canOpen,
     });
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (

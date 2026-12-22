@@ -1362,9 +1362,10 @@ describe("root dnd commits - header strip", () => {
     // Atomic open: the single store write carries the insert index; no
     // follow-up moveOpenTab (which exposed a transient appended order to the
     // tab-sync subscriber).
+    const anyInstanceId: unknown = expect.any(String);
     expect(testState.canvasStore.openTileInNewTab).toHaveBeenCalledWith(
       EPIC_ID,
-      GIT_DIFF_TILE,
+      { ...GIT_DIFF_TILE, instanceId: anyInstanceId },
       1,
     );
     expect(testState.canvasStore.moveOpenTab).not.toHaveBeenCalled();

@@ -3,7 +3,10 @@ import {
   DIFF_TILE_DND_TYPE,
   readEpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { commitResolvedCanvasDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
+import {
+  commitHeaderStripDrop,
+  commitResolvedCanvasDrop,
+} from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -62,21 +65,25 @@ function openSideBySide(left: EpicCanvasTileRef, right: EpicCanvasTileRef) {
   return { tabId, leftPaneId: leftPane.id, rightPaneId: rightPane.id };
 }
 
-/** Drops the dragged diff in the middle of `paneId`, which holds one tab. */
-function dropOnPane(tabId: string, paneId: string, tile: SnapshotDiffTileRef) {
+function diffDrag(viewTabId: string, tile: SnapshotDiffTileRef) {
   const source = readEpicCanvasDragSourceData({
     kind: DIFF_TILE_DND_TYPE,
     epicId: EPIC_ID,
-    viewTabId: tabId,
+    viewTabId,
     tile,
   });
   if (source === null) throw new Error("the drag payload was refused");
+  return source;
+}
+
+/** Drops the dragged diff in the middle of `paneId`, which holds one tab. */
+function dropOnPane(tabId: string, paneId: string, tile: SnapshotDiffTileRef) {
   const navigateNested = vi.fn<NavigateNestedFocus>(
     (_epicId, _tabId, prepare) => prepare(),
   );
   const committed = commitResolvedCanvasDrop(
     {
-      source,
+      source: diffDrag(tabId, tile),
       target: {
         kind: "artifact-tab-group-body",
         viewTabId: tabId,
@@ -131,5 +138,20 @@ describe("dropping a changed file's diff", () => {
     expect(
       collectPanes(canvasFor(tabId).root).map((pane) => pane.tabInstanceIds),
     ).toEqual([[CHAT_TILE.instanceId, open.instanceId]]);
+  });
+
+  it("gives each header tab it opens its own instance of the diff", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+    // One payload for both drops, as a row that stays mounted carries.
+    const source = diffDrag(tabId, changedFileDiff());
+
+    const instanceIds = [1, 2].flatMap((insertIndex) => {
+      const opened = commitHeaderStripDrop(source, insertIndex);
+      if (opened === null) throw new Error("the header strip refused the drop");
+      return Object.keys(canvasFor(opened.tabId).tilesByInstanceId);
+    });
+
+    expect(instanceIds).toHaveLength(2);
+    expect(instanceIds[0]).not.toBe(instanceIds[1]);
   });
 });

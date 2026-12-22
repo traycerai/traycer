@@ -174,7 +174,11 @@ export function sourceToTileRef(
   if (source.kind === TERMINAL_TILE_DND_TYPE) return source.tile;
   if (source.kind === BROWSER_TILE_DND_TYPE) return source.tile;
   if (source.kind === SIMULATOR_TILE_DND_TYPE) return source.tile;
-  if (source.kind === DIFF_TILE_DND_TYPE) return source.tile;
+  if (source.kind === DIFF_TILE_DND_TYPE) {
+    // Fresh per call (constraint C2): a control carries one ref for as long as
+    // it is mounted, and its next drop may open in another header tab.
+    return { ...source.tile, instanceId: uuidv4() };
+  }
   // The ref was minted at the menu row; the drop dedupes on its content id
   // (the command id), so an already-open output window moves rather than
   // doubling.
