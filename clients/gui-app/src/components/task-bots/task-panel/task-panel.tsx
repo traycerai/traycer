@@ -84,6 +84,7 @@ import {
   useTeammateTaskBots,
 } from "./use-teammate-task-bots";
 import { TaskAttentionScope } from "./task-attention-scope";
+import { TaskBotsSearchDraftScope } from "./task-bots-search-draft-scope";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   TaskPanelCanvasScreenProvider,
@@ -103,13 +104,15 @@ export function TaskPanel(props: {
 }): ReactNode {
   const chats = useOpenTaskChatRows();
   return (
-    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <TaskPanelCanvasScreenProvider>
-        <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
-          <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
-        </TaskAttentionScope>
-      </TaskPanelCanvasScreenProvider>
-    </TaskChatIndicatorScope>
+    <TaskBotsSearchDraftScope>
+      <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
+        <TaskPanelCanvasScreenProvider>
+          <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
+            <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+          </TaskAttentionScope>
+        </TaskPanelCanvasScreenProvider>
+      </TaskChatIndicatorScope>
+    </TaskBotsSearchDraftScope>
   );
 }
 
