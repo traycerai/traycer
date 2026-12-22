@@ -167,6 +167,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   }) => options.select({ location: { pathname: "/epics" } }),
 }));
 
+const pointer = vi.hoisted(() => ({ coarse: false }));
+vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-coarse-pointer")>()),
+  useCoarsePointer: () => pointer.coarse,
+}));
 const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
   archiveMany: vi.fn(),
@@ -461,6 +466,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  pointer.coarse = false;
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
   coolAllEpics();
@@ -546,6 +552,39 @@ it("hides promotion if the host reconnects without branch support", async () => 
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(sends.placement).not.toHaveBeenCalled();
+});
+
+it("on touch, excludes descendants and moves to a thread of another bot", async () => {
+  pointer.coarse = true;
+  warmTaskWith([
+    thread("child", "Child", { originThreadId: LIVE }),
+    bot("other", "Engineering", {}),
+    thread("target", "Payments", { threadOf: "other" }),
+  ]);
+  renderTab("bots", true);
+  openContext(LIVE);
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Move thread…" }),
+  );
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(within(picker).queryByRole("option", { name: /Child/ })).toBeNull();
+  await userEvent.selectOptions(
+    picker,
+    within(picker).getByRole("option", { name: "Engineering / Payments" }),
+  );
+  expect(sends.placement).toHaveBeenCalledWith(
+    {
+      epicId: EPIC_ID,
+      chatId: LIVE,
+      hostId: HOST,
+      newParentId: "target",
+      threadAction: "move",
+    },
+    expect.anything(),
+  );
 });
 
 it("dismisses promotion when edit permission is lost", async () => {

@@ -13,9 +13,14 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { TaskChatRow } from "./task-bots-model";
 
+type ThreadSource = Pick<
+  EpicCanvasSidebarNodeDragData,
+  "hostId" | "ownerUserId" | "nodeId"
+>;
+
 function eligible(
   state: OpenEpicState,
-  drag: EpicCanvasSidebarNodeDragData,
+  drag: ThreadSource,
   id: string,
 ): ChatProjection | null {
   const chats = state.chats.byId;
@@ -37,7 +42,7 @@ function eligible(
 // for descendants on every pointer move.
 function validParent(
   state: OpenEpicState,
-  drag: EpicCanvasSidebarNodeDragData,
+  drag: ThreadSource,
   target: ChatProjection,
 ): boolean {
   if (target.chatKind === "bot") return true;
@@ -55,6 +60,23 @@ function validParent(
     row = parent;
   }
   return false;
+}
+
+export function threadDestination(
+  state: OpenEpicState,
+  source: ThreadSource,
+  id: string,
+) {
+  const chat = eligible(state, source, source.nodeId);
+  const target = eligible(state, source, id);
+  if (
+    chat?.chatKind !== "thread" ||
+    !target ||
+    id === (chat.originThreadId ?? chat.threadOf) ||
+    !validParent(state, source, target)
+  )
+    return null;
+  return target;
 }
 
 export interface ThreadDrop {
@@ -103,15 +125,8 @@ export function useThreadDrop(input: {
     if (!handle || !row || input.isSetAside(row) || !accepts(source))
       return null;
     const state = handle.store.getState();
-    const chat = state.chats.byId[source.nodeId];
-    const target = eligible(state, source, row.id);
-    if (
-      !target ||
-      row.hostId !== target.hostId ||
-      row.userId !== target.userId ||
-      row.id === (chat.originThreadId ?? chat.threadOf) ||
-      !validParent(state, source, target)
-    )
+    const target = threadDestination(state, source, row.id);
+    if (!target || row.hostId !== target.hostId || row.userId !== target.userId)
       return null;
     return {
       hostId: source.hostId,

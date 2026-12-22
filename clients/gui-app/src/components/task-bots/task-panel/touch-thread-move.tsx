@@ -1,0 +1,84 @@
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  useThreadPlacement,
+  useThreadPlacementSupported,
+} from "@/hooks/epic/use-epic-chat-mutations";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { threadDestination } from "./use-thread-drop";
+
+export function TouchThreadMove({
+  epicId,
+  chatId,
+  close,
+}: {
+  epicId: string;
+  chatId: string;
+  close: () => void;
+}) {
+  const handle = useOpenEpicHandle();
+  const chats = useEpicStore((state) => state.chats.byId);
+  const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  const hostId = chat?.hostId;
+  const supported = useThreadPlacementSupported(hostId ?? null);
+  const mutation = useThreadPlacement();
+  const source = hostId
+    ? { hostId, nodeId: chatId, ownerUserId: chat.userId }
+    : null;
+  const choices =
+    source && supported
+      ? Object.values(chats).filter((row) =>
+          threadDestination(handle.store.getState(), source, row.id),
+        )
+      : [];
+  return (
+    <div className="flex w-full items-center gap-1">
+      <select
+        className="min-w-0 flex-1 bg-background text-ui-sm"
+        aria-label="Move thread to"
+        disabled={!choices.length || mutation.isPending}
+        value=""
+        onChange={(event) => {
+          const newParentId = event.target.value;
+          if (
+            !source ||
+            !supported ||
+            !threadDestination(handle.store.getState(), source, newParentId)
+          )
+            return;
+          mutation.mutate(
+            {
+              epicId,
+              chatId,
+              hostId: source.hostId,
+              newParentId,
+              threadAction: "move",
+            },
+            {
+              onSuccess: (result) => {
+                if (!result.updated) toast.error("Couldn't move thread.");
+                else close();
+              },
+            },
+          );
+        }}
+      >
+        <option disabled value="">
+          {choices.length ? "Move thread to…" : "No destinations available"}
+        </option>
+        {choices.map((row) => (
+          <option key={row.id} value={row.id}>
+            {row.threadOf
+              ? (chats[row.threadOf]?.title || "Untitled bot") + " / "
+              : "Bot · "}
+            {row.title || "Untitled"}
+          </option>
+        ))}
+      </select>
+      <Button variant="ghost" disabled={mutation.isPending} onClick={close}>
+        Cancel
+      </Button>
+    </div>
+  );
+}

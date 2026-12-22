@@ -1,4 +1,5 @@
-import { Bot } from "lucide-react";
+import { TouchThreadMove } from "./touch-thread-move";
+import { Bot, FolderInput } from "lucide-react";
 import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
 import { ThreadPlacementDialog } from "./thread-placement-dialog";
 import { useState, use, useCallback, useRef, type ReactNode } from "react";
@@ -98,11 +99,20 @@ export function ManagedThreadRow(props: {
     commit: commitRename,
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
-  const [promoting, setPromoting] = useState(false);
-  if (!canMutate && promoting) setPromoting(false);
+  const [action, setAction] = useState<"move" | "promote" | null>(null);
+  if (action && (!canMutate || (action === "move" && !pressOpensMenu)))
+    setAction(null);
   useOverlayAnchorHold(
-    promoting || isRenaming || deletion.open || deletion.pending,
+    action !== null || isRenaming || deletion.open || deletion.pending,
   );
+  if (action === "move")
+    return (
+      <TouchThreadMove
+        epicId={epicId}
+        chatId={chatId}
+        close={() => setAction(null)}
+      />
+    );
   return (
     <>
       <SidebarRowMenuHost
@@ -112,7 +122,7 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
-              onPromote={() => setPromoting(true)}
+              onPlacement={setAction}
               epicId={epicId}
               chatId={chatId}
               canMutate={canMutate}
@@ -155,7 +165,7 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
-            onPromote={() => setPromoting(true)}
+            onPlacement={setAction}
             epicId={epicId}
             chatId={chatId}
             canMutate={canMutate}
@@ -183,12 +193,12 @@ export function ManagedThreadRow(props: {
           />
         )}
       </SidebarRowMenuHost>
-      {promoting ? (
+      {action === "promote" ? (
         <ThreadPlacementDialog
           epicId={epicId}
           chatId={chatId}
           title={displayTitle}
-          close={() => setPromoting(false)}
+          close={() => setAction(null)}
         />
       ) : null}
       <AgentDeleteConfirmDialog
@@ -237,7 +247,7 @@ export function ManagedThreadRow(props: {
  * offers no archive entry at all.
  */
 function ThreadRowMenuContent(props: {
-  readonly onPromote: () => void;
+  readonly onPlacement: (action: "move" | "promote") => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly canMutate: boolean;
@@ -245,6 +255,7 @@ function ThreadRowMenuContent(props: {
   readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
+  const touch = useRowPressOpensMenu();
   const supported = useThreadPlacementSupported(manage.ownerHostId);
   const movable = useEpicStore((state) => {
     const chat = state.chats.byId[chatId];
@@ -296,6 +307,26 @@ function ThreadRowMenuContent(props: {
         beforeDelete:
           movable && supported
             ? [
+                ...(touch
+                  ? [
+                      {
+                        kind: "item",
+                        id: "move",
+                        label: "Move thread…",
+                        icon: <FolderInput className="size-3.5" />,
+                        disabled:
+                          !canMutate ||
+                          manage.writeRoutes.rename !== "registry-rpc",
+                        disabledTooltip: null,
+                        variant: "default",
+                        testIds: {
+                          dropdown: `thread-move-${chatId}`,
+                          context: `thread-context-move-${chatId}`,
+                        },
+                        onSelect: () => props.onPlacement("move"),
+                      } satisfies SidebarRowMenuEntry,
+                    ]
+                  : []),
                 {
                   kind: "item",
                   id: "promote",
@@ -309,7 +340,7 @@ function ThreadRowMenuContent(props: {
                     dropdown: `thread-promote-${chatId}`,
                     context: `thread-context-promote-${chatId}`,
                   },
-                  onSelect: props.onPromote,
+                  onSelect: () => props.onPlacement("promote"),
                 },
               ]
             : [],
