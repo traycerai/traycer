@@ -106,11 +106,7 @@ export function SkillListTab(props: {
       onRetry={props.onRetry}
     />
   );
-  if (
-    list.data !== undefined &&
-    list.data !== null &&
-    listing !== undefined
-  )
+  if (list.data !== undefined && list.data !== null && listing !== undefined)
     return (
       <div className="flex flex-col gap-4">
         {/* A failed re-read keeps the last list, with Retry beside it. */}

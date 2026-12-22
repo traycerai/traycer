@@ -908,7 +908,9 @@ function switchedSkills(
       ({ name, description, off }): SwitchedSkill[] => {
         if (off !== null) return [];
         const suffix = `builtin:${name}`;
-        return [{ id: name, name, description, suffix, rowKeys: [suffix, name] }];
+        return [
+          { id: name, name, description, suffix, rowKeys: [suffix, name] },
+        ];
       },
     ),
   ];

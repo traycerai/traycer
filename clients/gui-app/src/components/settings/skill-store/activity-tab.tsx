@@ -35,7 +35,11 @@ import type {
 import type { SkillsPick } from "@/lib/skill-store/skills-pick";
 import { ActivityChangeDialog } from "./activity-change-dialog";
 import { InfoTip } from "./info-tip";
-import { listedForPick, listedRows, type PickListing } from "./skill-list-model";
+import {
+  listedForPick,
+  listedRows,
+  type PickListing,
+} from "./skill-list-model";
 import type { OpenOverList } from "./skill-open-selection";
 
 /** A person who never looked has seen nothing: every change of someone else's is new. */

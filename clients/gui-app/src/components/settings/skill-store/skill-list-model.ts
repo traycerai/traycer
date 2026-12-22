@@ -85,8 +85,7 @@ export function skillListsForActions(
     status: skillListsStatus(currentSkillRead(list), listFailed),
     deletedRead: currentSkillRead(deleted),
     deletedView: {
-      failed:
-        deletedFailed || (removedHere !== undefined && listFailed),
+      failed: deletedFailed || (removedHere !== undefined && listFailed),
       rows: removedHere?.map((skill) => ({
         skill,
         restore: skill.restore,
@@ -274,10 +273,7 @@ const TRAYCER = {
   from: { kind: "traycer" },
 } as const satisfies Slot;
 
-export function pickList(
-  pick: SkillsPick,
-  rows: readonly ListRow[],
-): PickList {
+export function pickList(pick: SkillsPick, rows: readonly ListRow[]): PickList {
   const own: ListRow[] = [];
   const groups = new Map<string, Placed & { readonly rows: ListRow[] }>();
   const slotted = (slot: Exclude<Slot, { group: "own" }>) => {
@@ -682,8 +678,7 @@ function waitingRowPlaces(
   if (pick.kind !== "environment") {
     const forPick = changes.find(
       (change) =>
-        !change.gone &&
-        listedForPick(pick, change.places, skill.owner),
+        !change.gone && listedForPick(pick, change.places, skill.owner),
     );
     if (forPick !== undefined) return forPick.places;
   }

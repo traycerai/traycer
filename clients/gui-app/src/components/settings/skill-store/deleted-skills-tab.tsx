@@ -13,9 +13,15 @@ import {
   useTraycerSkillChange,
   useTraycerSkillChanging,
 } from "@/hooks/skill-store/use-traycer-skill-mutation";
-import type { Author, DeletedSkill } from "@/lib/skill-store/skill-store-answers";
+import type {
+  Author,
+  DeletedSkill,
+} from "@/lib/skill-store/skill-store-answers";
 import { TRAYCER_SKILL_MARK } from "./skill-dialog-words";
-import type { DeletedSkillsView, RemovedTraycerSkill } from "./skill-list-model";
+import type {
+  DeletedSkillsView,
+  RemovedTraycerSkill,
+} from "./skill-list-model";
 import { ChangedBy } from "./skill-list-tab";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
@@ -87,11 +93,7 @@ function DeletedSkillRow(props: {
 }): ReactNode {
   const { skill } = props;
   return (
-    <DeletedRowLayout
-      name={skill.name}
-      removed={skill.deleted}
-      builtIn={false}
-    >
+    <DeletedRowLayout name={skill.name} removed={skill.deleted} builtIn={false}>
       {props.restore === null ? null : (
         <RestoreButton
           environmentId={props.environmentId}

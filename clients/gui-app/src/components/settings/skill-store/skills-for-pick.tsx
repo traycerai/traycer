@@ -305,9 +305,7 @@ function sourceOpens(
   const inUse = skills.find(
     (skill) => skill.skillId === source.skillId && skill.inUse !== null,
   );
-  return inUse === undefined
-    ? null
-    : { kind: "skill", skillId: inUse.skillId };
+  return inUse === undefined ? null : { kind: "skill", skillId: inUse.skillId };
 }
 
 /**

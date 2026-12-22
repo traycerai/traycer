@@ -228,9 +228,7 @@ function copyMarks(
   };
 }
 
-function importedMarks(
-  source: SkillWithCopy["source"],
-): readonly SkillMark[] {
+function importedMarks(source: SkillWithCopy["source"]): readonly SkillMark[] {
   if (source === null) return [];
   return source.customized
     ? [sourceMark(source), customizedMark(source)]
