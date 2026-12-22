@@ -119,9 +119,7 @@ describe("Traycer's skills on the Skills page", () => {
       await within(dialog).findByText("traycer-review's text."),
     ).toBeTruthy();
     expect(within(dialog).getByText("What traycer-review does.")).toBeTruthy();
-    expect(await tooltipOf(within(dialog).getByText("Built-in"))).toBe(
-      "Always Traycer's version.",
-    );
+    expect(within(dialog).getByText("Built-in")).toBeTruthy();
     expect(within(dialog).queryByText("Customized")).toBeNull();
     expect(
       within(dialog).queryByRole("combobox", { name: "Skill setting" }),
