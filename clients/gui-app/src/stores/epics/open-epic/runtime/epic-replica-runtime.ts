@@ -36,6 +36,7 @@ import type {
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
+  authorityEpochTransition,
   commandOwesWork,
   createCommandQueue,
   createTransactionalProjectionSink,
@@ -1621,6 +1622,20 @@ export function createEpicReplicaRuntime(
     });
   }
 
+  /**
+   * The status lane's new epoch, when the rows held here already belong to it.
+   *
+   * A records lane that held nothing before, as while its task is converted,
+   * has no change to report: its first snapshot can land ahead of the status
+   * snapshot that names the new epoch. Those rows are sent once, so they stay.
+   */
+  function resetControlOnly(): void {
+    const authority = recordsAuthority;
+    resetLaneRole(false);
+    recordsAuthority = authority;
+    control.beginAuthorityReplacementCycle();
+  }
+
   function holdsNamedComputerBody(): boolean {
     return getCurrentUserId() !== null && tier.holdsNamedBody();
   }
@@ -1671,6 +1686,17 @@ export function createEpicReplicaRuntime(
       reason === "authority-epoch-changed"
     ) {
       fenceTask("replace");
+      return;
+    }
+    const heldEpoch = laneArm.appliedCursor()?.authorityEpoch;
+    // Once the status lane serves the epoch too, naming it again is a body
+    // lane's refusal: the host has left that epoch, and its rows go.
+    if (
+      heldEpoch !== undefined &&
+      heldEpoch !== statusAuthority &&
+      transition === authorityEpochTransition(heldEpoch)
+    ) {
+      delivery.batch(resetControlOnly);
       return;
     }
     delivery.batch(() => {
