@@ -76,18 +76,30 @@ describe("nextHandoffTransition", () => {
     });
   });
 
-  it("waitingChat with an already-settled opening stays on consume even after deliveryMessageId clears", () => {
-    const handoff = makeHandoff({
+  it("settled openings stay on consume after delivery clears, keeping clientActionId only for sending", () => {
+    const waiting = makeHandoff({
       status: "waitingChat",
       messageId: "msg-withdrawn",
       clientActionId: "act-withdrawn",
     });
     expect(
       nextHandoffTransition(
-        handoff,
+        waiting,
         makeCtx({ deliveryMessageId: null, openingSettled: true }),
       ),
     ).toEqual({ kind: "consume", clientActionId: null });
+
+    const sending = makeHandoff({
+      status: "sending",
+      messageId: "msg-sending",
+      clientActionId: "act-sending",
+    });
+    expect(
+      nextHandoffTransition(
+        sending,
+        makeCtx({ deliveryMessageId: null, openingSettled: true }),
+      ),
+    ).toEqual({ kind: "consume", clientActionId: "act-sending" });
   });
 
   it("send when handoff is waitingChat and snapshot is loaded and canAct", () => {

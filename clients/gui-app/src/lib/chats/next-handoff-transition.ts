@@ -114,7 +114,11 @@ export function nextHandoffTransition(
   }
 
   if (ctx.openingSettled) {
-    return { kind: "consume", clientActionId: null };
+    return {
+      kind: "consume",
+      clientActionId:
+        handoff.status === "sending" ? handoff.clientActionId : null,
+    };
   }
 
   if (canConsumeBeforeWaitingChat(handoff, ctx)) {

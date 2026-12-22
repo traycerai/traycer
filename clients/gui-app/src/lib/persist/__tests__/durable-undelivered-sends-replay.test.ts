@@ -855,4 +855,169 @@ describe("undelivered sends on the desktop", () => {
       handle.dispose();
     }
   });
+
+  it("acknowledges an accepted opening send when cleanup succeeds after a failed delete", async () => {
+    const fs = new SwitchableFs();
+    const main = await start(null, fs);
+    const win = await openWindow(main, "w1");
+    const base = handoffFor("epic-accepted-retry", "accepted-retry");
+    const scope = { hostId: base.hostId, userId: USER, epicId: base.epicId };
+    expect(win.handoffs.registerInitialChatHandoff(base)).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore
+        .getState()
+        .markChatCreated(scope, base.chatId),
+    ).toBe(true);
+    expect(
+      win.handoffs.useInitialChatHandoffStore.getState().markWaitingChat(scope),
+    ).toBe(true);
+
+    const driver =
+      await import("@/hooks/chats/use-initial-chat-handoff-driver");
+    const restoreTarget =
+      await import("@/hooks/chats/test-support/plain-restore-target");
+    const chatTestSupport =
+      await import("@/stores/chats/__tests__/chat-session-test-support");
+    const reconciler = await import("@/stores/chats/chat-queue-reconciler");
+
+    const identity = {
+      epicId: base.epicId,
+      chatId: base.chatId,
+      hostId: base.hostId ?? "host-a",
+      snapshotHostId: base.hostId ?? "host-a",
+      userId: USER,
+    };
+    const harness = chatTestSupport.createLegacyChatSessionHarness(identity);
+    chatTestSupport.emitLegacySnapshot(harness.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+
+    let hydrations = 0;
+    const firstReload = Promise.withResolvers<void>();
+    const stopHydrationWatch =
+      win.handoffs.useInitialChatHandoffStore.persist.onFinishHydration(() => {
+        hydrations += 1;
+        firstReload.resolve();
+      });
+    try {
+      const draftTarget = restoreTarget.plainRestoreTarget(
+        base.epicId,
+        base.chatId,
+      );
+      const getDraftBlobBridgeSupported = (): boolean => false;
+      renderHook(() =>
+        driver.useInitialChatHandoffDriver({
+          handle: harness.handle,
+          nodeId: base.chatId,
+          draftTarget,
+          scope,
+          profileUserId: USER,
+          getDraftBlobBridgeSupported,
+          isQueueEditOpen: () => false,
+        }),
+      );
+
+      // The driver sends the waitingChat opening and persists `sending`.
+      await waitFor(() =>
+        expect(
+          win.handoffs.selectInitialChatHandoff(
+            win.handoffs.useInitialChatHandoffStore.getState(),
+            scope,
+          )?.status,
+        ).toBe("sending"),
+      );
+      expect(
+        harness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(1);
+
+      // Fail the first delete when the host accepts the opening send.
+      fs.failWrites = true;
+      act(() => {
+        harness.callbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: base.epicId,
+          chatId: base.chatId,
+          clientActionId: base.clientActionId,
+          action: "send",
+          status: "accepted",
+          reason: null,
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        });
+      });
+
+      await firstReload.promise;
+      expect(fs.rejectedWriteData).toHaveLength(1);
+      expect(hydrations).toBe(1);
+      const pendingStore = win.handoffs.useInitialChatHandoffStore.getState();
+      const held = win.handoffs.selectInitialChatHandoff(pendingStore, scope);
+      expect(held?.status).toBe("sending");
+      expect(win.handoffs.isOpeningPendingConsume(pendingStore, held)).toBe(
+        true,
+      );
+      const pendingState = harness.handle.store.getState();
+      const accepted = pendingState.acceptedActions[base.clientActionId];
+      expect(accepted).toMatchObject({
+        action: "send",
+        clientActionId: base.clientActionId,
+        messageId: base.messageId,
+        confirmedByHost: false,
+      });
+      expect(
+        reconciler.acceptedActionIsUnsettled(accepted, {
+          queue: pendingState.queue,
+        }),
+      ).toBe(true);
+
+      // Recover storage and advance delivery without confirming the message in
+      // `messages` or `queue`: only the cleanup retry's `ackAcceptedAction`
+      // retires the accepted send so the task can park.
+      fs.failWrites = false;
+      act(() => {
+        harness.callbacks().onMessageDeliveryChanged({
+          kind: "messageDeliveryChanged",
+          hasBinaryPayload: false,
+          epicId: base.epicId,
+          chatId: base.chatId,
+          delivery: {
+            messageId: base.messageId,
+            revision: 1,
+            worktreeIntent: null,
+            state: {
+              phase: "started",
+              turnId: "turn-1",
+              assistantMessageId: "assistant-1",
+            },
+          },
+        });
+      });
+
+      await waitFor(() =>
+        expect(
+          win.handoffs.selectInitialChatHandoff(
+            win.handoffs.useInitialChatHandoffStore.getState(),
+            scope,
+          ),
+        ).toBeNull(),
+      );
+      expect(harness.handle.store.getState().acceptedActions).toEqual({});
+      expect(
+        harness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(1);
+      expect(main.read(recordKey(HANDOFFS, `${USER}\x1f${base.epicId}`))).toBe(
+        UNDELIVERED_SEND_TOMBSTONE,
+      );
+      expect(
+        win.handoffs.useInitialChatHandoffStore.getState().pendingConsumeKeys
+          .size,
+      ).toBe(0);
+    } finally {
+      stopHydrationWatch();
+      cleanup();
+      harness.handle.dispose();
+    }
+  });
 });
