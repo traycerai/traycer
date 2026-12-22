@@ -481,14 +481,13 @@ const censusRows: ReadonlyArray<{
     route: "pinned-list-peer",
     sites: [
       {
-        name: "Side strip closed pinned row Unpin",
+        name: "Side strip pinned row Unpin",
         source: "src/components/layout/tabs/side-strip/task-list.tsx",
         evidence: "setEpicPinned(variables,",
         relatedSourceEvidence: [
           {
-            source: "src/components/layout/tabs/side-strip/pinned-task-row.tsx",
-            evidence:
-              "isLocalHome || poolConfigured ? props.answeringPeerId : null",
+            source: "src/components/layout/tabs/side-strip/task-list.tsx",
+            evidence: "isLocal || readProcessHostRpcTierPlan().pool !== null",
           },
         ],
       },
@@ -500,7 +499,7 @@ const censusRows: ReadonlyArray<{
     exceptionReason: "Undo keeps the peer of the original Pin write.",
     sites: [
       {
-        name: "Side strip closed pinned row Unpin Undo",
+        name: "Side strip pinned row Unpin Undo",
         source: "src/components/layout/tabs/side-strip/task-list.tsx",
         evidence: "setEpicPinned(undo)",
       },

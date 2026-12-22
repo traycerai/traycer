@@ -93,7 +93,7 @@ describe("bot settings dialog trigger drafts", () => {
         server.state.optionsClosed = ["G1"];
         await user.click(within(g1).getByTestId("bot-trigger-more-github"));
       } else {
-        fireEvent.change(within(g1).getByRole("textbox", { name: "branch" }), {
+        fireEvent.change(within(g1).getByRole("textbox", { name: "Branch" }), {
           target: { value: "g1-branch" },
         });
         expect(saveButton().disabled).toBe(false);
@@ -110,7 +110,7 @@ describe("bot settings dialog trigger drafts", () => {
 
       await chooseScope(user, g2Scope, "Repo One");
       await user.click(within(g2).getByRole("checkbox", { name: "Push" }));
-      fireEvent.change(within(g2).getByRole("textbox", { name: "branch" }), {
+      fireEvent.change(within(g2).getByRole("textbox", { name: "Branch" }), {
         target: { value: "g2-branch" },
       });
       await user.click(saveButton());
@@ -143,7 +143,7 @@ describe("bot settings dialog trigger drafts", () => {
             .getAttribute("aria-checked"),
         ).toBe("true");
         await chooseScope(user, scope, "Repo One");
-        fireEvent.change(within(g1).getByRole("textbox", { name: "branch" }), {
+        fireEvent.change(within(g1).getByRole("textbox", { name: "Branch" }), {
           target: { value: "g1-branch" },
         });
       } else {

@@ -39,7 +39,7 @@ import "@/index.css";
  * Those two are recorded, not performed: what a press on one of them would
  * have done is `ranCommands()`, and the organization commands the panel sent
  * are `organizationCommands()`. Only the host messenger is faked, and no
- * computer connects, so the Factory row is drawn disabled.
+ * computer connects, so the Type choices are drawn disabled.
  *
  * `window.__taskLabelsMenuProbe.ready` gates all of it.
  */
@@ -136,6 +136,7 @@ export function Page(): ReactNode {
               canEdit
               title="Fix login"
               poolLabelFallback={false}
+              includeType={false}
               rightsUnknown={false}
             />
             {["Duplicate Tab", "Close Tab"].map((name) => (

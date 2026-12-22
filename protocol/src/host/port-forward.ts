@@ -31,11 +31,11 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
- * The lowest port a host offers to forward or creates a forward on. It comes
- * down only once both computers support lower ports and older apps can read
- * them; until then a lower port is read, never created.
+ * The lowest port a host offers to forward or creates a forward on. Port 0 is
+ * never a forward's port; older lines keep their released 1024 floor on
+ * {@link portForwardPortSchemaPreLowPorts}.
  */
-export const PORT_FORWARD_MIN_PORT = 1024;
+export const PORT_FORWARD_MIN_PORT = 1;
 export const PORT_FORWARD_MAX_PORT = 65_535;
 
 /** The lowest port a current line carries. Port 0 is never a forward's port. */
@@ -301,7 +301,7 @@ const hostPortForwardAcquireLeaseHeldSchemaPreLowPorts = lazySchema(() =>
     outcome: z.literal("held"),
     /** The port actually bound or admitted. */
     port: portForwardPortSchemaPreLowPorts,
-    /** False when the requested listen port was taken and another was bound. */
+    /** False when the requested listen port was unavailable and another was bound. */
     keptRequestedPort: z.boolean(),
   }),
 );

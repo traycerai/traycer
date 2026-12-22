@@ -2129,6 +2129,16 @@ async function expandDockSandboxes(): Promise<void> {
   );
 }
 
+/** Opens the transcript's line for the sandboxes its agent made to their tiles. */
+async function expandSandboxLine(): Promise<void> {
+  onTestFinished(() =>
+    useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId),
+  );
+  fireEvent.click(
+    within(await screen.findByTestId("sandbox-group-card")).getByRole("button"),
+  );
+}
+
 function testWorktreeBinding(): WorktreeBinding {
   return {
     entries: [
@@ -3091,7 +3101,7 @@ function sandboxCreateAssistantMessage(
         agentMessageReceipt: null,
         sandbox: {
           sandboxId,
-          hostId: HOST_ID,
+          hostId: `host-${sandboxId}`,
           name: sandboxId,
           os: "linux",
           cpus: 4,
@@ -10725,8 +10735,9 @@ describe("<ChatTile />", () => {
           ? ["View usage for box-made", "Actions for box-made"]
           : ["View usage for box-made"];
       await expandDockSandboxes();
+      await expandSandboxLine();
       await waitFor(() => {
-        for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
+        for (const surface of ["sandbox-tile", "chat-sandboxes-row"]) {
           expect(
             within(screen.getByTestId(surface))
               .getAllByRole("button")
@@ -10828,7 +10839,7 @@ describe("<ChatTile />", () => {
     };
     /** The cards come in call order; the dock's rows, made together, by id. */
     const expectOffered = (offered: Offered): void => {
-      expect(actionsOn("sandbox-created-card")).toEqual(
+      expect(actionsOn("sandbox-tile")).toEqual(
         states.map((state) => offered[state]),
       );
       expect(actionsOn("chat-sandboxes-row")).toEqual(
@@ -10836,7 +10847,7 @@ describe("<ChatTile />", () => {
       );
     };
     const pressSuspend = async (): Promise<void> => {
-      const [awakeCard] = screen.getAllByTestId("sandbox-created-card");
+      const [awakeCard] = screen.getAllByTestId("sandbox-tile");
       fireEvent.pointerDown(
         within(awakeCard).getByRole("button", {
           name: "Actions for box-awake",
@@ -10854,6 +10865,7 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
     snapshotFor("owner");
     await expandDockSandboxes();
+    await expandSandboxLine();
     await waitFor(() => expectOffered(ownerActions));
 
     // A Suspend that fails leaves the owner its Retry and Details.
@@ -10894,7 +10906,7 @@ describe("<ChatTile />", () => {
         ],
       }),
     );
-    const [suspendedCard] = screen.getAllByTestId("sandbox-created-card");
+    const [suspendedCard] = screen.getAllByTestId("sandbox-tile");
     fireEvent.pointerDown(
       within(suspendedCard).getByRole("button", {
         name: "Actions for box-awake",
@@ -11003,7 +11015,7 @@ describe("<ChatTile />", () => {
           (button) => button.getAttribute("aria-label") ?? button.textContent,
         );
     const expectSurfaces = (actions: ReadonlyArray<string>): void => {
-      expect(buttonsOn("sandbox-created-card")).toEqual(actions);
+      expect(buttonsOn("sandbox-tile")).toEqual(actions);
       expect(buttonsOn("chat-sandboxes-row")).toEqual(actions);
     };
 
@@ -11018,6 +11030,7 @@ describe("<ChatTile />", () => {
     emitSandboxSnapshot("owner", false, { kind: "pending" });
     await waitForChatTileLoaded();
     await expandDockSandboxes();
+    await expandSandboxLine();
     await waitFor(() => expectSurfaces(["View usage for box-1"]));
 
     changeAccess({ kind: "allowed" });

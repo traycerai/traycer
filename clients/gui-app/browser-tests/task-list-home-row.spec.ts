@@ -117,20 +117,6 @@ test.describe("desktop 1280", () => {
     expect(await background(home)).not.toBe(resting);
   });
 
-  test("flat list: Home draws above the first task row with no overlap with the controls", async ({
-    page,
-  }) => {
-    await openStrip(page, true, 3, "host=1&listing=1");
-    await expect(page.locator("[data-task-list-row]")).toHaveCount(3);
-    await expect(headingButtons(page)).toHaveCount(0);
-
-    const controls = await boxOf(page.getByTestId("side-strip-list-controls"));
-    const homeBox = await boxOf(homeRow(page));
-    const firstRow = await boxOf(page.locator("[data-task-list-row]").first());
-    expect(homeBox.y).toBeGreaterThanOrEqual(controls.y + controls.height);
-    expect(homeBox.y + homeBox.height).toBeLessThanOrEqual(firstRow.y + 0.5);
-  });
-
   test("collapsed rail: the divider, then Home's tile centred on the rail", async ({
     page,
   }) => {

@@ -21,6 +21,7 @@ import {
 } from "@/lib/logger";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
+import { UnsupportedHistoryFilterError } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { installConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -144,6 +145,7 @@ export function createAppQueryClient(): QueryClient {
           !(error instanceof RetryableTransportError) &&
           !(error instanceof CloudEpicTasksRequestContextTimeoutError) &&
           !(error instanceof CloudEpicTasksVerdictWithdrawnError) &&
+          !(error instanceof UnsupportedHistoryFilterError) &&
           failureCount < 1,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,

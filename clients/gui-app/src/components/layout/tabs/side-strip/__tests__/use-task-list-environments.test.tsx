@@ -5,7 +5,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import type { TaskListEnvironmentOption } from "../task-list-grouping";
-import { useTaskListEnvironments } from "../use-task-list-environments";
+import { useTaskListEnvironmentsRead } from "../use-task-list-environments";
 
 const APP_HOST = "app-host";
 const OTHER_HOST = "other-host";
@@ -77,18 +77,21 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-describe("useTaskListEnvironments", () => {
+describe("useTaskListEnvironmentsRead", () => {
   it("has a computer's group only while the list files a task under it, the app's own computer included", () => {
     world.directory = { environments: [PERSONAL] };
-    const { result } = renderHook(() => useTaskListEnvironments());
-    expect(ids(result.current)).toEqual(["personal"]);
+    const { result } = renderHook(() => useTaskListEnvironmentsRead());
+    expect(result.current.answered).toBe(true);
+    expect(ids(result.current.environments)).toEqual(["personal"]);
 
     act(() => {
       useHostLocalTasksStore
         .getState()
         .reportLocalGroupHosts("list-a", [APP_HOST, OTHER_HOST]);
     });
-    expect(result.current.map(({ id, label }) => [id, label])).toEqual([
+    expect(
+      result.current.environments.map(({ id, label }) => [id, label]),
+    ).toEqual([
       ["personal", "Personal"],
       [`local:${APP_HOST}`, "Ada's Mac"],
       [`local:${OTHER_HOST}`, "Bo's PC"],
@@ -97,7 +100,7 @@ describe("useTaskListEnvironments", () => {
     act(() => {
       useHostLocalTasksStore.getState().forgetLocalGroupHosts("list-a");
     });
-    expect(ids(result.current)).toEqual(["personal"]);
+    expect(ids(result.current.environments)).toEqual(["personal"]);
   });
 
   it("gives no team an option while the directory has not answered, for an open new task, and gives one to a team a send went to", () => {
@@ -111,8 +114,9 @@ describe("useTaskListEnvironments", () => {
       accountId: USER,
       hostId: APP_HOST,
     });
-    const { result } = renderHook(() => useTaskListEnvironments());
-    expect(ids(result.current)).toEqual(["personal"]);
+    const { result } = renderHook(() => useTaskListEnvironmentsRead());
+    expect(result.current.answered).toBe(false);
+    expect(ids(result.current.environments)).toEqual(["personal"]);
 
     act(() => {
       useHostLocalTasksStore
@@ -124,7 +128,7 @@ describe("useTaskListEnvironments", () => {
     });
 
     expect(
-      result.current.map(({ id, ownerId, bucket, label }) => ({
+      result.current.environments.map(({ id, ownerId, bucket, label }) => ({
         id,
         ownerId,
         bucket,

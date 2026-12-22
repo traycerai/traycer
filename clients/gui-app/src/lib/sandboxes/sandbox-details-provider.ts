@@ -49,6 +49,7 @@ import {
   formatSandboxCost,
   idleClause,
   sandboxAfterFailedWake,
+  sandboxStoppedFromAwakeByFailure,
   sandboxStoppedUnexpectedly,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -375,6 +376,7 @@ function stoppedUnasked(entry: SandboxOperation): boolean {
  */
 function stoppedVerb(entry: SandboxOperation): string {
   if (stoppedUnasked(entry)) return STOPPED_UNEXPECTEDLY_VERB;
+  if (sandboxStoppedFromAwakeByFailure(entry)) return "Stopped";
   return entry.outcomeCause === "failure"
     ? sandboxAfterFailedWake("Stopped")
     : "Stopped";
@@ -425,7 +427,7 @@ function operationCause(
 ): string | null {
   const { summary, viewerUserId } = input;
   if (stoppedUnasked(entry)) return null;
-  if (entry.actor !== null) {
+  if (entry.actor !== null && !sandboxStoppedFromAwakeByFailure(entry)) {
     const who = `by ${sandboxMemberName(entry.actor, viewerUserId)}`;
     return entry.gesture === null
       ? who

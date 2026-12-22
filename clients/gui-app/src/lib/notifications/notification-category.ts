@@ -46,6 +46,8 @@ const CATEGORY_BY_HOST_KIND: Readonly<
   "collab.thread.resolved": "collaboration",
   "collab.thread.deleted": "collaboration",
   "a2a.review.pending": "collaboration",
+  "task.move.requested": "collaboration",
+  "task.move.ended": "collaboration",
 };
 
 /**

@@ -118,6 +118,65 @@ describe("Triggers create", () => {
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
 
+  it("sends the stored parameter keys and values when typing in Assignee account IDs and Emoji", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: {
+            scopeKinds: ["repo"],
+            triggers: [
+              {
+                kind: "issue_activity",
+                label: "Issue activity",
+                sender: "either",
+                requiresExistingConversation: false,
+                addressesBot: false,
+                parameters: [
+                  {
+                    key: "assigneeAccountIds",
+                    type: "string-list",
+                    required: false,
+                  },
+                  { key: "emoji", type: "string", required: false },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    await scopeLoaded();
+
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    await user.click(screen.getByRole("checkbox", { name: "Issue activity" }));
+    // Match both the shown words and the raw key so the write guard runs across label changes.
+    fireEvent.change(
+      screen.getByRole("textbox", { name: /^assignee\s*account\s*ids$/i }),
+      { target: { value: "acc-1, acc-2" } },
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: /^emoji$/i }), {
+      target: { value: "eyes" },
+    });
+    await user.click(saveButton());
+
+    await screen.findByTestId("bot-trigger-remove-id-new");
+    const created = single(only(server, "bindings.create"));
+    expect(created.binding.triggers).toStrictEqual([
+      {
+        kind: "issue_activity",
+        parameters: {
+          assigneeAccountIds: ["acc-1", "acc-2"],
+          emoji: "eyes",
+        },
+      },
+    ]);
+  });
+
   it.each(["removed", "not_connected"] as const)(
     "lets G2 save while G1's unsaved trigger is closed by %s",
     async (closure) => {
@@ -157,7 +216,7 @@ describe("Triggers create", () => {
       chooseOption("Repo One");
       await user.click(within(cardG2).getByRole("checkbox", { name: "Push" }));
       fireEvent.change(
-        within(cardG2).getByRole("textbox", { name: "branch" }),
+        within(cardG2).getByRole("textbox", { name: "Branch" }),
         {
           target: { value: "g2-branch" },
         },
@@ -439,7 +498,7 @@ describe("Triggers update", () => {
     await user.click(existingPush);
 
     expect(isChecked(existingPush)).toBe(false);
-    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     await user.click(saveButton());
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
@@ -728,7 +787,7 @@ describe("Triggers write answers", () => {
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
       expect(branchInput().value).toBe("release");
-      expect(namedInput("note").value).toBe("theirs");
+      expect(namedInput("Note").value).toBe("theirs");
     });
     expect(
       screen.getByText("Couldn't save Triggers. Save again to retry."),
@@ -776,7 +835,7 @@ describe("Triggers write answers", () => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
     expect(screen.queryByTestId("bot-trigger-remove-b1")).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     expect(saveButton().disabled).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(only(server, "bindings.create")).toHaveLength(0);

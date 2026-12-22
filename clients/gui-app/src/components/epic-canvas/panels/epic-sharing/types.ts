@@ -25,6 +25,11 @@ export interface OwnerTeamRow {
   readonly name: string;
   readonly avatarUrl: string | null;
   readonly memberCount: number;
+  /**
+   * The team's computers run the task but a person still owns it (an
+   * environment attachment): the panel offers to make it the team's task.
+   */
+  readonly lent: boolean;
 }
 
 export type TeamRow =

@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import { OrganizationHistoryFilters } from "@/components/organization/organization-history-controls";
-import { requireFactoryBadge } from "@/components/task-bots/__tests__/factory-badge-probe";
 import {
   DEFAULT_HISTORY_SEARCH,
   type HistorySearchPatch,
@@ -156,7 +155,12 @@ describe("organization history filters", () => {
     expect(onSearchChange).toHaveBeenLastCalledWith({ labelNames: [] });
   });
 
-  it("separates System labels (Factory with FactoryBadge and Imported) from Your & shared labels", () => {
+  it("shows Imported as a system label and leaves Factory available as a custom label", () => {
+    state.facets.organizationFacets.labelNames = [
+      "Imported",
+      "Factory",
+      "Review",
+    ];
     renderFilters(undefined, undefined);
 
     const systemGroup = screen.getByRole("group", { name: "System labels" });
@@ -165,12 +169,6 @@ describe("organization history filters", () => {
     });
     expect(screen.getByRole("separator")).toBeTruthy();
 
-    const factoryCheckbox = within(systemGroup).getByRole("checkbox", {
-      name: "Factory",
-    });
-    expect(requireFactoryBadge(factoryCheckbox).fill).toBe("#7d8582");
-    expect(within(factoryCheckbox).getByText("System")).toBeTruthy();
-
     const importedCheckbox = within(systemGroup).getByRole("checkbox", {
       name: "Imported",
     });
@@ -178,6 +176,9 @@ describe("organization history filters", () => {
 
     expect(
       within(customGroup).getByRole("checkbox", { name: "Review" }),
+    ).toBeTruthy();
+    expect(
+      within(customGroup).getByRole("checkbox", { name: "Factory" }),
     ).toBeTruthy();
     expect(
       within(customGroup).queryByRole("checkbox", { name: "Imported" }),
@@ -214,35 +215,25 @@ describe("organization history filters", () => {
     expect(onSearchChange).toHaveBeenLastCalledWith({ labelNames: [] });
   });
 
-  it("keeps a legacy custom 'factory' label under Your & shared labels, independent from System Factory", async () => {
+  it("keeps a custom Factory label under Your & shared labels", async () => {
     const user = userEvent.setup();
     const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();
-    state.facets.organizationFacets.labelNames = ["Imported", "factory", "Ops"];
+    state.facets.organizationFacets.labelNames = ["Imported", "Factory", "Ops"];
     renderFilters(DEFAULT_HISTORY_SEARCH, onSearchChange);
 
-    const systemGroup = screen.getByRole("group", { name: "System labels" });
     const customGroup = screen.getByRole("group", {
       name: "Your & shared labels",
     });
-    const systemFactory = within(systemGroup).getByRole("checkbox", {
+    const customFactory = within(customGroup).getByRole("checkbox", {
       name: "Factory",
     });
-    const legacyCustomFactory = within(customGroup).getByRole("checkbox", {
-      name: "factory",
-    });
-
-    await user.click(systemFactory);
+    await user.click(customFactory);
     expect(onSearchChange).toHaveBeenLastCalledWith({
-      taskKinds: ["factory"],
-    });
-
-    await user.click(legacyCustomFactory);
-    expect(onSearchChange).toHaveBeenLastCalledWith({
-      labelNames: ["factory"],
+      labelNames: ["Factory"],
     });
   });
 
-  it("shows MatchModeToggle when Factory plus one custom label are selected and patches labelMode", async () => {
+  it("shows MatchModeToggle only when more than one label is selected", async () => {
     const user = userEvent.setup();
     const onSearchChange = vi.fn<(patch: HistorySearchPatch) => void>();
 
@@ -257,7 +248,7 @@ describe("organization history filters", () => {
         search={{
           ...DEFAULT_HISTORY_SEARCH,
           taskKinds: ["factory"],
-          labelNames: ["Review"],
+          labelNames: ["Review", "Imported"],
         }}
         onSearchChange={onSearchChange}
       />,
@@ -281,14 +272,21 @@ describe("organization history filters", () => {
 
       rerender(
         <OrganizationHistoryFilters
-          search={{ ...DEFAULT_HISTORY_SEARCH, taskKinds: ["factory"] }}
+          search={{
+            ...DEFAULT_HISTORY_SEARCH,
+            taskKinds: ["factory"],
+            labelNames: ["Imported"],
+          }}
           onSearchChange={onSearchChange}
         />,
       );
-      const factoryCheckbox = screen.getByRole("checkbox", { name: "Factory" });
-      expect(factoryCheckbox.getAttribute("aria-checked")).toBe("true");
-      await user.click(factoryCheckbox);
-      expect(onSearchChange).toHaveBeenLastCalledWith({ taskKinds: [] });
+      const imported = screen.getByRole("checkbox", { name: "Imported" });
+      const review = screen.getByRole("checkbox", { name: "Review" });
+      expect(imported.getAttribute("aria-checked")).toBe("true");
+      expect(imported.hasAttribute("disabled")).toBe(false);
+      expect(review.hasAttribute("disabled")).toBe(true);
+      await user.click(imported);
+      expect(onSearchChange).toHaveBeenLastCalledWith({ labelNames: [] });
     },
   );
 

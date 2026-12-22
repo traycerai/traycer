@@ -130,10 +130,9 @@ function EpicOrganizationMenu(props: {
   const epicId = props.tab.epicId;
   const organization = useOrganization();
   const rights = useTabTaskRights(epicId);
-  if (organization === null) return null;
   return (
     <>
-      {rights.rightsUnknown ? (
+      {organization !== null && rights.rightsUnknown ? (
         <OrganizationContextRetryMenu
           organization={organization}
           taskId={epicId}
@@ -143,6 +142,7 @@ function EpicOrganizationMenu(props: {
       <TaskOrganizationMenu
         taskId={epicId}
         poolLabelFallback
+        includeType={false}
         rightsUnknown={rights.rightsUnknown}
         title={props.tab.name}
         canEdit={rights.canEdit}

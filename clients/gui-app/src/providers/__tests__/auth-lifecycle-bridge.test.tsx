@@ -48,6 +48,7 @@ import {
   useSandboxDetailsStore,
 } from "@/stores/sandboxes/sandbox-details-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import {
   requestSandboxesPageConfiguration,
   useSandboxesPageStore,
@@ -205,6 +206,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     useOnePlanMoveStore.getState().close();
     useMoveProgressDialogStore.getState().closeDialog();
     useMoveSheetStore.getState().closeSheet();
+    useTaskMoveDialogStore.getState().reset();
   });
 
   it("clears every live Epic and chat session on sign-out", () => {
@@ -782,6 +784,28 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     expect(useOnePlanMoveStore.getState().request).not.toBeNull();
     expect(useMoveProgressDialogStore.getState().target).not.toBeNull();
+  });
+
+  it("clears task move dialog and draft state when identity is torn down", () => {
+    useTaskMoveDialogStore.getState().openOverview({
+      taskId: "task-1",
+      taskTitle: "Task",
+      environmentId: "env-acme",
+      teamName: "Acme",
+    });
+    useTaskMoveDialogStore.getState().setDraftChoices("task-1\nenv-acme", {
+      targetHostId: "host-a",
+      offline: {},
+      privateTicked: new Set(["chat-private"]),
+    });
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    act(signOut);
+    expect(useTaskMoveDialogStore.getState().target).toBeNull();
+    expect(useTaskMoveDialogStore.getState().draftsByKey.size).toBe(0);
   });
 
   it("closes the Add-host dialog on sign-out", () => {

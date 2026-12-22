@@ -122,7 +122,7 @@ function sectionKeysOfOpenTask(
     rows,
     environments,
     viewerId: USER_ID,
-    groupBy: "none",
+    groupBy: "kind",
   });
   return model.environmentSections
     .filter((section) => section.rows.some((row) => row.id === TASK_ID))
@@ -166,10 +166,10 @@ describe("an open task whose serving computer has not answered about it", () => 
     ]);
   });
 
-  it("is not on a computer when the cloud listing keeps it in the cloud", () => {
+  it("is Shared when the cloud listing carries no canonical Personal owner", () => {
     listPage.tasks = [listedTask(TASK_ID, "cloud")];
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      PERSONAL_SECTION,
+      "shared",
     ]);
   });
 
@@ -181,9 +181,9 @@ describe("an open task whose serving computer has not answered about it", () => 
   });
 
   it("is not on a computer when its serving computer answered that it is not kept only there", () => {
-    useHostLocalTasksStore
-      .getState()
-      .report(USER_ID, OTHER_HOST, { [TASK_ID]: { row: null, local: false } });
+    useHostLocalTasksStore.getState().report(USER_ID, OTHER_HOST, {
+      [TASK_ID]: { row: null, local: false, ownerAnswered: true },
+    });
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
       PERSONAL_SECTION,
     ]);

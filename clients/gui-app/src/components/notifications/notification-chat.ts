@@ -64,6 +64,7 @@ function notificationChatTargetOf(
     case "session":
     case "terminal":
     case "a2aReviewQueue":
+    case "taskMoveRequest":
       return null;
   }
 }
