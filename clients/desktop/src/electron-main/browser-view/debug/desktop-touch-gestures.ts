@@ -855,6 +855,8 @@ export class DesktopTouchGestures {
   } | null = null;
   private handleDropGeneration = 0;
   private documentGeneration = 0;
+  /** Raised at hand-back: what was waiting to act on the page is void. */
+  private resetGeneration = 0;
   private viewGeneration = 0;
   private selectionViewGeneration = 0;
   private opening: {
@@ -921,6 +923,7 @@ export class DesktopTouchGestures {
   }
 
   reset(): void {
+    this.resetGeneration += 1;
     this.cancelLongPressHold();
     this.longPressConsumedHold = false;
     this.setGliding(false);
@@ -1586,8 +1589,18 @@ export class DesktopTouchGestures {
     expression: string,
     userGesture: boolean,
   ): Promise<unknown> {
+    // An evaluation that waited for the install was asked for by a document
+    // and a hold that may both be gone by the time the world is there.
+    const documentGeneration = this.documentGeneration;
+    const resetGeneration = this.resetGeneration;
     const contextId = await this.ensureInstalled();
-    if (this.disposed || contextId === null) return null;
+    if (
+      this.disposed ||
+      contextId === null ||
+      this.documentGeneration !== documentGeneration ||
+      this.resetGeneration !== resetGeneration
+    )
+      return null;
     return await this.port
       .sendCommand(
         "Runtime.evaluate",

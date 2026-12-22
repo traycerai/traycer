@@ -1288,6 +1288,55 @@ describe("DesktopTouchGestures", () => {
 
   it.each([
     {
+      name: "the tab is handed back",
+      interrupt: (harness: TouchGesturesVmHarness) =>
+        harness.session.resetTouchViewport(),
+    },
+    {
+      name: "another navigation starts",
+      interrupt: async (harness: TouchGesturesVmHarness) => {
+        harness.session.notifyTouchNavigationStarted();
+        harness.reportNewDocumentReady();
+      },
+    },
+  ])(
+    "drops a menu action waiting for the install when $name",
+    async ({ interrupt }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // The first touch installs the script; a navigation makes it install again.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      harness.session.notifyTouchNavigationStarted();
+      const install = harness.holdEvaluationAnswer("prepareLongPress: (");
+      harness.session.notifyTouchNavigationSettled();
+      await install.reached;
+
+      const action = harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "clearSelection",
+        text: null,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await interrupt(harness);
+      install.release();
+      await action;
+
+      expect(
+        harness.webContents.debugger.commands.filter((c) =>
+          String(c.params["expression"]).includes('?.edit("clearSelection")'),
+        ),
+      ).toEqual([]);
+      release();
+    },
+  );
+
+  it.each([
+    {
       name: "on the pressed line of a textarea",
       localName: "textarea",
       value: "alpha\nbeta",
