@@ -30,6 +30,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import {
+  useSandboxList,
   useSandboxListAnswered,
   useSandboxRow,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -289,6 +290,16 @@ function SandboxTileOverlayLayer(props: {
 function SandboxTileRowMissing(): ReactNode {
   const list = useSandboxListAnswered();
   if (list.data !== undefined || !list.isError) return null;
+  return <SandboxTileListRetry retry={list.refetch} />;
+}
+
+function SandboxTileListRetry({
+  retry,
+}: {
+  readonly retry: () => Promise<unknown>;
+}): ReactNode {
+  // Track fetching only while the button is visible. Mounting it must not retry.
+  const { isFetching } = useSandboxList(false);
   return (
     <>
       <p className="text-muted-foreground">Couldn&apos;t load this sandbox.</p>
@@ -296,11 +307,11 @@ function SandboxTileRowMissing(): ReactNode {
         type="button"
         size="sm"
         variant="outline"
-        disabled={list.isFetching}
+        disabled={isFetching}
         data-testid="sandbox-tile-overlay-retry-list"
-        onClick={() => void list.refetch()}
+        onClick={() => void retry()}
       >
-        {list.isFetching ? (
+        {isFetching ? (
           <AgentSpinningDots
             className={undefined}
             testId={undefined}

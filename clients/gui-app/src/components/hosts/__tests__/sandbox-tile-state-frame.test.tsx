@@ -1114,6 +1114,44 @@ describe("<SandboxTileStateFrame />", () => {
     expect(screen.queryByTestId("sandbox-tile-overlay")).toBeNull();
   });
 
+  it.each(["first read", "retry"])(
+    "keeps an asleep tile quiet after the %s returns an empty list",
+    async (answer) => {
+      setSandboxEntry("suspended", false);
+      mocks.useRealList = true;
+      if (!mocks.binding) throw new Error("missing sandbox binding");
+      const api = mocks.binding.auth.listSandboxes;
+      const probe = sandboxReplyProbe(api, []);
+      if (answer === "retry") api.mockRejectedValueOnce(new Error("offline"));
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          {probe.measure(
+            <SandboxTileStateFrame chat={null}>
+              <textarea data-testid="tile-body" />
+            </SandboxTileStateFrame>,
+          )}
+        </QueryClientProvider>,
+      );
+      const body = screen.getByTestId("tile-body");
+      const retry = "sandbox-tile-overlay-retry-list";
+      if (answer === "retry") {
+        const button = await screen.findByTestId(retry);
+        expect(api).toHaveBeenCalledTimes(1);
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.queryByTestId(retry)).toBeNull());
+      }
+      await probe.equalReply();
+      expect(api).toHaveBeenCalledTimes(answer === "retry" ? 3 : 2);
+      expect(
+        screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind"),
+      ).toBe("asleep");
+      expect(screen.getByTestId("tile-body")).toBe(body);
+    },
+  );
+
   describe("when the sandbox list's first read failed", () => {
     it("says it could not load the sandbox and offers a retry in place of Resume, which reads the list again", () => {
       setSandboxEntry("suspended", false);

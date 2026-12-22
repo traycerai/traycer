@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import {
   offlineSandboxHost,
@@ -26,6 +27,7 @@ import {
   sandboxListReadSentAt,
   sandboxListReadSequence,
   useSandboxRow,
+  useSandboxRows,
 } from "../use-sandbox-list-query";
 import { setupFor, useSetupAfter } from "../use-sandbox-setup-held";
 import {
@@ -45,7 +47,12 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 function accountReader() {
   const client = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, staleTime: Infinity, gcTime: Infinity },
+      queries: {
+        queryKeyHashFn: hashAppQueryKey,
+        retry: false,
+        staleTime: Infinity,
+        gcTime: Infinity,
+      },
     },
   });
   const binding = createFakeSandboxBinding();
@@ -57,11 +64,18 @@ function accountReader() {
     useAuthStore.getState().setSignedOut();
   });
   const mount = () =>
-    renderHook(() => useSandboxRow("hostId", "box", true), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    });
+    renderHook(
+      (active: boolean) => ({
+        row: useSandboxRow("hostId", "box", active),
+        rows: useSandboxRows().data,
+      }),
+      {
+        initialProps: true,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
   return { client, binding, mount };
 }
 
@@ -407,18 +421,21 @@ it("cancelling an in-flight list read via recordSandboxRowAnswer stops its late 
   expect(setupFor("cancel-box")).toBeUndefined();
 });
 
-it("drops the mounted A row while B is pending, even when A's refetch answers late", async () => {
+it("keeps both selections blank through late A and uses the cold viewer's own equal answer", async () => {
   const { client, binding, mount } = accountReader();
   signIn("user-a");
-  const initial = sandboxSummaryFixture({ id: "a", hostId: "box" });
+  const initial = { sandboxes: [sandboxSummaryFixture({ hostId: "box" })] };
   const lateA = Promise.withResolvers<SandboxListFetchResult>();
   const pendingB = Promise.withResolvers<SandboxListFetchResult>();
   binding.auth.listSandboxes
-    .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [initial] } })
+    .mockResolvedValueOnce({ kind: "ok", response: initial })
     .mockReturnValueOnce(lateA.promise)
     .mockReturnValueOnce(pendingB.promise);
   const view = mount();
-  await waitFor(() => expect(view.result.current).toBe(initial));
+  await waitFor(() =>
+    expect(view.result.current.row).toBe(initial.sandboxes[0]),
+  );
+  expect(view.result.current.rows).toBe(initial.sandboxes);
 
   const own = sandboxListQueryOptions(binding.auth, "user-a", true);
   const refresh = client.refetchQueries({
@@ -428,7 +445,7 @@ it("drops the mounted A row while B is pending, even when A's refetch answers la
   expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
   act(() => signIn("user-b"));
   expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
-  expect(view.result.current).toBeUndefined();
+  expect(view.result.current).toEqual({ row: undefined, rows: undefined });
 
   await act(async () => {
     lateA.resolve(listIn("stopped"));
@@ -436,79 +453,103 @@ it("drops the mounted A row while B is pending, even when A's refetch answers la
   });
   const other = sandboxListQueryOptions(binding.auth, "user-b", true);
   expect(client.getQueryData(other.queryKey)).toBeUndefined();
-  expect(view.result.current).toBeUndefined();
+  expect(view.result.current).toEqual({ row: undefined, rows: undefined });
 
-  const rowB = sandboxSummaryFixture({ id: "b", hostId: "box" });
-  pendingB.resolve({ kind: "ok", response: { sandboxes: [rowB] } });
-  await waitFor(() => expect(view.result.current).toBe(rowB));
-});
-
-it("selects a warm viewer's own row and resets for an equal reply from a replacement service", async () => {
-  const { binding, client, mount } = accountReader();
-  const rowA = sandboxSummaryFixture({ hostId: "box" });
-  const rowB = structuredClone(rowA);
-  const responseB = { sandboxes: [rowB] };
-  signIn("user-b");
-  binding.auth.listSandboxes
-    .mockResolvedValueOnce({ kind: "ok", response: responseB })
-    .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [rowA] } });
-  const warmB = sandboxListQueryOptions(binding.auth, "user-b", true);
-  await client.fetchQuery(warmB);
-  const sequence = sandboxListReadSequence(responseB);
-  expect(sequence).not.toBeNull();
-
-  signIn("user-a");
-  const view = mount();
-  await waitFor(() => expect(view.result.current).toBe(rowA));
-  act(() => signIn("user-b"));
-  expect(view.result.current).toBe(rowB);
-  expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
-  expect(client.getQueryData(warmB.queryKey)).toBe(responseB);
-
-  // Give the fake service a distinct query key just as two live services have.
-  const next = createFakeSandboxBinding();
-  const replacement = {
-    ...next,
-    auth: { ...next.auth, service: "replacement" },
-  };
-  const response = structuredClone(responseB);
-  replacement.auth.listSandboxes.mockResolvedValueOnce({
-    kind: "ok",
-    response,
-  });
-  await client.fetchQuery(
-    sandboxListQueryOptions(replacement.auth, "user-b", true),
+  const responseB = structuredClone(initial);
+  pendingB.resolve({ kind: "ok", response: responseB });
+  await waitFor(() =>
+    expect(view.result.current.rows).toEqual(responseB.sandboxes),
   );
-  mountedBinding.current = replacement;
-  view.rerender();
-  expect(view.result.current).toBe(response.sandboxes[0]);
-  expect(sandboxListReadSequence(response)).toBeGreaterThan(sequence ?? 0);
+  expect.soft(view.result.current.row).toBe(responseB.sandboxes[0]);
+  expect(view.result.current.rows).toBe(responseB.sandboxes);
 });
 
-it("resets an equal selection on a batched A to B to A switch", async () => {
-  const { binding, client, mount } = accountReader();
-  signIn("user-a");
-  const first = sandboxSummaryFixture({ hostId: "box" });
-  const refreshed = structuredClone(first);
-  binding.auth.listSandboxes
-    .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [first] } })
-    .mockResolvedValueOnce({
+it.each(["warm viewer", "replacement service"])(
+  "selects the %s's own row and ordered array on a cache hit",
+  async (change) => {
+    const { binding, client, mount } = accountReader();
+    const initial = { sandboxes: [sandboxSummaryFixture({ hostId: "box" })] };
+    const cached = structuredClone(initial);
+    const userId = change === "warm viewer" ? "user-b" : "user-a";
+    // Plain fixture services need a distinct key, unlike live class instances.
+    const next = createFakeSandboxBinding();
+    const source =
+      change === "warm viewer"
+        ? binding
+        : {
+            ...next,
+            auth: { ...next.auth, service: "replacement" },
+          };
+    signIn(userId);
+    source.auth.listSandboxes.mockResolvedValueOnce({
       kind: "ok",
-      response: { sandboxes: [refreshed] },
+      response: cached,
     });
-  const view = mount();
-  await waitFor(() => expect(view.result.current).toBe(first));
-  const own = sandboxListQueryOptions(binding.auth, "user-a", true);
-  await act(async () => {
-    await client.refetchQueries({ queryKey: own.queryKey, exact: true });
-  });
-  expect(client.getQueryData(own.queryKey)?.sandboxes[0]).toBe(refreshed);
-  expect(view.result.current).toBe(first);
+    const warm = sandboxListQueryOptions(source.auth, userId, true);
+    await client.fetchQuery(warm);
+    const sequence = sandboxListReadSequence(cached);
+    expect(sequence).not.toBeNull();
 
-  act(() => {
-    signIn("user-b");
     signIn("user-a");
-  });
-  expect(view.result.current).toBe(refreshed);
-  expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
-});
+    binding.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: initial,
+    });
+    const view = mount();
+    await waitFor(() =>
+      expect(view.result.current.row).toBe(initial.sandboxes[0]),
+    );
+    expect(view.result.current.rows).toBe(initial.sandboxes);
+    expect(sandboxListReadSequence(initial)).toBeGreaterThan(sequence ?? 0);
+
+    if (change === "warm viewer") act(() => signIn(userId));
+    else {
+      mountedBinding.current = source;
+      view.rerender(true);
+    }
+    expect.soft(view.result.current.row).toBe(cached.sandboxes[0]);
+    expect(view.result.current.rows).toBe(cached.sandboxes);
+    expect(source.auth.listSandboxes).toHaveBeenCalledTimes(
+      source === binding ? 2 : 1,
+    );
+    expect(client.getQueryData(warm.queryKey)).toBe(cached);
+    expect(sandboxListReadSequence(cached)).toBe(sequence);
+  },
+);
+
+it.each(["a batched A to B to A switch", "an activity change"])(
+  "resets only affected selections after %s",
+  async (change) => {
+    const { binding, client, mount } = accountReader();
+    signIn("user-a");
+    const first = { sandboxes: [sandboxSummaryFixture({ hostId: "box" })] };
+    const refreshed = structuredClone(first);
+    binding.auth.listSandboxes
+      .mockResolvedValueOnce({ kind: "ok", response: first })
+      .mockResolvedValueOnce({ kind: "ok", response: refreshed });
+    const view = mount();
+    await waitFor(() =>
+      expect(view.result.current.row).toBe(first.sandboxes[0]),
+    );
+    const own = sandboxListQueryOptions(binding.auth, "user-a", true);
+    await act(async () => {
+      await client.refetchQueries({ queryKey: own.queryKey, exact: true });
+    });
+    expect(client.getQueryData(own.queryKey)).toBe(refreshed);
+    expect(view.result.current.row).toBe(first.sandboxes[0]);
+    expect(view.result.current.rows).toBe(first.sandboxes);
+
+    if (change === "an activity change") {
+      view.rerender(false);
+      expect(view.result.current.rows).toBe(first.sandboxes);
+    } else {
+      act(() => {
+        signIn("user-b");
+        signIn("user-a");
+      });
+      expect.soft(view.result.current.rows).toBe(refreshed.sandboxes);
+    }
+    expect(view.result.current.row).toBe(refreshed.sandboxes[0]);
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+  },
+);

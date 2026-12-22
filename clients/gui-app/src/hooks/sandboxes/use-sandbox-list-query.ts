@@ -295,12 +295,16 @@ function useSandboxListProjection<T>(
     () => ({ auth, userId, viewer, active, project }),
     [auth, userId, viewer, active, project],
   );
-  return useMemo(() => sandboxListSelector(scope.project), [scope]);
+  // Pass the whole scope so React Compiler cannot narrow this memo to project.
+  return useMemo(() => sandboxListSelector(scope), [scope]);
 }
 
-function sandboxListSelector<T>(
-  project: SandboxListProjection<T>,
-): SandboxListProjection<T> {
+function sandboxListSelector<T>({
+  project,
+}: SandboxListScope & {
+  readonly viewer: number;
+  readonly project: SandboxListProjection<T>;
+}): SandboxListProjection<T> {
   let last: T | undefined;
   return (list) => {
     last = replaceEqualDeep(last, project(list));
