@@ -44,6 +44,7 @@ import {
   OpeningTaskMore,
   TaskPanelMoreMenu,
 } from "@/components/task-bots/task-panel/task-panel";
+import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task-bots-search-draft-scope";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
@@ -128,11 +129,13 @@ export const EpicSidebarColumn = memo(function EpicSidebarColumn(
   props: EpicSidebarColumnProps,
 ): ReactNode {
   return (
-    <EpicSidebarColumnBody
-      epicId={props.epicId}
-      tabId={props.tabId}
-      side={props.side}
-    />
+    <TaskBotsSearchDraftScope>
+      <EpicSidebarColumnBody
+        epicId={props.epicId}
+        tabId={props.tabId}
+        side={props.side}
+      />
+    </TaskBotsSearchDraftScope>
   );
 });
 
