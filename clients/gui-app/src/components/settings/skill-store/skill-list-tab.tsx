@@ -469,14 +469,7 @@ function SkillListEntry(props: {
       <SkillRowChips row={row} />
       <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
         {row.lastChange === null ? (
-          <TooltipWrapper
-            label={TRAYCER_SKILL_MARK.tooltip}
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <span className="text-ui-xs text-muted-foreground">Traycer</span>
-          </TooltipWrapper>
+          <span className="text-ui-xs text-muted-foreground">Traycer</span>
         ) : (
           <ChangedBy
             event="Last changed"

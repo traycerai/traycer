@@ -146,10 +146,10 @@ export function acceptingFollowsNotice(personal: boolean): string {
     : "Accepting moves this skill to Frozen so future changes wait for approval.";
 }
 
-/** A chip beside a skill's name, and what its tooltip says. */
+/** A chip beside a skill's name, and what its tooltip says, null for one with none. */
 export interface SkillMark {
   readonly label: string;
-  readonly tooltip: string;
+  readonly tooltip: string | null;
 }
 
 /** The source chip beside an imported skill's name (From <repo>). */
@@ -177,10 +177,10 @@ export function sourceMark(source: ListedSkillSource): SkillMark {
   };
 }
 
-/** The chip beside one of Traycer's skills, which only follow Traycer. */
+/** The chip beside one of Traycer's skills. */
 export const TRAYCER_SKILL_MARK: SkillMark = {
   label: "Built-in",
-  tooltip: "Always Traycer's version.",
+  tooltip: null,
 };
 
 export const CUSTOMIZED = "Customized";
