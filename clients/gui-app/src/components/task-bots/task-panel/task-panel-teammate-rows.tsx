@@ -14,6 +14,7 @@ import {
 import {
   useTeammateChatLine,
   type CloudChatPane,
+  type TeammateChatWords,
 } from "./use-open-cloud-task-chat";
 import { useInFrontOnCanvas } from "./use-task-bots";
 import { useTeammateBotOrderDrag } from "./use-task-panel-chat-drag";
@@ -23,7 +24,7 @@ import {
 } from "./task-bots-order-target";
 
 /**
- * A teammate's bot in the Bots list: read-only, marked as theirs. Nothing on
+ * A teammate's bot in the Bots list, marked as theirs or as the team's. Nothing on
  * it acts on the bot: no settings, no new thread, and no state, since nothing
  * here knows whether it needs anyone or works. One their computer has not
  * labelled yet says so, and what makes it a bot. While the list takes
@@ -89,7 +90,7 @@ export function TeammateChatLine(props: {
   readonly epicId: string;
   readonly chat: CloudChatSummaryV13;
 }): ReactNode {
-  return <TeammateLine line={useTeammateChatLine(props.epicId, props.chat)} />;
+  return <TeammateLine {...useTeammateChatLine(props.epicId, props.chat)} />;
 }
 
 /**
@@ -130,10 +131,12 @@ function notUpdatedNotice(
   return null;
 }
 
-export function TeammateLine(props: { readonly line: string }): ReactNode {
+export function TeammateLine(props: TeammateChatWords): ReactNode {
   return (
     <span className="flex min-w-0 items-start gap-1.5">
-      <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
+      {props.locked ? (
+        <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
+      ) : null}
       <span className="min-w-0">{props.line}</span>
     </span>
   );

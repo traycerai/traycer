@@ -1,9 +1,14 @@
 import { createContext, useMemo } from "react";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
+import {
+  teammateTaskBots,
+  teammateThreadsOfOwnBots,
+  type TeammateTaskBot,
+} from "./teammate-task-chats";
 
 /**
  * The open task's teammates' bots, from the same cloud chat list the side
@@ -13,18 +18,40 @@ import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 export function useTeammateTaskBots(
   epicId: string,
 ): ReadonlyArray<TeammateTaskBot> {
-  const client = useEpicSessionHostClient();
-  const list = useCloudChatList({
-    client,
-    taskId: epicId,
-    enabled: epicId.length > 0,
-  });
-  const rows = list.data?.chats;
+  const rows = useTaskCloudChats(epicId);
   const artifactIds = useTaskArtifactIds();
   return useMemo(
     () => (rows === undefined ? [] : teammateTaskBots(rows, { artifactIds })),
     [artifactIds, rows],
   );
+}
+
+/** Teammates' threads of the person's own bots, by the bot's chat id. */
+export type ThreadsOfOwnBots = ReadonlyMap<
+  string,
+  ReadonlyArray<CloudChatSummaryV14>
+>;
+
+const NO_THREADS: ThreadsOfOwnBots = new Map();
+
+/** The teammates' threads that go under the person's own bots, from the same list. */
+export function useTeammateThreadsOfOwnBots(epicId: string): ThreadsOfOwnBots {
+  const rows = useTaskCloudChats(epicId);
+  return useMemo(
+    () => (rows === undefined ? NO_THREADS : teammateThreadsOfOwnBots(rows)),
+    [rows],
+  );
+}
+
+function useTaskCloudChats(
+  epicId: string,
+): ReadonlyArray<CloudChatSummaryV14> | undefined {
+  const client = useEpicSessionHostClient();
+  return useCloudChatList({
+    client,
+    taskId: epicId,
+    enabled: epicId.length > 0,
+  }).data?.chats;
 }
 
 /**
@@ -55,3 +82,7 @@ export function useTaskArtifactIds(): ReadonlyArray<string> | null {
 export const TeammateTaskBotsContext = createContext<
   ReadonlyArray<TeammateTaskBot>
 >([]);
+
+/** Given beside {@link TeammateTaskBotsContext}; empty where no panel gives it. */
+export const TeammateThreadsOfOwnBotsContext =
+  createContext<ThreadsOfOwnBots>(NO_THREADS);
