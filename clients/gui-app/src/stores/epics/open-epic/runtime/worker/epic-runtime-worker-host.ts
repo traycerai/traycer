@@ -62,6 +62,7 @@ import {
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
 import { createWorkerRuntimeEnvironment } from "../worker-runtime-environment";
 import { createWorkerAccountingPort } from "./worker-accounting-port";
+import { createListChangeSender } from "./projection-list-changes";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
 /** What the queue answered: a minted id, or an explicit refusal. */
@@ -336,6 +337,7 @@ export function startEpicRuntimeWorkerHost(
   >();
   const bootstrapListeners = new Set<(facts: RuntimeWorkerBootstrap) => void>();
   let projectionRevision = 0;
+  const withListChanges = createListChangeSender();
   let dirtyProjectionRevision = 0;
 
   /**
@@ -801,7 +803,7 @@ export function startEpicRuntimeWorkerHost(
           revision: projectionRevision,
           value:
             typeof value === "object" && value !== null
-              ? { ...value, externalFactsEpoch }
+              ? withListChanges({ ...value, externalFactsEpoch })
               : value,
         },
         NO_TRANSFER,

@@ -64,6 +64,7 @@ import {
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
+import { createListChangeReceiver } from "./projection-list-changes";
 import {
   enrollWorkerForErrorReports,
   reportRuntimeWorkerFatal,
@@ -374,7 +375,11 @@ export function spawnEpicRuntimeWorker<TProjection>(
 
   // The one reducer for this worker's projection stream, constructed here so
   // there can be no second one.
-  const projections = createRuntimeProjectionOrdering(options.projection);
+  const withWholeLists = createListChangeReceiver();
+  const projections = createRuntimeProjectionOrdering({
+    ...options.projection,
+    accept: (value) => options.projection.accept(withWholeLists(value)),
+  });
 
   // Turns the worker's byte pushes back into calls on the real books, and
   // answers the accountant's synchronous reads from the snapshot each push
