@@ -839,6 +839,7 @@ function runnerIpcFaultLog(
 export interface WindowUnsyncedSnapshot {
   readonly record: IpcWindowRecord;
   readonly snapshot: UnsyncedEditsSnapshot;
+  readonly answered: boolean;
 }
 
 /**
@@ -1389,7 +1390,15 @@ export class RunnerIpcBridge {
     return this.requestWindowUnsyncedSnapshots(null, timeoutMs, {
       reviewOnly: true,
     }).then((results) =>
-      aggregateUnsyncedSnapshots(results.map((result) => result.snapshot)),
+      aggregateUnsyncedSnapshots(
+        results.map(({ snapshot, answered }) =>
+          answered
+            ? snapshot
+            : snapshot.map((entry) =>
+                entry.isDirty ? { ...entry, unsyncable: true } : entry,
+              ),
+        ),
+      ),
     );
   }
 
@@ -1419,10 +1428,13 @@ export class RunnerIpcBridge {
           (windowId === null || record.windowId === windowId) &&
           this.appLifecycleReadyWindowIds.has(record.windowId),
       );
+    const answeredWindowIds = new Set<string>();
     await Promise.all(
-      targets.map((record) =>
-        this.requestWindowSnapshot(record, timeoutMs, options),
-      ),
+      targets.map(async (record) => {
+        if (await this.requestWindowSnapshot(record, timeoutMs, options)) {
+          answeredWindowIds.add(record.windowId);
+        }
+      }),
     );
     if (this.disposed) return [];
     return this.windowRegistry.records().flatMap((record) => {
@@ -1437,6 +1449,7 @@ export class RunnerIpcBridge {
         {
           record,
           snapshot: this.unsyncedEditsSnapshots.get(record.windowId) ?? [],
+          answered: answeredWindowIds.has(record.windowId),
         },
       ];
     });
@@ -1833,10 +1846,8 @@ export class RunnerIpcBridge {
     options: {
       readonly reviewOnly: boolean;
     },
-  ): Promise<UnsyncedEditsSnapshot> {
+  ): Promise<boolean> {
     const requestId = randomUUID();
-    const cachedFallback = (): UnsyncedEditsSnapshot =>
-      this.unsyncedEditsSnapshots.get(record.windowId) ?? [];
     return new Promise((resolve) => {
       let settled = false;
       const timer = setTimeout(() => {
@@ -1849,22 +1860,22 @@ export class RunnerIpcBridge {
           fallbackCount:
             this.unsyncedEditsSnapshots.get(record.windowId)?.length ?? 0,
         });
-        resolve(cachedFallback());
+        resolve(false);
       }, timeoutMs);
       this.freshSnapshotWaiters.set(requestId, {
         windowId: record.windowId,
-        resolve: (snapshot) => {
+        resolve: () => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve(snapshot);
+          resolve(true);
         },
         resolveStale: () => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
           this.freshSnapshotWaiters.delete(requestId);
-          resolve(cachedFallback());
+          resolve(false);
         },
       });
       if (
@@ -1886,7 +1897,7 @@ export class RunnerIpcBridge {
           fallbackCount:
             this.unsyncedEditsSnapshots.get(record.windowId)?.length ?? 0,
         });
-        resolve(cachedFallback());
+        resolve(false);
       }
     });
   }

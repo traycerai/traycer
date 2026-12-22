@@ -6283,11 +6283,48 @@ exit 1
         },
       ]);
 
-      // Poll times out and leaves cached dirty row; then the late reply arrives clean.
+      // Poll times out and promotes the cached dirty row to unsyncable: true
+      // because the non-answering window could not flush pending body edits.
       const poll = bridge.requestFreshUnsyncedSnapshotForReview(200);
       const timedOutRequestId = readQuitRequestId(windowA.sentMessages.at(-1));
       await vi.advanceTimersByTimeAsync(200);
-      await expect(poll).resolves.toHaveLength(1);
+      await expect(poll).resolves.toEqual([
+        {
+          epicId: "stale-dirty",
+          title: "Dirty",
+          queueSize: 1,
+          isDirty: true,
+          unsyncable: true,
+        },
+      ]);
+
+      // A responsive window answering with a syncable dirty row keeps
+      // unsyncable: false so Update/Move does not over-prompt.
+      const responsivePoll = bridge.requestFreshUnsyncedSnapshotForReview(200);
+      const responsiveRequestId = readQuitRequestId(
+        windowA.sentMessages.at(-1),
+      );
+      await freshResponseHandler(senderA, {
+        requestId: responsiveRequestId,
+        snapshot: [
+          {
+            epicId: "stale-dirty",
+            title: "Dirty",
+            queueSize: 1,
+            isDirty: true,
+            unsyncable: false,
+          },
+        ],
+      });
+      await expect(responsivePoll).resolves.toEqual([
+        {
+          epicId: "stale-dirty",
+          title: "Dirty",
+          queueSize: 1,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
 
       let changes = 0;
       const unsubscribe = bridge.onUnsyncedSnapshotsChanged(() => {

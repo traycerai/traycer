@@ -3169,13 +3169,33 @@ export class OpenEpicSessionRegistry {
     const uncapturedLiveBodyWork = handles.some(
       (handle) => handle.hasUnsyncableBodyWork?.() === true,
     );
+    const unjournaledRendererBodyWork = this.hasUnjournaledRendererBodyCut(
+      handles,
+      journal,
+    );
     return (
       unresolvedLocalWork ||
       live === null ||
       retained.length > 0 ||
       this.holdsUnreadableBody(epicId) ||
       unstoredJournalFault ||
-      uncapturedLiveBodyWork
+      uncapturedLiveBodyWork ||
+      unjournaledRendererBodyWork
+    );
+  }
+
+  private hasUnjournaledRendererBodyCut(
+    handles: readonly OpenEpicStoreHandle[],
+    journal: HeldBodyJournal | null,
+  ): boolean {
+    return handles.some((handle) =>
+      (handle.readOwedBodyCuts?.(undefined) ?? []).some((cut) => {
+        const state = cut.state();
+        return (
+          (state === "pending" || state === "recoverable") &&
+          (journal === null || !this.bodyCutOrigins.has(cut))
+        );
+      }),
     );
   }
 

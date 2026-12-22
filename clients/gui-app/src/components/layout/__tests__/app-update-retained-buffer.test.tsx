@@ -12,6 +12,7 @@ import {
 } from "@/lib/registries/test-support/held-body-journal-suite";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import {
   act,
   cleanup,
@@ -20,14 +21,25 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { appLogger } from "@/lib/logger";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
+import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
+import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
+import {
+  createOpenEpicStore,
+  type EpicRuntimeBinding,
+} from "@/stores/epics/open-epic/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -557,50 +569,189 @@ describe("app update install vs a retained unsynced buffer", () => {
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
   });
 
-  it("prompts when a live session holds dropped or uncaptured memory-only body edits", async () => {
+  it("prompts when a live session holds pending or dropped memory-only body edits", async () => {
+    const epicId = "epic-memory-only";
+    const artifactId = "artifact-memory-only";
     const registry = __getOpenEpicRegistryForTests();
-    const baseHandle = openStoreForTest({
-      epicId: "epic-memory-only",
-      userId: null,
-      factories: silentLaneFactories(),
-      writeCommand: null,
+    const errorSpy = vi
+      .spyOn(appLogger, "error")
+      .mockImplementation(() => undefined);
+    const pair = createFakeBridgePair("sync");
+    const pendingBodyUpdateCallIds: number[] = [];
+    const unsubscribeWorker = pair.worker.subscribe((message) => {
+      if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
+      if (message.call.kind === "body/materialize") {
+        const seed = new Y.Doc();
+        const update = Y.encodeStateAsUpdate(seed);
+        seed.destroy();
+        pair.worker.post(
+          {
+            frame: "result",
+            callId: message.callId,
+            result: {
+              outcome: "ok",
+              value: {
+                docKey: message.call.request.artifactId,
+                update,
+                hold: "hold-1",
+                docGuid: "guid-1",
+                attachment: "attachment-1",
+                seedMode: "full",
+                hostStateVector: null,
+                awarenessFrames: [],
+              },
+            },
+          },
+          [],
+        );
+        return;
+      }
+      if (message.call.kind === "body/update") {
+        pendingBodyUpdateCallIds.push(message.callId);
+      }
     });
-    baseHandle.store.setState({
-      epic: { ...baseHandle.store.getState().epic, title: "Memory Only" },
-      isDirty: true,
-      unsyncedQueueSize: 0,
-    });
-    const handle = {
-      ...baseHandle,
-      hasUnsyncableBodyWork: () => true,
+    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+    const runtime: EpicRuntimeBinding = {
+      port: main,
+      command: () => undefined,
+      awarenessOut: () => undefined,
+      currentUser: () => undefined,
+      detach: () => undefined,
+      dispose: () => undefined,
     };
-    registry.acquireMounted("epic-memory-only", () => handle);
-
-    expect(registry.unsyncableWork()).toEqual([
-      expect.objectContaining({
-        epicId: "epic-memory-only",
-        isDirty: true,
-        unsyncable: true,
+    const handle = createOpenEpicStore({
+      epicId,
+      userId: null,
+      hostId: "test-host",
+      onWakeTransport: () => undefined,
+      runtime,
+      accounting: createProcessBackedAccountingPort({
+        hostId: "test-host",
+        epicId,
+        environment: createRendererRuntimeEnvironment(),
       }),
-    ]);
-
-    const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
-    renderWithHost(<AppUpdateHeaderButton layout="icon" />, bridge);
-
-    fireEvent.click(await screen.findByTestId("app-update-header-button"));
-
-    await waitFor(() => {
-      expect(useDesktopDialogStore.getState().activeDialog).toBe(
-        "update-unsynced-confirm",
-      );
     });
-    expect(bridge.installUpdate).not.toHaveBeenCalled();
-    expect(
-      useDesktopDialogStore
+
+    try {
+      handle.projection.apply({ installedArm: "lanes" }, 1);
+      registry.acquireMounted(epicId, () => handle);
+
+      const lease = handle.store
         .getState()
-        .updateUnsyncedEpics.map((row) => row.epicId),
-    ).toEqual(["epic-memory-only"]);
-    expect(registry.retainedCountForTests("epic-memory-only")).toBe(0);
+        .acquireResidentArtifactBodyLease(artifactId, "linger");
+      await lease.resident;
+
+      const fragment = handle.store.getState().getArtifactFragment(artifactId);
+      if (fragment === null) {
+        throw new Error("artifact body did not become resident");
+      }
+
+      const typeParagraph = (text: string): void => {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText(text)]);
+        fragment.insert(0, [paragraph]);
+      };
+
+      // 1. While the worker holds body/update without admitting it, the edit
+      //    lives only in renderer memory and is unsyncable.
+      typeParagraph("held edit");
+      expect(pendingBodyUpdateCallIds).toHaveLength(1);
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.unsyncableWork()).toEqual([
+        expect.objectContaining({
+          epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
+      ]);
+
+      // 2. Once the worker admits ownership, the session stays dirty yet
+      //    becomes syncable again (no false prompt on a healthy worker queue).
+      const acceptedCallId = pendingBodyUpdateCallIds.shift();
+      if (acceptedCallId === undefined) {
+        throw new Error("expected an outstanding body/update call");
+      }
+      pair.worker.post(
+        {
+          frame: "result",
+          callId: acceptedCallId,
+          result: {
+            outcome: "ok",
+            value: {
+              outcome: { kind: "queued", reason: "worker accepted" },
+              admission: { kind: "worker-owned", dirtyRevision: 2 },
+            },
+          },
+        },
+        [],
+      );
+      await waitFor(() => {
+        expect(registry.unsyncableWork()).toEqual([]);
+      });
+      expect(handle.store.getState().isDirty).toBe(true);
+
+      // 3. When the worker drops a subsequent body/update, the unjournaled
+      //    renderer edit stays unsyncable and blocks Restart with a prompt.
+      typeParagraph("dropped edit");
+      expect(pendingBodyUpdateCallIds).toHaveLength(1);
+      const droppedCallId = pendingBodyUpdateCallIds.shift();
+      if (droppedCallId === undefined) {
+        throw new Error("expected a second body/update call");
+      }
+      pair.worker.post(
+        {
+          frame: "result",
+          callId: droppedCallId,
+          result: {
+            outcome: "ok",
+            value: {
+              outcome: {
+                kind: "dropped",
+                reason: "worker holds no replica",
+              },
+              admission: { kind: "refused" },
+            },
+          },
+        },
+        [],
+      );
+      await waitFor(() => {
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+      });
+
+      expect(pendingBodyUpdateCallIds).toHaveLength(0);
+      expect(handle.store.getState().isDirty).toBe(true);
+      expect(registry.unsyncableWork()).toEqual([
+        expect.objectContaining({
+          epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
+      ]);
+
+      const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
+      renderWithHost(<AppUpdateHeaderButton layout="icon" />, bridge);
+
+      fireEvent.click(await screen.findByTestId("app-update-header-button"));
+
+      await waitFor(() => {
+        expect(useDesktopDialogStore.getState().activeDialog).toBe(
+          "update-unsynced-confirm",
+        );
+      });
+      expect(bridge.installUpdate).not.toHaveBeenCalled();
+      expect(
+        useDesktopDialogStore
+          .getState()
+          .updateUnsyncedEpics.map((row) => row.epicId),
+      ).toEqual([epicId]);
+      expect(registry.retainedCountForTests(epicId)).toBe(0);
+    } finally {
+      main.dispose();
+      unsubscribeWorker();
+      handle.dispose();
+      errorSpy.mockRestore();
+    }
   });
 });
 
