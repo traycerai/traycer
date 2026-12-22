@@ -47,7 +47,10 @@ it("keeps blocked computers visible with an empty directory and refreshes every 
   const client = new QueryClient();
   const key = [...authQueryKeys.registeredHostsAll(), "scope"];
   client.setQueryData(key, { hosts: [] });
-  shell.verifyHostKey.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const pending = Promise.withResolvers<boolean>();
+  shell.verifyHostKey
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(true);
   render(
     <QueryClientProvider client={client}>
       <HostKeyAlerts team={false} />
@@ -59,6 +62,11 @@ it("keeps blocked computers visible with an empty directory and refreshes every 
   const review = screen.getByRole("button", { name: "Review key" });
   fireEvent.change(field, { target: { value: "wrong" } });
   fireEvent.click(review);
+  await screen.findByTestId("host-key-review-pending");
+  expect(
+    screen.getByRole("button", { name: "Review key" }).hasAttribute("disabled"),
+  ).toBe(true);
+  pending.resolve(false);
   await screen.findByRole("alert");
   expect(shell.refreshHostFleet).not.toHaveBeenCalled();
   expect(shell.refresh).not.toHaveBeenCalled();

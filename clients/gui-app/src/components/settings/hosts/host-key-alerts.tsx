@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
 import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
@@ -137,6 +138,13 @@ export function HostKeyAlert({
               disabled={!value || mutation.isPending}
             >
               Review key
+              {mutation.isPending ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId="host-key-review-pending"
+                  variant={undefined}
+                />
+              ) : null}
             </Button>
           </div>
           {mutation.isError || mutation.data === false ? (

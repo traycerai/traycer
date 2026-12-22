@@ -225,6 +225,50 @@ describe("desktop host key pins with the real JSON file store", () => {
     );
   });
 
+  it("finishes a verified replacement after directory sync recovers without another prompt or write", async () => {
+    await applyHostKeyPins([original]);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    const writesAfterRename = writeFault.writes;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    expect(await installedStore.current?.read(original.hostId)).toBe(
+      original.publicKey,
+    );
+    writeFault.failSync = false;
+    expect(await verifyDesktopHostKey(request)).toBe(true);
+    expect(await applyHostKeyPins([original, changed])).toEqual([changed]);
+    expect(await applyHostKeyPins([{ ...changed, pqPublicKey: null }])).toEqual(
+      [],
+    );
+    expect(electronState.prompt).toHaveBeenCalledTimes(1);
+    expect(writeFault.writes).toBe(writesAfterRename);
+  });
+
+  it("refuses to recover a different key pair from disk after a failed sync", async () => {
+    await applyHostKeyPins([original]);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    writeFault.failSync = false;
+    const { hostId, publicKey } = changed;
+    writeFileSync(
+      join(directoryPath, "host-key-pins.json"),
+      JSON.stringify({
+        pins: { [hostId]: publicKey },
+        pqPins: {
+          [hostId]: { publicKey, pqPublicKey: pqKeyWire("different") },
+        },
+      }),
+    );
+    expect(await verifyDesktopHostKey(request)).toBe(false);
+    expect(await installedStore.current?.read(hostId)).toBe(original.publicKey);
+  });
+
   it("rejects another computer's code or another PQ key before the native prompt", async () => {
     await applyHostKeyPins([original]);
     expect(

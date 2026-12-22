@@ -89,6 +89,9 @@ export function installDesktopHostKeyPins(): void {
   // an empty map, and the second's write clobber the first's first-sight pin.
   let pins: Promise<Payload> | null = null;
   const pendingStaticPins = new Map<string, Promise<string>>();
+  // A failed strict save may have renamed an approved replacement. Only that
+  // exact pair can complete without another confirmation, after directory sync.
+  const pendingReplacements = new Map<string, string>();
   let writes: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
   let writeEpoch = 0;
@@ -257,6 +260,36 @@ export function installDesktopHostKeyPins(): void {
       return host;
     };
     if ((await matchingHost()) === null) return false;
+    if (pendingReplacements.has(hostId)) {
+      const recovered = await serialize(async () => {
+        await file.syncPendingStrict();
+        const disk = await file.loadStrict();
+        const key = disk.pins[hostId];
+        const pq = disk.pqPins?.[hostId];
+        if (!isCurrent() || current.pins[hostId] !== incumbent) return false;
+        if (key === incumbent) {
+          pendingReplacements.delete(hostId);
+          return null;
+        }
+        if (
+          key === undefined ||
+          disk.pqPins === null ||
+          (pq !== undefined && pq.publicKey !== key)
+        )
+          return false;
+        const savedCode = hostVerificationCode(
+          hostId,
+          key,
+          pq?.pqPublicKey ?? null,
+        );
+        if (savedCode !== pendingReplacements.get(hostId)) return false;
+        current.pins[hostId] = key;
+        current.pqPins = disk.pqPins;
+        pendingReplacements.delete(hostId);
+        return savedCode === code;
+      });
+      if (recovered !== null) return recovered;
+    }
     const answer = await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel", "Trust verified key"],
@@ -294,7 +327,9 @@ export function installDesktopHostKeyPins(): void {
               }),
         },
       };
+      pendingReplacements.set(hostId, code);
       await file.saveStrict(next);
+      pendingReplacements.delete(hostId);
       current.pins[hostId] = publicKey;
       current.pqPins = next.pqPins;
       return true;
