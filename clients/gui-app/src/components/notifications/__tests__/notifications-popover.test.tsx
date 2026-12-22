@@ -1174,7 +1174,7 @@ describe("NotificationsPopover", () => {
       threadId: "thread",
       updatedAt: 40,
     });
-    const mention: HostNotificationsCloudFeedRowV112 = {
+    const mention: HostNotificationsCloudFeedRowV113 = {
       ...reply,
       entryId: "mention",
       coalesceKey: "collab:comment:threadCreated:thread",
@@ -1199,7 +1199,7 @@ describe("NotificationsPopover", () => {
       },
     };
     let local = [hostDone("local", 10, null)];
-    let cloudRows: HostNotificationsCloudFeedRowV112[] = [invite];
+    let cloudRows: HostNotificationsCloudFeedRowV113[] = [invite];
     let version = 1;
     const receiveCloud = (): void => {
       const unread = cloudRows.filter((row) => row.entry.readAt === null);
