@@ -12,10 +12,15 @@ import {
   CdpScreencastSource,
   type NativeCaptureDrawSignal,
 } from "../capture/cdp-screencast-source";
+import {
+  DesktopVideoHelperHost,
+  type DesktopVideoHelperRuntime,
+} from "../capture/desktop-video-helper-host";
 import type {
   NativeCaptureNavigationEvent,
   NativeCaptureSource,
   NativeCaptureSourceSink,
+  NativeCaptureTouchGestureSink,
 } from "../capture/native-capture-source";
 import {
   NativeDialogRelay,
@@ -108,6 +113,12 @@ export interface BrowserViewNativeCaptureOptions {
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly pageZoom?: (entry: BrowserViewEntry) => number;
+  readonly triggerLongPressContextMenu?: (
+    entry: BrowserViewEntry,
+    clientX: number,
+    clientY: number,
+  ) => Promise<void>;
+  readonly videoHelperRuntime?: DesktopVideoHelperRuntime | null;
   readonly now: () => number;
 }
 
@@ -139,6 +150,7 @@ export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
+  private readonly videoHelpers: DesktopVideoHelperHost;
   private readonly fieldObservers = new WeakMap<
     BrowserViewEntry,
     BrowserFieldObserver
@@ -168,6 +180,10 @@ export class BrowserViewNativeCapture {
 
   constructor(options: BrowserViewNativeCaptureOptions) {
     this.options = options;
+    this.videoHelpers = new DesktopVideoHelperHost({
+      holdDrawn: (entry) => this.options.drawing.hold(entry),
+      runtime: options.videoHelperRuntime ?? null,
+    });
   }
 
   onDialog(
@@ -247,7 +263,58 @@ export class BrowserViewNativeCapture {
     let started = false;
     let stopped = false;
     let fieldSubscription: BrowserFieldSubscription | null = null;
+    let releaseTouchZoom: (() => void) | null = null;
+    let releaseTouchGestures: (() => void) | null = null;
+    const helperOwner = Symbol("native-capture-video-helper-owner");
     return {
+      videoHelper: {
+        open: (helperId, url, callbacks) =>
+          stopped
+            ? Promise.reject(new Error("Capture source is stopped."))
+            : this.videoHelpers.openHelper({
+                helperId,
+                owner: helperOwner,
+                entry,
+                url,
+                callbacks,
+              }),
+        sendCdp: (helperId, method, params) =>
+          this.videoHelpers.sendCdp(helperId, helperOwner, method, params),
+        repaint: (helperId) => this.videoHelpers.repaint(helperId, helperOwner),
+        close: (helperId) =>
+          this.videoHelpers.closeForOwner(helperId, helperOwner),
+      },
+      enableTouchGestures: (sink: NativeCaptureTouchGestureSink) => {
+        if (stopped || releaseTouchZoom !== null) return;
+        const debugSession = this.options.debugSessions.ensure(entry);
+        if (this.options.triggerLongPressContextMenu !== undefined) {
+          const trigger = this.options.triggerLongPressContextMenu;
+          debugSession.setLongPressContextMenuDispatcher((clientX, clientY) =>
+            trigger(entry, clientX, clientY),
+          );
+        }
+        releaseTouchZoom = debugSession.subscribeTouchZoom({
+          pageScale: (pageScaleFactor, ended) => {
+            this.observeGuestScroll(entry, ended ? "end" : "update");
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.pageScale(navGen, pageScaleFactor);
+          },
+          tapSettled: () => {
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.tapSettled(navGen);
+          },
+        });
+        releaseTouchGestures = debugSession.subscribeTouchGestures({
+          touchGesture: (report) => {
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.touchGesture(navGen, report);
+          },
+          touchGlide: (active) => {
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.touchGlide(navGen, active);
+          },
+        });
+      },
       enableTextFocus: (report, ready) => source.enableTextFocus(report, ready),
       enableTextField: (report, ready) => {
         fieldSubscription ??= this.fieldObserverFor(entry).subscribe(
@@ -270,6 +337,11 @@ export class BrowserViewNativeCapture {
       stop: () => {
         if (stopped) return;
         stopped = true;
+        releaseTouchZoom?.();
+        releaseTouchZoom = null;
+        releaseTouchGestures?.();
+        releaseTouchGestures = null;
+        this.videoHelpers.closeAllForOwner(helperOwner);
         fieldSubscription?.release();
         fieldSubscription = null;
         source.stop();
@@ -377,7 +449,10 @@ export class BrowserViewNativeCapture {
     const field = this.fieldObservers.get(entry);
     const state = this.navigationFor(entry);
     const hadOutstanding = state.outstanding > 0;
-    if (event === "start") field?.navigationStarted();
+    if (event === "start") {
+      field?.navigationStarted();
+      entry.debugSession?.notifyTouchNavigationStarted();
+    }
     if (event === "start") state.outstanding += 1;
     if (event === "commit") {
       state.outstanding = Math.max(0, state.outstanding - 1);
@@ -387,8 +462,10 @@ export class BrowserViewNativeCapture {
     if (
       (event === "commit" && state.outstanding === 0) ||
       (event === "stop" && hadOutstanding)
-    )
+    ) {
       field?.navigationSettled();
+      entry.debugSession?.notifyTouchNavigationSettled();
+    }
     for (const listener of Array.from(state.listeners)) listener(event);
   }
 
@@ -399,6 +476,7 @@ export class BrowserViewNativeCapture {
 
   /** The guest is gone. */
   forget(entry: BrowserViewEntry): void {
+    this.videoHelpers.closeAllForEntry(entry);
     this.inputs.delete(entry);
     this.navigations.delete(entry);
     this.captures.delete(entry);
@@ -497,6 +575,10 @@ export class BrowserViewNativeCapture {
     );
     this.relays.set(entry, relay);
     return relay;
+  }
+
+  dispose(): void {
+    this.videoHelpers.dispose();
   }
 
   private emitDialog(event: BrowserViewNativeDialogEvent): void {

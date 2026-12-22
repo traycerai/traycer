@@ -1,4 +1,5 @@
 import {
+  BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR,
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV210Schema,
   browserSessionsServerFrameV28Schema,
@@ -15,6 +16,7 @@ import {
   projectBrowserSessionsClientFrameToV26,
   projectBrowserSessionsClientFrameToV27,
   projectBrowserSessionsClientFrameToV28,
+  projectBrowserSessionsClientFrameToV29,
   type BrowserForgetRemotePartitionCookies,
   type BrowserRemotePartitionCookiesDelta,
   type BrowserRemotePartitionCookiesSnapshot,
@@ -243,6 +245,10 @@ export class BrowserSessionsStreamClient {
     return this.supportsV2Minor(BROWSER_SESSIONS_PHONE_DENSITY_MINOR);
   }
 
+  supportsDesktopTouch(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR);
+  }
+
   supportsHybridIdentity(): boolean {
     return this.supportsV2Minor(8);
   }
@@ -330,21 +336,23 @@ export class BrowserSessionsStreamClient {
         });
       return;
     }
-    const wire = this.servesV2Minor(9)
+    const wire = this.servesV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR)
       ? frame
-      : this.servesV2Minor(8)
-        ? projectBrowserSessionsClientFrameToV28(frame)
-        : this.servesV2Minor(7)
-          ? projectBrowserSessionsClientFrameToV27(frame)
-          : this.servesV2Minor(6)
-            ? projectBrowserSessionsClientFrameToV26(frame)
-            : this.servesV2Minor(5)
-              ? projectBrowserSessionsClientFrameToV25(frame)
-              : this.servesV2Minor(4)
-                ? projectBrowserSessionsClientFrameToV24(frame)
-                : this.servesV2Minor(3)
-                  ? projectBrowserSessionsClientFrameToV23(frame)
-                  : projectBrowserSessionsClientFrameToV22(frame);
+      : this.servesV2Minor(9)
+        ? projectBrowserSessionsClientFrameToV29(frame)
+        : this.servesV2Minor(8)
+          ? projectBrowserSessionsClientFrameToV28(frame)
+          : this.servesV2Minor(7)
+            ? projectBrowserSessionsClientFrameToV27(frame)
+            : this.servesV2Minor(6)
+              ? projectBrowserSessionsClientFrameToV26(frame)
+              : this.servesV2Minor(5)
+                ? projectBrowserSessionsClientFrameToV25(frame)
+                : this.servesV2Minor(4)
+                  ? projectBrowserSessionsClientFrameToV24(frame)
+                  : this.servesV2Minor(3)
+                    ? projectBrowserSessionsClientFrameToV23(frame)
+                    : projectBrowserSessionsClientFrameToV22(frame);
     if (wire !== null) this.session.sendClientFrame(wire, null);
   }
 

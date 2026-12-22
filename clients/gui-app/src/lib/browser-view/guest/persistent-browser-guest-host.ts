@@ -356,6 +356,46 @@ export function browserGuestScale(registrationId: string): number {
   return guest.displayScale / (guest.viewportRequest?.densityScale ?? 1);
 }
 
+/**
+ * The guest `<webview>`'s current window-space box and any draw-held
+ * projective denominators (`m14`, `m24`), so touch dispatch maps guest points
+ * into embedder window coordinates accurately in both presented and draw-held
+ * postures.
+ */
+export function browserGuestBounds(registrationId: string): {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  readonly perspectiveX: number;
+  readonly perspectiveY: number;
+} | null {
+  const guest = guests.get(registrationId);
+  if (guest === undefined || !guest.webview.isConnected) return null;
+  const rect = guest.webview.getBoundingClientRect();
+  let perspectiveX = 0;
+  let perspectiveY = 0;
+  const transform = getComputedStyle(guest.wrapper).transform;
+  if (transform.startsWith("matrix3d(") && transform.endsWith(")")) {
+    const parts = transform
+      .slice(9, -1)
+      .split(",")
+      .map((part) => Number(part.trim()));
+    const m14 = parts[3];
+    const m24 = parts[7];
+    if (typeof m14 === "number" && Number.isFinite(m14)) perspectiveX = m14;
+    if (typeof m24 === "number" && Number.isFinite(m24)) perspectiveY = m24;
+  }
+  return {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    perspectiveX,
+    perspectiveY,
+  };
+}
+
 export function readBrowserGuestViewport(
   registrationId: string | null,
 ): BrowserGuestViewportPresentation | null {

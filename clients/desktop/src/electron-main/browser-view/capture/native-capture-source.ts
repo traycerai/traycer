@@ -1,4 +1,8 @@
-import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
+import type {
+  NativeCaptureFocusObservation,
+  NativeCaptureTouchGestureReport,
+  NativeCaptureVideoHelperCdpMethod,
+} from "@traycer/protocol/host/browser/native-capture";
 import type {
   BrowserScreencastMetadata,
   NativeCaptureParams,
@@ -46,7 +50,46 @@ export interface NativeCaptureSourceSink {
 }
 
 /** One way of reading a guest's pixels. Started once, stopped once. */
+export interface NativeCaptureTouchGestureSink {
+  readonly pageScale: (
+    navigationGeneration: number,
+    pageScaleFactor: number,
+  ) => void;
+  readonly touchGesture: (
+    navigationGeneration: number,
+    report: NativeCaptureTouchGestureReport,
+  ) => void;
+  readonly touchGlide: (navigationGeneration: number, active: boolean) => void;
+  readonly tapSettled: (navigationGeneration: number) => void;
+}
+
+export interface NativeCaptureVideoHelperCallbacks {
+  readonly onCdpEvent: (
+    helperId: string,
+    method: "Runtime.bindingCalled",
+    params: { readonly name: string; readonly payload: string },
+  ) => void;
+  readonly onClosed: (helperId: string, reason: string) => void;
+}
+
+export interface NativeCaptureVideoHelperController {
+  open(
+    helperId: string,
+    url: string,
+    callbacks: NativeCaptureVideoHelperCallbacks,
+  ): Promise<void>;
+  sendCdp(
+    helperId: string,
+    method: NativeCaptureVideoHelperCdpMethod,
+    params: Record<string, unknown>,
+  ): Promise<unknown>;
+  repaint(helperId: string): void;
+  close(helperId: string): void;
+}
+
 export interface NativeCaptureSource {
+  enableTouchGestures?(sink: NativeCaptureTouchGestureSink): void;
+  readonly videoHelper?: NativeCaptureVideoHelperController;
   enableTextFocus?(
     report: (observation: NativeCaptureFocusObservation | null) => void,
     ready: (supported: boolean) => void,

@@ -9,6 +9,7 @@ import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import type {
   BrowserViewAgentFocusReport,
   BrowserViewAgentFocusSignal,
+  BrowserViewGuestBounds,
 } from "@traycer-clients/shared/platform/browser-view";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { describeLogError, log } from "../../app/logger";
@@ -29,6 +30,7 @@ import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
+import { cdpCommandDrivesGuest } from "./browser-view-user-activation";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
 import { recordTabReloadKey } from "../../menu/tab-reload-key";
 import {
@@ -53,6 +55,7 @@ export type BrowserCdpInputCommand = Extract<
       | "cdpDispatchMouseEvent"
       | "cdpDispatchPointerEvent"
       | "cdpDispatchTouchEvent"
+      | "cdpTouchMenuAction"
       | "cdpApplyTextEdit"
       | "cdpDispatchKeyEvent"
       | "cdpDispatchNativeKeyEvent"
@@ -68,6 +71,7 @@ export function isBrowserCdpInputCommand(
     command.kind === "cdpDispatchMouseEvent" ||
     command.kind === "cdpDispatchPointerEvent" ||
     command.kind === "cdpDispatchTouchEvent" ||
+    (command.kind === "cdpTouchMenuAction" && cdpCommandDrivesGuest(command)) ||
     command.kind === "cdpApplyTextEdit" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpDispatchNativeKeyEvent" ||
@@ -314,8 +318,13 @@ interface WindowFocus {
   readonly removeListeners: () => void;
 }
 
-/** Scale for this input (1 without a guard), or no permission to send it. */
-type BeginOutcome = number | "abandoned";
+/** Layout for this input (1 / densityScale without a guard), or no permission to send it. */
+type BeginOutcome =
+  | {
+      readonly scale: number;
+      readonly bounds: BrowserViewGuestBounds | null;
+    }
+  | "abandoned";
 
 interface PendingBegin {
   readonly entry: BrowserViewEntry;
@@ -657,8 +666,8 @@ export class BrowserViewAgentFocus {
           release();
           throw error;
         }
-        const scale = result;
-        const opened = scale !== "abandoned";
+        const layout = result;
+        const opened = layout !== "abandoned";
         void moved.promise.then(release);
         if (kind === "press") tab.pressesInFlight += 1;
         if (opened) tab.inFlight += 1;
@@ -683,7 +692,7 @@ export class BrowserViewAgentFocus {
             entry,
             kind,
             moved.resolve,
-            () => send(scale),
+            () => send(layout),
             releaseField,
             markHandBack,
             beforeMove,
@@ -748,9 +757,10 @@ export class BrowserViewAgentFocus {
         window?.pendingBegins.get(report.bracketId)?.hold();
         return;
       case "bracketOpened":
-        window?.pendingBegins
-          .get(report.bracketId)
-          ?.finish(report.guestScale ?? 1);
+        window?.pendingBegins.get(report.bracketId)?.finish({
+          scale: report.guestScale ?? 1,
+          bounds: report.guestBounds ?? null,
+        });
         return;
       case "tileTookFocus":
         if (window !== undefined) {
@@ -1471,7 +1481,11 @@ export class BrowserViewAgentFocus {
       agentRegistrationIds: this.agentRegistrationIds(window),
     });
     const guard = this.guards.get(window.windowId);
-    if (guard === undefined) finish(1);
+    if (guard === undefined)
+      finish({
+        scale: 1 / (entry.debugSession?.currentViewportDensityScale() ?? 1),
+        bounds: null,
+      });
     else if (guard === "replaced" || !sent) finish("abandoned");
     return promise;
   }
@@ -2788,7 +2802,11 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
-  if (command.kind === "cdpApplyTextEdit") return "field";
+  if (
+    command.kind === "cdpApplyTextEdit" ||
+    command.kind === "cdpTouchMenuAction"
+  )
+    return "field";
   if (command.kind === "cdpDispatchTouchEvent") {
     return command.type === "touchStart" ? "press" : "pointer";
   }

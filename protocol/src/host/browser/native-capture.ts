@@ -35,7 +35,10 @@
  */
 import { z } from "zod";
 import { browserDocumentTextFocusSchema } from "./document-observer";
-import { browserFieldReaderSampleSchema } from "./field-reader";
+import {
+  browserFieldRectSchema,
+  browserFieldReaderSampleSchema,
+} from "./field-reader";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -156,7 +159,7 @@ export const nativeCaptureClientFrameV11Schema = lazySchema(() =>
   ]),
 );
 
-export const nativeCaptureClientFrameSchema = lazySchema(() =>
+export const nativeCaptureClientFrameV12Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...nativeCaptureClientFrameV11Schema.options,
     z
@@ -174,6 +177,164 @@ export const nativeCaptureClientFrameSchema = lazySchema(() =>
         captureGeneration: captureGenerationSchema,
         observationGeneration: z.number().int().positive(),
         ...browserFieldReaderSampleSchema.shape,
+      })
+      .strict(),
+  ]),
+);
+export type NativeCaptureClientFrameV12 = z.infer<
+  typeof nativeCaptureClientFrameV12Schema
+>;
+
+export const nativeCaptureTouchGestureReportSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("touchContextMenu"),
+        menu: z
+          .object({
+            target: z.enum(["link", "image", "text", "editable"]),
+            href: z.string().nullable(),
+            linkText: z.string().nullable(),
+            src: z.string().nullable(),
+            rect: browserFieldRectSchema,
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchSelection"),
+        selection: z
+          .object({
+            start: browserFieldRectSchema,
+            end: browserFieldRectSchema,
+            editable: z.boolean(),
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchDrag"),
+        drag: z
+          .object({
+            phase: z.enum(["start", "move", "end"]),
+            target: z.enum(["link", "image"]),
+            label: z.string().nullable(),
+            src: z.string().nullable(),
+            x: z.number(),
+            y: z.number(),
+          })
+          .strict(),
+      })
+      .strict(),
+  ]),
+);
+export type NativeCaptureTouchGestureReport = z.infer<
+  typeof nativeCaptureTouchGestureReportSchema
+>;
+
+const videoHelperIdSchema = lazySchema(() => z.string().min(1).max(128));
+export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH = 512;
+export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH = 256;
+
+export const nativeCaptureVideoHelperCdpMethodSchema = lazySchema(() =>
+  z.enum(["Runtime.evaluate", "Runtime.enable", "Runtime.addBinding"]),
+);
+export type NativeCaptureVideoHelperCdpMethod = z.infer<
+  typeof nativeCaptureVideoHelperCdpMethodSchema
+>;
+
+export const nativeCaptureClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...nativeCaptureClientFrameV12Schema.options,
+    z
+      .object({
+        kind: z.literal("pageScale"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
+        pageScaleFactor: z.number().positive(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchGesture"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
+        report: nativeCaptureTouchGestureReportSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchGlide"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
+        active: z.boolean(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("tapSettled"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperOpened"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        ok: z.boolean(),
+        error: z
+          .string()
+          .max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH)
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperCdpResult"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        callId: z.number().int().positive(),
+        ok: z.boolean(),
+        result: z.unknown(),
+        error: z
+          .string()
+          .max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH)
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperCdpEvent"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        method: z.literal("Runtime.bindingCalled"),
+        params: z
+          .object({
+            name: z.string().min(1).max(128),
+            payload: z.string().max(65_536),
+          })
+          .strict(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperClosed"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        reason: z.string().max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH),
       })
       .strict(),
   ]),
@@ -200,7 +361,7 @@ export const nativeCaptureServerFrameV11Schema = lazySchema(() =>
       .strict(),
   ]),
 );
-export const nativeCaptureServerFrameSchema = lazySchema(() =>
+export const nativeCaptureServerFrameV12Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...nativeCaptureServerFrameV11Schema.options,
     z
@@ -209,6 +370,43 @@ export const nativeCaptureServerFrameSchema = lazySchema(() =>
         hasBinaryPayload: z.literal(false),
         enabled: z.boolean(),
         observationGeneration: z.number().int().positive(),
+      })
+      .strict(),
+  ]),
+);
+export const nativeCaptureServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...nativeCaptureServerFrameV12Schema.options,
+    z
+      .object({
+        kind: z.literal("videoHelperOpen"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
+        url: z.string().min(1).max(512),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperCdpSend"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
+        callId: z.number().int().positive(),
+        method: nativeCaptureVideoHelperCdpMethodSchema,
+        params: z.record(z.string(), z.unknown()),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperRepaint"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperClose"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
       })
       .strict(),
   ]),
@@ -243,6 +441,19 @@ export const nativeCaptureOpenV12 = defineStreamRpcContract({
   schemaVersion: {
     major: 1,
     minor: NATIVE_CAPTURE_FIELD_MIRROR_MINOR,
+  } as const,
+  openRequestSchema: nativeCaptureOpenRequestSchema,
+  serverFrameSchema: nativeCaptureServerFrameV12Schema,
+  clientFrameSchema: nativeCaptureClientFrameV12Schema,
+});
+
+export const NATIVE_CAPTURE_TOUCH_GESTURES_MINOR = 3;
+export const NATIVE_CAPTURE_VIDEO_HELPER_MINOR = 3;
+export const nativeCaptureOpenV13 = defineStreamRpcContract({
+  method: NATIVE_CAPTURE_OPEN_METHOD,
+  schemaVersion: {
+    major: 1,
+    minor: NATIVE_CAPTURE_TOUCH_GESTURES_MINOR,
   } as const,
   openRequestSchema: nativeCaptureOpenRequestSchema,
   serverFrameSchema: nativeCaptureServerFrameSchema,

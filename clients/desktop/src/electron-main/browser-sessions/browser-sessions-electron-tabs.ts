@@ -98,6 +98,7 @@ export interface BrowserSessionsTabPort {
   applyElectronTabViewport(
     input: BrowserViewElectronViewport,
   ): Promise<BrowserViewportGeometry>;
+  isElectronTabTouchConfirmed?(input: BrowserViewNativeTabCapability): boolean;
   onNativeTabStatusChange(
     listener: (change: BrowserViewNativeTabStatusChange) => void,
   ): () => void;
@@ -1004,7 +1005,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           : coordinator.changedSince(binding.tabId, command.frameDocument);
       if (changed === "document")
         return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
-      if (command.kind === "cdpDispatchTouchEvent") return null;
+      if (
+        command.kind === "cdpDispatchTouchEvent" ||
+        command.kind === "cdpTouchSelectionHandle" ||
+        command.kind === "cdpTouchMenuAction"
+      )
+        return null;
       return changed === "view" ? NATIVE_POINTER_VIEW_CHANGED_MESSAGE : null;
     };
     remainingInputTime(refusal);
@@ -1060,7 +1066,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         };
       }
       try {
-        const applied = await options.tabs.applyElectronTabViewport({
+        const viewportInput = {
           hostId: options.hostId,
           sessionId: frame.sessionId,
           tabId: frame.tabId,
@@ -1072,8 +1078,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           touch: frame.touch,
           remoteHolder: frame.remoteHolder,
           phoneDensity: frame.phoneDensity,
-        });
-        return { ok: true, applied };
+        };
+        const applied =
+          await options.tabs.applyElectronTabViewport(viewportInput);
+        const touch =
+          frame.touch &&
+          (options.tabs.isElectronTabTouchConfirmed?.(viewportInput) ??
+            frame.touch);
+        return { ok: true, applied, touch };
       } catch (error) {
         return {
           ok: false,

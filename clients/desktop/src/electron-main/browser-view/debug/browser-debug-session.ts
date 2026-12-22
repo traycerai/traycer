@@ -23,11 +23,27 @@ import {
   BrowserFrameRoutes,
   type ResolvedTargetRoute,
 } from "./browser-frame-routes";
+import type { BrowserViewGuestDispatchLayout } from "@traycer-clients/shared/platform/browser-view";
 import {
   BrowserPointerFrames,
   type PointerFrameInput,
   type PointerFrameSession,
 } from "./browser-pointer-frames";
+import {
+  DesktopTouchFrames,
+  mapTouchPointsToWindow,
+  resolveGuestDispatchLayout,
+  type DesktopTouchInput,
+} from "./desktop-touch-frames";
+import {
+  DesktopTouchZoom,
+  type DesktopTouchDispatchOutcome,
+  type DesktopTouchZoomObserverSink,
+} from "./desktop-touch-zoom";
+import {
+  DesktopTouchGestures,
+  type DesktopTouchGesturesObserverSink,
+} from "./desktop-touch-gestures";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 import {
@@ -94,6 +110,12 @@ export class BrowserDebugSession {
   private readonly fileChooser: FileChooserInterception;
   private readonly frameRoutes: BrowserFrameRoutes;
   private readonly pointerFrames: BrowserPointerFrames;
+  private readonly touchFrames: DesktopTouchFrames;
+  private readonly touchZoom: DesktopTouchZoom;
+  private readonly touchGestures: DesktopTouchGestures;
+  private contextMenuDispatcher:
+    | ((clientX: number, clientY: number) => Promise<void>)
+    | null = null;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
   >();
@@ -173,12 +195,98 @@ export class BrowserDebugSession {
       attachmentEnd: () => this.attachmentEnd.signal,
       interceptFileChooser: () => this.interceptsFileChooser(),
     });
-    this.pointerFrames = new BrowserPointerFrames({
-      send: (method, params, sessionId) =>
-        this.sendCommand(method, params, sessionId),
-      frameSession: (frameId, parentFrameId, withinSessionId) =>
+    const framePort = {
+      send: (
+        method: string,
+        params: Record<string, unknown>,
+        sessionId: string | undefined,
+      ) => this.sendCommand(method, params, sessionId),
+      frameSession: (
+        frameId: string,
+        parentFrameId: string,
+        withinSessionId: string | undefined,
+      ) =>
         this.outOfProcessFrameSession(frameId, parentFrameId, withinSessionId),
+    };
+    this.pointerFrames = new BrowserPointerFrames(framePort);
+    this.touchFrames = new DesktopTouchFrames(framePort);
+    this.touchZoom = new DesktopTouchZoom({
+      isReady: () => this.isReady(),
+      isTouchApplied: () => this.isTouchApplied(),
+      sendCommand: (method, params, sessionId) =>
+        this.sendCommand(method, params, sessionId),
+      readViewportMetrics: () =>
+        this.touchFrames.readViewportMetrics(undefined),
+      onBindingCalled: (listener) => this.onBindingCalled(listener),
+      onRenewed: (listener) => this.onRenewed(listener),
+      now: () => Date.now(),
     });
+    this.touchGestures = new DesktopTouchGestures({
+      isReady: () => this.isReady(),
+      isTouchApplied: () => this.isTouchApplied(),
+      sendCommand: (method, params, sessionId) =>
+        this.sendCommand(method, params, sessionId),
+      readPageScale: async () =>
+        (await this.touchFrames.readViewportMetrics(undefined))?.scale ?? 1,
+      readDensityScale: () => this.currentViewportDensityScale(),
+      triggerContextMenuClick: async (clientX, clientY) => {
+        if (this.contextMenuDispatcher !== null) {
+          await this.contextMenuDispatcher(clientX, clientY);
+          return;
+        }
+        await this.sendCommand(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mousePressed",
+            x: clientX,
+            y: clientY,
+            button: "right",
+            buttons: 2,
+            clickCount: 1,
+          },
+          undefined,
+        );
+        await this.sendCommand(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mouseReleased",
+            x: clientX,
+            y: clientY,
+            button: "right",
+            buttons: 0,
+            clickCount: 1,
+          },
+          undefined,
+        );
+      },
+      onBindingCalled: (listener) => this.onBindingCalled(listener),
+      onRenewed: (listener) => this.onRenewed(listener),
+      now: () => Date.now(),
+    });
+  }
+
+  setLongPressContextMenuDispatcher(
+    dispatcher: ((clientX: number, clientY: number) => Promise<void>) | null,
+  ): void {
+    this.contextMenuDispatcher = dispatcher;
+  }
+
+  subscribeTouchZoom(sink: DesktopTouchZoomObserverSink): () => void {
+    return this.touchZoom.subscribe(sink);
+  }
+
+  subscribeTouchGestures(sink: DesktopTouchGesturesObserverSink): () => void {
+    return this.touchGestures.subscribe(sink);
+  }
+
+  notifyTouchNavigationStarted(): void {
+    this.touchZoom.navigationStarted();
+    this.touchGestures.navigationStarted();
+  }
+
+  notifyTouchNavigationSettled(): void {
+    this.touchZoom.navigationSettled();
+    this.touchGestures.navigationSettled();
   }
 
   /**
@@ -508,7 +616,9 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
     issuedAt: number,
-    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
+    around: <T>(
+      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
+    ) => Promise<T>,
     refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     if (issuedAt !== this.inputResets) {
@@ -525,6 +635,20 @@ export class BrowserDebugSession {
     try {
       const route = await this.frameRoutes.resolveTarget(target);
       this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (
+        command.kind === "cdpTouchSelectionHandle" ||
+        command.kind === "cdpDropTouchSelectionHandle" ||
+        command.kind === "cdpRefreshTouchSelection" ||
+        command.kind === "cdpTouchMenuAction"
+      ) {
+        return this.dispatchTouchGestureCommand(
+          route,
+          command,
+          issuedAt,
+          around,
+          refusal,
+        );
+      }
       if (command.kind === "cdpApplyTextEdit") {
         const ensureAllowed = (): void => {
           this.frameRoutes.requireCurrentTargetRoute(route, false);
@@ -570,6 +694,29 @@ export class BrowserDebugSession {
         };
         return result;
       }
+      if (target.kind === "root" && command.kind === "cdpDispatchTouchEvent") {
+        let outcome: DesktopTouchDispatchOutcome = {};
+        await dispatchCuratedCdp(async (method, params) => {
+          outcome = await this.dispatchAimedTouch(
+            route,
+            command,
+            method,
+            params,
+            issuedAt,
+            around,
+            refusal,
+          );
+          return {};
+        }, command);
+        return {
+          kind: "cdpDispatchTouchEvent",
+          ok: true,
+          ...(outcome.pageScaleFactor !== undefined
+            ? { pageScaleFactor: outcome.pageScaleFactor }
+            : {}),
+          ...(outcome.tapDelayed === true ? { tapDelayed: true } : {}),
+        };
+      }
       const result = await dispatchCuratedCdp((method, params) => {
         const aimed =
           target.kind === "root" ? aimedPointerInput(command) : null;
@@ -585,7 +732,8 @@ export class BrowserDebugSession {
             refusal,
           );
         }
-        return around(async (guestScale) => {
+        return around(async (layout) => {
+          const guestScale = resolveGuestDispatchLayout(layout).scale;
           // `around` may wait first, and the route can change meanwhile.
           this.frameRoutes.requireCurrentTargetRoute(route, false);
           if (issuedAt !== this.inputResets) {
@@ -663,6 +811,99 @@ export class BrowserDebugSession {
    * CDP send are in flight, invalidates that session's cached pointer state and
    * retries once.
    */
+  private async dispatchAimedTouch(
+    route: ResolvedTargetRoute,
+    command: Extract<
+      BrowserCdpCommand,
+      { readonly kind: "cdpDispatchTouchEvent" }
+    >,
+    method: string,
+    params: Record<string, unknown>,
+    issuedAt: number,
+    around: <T>(
+      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
+    ) => Promise<T>,
+    refusal: () => string | null,
+  ): Promise<DesktopTouchDispatchOutcome> {
+    const ensureSendable = (): void => {
+      this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (issuedAt !== this.inputResets) {
+        throw new Error(INPUT_RESET_MESSAGE);
+      }
+      const refused = refusal();
+      if (refused !== null) throw new Error(refused);
+    };
+    const rawTouchInput: DesktopTouchInput = {
+      type: command.type,
+      touchPoints: command.touchPoints,
+    };
+    const initialPlan = await this.touchFrames.plan(rawTouchInput);
+    const gesturePre = await this.touchGestures.beforeTouchDispatch(
+      rawTouchInput,
+      initialPlan,
+    );
+    const touchInput = gesturePre.effectiveInput;
+    const plan =
+      touchInput === rawTouchInput
+        ? initialPlan
+        : await this.touchFrames.plan(touchInput);
+    const zoomPre = await this.touchZoom.beforeTouchDispatch(touchInput, plan);
+    ensureSendable();
+    let appliedGuestScale = 1;
+    let appliedDensityScale = 1;
+    await around((layout) => {
+      try {
+        ensureSendable();
+        if (
+          plan.recipient.kind === "oopif" &&
+          !plan.recipient.session.isLive()
+        ) {
+          throw new Error("Touch target frame detached before dispatch.");
+        }
+        appliedGuestScale = resolveGuestDispatchLayout(layout).scale;
+        appliedDensityScale = this.currentViewportDensityScale();
+        if (zoomPre.suppressRawTouch) {
+          plan.commit();
+          return Promise.resolve({});
+        }
+        const mappedPoints = mapTouchPointsToWindow(
+          touchInput.touchPoints,
+          layout,
+          plan.pageScale,
+          appliedDensityScale,
+        );
+        plan.commit();
+        return this.webContents.debugger
+          .sendCommand(
+            method,
+            {
+              ...params,
+              type: touchInput.type,
+              touchPoints: mappedPoints,
+            },
+            plan.sessionId,
+          )
+          .catch((error: unknown) => {
+            plan.rollback();
+            throw error;
+          });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    });
+    this.touchGestures.afterTouchDispatched(touchInput, plan);
+    if (gesturePre.consumedByLongPress) {
+      return {};
+    }
+    return await this.touchZoom.afterTouchDispatched(
+      touchInput,
+      plan,
+      command.timestamp,
+      appliedGuestScale,
+      appliedDensityScale,
+    );
+  }
+
   private async dispatchAimedPointer(
     route: ResolvedTargetRoute,
     command: BrowserCdpCommand,
@@ -670,7 +911,9 @@ export class BrowserDebugSession {
     method: string,
     params: Record<string, unknown>,
     issuedAt: number,
-    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
+    around: <T>(
+      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
+    ) => Promise<T>,
     refusal: () => string | null,
   ): Promise<unknown> {
     const ensureSendable = (): void => {
@@ -736,7 +979,8 @@ export class BrowserDebugSession {
         }
       }
       try {
-        return await around((guestScale) => {
+        return await around((layout) => {
+          const guestScale = resolveGuestDispatchLayout(layout).scale;
           try {
             ensureSendable();
             if (plan.inputSession !== null && !plan.inputSession.isLive()) {
@@ -935,6 +1179,112 @@ export class BrowserDebugSession {
           ),
       "Browser debugger detached during command",
     );
+  }
+
+  private async dispatchTouchGestureCommand(
+    route: ResolvedTargetRoute,
+    command: Extract<
+      BrowserCdpCommand,
+      {
+        kind:
+          | "cdpTouchSelectionHandle"
+          | "cdpDropTouchSelectionHandle"
+          | "cdpRefreshTouchSelection"
+          | "cdpTouchMenuAction";
+      }
+    >,
+    issuedAt: number,
+    around: <T>(
+      send: (layout: BrowserViewGuestDispatchLayout) => Promise<T>,
+    ) => Promise<T>,
+    refusal: () => string | null,
+  ): Promise<BrowserCdpResult> {
+    const canExecute = (): boolean => {
+      try {
+        this.frameRoutes.requireCurrentTargetRoute(route, false);
+        if (issuedAt !== this.inputResets) return false;
+        return refusal() === null;
+      } catch {
+        return false;
+      }
+    };
+    const ensureAllowed = (): void => {
+      this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (issuedAt !== this.inputResets) {
+        throw new Error(INPUT_RESET_MESSAGE);
+      }
+      const reason = refusal();
+      if (reason !== null) throw new Error(reason);
+    };
+    ensureAllowed();
+    if (route.sessionId !== null || !this.isTouchApplied()) {
+      return command.kind === "cdpTouchMenuAction"
+        ? { kind: command.kind, ok: true, outcome: null }
+        : { kind: command.kind, ok: true };
+    }
+    switch (command.kind) {
+      case "cdpTouchSelectionHandle":
+        await this.touchGestures.moveHandle(
+          command.which,
+          command.phase,
+          command.x,
+          command.y,
+          {
+            armEpoch: command.armEpoch,
+            viewportEpoch: command.viewportEpoch,
+          },
+        );
+        return { kind: command.kind, ok: true };
+      case "cdpDropTouchSelectionHandle":
+        this.touchGestures.dropHandleDrag();
+        return { kind: command.kind, ok: true };
+      case "cdpRefreshTouchSelection":
+        await this.touchGestures.refreshSelection();
+        return { kind: command.kind, ok: true };
+      case "cdpTouchMenuAction": {
+        const outcome = await around((layout) => {
+          ensureAllowed();
+          return this.touchGestures.menuAction(
+            command.action,
+            command.text,
+            layout,
+            canExecute,
+          );
+        });
+        return { kind: command.kind, ok: true, outcome };
+      }
+    }
+  }
+
+  isTouchApplied(): boolean {
+    return (
+      this.touchEmulation && this.touchApplied === true && this.isAttached()
+    );
+  }
+
+  /**
+   * Cancels any held touch contacts, restores visual page scale 1, and turns
+   * touch emulation off when handing a tab back from a remote touch viewer.
+   */
+  async resetTouchViewport(): Promise<void> {
+    this.touchZoom.reset();
+    this.touchGestures.reset();
+    if (this.isReady()) {
+      await this.touchFrames.cancelActiveTouch();
+    } else {
+      this.touchFrames.reset();
+    }
+    if (this.isAttached()) {
+      await this.raceWithAttachmentEnd(
+        this.webContents.debugger.sendCommand(
+          "Emulation.setPageScaleFactor",
+          { pageScaleFactor: 1 },
+          undefined,
+        ),
+        "Browser debugger detached during command",
+      ).catch(() => undefined);
+    }
+    await this.setTouchEmulation(false);
   }
 
   /** Touch belongs to an existing lease; it never attaches a debugger. */
@@ -1154,7 +1504,7 @@ export class BrowserDebugSession {
     const promise = this.raceWithAttachmentEnd(
       this.webContents.debugger.sendCommand(
         "Emulation.setTouchEmulationEnabled",
-        { enabled },
+        enabled ? { enabled: true, maxTouchPoints: 5 } : { enabled: false },
         undefined,
       ),
       "Browser debugger detached during command",
@@ -1297,6 +1647,9 @@ export class BrowserDebugSession {
 
   dispose(): void {
     if (this.disposed) return;
+    this.touchZoom.dispose();
+    this.touchGestures.dispose();
+    this.contextMenuDispatcher = null;
     this.disposed = true;
     this.enablePromise = null;
     const browserDebugger = this.liveDebugger();
@@ -1368,6 +1721,9 @@ export class BrowserDebugSession {
         this.claimedSessionIds.delete(detached)
       ) {
         return;
+      }
+      if (typeof detached === "string") {
+        this.touchFrames.invalidateSession(detached);
       }
       this.frameRoutes.handleTargetDetached(event.params);
       return;
@@ -1501,6 +1857,7 @@ export class BrowserDebugSession {
     this.touchPending = null;
     this.frameRoutes.resetForNewAttachment();
     this.pointerFrames.reset();
+    this.touchFrames.reset();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();
   }
