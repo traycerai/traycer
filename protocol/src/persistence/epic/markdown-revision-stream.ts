@@ -8,9 +8,11 @@ import {
   type JsonValue,
 } from "@traycer/protocol/persistence/chat-sync/json";
 import {
-  InvalidMarkdownRevisionError,
-  MarkdownDocumentTooLargeError,
+  MarkdownRevisionSizeError,
   MAX_MARKDOWN_REVISION_BYTES,
+} from "./markdown-revision-limits";
+import {
+  InvalidMarkdownRevisionError,
   markdownRevisionManifestSchema,
   markdownRevisionScalarsSchema,
   type MarkdownRevisionManifest,
@@ -122,7 +124,7 @@ export function writeMarkdownRevisionProjection(
   function write(bytes: Uint8Array) {
     byteLength += bytes.byteLength;
     if (byteLength > MAX_MARKDOWN_REVISION_BYTES)
-      throw new MarkdownDocumentTooLargeError();
+      throw new MarkdownRevisionSizeError();
     input.write(bytes);
   }
   const out = utf8Writer(write);
@@ -166,7 +168,7 @@ export function readMarkdownRevisionProjection(
     for (const chunk of input) {
       length += chunk.byteLength;
       if (length > MAX_MARKDOWN_REVISION_BYTES)
-        throw new MarkdownDocumentTooLargeError();
+        throw new MarkdownRevisionSizeError();
       yield chunk;
     }
   }

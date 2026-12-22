@@ -4,10 +4,10 @@ export const MAX_MARKDOWN_STRING_UNITS = 536_870_888;
 export const MAX_MARKDOWN_REVISION_BYTES =
   12 * MAX_MARKDOWN_STRING_UNITS + 64 * 1024 * 1024;
 
-export class MarkdownDocumentTooLargeError extends Error {
+export class MarkdownRevisionSizeError extends RangeError {
   constructor() {
-    super("A document in this task is too large to migrate.");
-    this.name = "MarkdownDocumentTooLargeError";
+    super("Markdown revision exceeds a codec limit");
+    this.name = "MarkdownRevisionSizeError";
   }
 }
 
@@ -16,7 +16,6 @@ export function addMarkdownStringUnits(
   added: number,
 ): number {
   const units = previous + added;
-  if (units > MAX_MARKDOWN_STRING_UNITS)
-    throw new MarkdownDocumentTooLargeError();
+  if (units > MAX_MARKDOWN_STRING_UNITS) throw new MarkdownRevisionSizeError();
   return units;
 }

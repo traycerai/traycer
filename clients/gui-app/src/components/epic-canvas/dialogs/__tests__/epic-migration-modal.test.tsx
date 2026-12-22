@@ -111,12 +111,14 @@ describe("<EpicMigrationModal />", () => {
   });
 
   it.each([
+    ["OBJECT", "One of this task's files couldn't be loaded. Try again."],
     ["SOURCE", "This task couldn't be read. Try again."],
     [
       "provider detail containing private task data",
       "Something interrupted the migration. Your data is safe - you can retry now.",
     ],
   ])("uses only app copy for failure %s", (failureCode, message) => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
     epicSelectorsMockState.migration = {
       status: "error",
       phase: null,
@@ -134,32 +136,9 @@ describe("<EpicMigrationModal />", () => {
 
     expect(screen.getByText(message)).toBeTruthy();
     expect(screen.queryByText(failureCode)).toBeNull();
-    expect(screen.getByTestId("epic-migration-retry-button")).toBeTruthy();
-  });
-
-  it("shows the oversized-document message with Close and Report issue but no Retry", () => {
-    useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    epicSelectorsMockState.migration = {
-      status: "error",
-      phase: null,
-      chunksDone: 0,
-      chunksTotal: 0,
-      failureCode: "DOCUMENT_TOO_LARGE",
-    };
-
-    render(
-      <div data-testid="epic-pane" className="relative">
-        <div data-testid="epic-shell" data-epic-shell-root="true" />
-        <EpicMigrationModal tabId="tab-a" />
-      </div>,
-    );
-
-    expect(
-      screen.getByText("A document in this task is too large to migrate."),
-    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
-    expect(screen.queryByTestId("epic-migration-retry-button")).toBeNull();
+    expect(screen.getByTestId("epic-migration-retry-button")).toBeTruthy();
   });
 
   it("renders the viewer 'not allowed' state with a Close-tab button and no Retry", () => {
