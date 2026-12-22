@@ -154,6 +154,7 @@ function typed(text: string) {
 
 interface HostLog {
   storeId: string;
+  upsertRevision: number;
   readonly upserts: DraftWrite[];
   readonly deletes: string[];
   readonly retracts: string[];
@@ -176,6 +177,7 @@ interface HostLog {
 function emptyLog(): HostLog {
   return {
     storeId: CHECKED_STORE_ID,
+    upsertRevision: 1,
     upserts: [],
     deletes: [],
     retracts: [],
@@ -245,7 +247,7 @@ function fakeClient(log: HostLog) {
             publishedRevision: null,
             halted: null,
           },
-          revision: 1,
+          revision: log.upsertRevision,
         };
         log.rows = [
           ...log.rows.filter((row) => row.draftId !== write.draftId),
@@ -2467,52 +2469,72 @@ describe("a browser's checked Delete refuses without its exact witness", () => {
     },
   );
 
-  it("releases a checked selection after a verified store replacement without sending to that store", async () => {
-    const log = emptyLog();
-    const session = mountSession(log);
-    const draftId = await publishChatDraft(log);
-    const result = vi.spyOn(session, "deleteOnHostOutcome");
-    onTestFinished(() => {
-      result.mockRestore();
-    });
-    log.checkedStatus = "unavailable";
-    const press = await deleteComposerDraftRow(
-      {
-        ...ADDRESS,
-        draftId,
-        ownerHostId: HOST_ID,
-        foreign: false,
-        deleteWitness: publishedDeleteWitness(HOST_ID, ADDRESS),
-      },
-      fakeClient(log) as never,
-    );
-    expect(press.deleted).toBe(true);
-    await log.checkedReceived.promise;
-    const call = result.mock.results.at(0);
-    if (call?.type !== "return") throw new Error("Missing checked delivery");
-    expect(await call.value).toBe("failed");
-    const row = log.rows[0];
-    if (row.kind !== "chat-composer") throw new Error("Missing own row");
-    log.rows = [
-      {
-        ...row,
-        portable: { ...row.portable, content: typed("replacement store") },
-      },
-    ];
-    log.storeId = crypto.randomUUID();
-    await session.refresh();
-    await withAccountStorageLock(() => undefined);
-    expect(log.checked).toHaveLength(1);
-    expect(log.deletes).toEqual([]);
-    expect(composerSubmittedDraftDeleteIsPending(draftId)).toBe(false);
-    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
-      typed("replacement store"),
-    );
-    await useComposerDraftStore.persist.rehydrate();
-    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
-      typed("replacement store"),
-    );
-  });
+  it.each([
+    { prior: 1, typing: false },
+    { prior: 9, typing: false },
+    { prior: 9, typing: true },
+  ])(
+    "releases a checked selection after a verified store replacement from revision $prior to 1, typing $typing",
+    async ({ prior, typing }) => {
+      const log = emptyLog();
+      log.upsertRevision = prior;
+      const session = mountSession(log);
+      const draftId = await publishChatDraft(log);
+      const result = vi.spyOn(session, "deleteOnHostOutcome");
+      onTestFinished(() => {
+        result.mockRestore();
+      });
+      log.checkedStatus = "unavailable";
+      const press = await deleteComposerDraftRow(
+        {
+          ...ADDRESS,
+          draftId,
+          ownerHostId: HOST_ID,
+          foreign: false,
+          deleteWitness: publishedDeleteWitness(HOST_ID, ADDRESS),
+        },
+        fakeClient(log) as never,
+      );
+      expect(press.deleted).toBe(true);
+      await log.checkedReceived.promise;
+      const call = result.mock.results.at(0);
+      if (call?.type !== "return") throw new Error("Missing checked delivery");
+      expect(await call.value).toBe("failed");
+      const row = log.rows[0];
+      if (row.kind !== "chat-composer") throw new Error("Missing own row");
+      expect(row.revision).toBe(prior);
+      if (typing) {
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(ADDRESS, typed("new typing"), null);
+        await withAccountStorageLock(() => undefined);
+      }
+      log.rows = [
+        {
+          ...row,
+          revision: 1,
+          portable: { ...row.portable, content: typed("replacement store") },
+        },
+      ];
+      log.storeId = crypto.randomUUID();
+      await session.refresh();
+      await withAccountStorageLock(() => undefined);
+      expect(log.checked).toHaveLength(1);
+      expect(log.deletes).toEqual([]);
+      expect(composerSubmittedDraftDeleteIsPending(draftId)).toBe(false);
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+        typed(typing ? "new typing" : "replacement store"),
+      );
+      await useComposerDraftStore.persist.rehydrate();
+      if (!typing)
+        expect(publishedDeleteWitness(HOST_ID, ADDRESS).expectedRevision).toBe(
+          1,
+        );
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+        typed(typing ? "new typing" : "replacement store"),
+      );
+    },
+  );
 
   it("releases the receipt when the host answers conflict", async () => {
     const draftId = await pressAnsweredAs("conflict");

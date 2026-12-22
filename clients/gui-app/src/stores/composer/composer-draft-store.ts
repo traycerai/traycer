@@ -2575,7 +2575,8 @@ export function applyComposerHostDocumentForOwner(
   sessionOwner: string | null,
 ): boolean {
   return (
-    applyComposerHostDocumentsForOwner([document], sessionOwner)[0] !== null
+    applyComposerHostDocumentsForOwner([document], sessionOwner, null)[0] !==
+    null
   );
 }
 
@@ -2588,7 +2589,7 @@ export function applyComposerHostDocumentForOwner(
 export function applyComposerHostDocuments(
   documents: ReadonlyArray<DraftDocument>,
 ): ReadonlyArray<string | null> {
-  return applyComposerHostDocumentsChecked(documents, undefined);
+  return applyComposerHostDocumentsChecked(documents, undefined, null);
 }
 
 /**
@@ -2598,8 +2599,13 @@ export function applyComposerHostDocuments(
 export function applyComposerHostDocumentsForOwner(
   documents: ReadonlyArray<DraftDocument>,
   sessionOwner: string | null,
+  replacedSelection: CheckedDraftCommand | null,
 ): ReadonlyArray<string | null> {
-  return applyComposerHostDocumentsChecked(documents, sessionOwner);
+  return applyComposerHostDocumentsChecked(
+    documents,
+    sessionOwner,
+    replacedSelection,
+  );
 }
 
 function replicaCanInstall(
@@ -2626,6 +2632,7 @@ function replicaCanInstall(
 function applyComposerHostDocumentsChecked(
   documents: ReadonlyArray<DraftDocument>,
   sessionOwner: string | null | undefined,
+  replacedSelection: CheckedDraftCommand | null,
 ): ReadonlyArray<string | null> {
   const owner = syncDraftOwnerFromAuth();
   if (owner === null) return documents.map(() => null);
@@ -2648,7 +2655,7 @@ function applyComposerHostDocumentsChecked(
       )
     )
       return null;
-    const next = draftsWithHostDocument(drafts, document);
+    const next = draftsWithHostDocument(drafts, document, replacedSelection);
     if (next === null) return null;
     if (
       phoneStorage &&
@@ -2666,6 +2673,22 @@ function applyComposerHostDocumentsChecked(
   return takenBy;
 }
 
+// Only the unchanged local side of a rejected selection can start over
+// at a lower revision on a confirmed replacement store.
+function replacesSelectedRevision(
+  current: DraftState,
+  selection: CheckedDraftCommand | null,
+): boolean {
+  return (
+    selection !== null &&
+    current.origin === "own" &&
+    current.draftId === selection.draftId &&
+    current.ownerHostId === selection.hostId &&
+    current.hostRevision === selection.expectedRevision &&
+    current.generation === current.syncedGeneration
+  );
+}
+
 /**
  * `drafts` with `document` applied and the key of the row that took it, or
  * `null` when its row does not take it.
@@ -2673,6 +2696,7 @@ function applyComposerHostDocumentsChecked(
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
   document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  replacedSelection: CheckedDraftCommand | null,
 ): {
   readonly drafts: Partial<Record<string, DraftState>>;
   readonly key: string;
@@ -2715,7 +2739,8 @@ function draftsWithHostDocument(
     current.draftId === document.draftId &&
     current.ownerHostId === document.ownerHostId &&
     document.revision > 0 &&
-    current.hostRevision > document.revision
+    current.hostRevision > document.revision &&
+    !replacesSelectedRevision(current, replacedSelection)
   ) {
     return null;
   }

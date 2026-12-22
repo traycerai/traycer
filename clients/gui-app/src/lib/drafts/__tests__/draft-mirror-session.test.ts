@@ -254,7 +254,7 @@ function queueThroughApply(
   applyUpsert: DraftMirrorSink["applyUpsert"],
 ): DraftListing["queueUpsert"] {
   return async (document, stillCurrent, sessionOwner) => {
-    const installed = applyUpsert(document, stillCurrent, sessionOwner);
+    const installed = applyUpsert(document, stillCurrent, sessionOwner, null);
     await installed.then(undefined, () => undefined);
     return { installed };
   };

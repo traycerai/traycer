@@ -153,15 +153,16 @@ export function useInitialChatHandoffDriver(
     getDraftBlobBridgeSupported,
     isQueueEditOpen,
   } = options;
-  const { handoff, hasUnsettledFollowUps, openingSettled } =
+  const { handoff, firstUnsettled, openingSettled } =
     useInitialChatHandoffStore(
       useShallow((state) => {
         const current = selectInitialChatHandoff(state, scope);
         return {
           handoff: current,
-          hasUnsettledFollowUps:
-            current?.chatId === nodeId &&
-            selectUnsettledFollowUps(state, current).length > 0,
+          firstUnsettled:
+            current?.chatId === nodeId
+              ? selectUnsettledFollowUps(state, current).at(0)
+              : undefined,
           openingSettled: isOpeningPendingConsume(state, current),
         };
       }),
@@ -201,6 +202,7 @@ export function useInitialChatHandoffDriver(
     snapshotLoaded,
   } = chatSnapshot;
   const withdrawn = delivery?.state.phase === "withdrawn";
+  const hasUnsettledFollowUps = firstUnsettled !== undefined;
   const watchEdits = hasUnsettledFollowUps || withdrawn;
   // Closing the last edit publishes to the staging store even if no folder
   // was picked. Follow-ups still to settle listen for that change: none of
@@ -209,8 +211,10 @@ export function useInitialChatHandoffDriver(
     watchEdits ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
     () => watchEdits && isQueueEditOpen(),
   );
+  const seed = seededMessage(handoff, firstUnsettled);
+  const preparedActionId = seed?.clientActionId ?? null;
   const sendContent = useSeededSendContent(
-    seededMessage(handoff),
+    seed,
     nodeId,
     getDraftBlobBridgeSupported,
   );
@@ -269,6 +273,7 @@ export function useInitialChatHandoffDriver(
       retryRevision,
       scope,
       sendContent,
+      preparedActionId,
       sender,
       state,
       readState: handle.store.getState,
@@ -301,6 +306,7 @@ export function useInitialChatHandoffDriver(
     retryRevision,
     scope,
     sendContent,
+    preparedActionId,
     sender,
     snapshotLoaded,
     taskReady,
@@ -317,9 +323,11 @@ export function useInitialChatHandoffDriver(
   );
 }
 
-function seededMessage(handoff: InitialChatHandoff | null) {
+function seededMessage(
+  handoff: InitialChatHandoff | null,
+  first: TaskFollowUp | undefined,
+) {
   if (handoff?.opening === undefined) return handoff;
-  const first = handoff.followUps?.[0];
   if (first?.content === undefined) return null;
   return {
     key: handoff.key,
@@ -493,6 +501,7 @@ interface ApplyInitialChatHandoffStepInput {
    * cannot resolve.
    */
   readonly sendContent: JsonContent | null;
+  readonly preparedActionId: string | null;
   /** What the resend goes out on; see {@link applyInitialChatHandoffStep}. */
   readonly sender: QueuedWriteSender | null;
   readonly state: ChatSessionState;
@@ -608,8 +617,11 @@ function followUpContent(
   if (item.content === undefined)
     return { type: "doc", content: plainTextParagraphs(item.text) };
   if (hashOnlyImageHashes(item.content).length === 0) return item.content;
-  // The next image resolves only after its predecessor leaves the handoff.
-  return index === 0 ? input.sendContent : null;
+  // Settled items can remain in storage if rewriting the queue failed.
+  // Only the action whose bytes were prepared can use this document.
+  return index === 0 && input.preparedActionId === item.clientActionId
+    ? input.sendContent
+    : null;
 }
 
 /**

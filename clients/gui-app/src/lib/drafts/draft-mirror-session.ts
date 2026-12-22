@@ -149,6 +149,7 @@ export interface DraftMirrorSink {
     document: DraftDocument,
     stillCurrent: () => boolean,
     sessionOwner: string | null,
+    replacedSelection: CheckedDraftCommand | null,
   ): Promise<boolean | void>;
   openListing(): DraftListing;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
@@ -584,6 +585,7 @@ export class DraftMirrorSession {
         response.draft,
         this.applyIsCurrent,
         this.sessionOwner,
+        null,
       );
       if (!this.applyIsCurrent()) return;
       this.sink.rememberSynced(
@@ -842,11 +844,11 @@ export class DraftMirrorSession {
     storeId: string | null,
     signal: AbortSignal,
   ): Promise<void> {
-    if (!storeId) return;
     const { draftId, expectedRevision } = command;
     if ((await pendingPhoneDraftWrite(draftId)) === false) return;
     const prior = this.held.get(draftId);
     const current = () =>
+      storeId !== null &&
       this.isCurrentWrite(signal) &&
       this.listedStoreId === storeId &&
       this.held.get(draftId) === prior &&
@@ -861,15 +863,20 @@ export class DraftMirrorSession {
         listed.snapshotSeq < (prior?.storeSeq ?? this.snapshotSeq)
       )
         return;
+      const replaced = storeId !== command.storeId;
       const floor = Math.max(
-        // A replacement store has its own revision sequence.
-        storeId === command.storeId ? expectedRevision + 1 : 1,
+        replaced ? 1 : expectedRevision + 1,
         this.revisionOfHeld(draftId),
       );
       const row = this.listedOwnComposer(listed, draftId);
       if (row) {
         if (row.revision >= floor)
-          await this.applyStreamUpsert(row, listed.snapshotSeq, signal);
+          await this.applyStreamUpsert(
+            row,
+            listed.snapshotSeq,
+            signal,
+            replaced ? command : null,
+          );
         return;
       }
       // A prior delete frame advanced the session frontier while the
@@ -1201,6 +1208,7 @@ export class DraftMirrorSession {
     document: DraftDocument,
     storeSeq: number,
     signal: AbortSignal,
+    replacedSelection: CheckedDraftCommand | null,
   ): Promise<void> {
     const row = this.holdRow(document, storeSeq);
     const storeId = this.listedStoreId;
@@ -1215,6 +1223,7 @@ export class DraftMirrorSession {
         document,
         stillCurrent,
         this.sessionOwner,
+        replacedSelection,
       );
     } catch (error: unknown) {
       appLogger.warn("[draft-mirror] subscribe install failed", {
@@ -1267,7 +1276,7 @@ export class DraftMirrorSession {
       !localDirty;
     if (!applies && !replay) return;
     if (frame.kind === "upsert") {
-      await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal);
+      await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal, null);
       return;
     }
     this.applyTombstone(frame, frame.storeSeq);

@@ -2201,6 +2201,79 @@ describe("an opening whose create answer was lost", () => {
       }
     });
 
+    it("resolves the first unsettled image after a refused queue compaction and reconnect", async ({
+      onTestFinished,
+    }) => {
+      registerLostAnswerHandoff(true);
+      const first = textDoc("plain queued");
+      expect(await queueFromComposer(first)).toBe(true);
+      const hash = await putAndEnd(startImageWrite(), pngBytes());
+      expect(await queueFromComposer(byHashImageDoc(hash))).toBe(true);
+      const queued = selectFollowUps();
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        Object.keys(useInitialChatHandoffStore.getState().handoffs)[0],
+      );
+      const refused = Promise.withResolvers<void>();
+      const write = localStorage.setItem.bind(localStorage);
+      const writeSession = sessionStorage.setItem.bind(sessionStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, target, value) {
+          if (
+            this === localStorage &&
+            target === key &&
+            value.includes(queued[1].clientActionId) &&
+            !value.includes(queued[0].clientActionId)
+          ) {
+            spy.mockRestore();
+            refused.resolve();
+            throw new DOMException("quota", "QuotaExceededError");
+          }
+          (this === sessionStorage ? writeSession : write)(target, value);
+        });
+      onTestFinished(() => spy.mockRestore());
+      const handle = buildHandle(false, CHAT_ID);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({ messageDelivery: openingDelivery(1, STARTED) });
+      const sent = Promise.withResolvers<void>();
+      onTestFinished(
+        handle.store.subscribe(({ pendingUserMessages }) => {
+          if (pendingUserMessages.length >= 2) sent.resolve();
+        }),
+      );
+      mountReceiptDrivers(handle, USER_ID);
+      await refused.promise;
+      act(() => handle.store.setState({ accessVerdictEpoch: null }));
+      act(() =>
+        handle.store.setState({
+          accessVerdictEpoch: handle.store.getState().connectionEpoch,
+        }),
+      );
+      await sent.promise;
+      await locks.idle();
+      const messages = handle.store.getState().pendingUserMessages;
+      expect(
+        messages.map(({ clientActionId, messageId }) => [
+          clientActionId,
+          messageId,
+        ]),
+      ).toEqual(
+        queued.map(({ clientActionId, messageId }) => [
+          clientActionId,
+          messageId,
+        ]),
+      );
+      expect(messages[0].content).toEqual(first);
+      expect(
+        extractPlainTextFromComposerJSONContent(messages[1].content),
+      ).toContain("hello");
+      expect(findImageAttrs(messages[1].content)?.b64content).toEqual(
+        expect.any(String),
+      );
+    });
+
     it("releases the ordered follow-ups once, with their original IDs and rich content, only on a fresh verdict, as the owner, once started", async ({
       onTestFinished,
     }) => {

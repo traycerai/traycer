@@ -1,6 +1,7 @@
 import {
   sendCheckedDraftDelete,
   type DraftDeleteSelection,
+  type CheckedDraftCommand,
 } from "./checked-draft-delete";
 import {
   afterPhoneDraftSave,
@@ -828,7 +829,7 @@ const sink: DraftMirrorSink = {
           outcome === "unsupported" ? { unsupported: draftId } : draftId,
         );
   },
-  async applyUpsert(document, stillCurrent, sessionOwner) {
+  async applyUpsert(document, stillCurrent, sessionOwner, replacedSelection) {
     if (
       !stillCurrent() ||
       sessionOwner === null ||
@@ -849,6 +850,7 @@ const sink: DraftMirrorSink = {
       queue: null,
       stillCurrent,
       sessionOwner,
+      replacedSelection,
     });
     return document.kind !== "chat-composer" || installed;
   },
@@ -1088,6 +1090,7 @@ interface ApplyQueue {
 }
 
 interface HostDocumentApplyContext {
+  readonly replacedSelection?: CheckedDraftCommand | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
    * caller has none to offer (see `applyHeldHostDocument`).
@@ -1168,6 +1171,7 @@ class ComposerListingInstalls {
       const takenBy = applyComposerHostDocumentsForOwner(
         live.map((row) => row.document),
         batchOwner,
+        null,
       );
       live.forEach((row, index) => {
         const key = takenBy[index];
@@ -1621,12 +1625,7 @@ function dispatchAppliedHostDocument(
     );
   }
   if (document.kind === "chat-composer") {
-    return installComposerHostDocument(
-      document,
-      queue,
-      stillCurrent,
-      sessionOwner,
-    );
+    return installComposerHostDocument(document, context);
   }
   return applyNewChatHostDocumentForOwner(document, sessionOwner);
 }
@@ -1682,13 +1681,20 @@ async function applyHeldHostDocument(
  */
 async function installComposerHostDocument(
   document: Extract<DraftDocument, { kind: "chat-composer" }>,
-  queue: ApplyQueue | null,
-  stillCurrent: () => boolean,
-  sessionOwner: string | null,
+  {
+    queue,
+    stillCurrent,
+    sessionOwner,
+    replacedSelection,
+  }: HostDocumentApplyContext,
 ): Promise<boolean> {
   if (predatesComposerDelete(document)) return false;
   if (queue === null) {
-    const [key] = applyComposerHostDocumentsForOwner([document], sessionOwner);
+    const [key] = applyComposerHostDocumentsForOwner(
+      [document],
+      sessionOwner,
+      replacedSelection ?? null,
+    );
     if (key === null) return false;
     const saving = pendingPhoneDraftWrite(document.draftId);
     if (saving !== null && !(await saving)) return false;
