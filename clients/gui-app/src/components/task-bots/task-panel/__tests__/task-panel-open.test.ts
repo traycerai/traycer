@@ -109,7 +109,7 @@ describe("openBotTab", () => {
       { role: "threads", tabs: [THREAD.id] },
     ]);
 
-    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID);
+    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID, null);
 
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "bots", tabs: ["chat-bot-b"] },
@@ -132,7 +132,7 @@ describe("openBotTab", () => {
       { role: "threads", tabs: [THREAD.id] },
     ]);
 
-    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID);
+    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID, null);
 
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "bots", tabs: ["chat-bot-b"] },
@@ -148,6 +148,7 @@ describe("openBotTab", () => {
       TASK_ID,
       { ...botRow("chat-moving"), pendingMove: true },
       TEST_HOST_ID,
+      null,
     );
 
     expect(paneLayout(canvasOf(tabId))).toEqual([

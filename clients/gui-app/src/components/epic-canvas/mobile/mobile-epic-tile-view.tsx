@@ -26,7 +26,6 @@ import {
   tileChatId,
   type MobileTileSelection,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { TabSwitcherSheet } from "@/components/epic-canvas/mobile/tab-switcher-sheet";
 import {
   useMobileTileReading,
   type MobileTileListForm,
@@ -58,10 +57,7 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
-import {
-  useIsMobileSwitcherOpen,
-  useMobileSwitcherStore,
-} from "@/stores/epics/mobile-switcher-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { firstPaneId } from "@/stores/epics/canvas/tile-tree";
 import type { TileLayoutNode } from "@/stores/epics/canvas/types";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -401,33 +397,6 @@ function PrimaryTileTrailing(props: {
   );
 }
 
-/**
- * The sheet a tile's header opens, with a pick landing in that tile's slot.
- * The first slot's open is the switcher's own flag, so a comment thread that
- * asks the switcher to open opens this, and the phone's header trigger reads
- * the same flag in the `bar` form, where the shell mounts the sheet instead;
- * the second slot's is its own, so the two never open together.
- */
-function useTileSheet(
-  tabId: string,
-  slot: MobileTileSlot,
-): {
-  readonly open: boolean;
-  readonly setOpen: (next: boolean) => void;
-} {
-  const switcherOpen = useIsMobileSwitcherOpen(tabId);
-  const setSwitcherOpen = useMobileSwitcherStore((s) => s.setOpen);
-  const [secondaryOpen, setSecondaryOpen] = useState(false);
-  const setOpen = useCallback(
-    (next: boolean) => {
-      if (slot === "primary") setSwitcherOpen(tabId, next);
-      else setSecondaryOpen(next);
-    },
-    [setSwitcherOpen, slot, tabId],
-  );
-  return { open: slot === "primary" ? switcherOpen : secondaryOpen, setOpen };
-}
-
 /** What an open from inside each slot's tile lands in: the other one. */
 const OTHER_SLOT: Record<MobileTileSlot, MobileTileSlot> = {
   primary: "secondary",
@@ -460,7 +429,6 @@ function MobileTilePane(props: {
     () => ({ tabId, slot: OTHER_SLOT[slot] }),
     [slot, tabId],
   );
-  const ownTarget = useMemo(() => ({ tabId, slot }), [slot, tabId]);
   const chatId = tileChatId(selection.ref);
   const frontChat =
     chatId === null
@@ -470,15 +438,10 @@ function MobileTilePane(props: {
           hostId: selection.ref.hostId,
           instanceId: selection.ref.instanceId,
         };
-  const sheet = useTileSheet(tabId, slot);
-  const { setOpen: setSheetOpen } = sheet;
-  const openSheet = useCallback(() => setSheetOpen(true), [setSheetOpen]);
-  const paneVisible = usePaneVisible();
-  const registerSwipeOpen = useMobileSwitcherStore((s) => s.registerSwipeOpen);
-  useEffect(() => {
-    if (form !== "pane" || !engaged || !paneVisible) return;
-    return registerSwipeOpen(tabId, openSheet);
-  }, [engaged, form, openSheet, paneVisible, registerSwipeOpen, tabId]);
+  const openTaskPanel = useCallback(
+    () => useMobileTaskPanelStore.getState().openFrom(tabId, slot),
+    [slot, tabId],
+  );
   return (
     <div
       className={cn(
@@ -512,27 +475,16 @@ function MobileTilePane(props: {
           // The phone's header names the task; this bar names the tile under
           // it, with the tile's minimap at its end.
           inHeader={false}
-          onSwitch={form === "pane" ? openSheet : null}
+          onSwitch={form === "pane" ? openTaskPanel : null}
           trailing={trailing}
         />
       </div>
-      {/* In the `bar` form the task's drawer is the list. */}
+      {/* The tile bar draws it in the `bar` form. */}
       {form === "pane" ? (
-        <TabSwitcherSheet
-          epicId={epicId}
-          tabId={tabId}
-          open={sheet.open}
-          onOpenChange={setSheetOpen}
-          target={ownTarget}
-        />
-      ) : null}
-      {/* The sheet has no Bots, so the task's drawer is what reaches them
-          here, as the tile bar's is in the `bar` form; mounted once, for the
-          first tile, since both slots open the same drawer. */}
-      {form === "pane" && slot === "primary" ? (
         <MobileTaskPanelDrawer
           epicId={epicId}
           tabId={tabId}
+          slot={slot}
           frontInstanceId={selection.ref.instanceId}
           frontChat={frontChat}
         />

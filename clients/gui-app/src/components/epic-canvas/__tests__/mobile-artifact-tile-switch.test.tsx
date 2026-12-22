@@ -128,9 +128,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
 vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({
   MobileCurrentTileBar: () => null,
 }));
-vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", () => ({
-  TabSwitcherSheet: () => null,
-}));
 vi.mock("@/components/epic-canvas/mobile/mobile-tab-switcher-mount", () => ({
   MobileTabSwitcherMount: () => null,
 }));

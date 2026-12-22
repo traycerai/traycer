@@ -149,10 +149,6 @@ vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({
   MobileCurrentTileBar: () => null,
 }));
 
-vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", () => ({
-  TabSwitcherSheet: () => null,
-}));
-
 // A real, empty task store: the chat body reads its chat's kind from it, which
 // an empty object has no store to answer.
 const OPEN_EPIC_HANDLE: OpenedStoreForTest = openStoreForTest({

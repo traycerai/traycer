@@ -97,7 +97,7 @@ function ThreadChip(props: {
         data-testid="courier-thread-chip"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {
-          openThread(scope.taskId, thread.id);
+          openThread(scope.taskId, thread.id, null);
         }}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-1">
