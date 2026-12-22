@@ -73,9 +73,6 @@ function OpenFileButton(props: {
     <Button
       ref={setNodeRef}
       {...listeners}
-      // Enter and Space open the file. The root KeyboardSensor's listener
-      // would make them start a drag instead.
-      onKeyDown={undefined}
       type="button"
       variant="ghost"
       size="xs"

@@ -37,6 +37,7 @@ import {
   makeSnapshotSegmentDiffTile,
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
+import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
 import {
   chatMentionRefusal,
   isOwnChatTab,
@@ -471,7 +472,7 @@ describe("mentionAttachmentFromDragSource", () => {
     });
   });
 
-  it("accepts individual Git files but rejects bundles and terminal sessions", () => {
+  it("accepts individual Git files but rejects bundles, pull request diffs and terminal sessions", () => {
     const gitFileTile: GitDiffTileRef = {
       id: "git-file",
       instanceId: "git-file-instance",
@@ -503,6 +504,17 @@ describe("mentionAttachmentFromDragSource", () => {
           bundleGroup: "changes",
         },
       },
+    };
+    const prSource: EpicCanvasDragSourceData = {
+      kind: DIFF_TILE_DND_TYPE,
+      ...SCOPE,
+      tile: makePrDiffTile({
+        hostId: "host-1",
+        githubHost: "github.com",
+        owner: "acme",
+        repo: "widgets",
+        prNumber: 7,
+      }),
     };
     const terminalSource: EpicCanvasDragSourceData = {
       kind: TERMINAL_TILE_DND_TYPE,
@@ -537,6 +549,7 @@ describe("mentionAttachmentFromDragSource", () => {
       label: "app.ts",
     });
     expect(mentionAttachmentFromDragSource(bundleSource, TARGET)).toBeNull();
+    expect(mentionAttachmentFromDragSource(prSource, TARGET)).toBeNull();
     expect(mentionAttachmentFromDragSource(terminalSource, TARGET)).toBeNull();
     expect(mentionAttachmentFromDragSource(simulatorSource, TARGET)).toBeNull();
   });

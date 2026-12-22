@@ -1,4 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
@@ -17,8 +24,11 @@ import {
 } from "@/components/chat/segments/__tests__/artifact-epic-session";
 import {
   CHAT_ARTIFACT_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
+  type EpicCanvasDiffTileDragData,
   type EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
+import { makeSnapshotCumulativeBundleDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
 import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -701,6 +711,78 @@ describe("<ChatAccumulatedChangesPanel /> dragging an artifact's title", () => {
   });
 });
 
+describe("<ChatAccumulatedChangesPanel /> dragging Review all", () => {
+  afterEach(cleanup);
+
+  const REVIEW_ALL_DRAG: EpicCanvasDiffTileDragData = {
+    kind: DIFF_TILE_DND_TYPE,
+    epicId: "epic-1",
+    viewTabId: "view-1",
+    tile: makeSnapshotCumulativeBundleDiffTile({
+      hostId: "host-1",
+      chatId: "chat-1",
+      filePaths: ["/repo/src/app.ts"],
+    }),
+  };
+
+  function renderReviewAll(dragData: EpicCanvasDiffTileDragData | null) {
+    const onClick = vi.fn();
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    const row = () => ({
+      onClick: vi.fn(),
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    });
+    render(
+      <DragSurface onDrag={onDrag}>
+        {panelTree({
+          changes: [fileChange("/repo/src/app.ts")],
+          activeTurnStatus: null,
+          opener: {
+            segment: row,
+            cumulative: row,
+            hash: row,
+            cumulativeBundle: () => ({ onClick, dragData }),
+          },
+        })}
+      </DragSurface>,
+    );
+    const button = screen.getByRole("button", { name: "Review all changes" });
+    return { onClick, onDrag, button };
+  }
+
+  it("drags the tile its click opens, without opening it", () => {
+    const { onClick, onDrag, button } = renderReviewAll(REVIEW_ALL_DRAG);
+    expect(button.classList).toContain("cursor-grab");
+
+    dragWithMouse(button, button);
+
+    expect(onDrag.mock.calls).toEqual([[REVIEW_ALL_DRAG]]);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("opens on Enter and Space instead of starting a drag", async () => {
+    const user = userEvent.setup();
+    const { onClick, onDrag, button } = renderReviewAll(REVIEW_ALL_DRAG);
+    act(() => button.focus());
+
+    await user.keyboard("[Enter]");
+    await user.keyboard("[Space]");
+
+    expect(onClick).toHaveBeenCalledTimes(2);
+    expect(onDrag).not.toHaveBeenCalled();
+  });
+
+  it("neither drags nor shows a grab cursor with no drag payload", () => {
+    const { onDrag, button } = renderReviewAll(null);
+
+    dragWithMouse(button, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(button.classList).not.toContain("cursor-grab");
+  });
+});
+
 /**
  * The Undo-all tooltip's text.
  *
@@ -714,14 +796,20 @@ async function undoAllTooltipText(): Promise<string> {
   return tip.textContent;
 }
 
-function renderPanel(input: {
+interface PanelInput {
   readonly changes: ReadonlyArray<AccumulatedChangeRow>;
   readonly activeTurnStatus: ChatRestoreContextValue["activeTurnStatus"];
   readonly opener: ChatSnapshotDiffOpener | null;
   readonly undeliveredChangeCount?: number;
   readonly accumulatedSetComplete?: boolean;
-}) {
-  return render(
+}
+
+function renderPanel(input: PanelInput) {
+  return render(panelTree(input));
+}
+
+function panelTree(input: PanelInput) {
+  return (
     <TooltipProvider delayDuration={0}>
       <ChatDiffTargetContext.Provider value={input.opener}>
         <ChatAccumulatedChangesPanel
@@ -739,7 +827,7 @@ function renderPanel(input: {
           scrollRegionMaxHeightClass="max-h-96"
         />
       </ChatDiffTargetContext.Provider>
-    </TooltipProvider>,
+    </TooltipProvider>
   );
 }
 

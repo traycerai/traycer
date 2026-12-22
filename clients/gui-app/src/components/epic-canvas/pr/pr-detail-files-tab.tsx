@@ -123,9 +123,6 @@ function PrOpenDiffButton(props: {
     <Button
       ref={setNodeRef}
       {...listeners}
-      // Enter and Space open the diff. The root KeyboardSensor's listener
-      // would make them start a drag instead.
-      onKeyDown={undefined}
       type="button"
       variant="outline"
       size="xs"

@@ -31,5 +31,9 @@ export function useTileDragSource(
     data: dragData ?? undefined,
     disabled: !isDraggable,
   });
-  return { isDraggable, setNodeRef, listeners, isDragging };
+  // Enter and Space open the tile. The root KeyboardSensor's listener would
+  // make them start a drag instead.
+  const pointerListeners = { ...listeners };
+  delete pointerListeners.onKeyDown;
+  return { isDraggable, setNodeRef, listeners: pointerListeners, isDragging };
 }

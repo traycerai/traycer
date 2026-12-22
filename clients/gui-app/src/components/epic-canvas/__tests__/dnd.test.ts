@@ -6,6 +6,7 @@ import {
   makeSnapshotSegmentDiffTile,
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
+import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
 import {
   getArtifactTabDropIndexFromPoint,
   getEdgeDropPositionFromPoint,
@@ -386,7 +387,14 @@ describe("epic canvas dnd-kit data guards", () => {
       afterHash: "h1",
       title: "Auth Spec",
     }),
-  ])("reads the drag of a $diff.kind diff tile", (tile) => {
+    makePrDiffTile({
+      hostId: "host-1",
+      githubHost: "github.com",
+      owner: "acme",
+      repo: "widgets",
+      prNumber: 7,
+    }),
+  ])("reads the drag of a diff tile, $name", (tile) => {
     const payload = {
       kind: "diff-tile",
       epicId: "epic-1",
