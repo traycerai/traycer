@@ -15,16 +15,18 @@ import {
   canvasSnapshot,
   createCanvasStreamClient,
 } from "./canvas-records-test-support";
-import type {
-  CanvasStreamClient,
-  RecordsCanvasLayoutStore,
-} from "../records-canvas-layout-store";
+import type { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
+import {
+  getOpenEpicRegistry,
+  handleHostIds,
+  handleStreamClients,
+} from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 
 // Only the geometry is simulated. The real editor renders its nodes inside
-// this pane and handles the focused note's blur on detachment.
+// this pane and hands on the focused note's text when it is left.
 vi.mock("@xyflow/react", async () => {
   const { createElement, useEffect } = await import("react");
   return {
@@ -93,20 +95,13 @@ vi.mock("@xyflow/react", async () => {
 });
 
 const { CanvasArtifactEditor } = await import("../canvas-artifact-editor");
+/** The editor of a canvas in the open task `epicId`, on a computer of its own. */
 export function mountCanvasQuitEditor(epicId: string) {
   const mounted: { current: RecordsCanvasLayoutStore | null } = {
     current: null,
   };
-  function Editor({ client }: { client: CanvasStreamClient }) {
-    const store = useRecordsCanvasLayout(client, epicId, "art-1", {
-      retain: null,
-      hostId: "test-host",
-      editorId: "tile-B",
-      identity: "owner-one",
-      generation: null,
-      viewOnly: false,
-      owner: () => "owner-one",
-    });
+  function Editor() {
+    const store = useRecordsCanvasLayout(epicId, "art-1")?.store ?? null;
     useLayoutEffect(() => {
       mounted.current = store;
       return () => {
@@ -131,17 +126,20 @@ export function mountCanvasQuitEditor(epicId: string) {
     return mounted.current;
   };
   const exit = render(el(QuitInterceptBridge));
-  const { client, sessions } = createCanvasStreamClient();
+  const { client, sessions } = createCanvasStreamClient(1);
+  const task = getOpenEpicRegistry().peek(epicId);
+  if (task === null) throw new Error("The task is not open");
+  handleHostIds.set(task, "computer");
+  handleStreamClients.set(task, client as never);
   const editor = render(
     el(
       EpicViewTabContext.Provider,
       { value: "tab-B" },
-      el(TooltipProvider, null, el(Editor, { client })),
+      el(TooltipProvider, null, el(Editor)),
     ),
   );
   const stream = sessions[0];
   const original = canvasSnapshot("Project flow", false);
-  if (original.kind !== "snapshot") throw new Error("Expected canvas snapshot");
   act(() => stream.emit(original));
   const text = () => live().getLatestLayout().notes.n1.text;
 
@@ -149,7 +147,8 @@ export function mountCanvasQuitEditor(epicId: string) {
     text,
     readOnly: () => live().getSnapshot().readOnly,
     visibleNote: (draft: string) => screen.getByText(draft),
-    editAndDetach(draft: string) {
+    /** Types while the computer goes away, and leaves the note after that. */
+    editAndDrop(draft: string) {
       fireEvent.doubleClick(
         within(
           screen.getByRole("group", { name: "Canvas workspace" }),
@@ -157,11 +156,9 @@ export function mountCanvasQuitEditor(epicId: string) {
       );
       const input = screen.getByRole("textbox", { name: "Sticky note text" });
       expect(document.activeElement).toBe(input);
-      const blurred = vi.fn();
-      input.addEventListener("blur", blurred);
       fireEvent.change(input, { target: { value: draft } });
-      act(() => stream.setHostAttached(false));
-      expect(blurred).toHaveBeenCalledOnce();
+      act(() => stream.transition("reconnecting", null, null));
+      fireEvent.blur(input);
     },
     get sent() {
       return stream.sent;
@@ -169,17 +166,21 @@ export function mountCanvasQuitEditor(epicId: string) {
     get closed() {
       return stream.closed;
     },
-    get hostAttached() {
-      return stream.hostAttached;
-    },
     reconnect() {
-      act(() => stream.setHostAttached(true));
+      act(() => {
+        stream.transition("open", null, null);
+        stream.emit(original);
+      });
     },
-    echo(draft: string) {
+    /** The computer has the edit: it is in the snapshot, and answered. */
+    answer(draft: string) {
       act(() =>
         stream.emit({
           ...original,
           revision: 2,
+          position: 11,
+          answeredEditSeq: 1,
+          savedEditSeq: 1,
           snapshot: {
             ...original.snapshot,
             notes: { n1: { ...original.snapshot.notes.n1, text: draft } },

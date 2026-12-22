@@ -214,16 +214,6 @@ export interface StreamDialCapture {
 }
 
 export interface IStreamSession {
-  /**
-   * The carrier of a resumable stream can be detached while its first frame
-   * is still arriving. A consumer that cannot queue edits across a rebuild
-   * can check attachment separately from the subscription's open cycle.
-   */
-  readonly hostAttachment?: {
-    isHostAttached(): boolean;
-    /** Includes the initial detach, before the connection status changes. */
-    subscribeAttachmentChange(listener: () => void): () => void;
-  };
   captureFirstSubscribeDial?(capture: StreamDialCapture): void;
   /** Method support from this session's current handshake, if exposed. */
   getHandshakeMethodSupport?(method: string): boolean | null;

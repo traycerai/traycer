@@ -705,6 +705,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.deleteArtifact",
       "epic.deleteComment",
       "epic.deleteCommentThread",
+      "epic.editArtboard",
       "epic.editComment",
       "epic.fetchArtifactAttachment",
       "epic.finishArtifactImage",

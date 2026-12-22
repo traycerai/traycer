@@ -7,30 +7,31 @@ import type {
   StreamFrameEnvelope,
 } from "@traycer/protocol/host-transport/stream-session";
 import type {
-  CanvasSubscribeOpenRequestV10,
+  CanvasSubscribeOpenRequestV11,
   CanvasSubscribeServerFrameV10,
+  CanvasSubscribeServerFrameV11,
 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import type { CanvasStreamClient } from "../records-canvas-layout-store";
 
 export interface CanvasTestSession {
   readonly method: string;
-  readonly params: CanvasSubscribeOpenRequestV10;
+  readonly params: CanvasSubscribeOpenRequestV11;
   readonly sent: StreamFrameEnvelope[];
-  readonly emit: (frame: CanvasSubscribeServerFrameV10) => void;
+  readonly emit: (
+    frame: CanvasSubscribeServerFrameV10 | CanvasSubscribeServerFrameV11,
+  ) => void;
   readonly transition: (
     status: StreamConnectionStatus,
     continuity: StreamContinuity,
     reason: StreamCloseReason | null,
   ) => void;
-  readonly setHostAttached: (attached: boolean) => void;
-  readonly attachmentListenerCount: () => number;
-  hostAttached: boolean;
   closed: boolean;
   frameHandler: Parameters<IStreamSession["onServerFrame"]>[0] | null;
   statusHandler: StatusChangeHandler | null;
 }
 
-export function createCanvasStreamClient(): {
+/** A peer that negotiated `canvas.subscribe` 1.`minor`. */
+export function createCanvasStreamClient(minor: number): {
   readonly client: CanvasStreamClient;
   readonly sessions: CanvasTestSession[];
   readonly replayStatus: (
@@ -46,40 +47,23 @@ export function createCanvasStreamClient(): {
     readonly reason: StreamCloseReason | null;
   } | null = null;
   const client: CanvasStreamClient = {
-    subscribe: (method, params): IStreamSession => {
-      const attachmentListeners = new Set<() => void>();
+    subscribeWithParamsProvider: (method, params): IStreamSession => {
       const session: CanvasTestSession = {
         method,
-        params,
+        params: params(),
         sent: [],
         frameHandler: null,
         statusHandler: null,
-        hostAttached: true,
         emit: (frame) => {
           session.frameHandler?.(frame, null);
         },
         transition: (status, continuity, reason) => {
           session.statusHandler?.(status, reason, null, continuity);
         },
-        setHostAttached: (attached) => {
-          if (session.hostAttached === attached) return;
-          session.hostAttached = attached;
-          for (const listener of attachmentListeners) listener();
-        },
-        attachmentListenerCount: () => attachmentListeners.size,
         closed: false,
       };
       sessions.push(session);
       return {
-        hostAttachment: {
-          isHostAttached: () => session.hostAttached,
-          subscribeAttachmentChange: (listener) => {
-            attachmentListeners.add(listener);
-            return () => {
-              attachmentListeners.delete(listener);
-            };
-          },
-        },
         sendClientFrame: (frame) => {
           session.sent.push(frame);
         },
@@ -93,7 +77,7 @@ export function createCanvasStreamClient(): {
         },
         requestReconnect: () => undefined,
         hasSentOpenRequest: () => true,
-        getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
+        getNegotiatedSchemaVersion: () => ({ major: 1, minor }),
         close: () => {
           session.closed = true;
         },
@@ -112,7 +96,7 @@ export function createCanvasStreamClient(): {
 export function canvasSnapshot(
   title: string,
   readOnly: boolean,
-): CanvasSubscribeServerFrameV10 {
+): Extract<CanvasSubscribeServerFrameV11, { kind: "snapshot" }> {
   return {
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -148,6 +132,10 @@ export function canvasSnapshot(
     canUndo: false,
     canRedo: false,
     revision: 1,
+    position: 10,
+    restoreEpoch: "store",
+    answeredEditSeq: 0,
+    savedEditSeq: 0,
     byteLength: 128,
     tooLarge: false,
     readOnly,

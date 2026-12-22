@@ -73,8 +73,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   titles and contexts (`epic.getTaskContexts`), its host list
  *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
  *   the change hints for both catalogs (`host.catalog.subscribe`),
- *   its agent graph feed (`host.communicationGraph.subscribe`) and the agent
- *   a reference names (`agent.resolveReference`).
+ *   its agent graph feed (`host.communicationGraph.subscribe`), the agent
+ *   a reference names (`agent.resolveReference`), and a canvas with its board
+ *   edits (`canvas.subscribe`, `epic.editArtboard`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -820,7 +821,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.deletedArtifacts.list": "target-host",
   "epic.deletedArtifacts.read": "target-host",
   "epic.deletedArtifacts.revive": "target-host",
-  "epic.editArtboard": "target-host",
+  "epic.editArtboard": "addressed-peer",
   "epic.editComment": "addressed-peer",
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
@@ -1125,7 +1126,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "artifact.subscribe": "addressed-peer",
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
-  "canvas.subscribe": "target-host",
+  "canvas.subscribe": "addressed-peer",
   "chat.draftPrestart.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",

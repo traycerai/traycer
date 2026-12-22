@@ -735,23 +735,23 @@ function CanvasEditorSurface({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   // Finish the focused inline edit before the read-only render removes it.
   // Removing a textarea by itself does not reliably fire blur.
-  useLayoutEffect(() => {
-    if (!store.discardPendingText) return;
-    if (viewOnly) store.discardPendingText();
-    return store.subscribe(() => {
-      if (!store.getSnapshot().readOnly) return;
-      const surface = surfaceRef.current;
-      const input = surface?.ownerDocument.activeElement;
-      if (
-        input instanceof HTMLElement &&
-        surface?.contains(input) &&
-        input.matches(
-          "[data-canvas-note-text], [data-canvas-board-handle] input",
+  useLayoutEffect(
+    () =>
+      store.subscribe(() => {
+        if (!store.getSnapshot().readOnly) return;
+        const surface = surfaceRef.current;
+        const input = surface?.ownerDocument.activeElement;
+        if (
+          input instanceof HTMLElement &&
+          surface?.contains(input) &&
+          input.matches(
+            "[data-canvas-note-text], [data-canvas-board-handle] input",
+          )
         )
-      )
-        input.blur();
-    });
-  }, [store, viewOnly]);
+          input.blur();
+      }),
+    [store],
+  );
   const stageRef = useRef<HTMLDivElement>(null);
   const overlayLayerRef = useRef<HTMLDivElement>(null);
   const boardFramesRef = useRef(new Map<string, HTMLIFrameElement>());

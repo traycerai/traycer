@@ -247,7 +247,6 @@ function CanvasTileSurface({
   const viewTabId = useEpicViewTabId();
   const surface = (
     <CanvasArtifactSurface
-      editorId={tileId}
       epicId={epicId}
       artifactId={artifact.id}
       artifact={artifact}
