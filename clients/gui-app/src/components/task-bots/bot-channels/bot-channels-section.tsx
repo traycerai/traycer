@@ -1449,7 +1449,7 @@ function ChannelPicker(
                   props.onConnect(provider, () =>
                     props.mentions?.connected(provider),
                   );
-                else props.mentions?.choose(service, "everywhere", []);
+                else props.mentions?.choose(service, "everywhere", [], null);
               }}
             >
               {label}
