@@ -9,6 +9,7 @@ import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   botConnectorReadsOf,
+  isBotConnectorNotFound,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -43,6 +44,8 @@ export interface BotMentionsForm {
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
+  /** The descriptors read, which Triggers shares, answered not found. */
+  readonly notFound: boolean;
   readonly pending: boolean;
   readonly unavailable: boolean;
   readonly saveBlocked: boolean;
@@ -104,6 +107,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
+    notFound: isBotConnectorNotFound(descriptors.error),
     pending,
     live: rows ?? [],
   };
@@ -161,6 +165,7 @@ export function useBotMentions(
     queryKey,
     stamp,
     failed,
+    notFound,
     pending,
     live,
   } = useMentionReads(bot);
@@ -305,6 +310,7 @@ export function useBotMentions(
     active,
     names,
     failed,
+    notFound,
     pending,
     unavailable,
     writes,
