@@ -34,6 +34,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import type { RailDragCarry } from "@/lib/layout/layout-arrangement";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { NodeFamily } from "@/lib/reparent-rules";
 
 /**
@@ -118,9 +119,10 @@ export interface EpicCanvasSidebarNodeDragData {
    */
   readonly ownerUserId: string | null;
   /**
-   * A bot or thread row of the task panel: on a message box it becomes the
-   * chip the box's @-menu gives for that chat, and on the canvas it opens the
-   * tile a click on the row opens. `false` for an artifact row.
+   * A chat of the task, dragged from its task panel row or from its name
+   * anywhere else: on a message box it becomes the chip the box's @-menu gives
+   * for that chat, and on the canvas it opens the tile a click on it opens.
+   * `false` for an artifact row.
    */
   readonly chatRow: boolean;
   /**
@@ -137,7 +139,15 @@ export interface EpicCanvasSidebarNodeDragData {
   readonly rowKind: TaskPanelDragRowKind | null;
   /** The row's title, for the chip of a row this window holds no chat for. */
   readonly title: string | null;
+  /** Where in the chat a click on the dragged name goes. */
+  readonly jump?: ChatNameJump;
 }
+
+/** The message a Sent or Received card is about, in the other chat. */
+export type ChatNameJump = Extract<
+  ChatTranscriptJumpTarget,
+  { readonly kind: "message" | "receipt" }
+>;
 
 export const TASK_PANEL_DRAG_ROW_KINDS = [
   "bot",
@@ -788,7 +798,15 @@ function readSidebarNodeSource(
     mentionOnly: value.mentionOnly === true,
     rowKind: readTaskPanelDragRowKind(value.rowKind),
     title: typeof value.title === "string" ? value.title : null,
+    jump: readChatNameJump(value.jump),
   };
+}
+
+function readChatNameJump(value: unknown): ChatNameJump | undefined {
+  if (!isRecord(value)) return undefined;
+  const { kind, messageId } = value;
+  if (kind !== "message" && kind !== "receipt") return undefined;
+  return isNonEmptyString(messageId) ? { kind, messageId } : undefined;
 }
 
 function readTaskPanelDragRowKind(value: unknown): TaskPanelDragRowKind | null {
