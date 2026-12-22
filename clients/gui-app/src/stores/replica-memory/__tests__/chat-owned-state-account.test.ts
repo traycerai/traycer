@@ -63,6 +63,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   sources: "temporary index of interview progress sources",
   positional: "temporary ordinal set for partial index rewrite detection",
   records: "temporary message IDs for the served body",
+  joinedIds:
+    "temporary IDs of joined messages rewritten since a single range request",
   byTurn: "temporary grouping of interview progress by turn",
   requestTurns: "temporary turn IDs for request reconciliation",
   recordTurns: "temporary message to turn lookup for fence reconciliation",
