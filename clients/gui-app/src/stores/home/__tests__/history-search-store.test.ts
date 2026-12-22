@@ -78,7 +78,7 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
     );
   });
 
-  it("round-trips a current-shape persisted state, including taskKinds and chatHosts/chatHostMode, unchanged", async () => {
+  it("round-trips a current-shape persisted state, including taskKinds, environmentIds and chatHosts/chatHostMode, unchanged", async () => {
     const persistedSearch: HistorySearchState = {
       taskKinds: ["factory"],
       query: "bug",
@@ -88,6 +88,7 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
       workspaceMode: "any",
       chatHosts: ["host-a", "host-b"],
       chatHostMode: "all",
+      environmentIds: ["env-team"],
       labelNames: ["bug"],
       labelMode: "all",
       ownershipScopes: ["mine", "shared"],

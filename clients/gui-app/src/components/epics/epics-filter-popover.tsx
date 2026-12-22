@@ -365,9 +365,9 @@ function EnvironmentFilterSection(props: {
   const atLimit = selected.length >= MAX_HISTORY_ENVIRONMENT_IDS;
   const disableAdding = !supportsV14 || atLimit;
   let statusMessage: string | null = null;
-  if (!supportsV14) statusMessage = "Update to filter by environment.";
+  if (!supportsV14) statusMessage = "Update to use this filter.";
   else if (atLimit)
-    statusMessage = `Up to ${MAX_HISTORY_ENVIRONMENT_IDS} environments can be selected.`;
+    statusMessage = `Up to ${MAX_HISTORY_ENVIRONMENT_IDS} can be selected.`;
   return (
     <FilterSection label="Environment" trailing={null}>
       {statusMessage === null ? null : (
@@ -376,9 +376,7 @@ function EnvironmentFilterSection(props: {
         </p>
       )}
       {options.length === 0 ? (
-        <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">
-          No environments yet
-        </p>
+        <p className="px-1 py-1.5 text-ui-xs text-muted-foreground">None yet</p>
       ) : (
         options.map((option) => {
           const checked = selected.includes(option.id);
