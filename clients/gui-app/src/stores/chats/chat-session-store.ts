@@ -5950,7 +5950,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly writeMark: number;
     }
 
-    interface UnconfirmedColdWriteData {
+    interface UnconfirmedColdWrite {
       readonly writeMark: number;
       readonly rounds: number;
       /** Exact row ordinals retired for this target, or `null` when unknown. */
@@ -5972,10 +5972,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly lastChargedRequestId: string | null;
     }
 
-    interface UnconfirmedColdWrite extends UnconfirmedColdWriteData {
-      readonly measuredSize: RetainedValueSize;
-    }
-
     // Cold writes dropped before seating a replacement body (deferred cold-turn
     // deltas or cold image-resolution updates). Retained across rebased and
     // back-to-back null-revision snapshots until a post-write range proves the
@@ -5990,14 +5986,17 @@ export function createChatSessionStoreWithNotificationDependencies(
     const unconfirmedColdMessages = new Map<string, UnconfirmedColdWrite>();
     let unconfirmedColdWriteBytes = { rawBytes: 0, estimatedHeapBytes: 0 };
 
+    // Matches `retainedValueSize(map)` for a Map of `[id, entry]` pairs:
+    // JSON `[[k,v],...]` uses 4 delimiter bytes per entry plus 1 for the outer
+    // brackets (`4n + 1`); heap uses 32 per Map slot plus 48 per non-empty Map.
     const measureUnconfirmedColdEntry = (
       id: string,
-      data: UnconfirmedColdWriteData,
+      entry: UnconfirmedColdWrite,
     ): RetainedValueSize => {
       const keySize = retainedValueSize(id);
-      const valueSize = retainedValueSize(data);
+      const valueSize = retainedValueSize(entry);
       return {
-        rawBytes: keySize.rawBytes + valueSize.rawBytes + 2,
+        rawBytes: keySize.rawBytes + valueSize.rawBytes + 4,
         estimatedHeapBytes:
           keySize.estimatedHeapBytes + valueSize.estimatedHeapBytes + 32,
       };
@@ -6008,7 +6007,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         (unconfirmedColdTurns.size > 0 ? 1 : 0) +
         (unconfirmedColdMessages.size > 0 ? 1 : 0);
       const next: RetainedValueSize = {
-        rawBytes: unconfirmedColdWriteBytes.rawBytes + nonEmptyMaps * 2,
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + nonEmptyMaps,
         estimatedHeapBytes:
           unconfirmedColdWriteBytes.estimatedHeapBytes + nonEmptyMaps * 48,
       };
@@ -6031,25 +6030,25 @@ export function createChatSessionStoreWithNotificationDependencies(
     const writeUnconfirmedColdEntry = (
       target: Map<string, UnconfirmedColdWrite>,
       id: string,
-      data: UnconfirmedColdWriteData,
+      entry: UnconfirmedColdWrite,
     ): void => {
       const previous = target.get(id);
       if (previous !== undefined) {
+        const previousSize = measureUnconfirmedColdEntry(id, previous);
         unconfirmedColdWriteBytes = {
-          rawBytes:
-            unconfirmedColdWriteBytes.rawBytes - previous.measuredSize.rawBytes,
+          rawBytes: unconfirmedColdWriteBytes.rawBytes - previousSize.rawBytes,
           estimatedHeapBytes:
             unconfirmedColdWriteBytes.estimatedHeapBytes -
-            previous.measuredSize.estimatedHeapBytes,
+            previousSize.estimatedHeapBytes,
         };
       }
-      const measuredSize = measureUnconfirmedColdEntry(id, data);
-      target.set(id, { ...data, measuredSize });
+      const nextSize = measureUnconfirmedColdEntry(id, entry);
+      target.set(id, entry);
       unconfirmedColdWriteBytes = {
-        rawBytes: unconfirmedColdWriteBytes.rawBytes + measuredSize.rawBytes,
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + nextSize.rawBytes,
         estimatedHeapBytes:
           unconfirmedColdWriteBytes.estimatedHeapBytes +
-          measuredSize.estimatedHeapBytes,
+          nextSize.estimatedHeapBytes,
       };
     };
 
@@ -6060,12 +6059,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       const previous = target.get(id);
       if (previous === undefined) return false;
       target.delete(id);
+      const previousSize = measureUnconfirmedColdEntry(id, previous);
       unconfirmedColdWriteBytes = {
-        rawBytes:
-          unconfirmedColdWriteBytes.rawBytes - previous.measuredSize.rawBytes,
+        rawBytes: unconfirmedColdWriteBytes.rawBytes - previousSize.rawBytes,
         estimatedHeapBytes:
           unconfirmedColdWriteBytes.estimatedHeapBytes -
-          previous.measuredSize.estimatedHeapBytes,
+          previousSize.estimatedHeapBytes,
       };
       return true;
     };
@@ -6073,9 +6072,9 @@ export function createChatSessionStoreWithNotificationDependencies(
     const setUnconfirmedColdWrite = (
       target: Map<string, UnconfirmedColdWrite>,
       id: string,
-      data: UnconfirmedColdWriteData,
+      entry: UnconfirmedColdWrite,
     ): void => {
-      writeUnconfirmedColdEntry(target, id, data);
+      writeUnconfirmedColdEntry(target, id, entry);
       settleUnconfirmedColdWriteSize();
     };
 
@@ -6536,7 +6535,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly turnId: string | null;
       readonly chargedCatchUpTurnId: string | null;
       readonly chargedCatchUpRounds: number | null;
-    }): UnconfirmedColdWriteData | null => {
+    }): UnconfirmedColdWrite | null => {
       const overlapped = rangeOverlapsOrdinals(
         input.range,
         input.entry.pendingOrdinals,

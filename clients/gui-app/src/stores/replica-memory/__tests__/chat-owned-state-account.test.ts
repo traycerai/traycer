@@ -487,7 +487,7 @@ describe("chat owned-state memory accounting", () => {
           tailMessages: [userRow],
         }),
       );
-      const baseline = chatWindowUsage().settledBytes;
+      const hydratedBaseline = chatWindowUsage().settledBytes;
 
       callbacks.onWindowedSnapshot(
         coldWritesSnapshot({
@@ -498,6 +498,7 @@ describe("chat owned-state memory accounting", () => {
           tailMessages: [],
         }),
       );
+      const omittedBaseline = chatWindowUsage().settledBytes;
       for (let index = 0; index < 10; index += 1) {
         callbacks.onBlockDelta({
           kind: "blockDelta",
@@ -511,6 +512,20 @@ describe("chat owned-state memory accounting", () => {
             turnId: `t-absent-${index}`,
           },
         });
+      }
+      callbacks.onWindowedSnapshot(
+        coldWritesSnapshot({
+          epoch: 2,
+          indexRevision: null,
+          rowCount: 11,
+          tailFromOrdinal: 11,
+          tailMessages: [],
+        }),
+      );
+      const afterColdTurns = chatWindowUsage().settledBytes;
+      expect(afterColdTurns).toBeGreaterThan(omittedBaseline);
+
+      for (let index = 0; index < 10; index += 1) {
         callbacks.onBlockDelta(
           createImageResolutionUpdatedFrame({
             epicId: EPIC_ID,
@@ -535,8 +550,17 @@ describe("chat owned-state memory accounting", () => {
           tailMessages: [],
         }),
       );
-      const chargedColdWrites = chatWindowUsage().settledBytes;
-      expect(chargedColdWrites).toBeGreaterThan(baseline + 1024);
+      callbacks.onWindowedSnapshot(
+        coldWritesSnapshot({
+          epoch: 2,
+          indexRevision: null,
+          rowCount: 11,
+          tailFromOrdinal: 11,
+          tailMessages: [],
+        }),
+      );
+      const afterColdMessages = chatWindowUsage().settledBytes;
+      expect(afterColdMessages).toBeGreaterThan(afterColdTurns);
 
       callbacks.onWindowedSnapshot(
         coldWritesSnapshot({
@@ -547,7 +571,7 @@ describe("chat owned-state memory accounting", () => {
           tailMessages: [userRow],
         }),
       );
-      expect(chatWindowUsage().settledBytes).toBe(baseline);
+      expect(chatWindowUsage().settledBytes).toBe(hydratedBaseline);
     } finally {
       handle.dispose();
     }
