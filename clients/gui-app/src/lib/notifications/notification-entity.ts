@@ -30,7 +30,7 @@ export function notificationEntityFromHostEntry(
 
 /** Cloud snapshot admission already decoded the chat column. */
 export function acceptedNotificationEntity(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
   return entry.chatId === null
