@@ -13,9 +13,14 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   canCancelReturn,
+  dismissFailedReturn,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
-import { connectRefusalLine } from "@/components/settings/environment/connector-refusal";
+import {
+  CONNECT_FAILED,
+  connectRefusalLine,
+  isAccessDenial,
+} from "@/components/settings/environment/connector-refusal";
 import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import {
   ConnectorReturnCancel,
@@ -24,9 +29,6 @@ import {
 import {
   queryOptions,
   useQuery,
-  useQueryClient,
-  type Query,
-  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
@@ -42,17 +44,15 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
-import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
   useHostOwnEnvironment,
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
 import {
-  captureConnectorServicesContinuation,
-  captureRenderedConnectorServices,
-  connectorServicesScopeKey,
+  RetiredConnectorServicesRead,
   retireConnectorServicesRead,
   useConnectorServices,
+  useRenderedConnectorServicesRead,
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
@@ -101,30 +101,6 @@ function environmentReadOf(
   if (!enabled || query.isError) return { kind: "unavailable" };
   if (query.isPending || query.data === undefined) return { kind: "pending" };
   return query.data;
-}
-
-function renderedService(input: {
-  readonly client: QueryClient;
-  readonly query: Query;
-  readonly catalogueId: string;
-  readonly sequence: number;
-}): EnvironmentConnectorSummary | null {
-  const answer = input.client.getQueryData<{
-    readonly value: EnvironmentConnectorsResponse;
-    readonly sequence: number;
-  }>(input.query.queryKey);
-  if (
-    answer === undefined ||
-    input.query.state.data !== answer ||
-    answer.sequence !== input.sequence
-  ) {
-    return null;
-  }
-  const row = answer.value.connectors.find(
-    (connector) => connector.catalogueId === input.catalogueId,
-  );
-  if (row === undefined) return null;
-  return row;
 }
 
 function proposalServicesOf(
@@ -265,14 +241,14 @@ interface CommittedProposal {
 interface CapturedConnectPress {
   readonly githubConnected: (choice: GithubChoice) => void;
   readonly continuation: ConnectorServicesRenderedContinuation;
-  readonly catalogueId: string;
+  /** The row this press was made on, from the render that drew it. */
+  readonly row: EnvironmentConnectorSummary;
   readonly connect: UnifiedConnectorConnect;
+  /** The press may still go on: its access holds and the proposal is unchanged. */
   readonly current: () => boolean;
-  /**
-   * The press's sign-in, view and committed proposal, without its rendered
-   * answer: what the press refreshed is not a reason to call it refused.
-   */
+  /** The card is still on screen for the same person and proposal. */
   readonly lifetime: () => boolean;
+  readonly refused: (code: string, failed: ReturnView | null) => void;
 }
 
 /**
@@ -282,44 +258,24 @@ interface CapturedConnectPress {
  */
 async function runConnectPress(
   captured: CapturedConnectPress,
-  client: QueryClient,
   settle: () => void,
 ): Promise<void> {
+  const { row } = captured;
   try {
-    if (!captured.current()) {
-      throw new Error("Could not connect.");
-    }
-    const row = renderedService({
-      client,
-      query: captured.continuation.query,
-      catalogueId: captured.catalogueId,
-      sequence: captured.continuation.answer.sequence,
-    });
-    if (row === null) {
-      throw new Error("Could not connect.");
-    }
     await Promise.resolve(
       captured.connect({
         environmentId: captured.continuation.environmentId,
-        catalogueId: captured.catalogueId,
+        catalogueId: row.catalogueId,
         current: captured.current,
         lifetime: captured.lifetime,
         captured: captured.continuation,
         row,
+        refused: captured.refused,
         ...("github" in row
           ? { githubConnected: captured.githubConnected }
           : {}),
       }),
     );
-    if (!captured.lifetime()) {
-      throw new Error("Could not connect.");
-    }
-    await client.invalidateQueries({
-      queryKey: connectorServicesScopeKey(
-        captured.continuation.environmentId,
-        captured.continuation.viewerId,
-      ),
-    });
   } catch (error) {
     if (connectorReadMissing(error)) {
       await retireConnectorServicesRead(captured.continuation);
@@ -393,15 +349,20 @@ function proposalDestination(input: {
           input.restrictPersonal,
         ) ||
         !mayChangeConfiguration(configurationRoleOf(descriptor))));
+  // GitHub's verdict needs the list, which is read again after a token refresh.
+  const settled =
+    input.proposalReadOnly || !input.github || !environments.isLoading;
   const environmentLabel = descriptor?.label;
   const missingLabel =
     !readOnly &&
     view.kind === "connect" &&
     !environmentLabel &&
     (environments.isError || environments.isSuccess);
-  if (!missingLabel) return { readOnly, environmentLabel, labelRefusal: null };
+  if (!missingLabel)
+    return { readOnly, settled, environmentLabel, labelRefusal: null };
   return {
     readOnly,
+    settled,
     environmentLabel,
     labelRefusal: environments.isError
       ? "connector_return_unavailable"
@@ -432,11 +393,11 @@ function proposalReturnPresentation(input: {
 function proposalReturnControls(input: {
   readonly controls: ReturnView | null;
   readonly connection: ReturnView | null;
-  readonly refusal: string | null;
+  readonly line: string | null;
   readonly environmentLabel: string | undefined;
   readonly services: ConnectorServicesResult;
 }) {
-  const { controls, connection, refusal, environmentLabel, services } = input;
+  const { controls, connection, line, environmentLabel, services } = input;
   if (controls) return <ConnectorReturnControls view={controls} />;
   const { error } = services;
   if (
@@ -457,11 +418,33 @@ function proposalReturnControls(input: {
       />
     );
   }
-  if (!refusal) return null;
+  if (!line) return null;
   return (
     <span role="alert" className="text-destructive">
-      {connectRefusalLine(refusal)}
+      {line}
     </span>
+  );
+}
+
+/** A kept refusal gives way to Connected, which speaks for itself. */
+function proposalRefusalLine(
+  labelRefusal: string | null,
+  refusal: string | null,
+  connected: boolean,
+): string | null {
+  if (labelRefusal) return connectRefusalLine(labelRefusal);
+  return connected ? null : refusal;
+}
+
+/**
+ * The server refused the list to this person, or no longer shows them the
+ * environment. A list another failure made unreadable is not that.
+ */
+function listDenied(error: unknown): boolean {
+  return (
+    error instanceof EnvironmentCloudError &&
+    !(error instanceof RetiredConnectorServicesRead) &&
+    (isAccessDenial(error.kind) || error.kind === "not_readable")
   );
 }
 
@@ -563,8 +546,6 @@ function LiveCard(
   const session = useChatTileSession();
   const proposalReadOnly = !useCanEditProposals() || session === null;
   const binding = useHostBinding();
-  const environmentCloud = useEnvironmentCloud();
-  const auth = binding?.auth ?? null;
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
@@ -603,14 +584,15 @@ function LiveCard(
     connectReady: connect !== null,
   });
 
-  const { readOnly, environmentLabel, labelRefusal } = proposalDestination({
-    environmentId,
-    environments,
-    view,
-    proposalReadOnly,
-    github: props.catalogueId === "github",
-    restrictPersonal: props.restrictPersonal,
-  });
+  const { readOnly, settled, environmentLabel, labelRefusal } =
+    proposalDestination({
+      environmentId,
+      environments,
+      view,
+      proposalReadOnly,
+      github: props.catalogueId === "github",
+      restrictPersonal: props.restrictPersonal,
+    });
   const connection = useConnectorReturn(
     readOnly ? null : environmentId,
     props.catalogueId,
@@ -618,6 +600,9 @@ function LiveCard(
   );
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
+  // A list that is only loading keeps the verdict a press was made under.
+  const [verdict, setVerdict] = useState(readOnly);
+  if (settled && verdict !== readOnly) setVerdict(readOnly);
   const committedRef = useRef<CommittedProposal | null>(null);
   const { blockId, catalogueId, dismissed } = props;
   useLayoutEffect(() => {
@@ -626,7 +611,7 @@ function LiveCard(
       environmentId,
       binding,
       catalogueId,
-      eligible: !dismissed && !readOnly,
+      eligible: !dismissed && !verdict,
     };
     committedRef.current = committed;
     return () => {
@@ -639,20 +624,24 @@ function LiveCard(
     blockId,
     catalogueId,
     dismissed,
-    readOnly,
+    verdict,
   ]);
-  const queryClient = useQueryClient();
+  const renderedRead = useRenderedConnectorServicesRead(
+    connectorServices.answer,
+  );
   const identity = JSON.stringify([
     connectorServices.viewKey,
     blockId,
     catalogueId,
-    readOnly,
+    verdict,
   ]);
   const [owner, setOwner] = useState(identity);
   const [github, setGithub] = useState<GithubChoice | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   if (identity !== owner) {
     setOwner(identity);
     setGithub(null);
+    setRefusal(null);
   }
   const { dismissMutation, hostCanDismiss } = useProposalDismiss(
     session,
@@ -675,6 +664,11 @@ function LiveCard(
     environmentLabel,
     view,
   });
+  if (
+    refusal !== null &&
+    (presentation.active || listDenied(connectorServices.error))
+  )
+    setRefusal(null);
 
   function onDismiss(): void {
     if (dismissDisabled || session === null) return;
@@ -692,63 +686,58 @@ function LiveCard(
   }
 
   function captureConnectPress(_input: void): CapturedConnectPress {
-    const cloud = environmentCloud === null ? null : environmentCloud();
-    const continuation = captureRenderedConnectorServices({
-      answer: connectorServices.answer,
-      auth,
-      cloud,
-      authorized,
-      client: queryClient,
-    });
     const committed = committedRef.current;
-    const handoff =
-      continuation === null
-        ? null
-        : captureConnectorServicesContinuation({
-            environmentId: continuation.environmentId,
-            viewerId: continuation.viewerId,
-            auth,
-            cloud,
-            authorized,
-          });
-    if (
-      committed === null ||
-      !committed.eligible ||
-      auth === null ||
-      cloud === null ||
-      connectDisabled ||
-      connect === null ||
-      continuation === null ||
-      handoff === null ||
-      connectingRef.current
-    ) {
+    const row = connectorServices.data?.connectors.find(
+      (connector) => connector.catalogueId === catalogueId,
+    );
+    if (committed === null || !committed.eligible || connect === null) {
       throw new Error("Could not connect.");
     }
-    const current = (): boolean =>
-      continuation.current() && committedRef.current === committed;
+    if (connection) dismissFailedReturn(connection);
+    if (
+      row === undefined ||
+      renderedRead === null ||
+      !renderedRead.accessCurrent()
+    ) {
+      setRefusal(CONNECT_FAILED);
+      throw new Error("Could not connect.");
+    }
+    // A list another failure made unreadable is not this card leaving.
     const lifetime = (): boolean =>
-      handoff.current() && committedRef.current === committed;
+      renderedRead.cloud.onOriginSignIn() &&
+      renderedRead.auth.currentAuthEra().identity === renderedRead.viewerId &&
+      committedRef.current === committed;
+    setRefusal(null);
     connectingRef.current = true;
     setConnecting(true);
     return {
-      continuation,
-      catalogueId: committed.catalogueId,
+      continuation: renderedRead,
+      row,
       githubConnected: setGithub,
       connect,
-      current,
+      current: () => renderedRead.accessCurrent() && lifetime(),
       lifetime,
+      refused: (code, failed) => {
+        if (
+          lifetime() &&
+          !isAccessDenial(code) &&
+          !listDenied(renderedRead.query.state.error)
+        )
+          setRefusal(failed?.line ?? connectRefusalLine(code));
+      },
     };
   }
 
   const connectPress = usePressCapturedMutation(captureConnectPress, {
-    mutationFn: (_input: void, captured, context) =>
-      runConnectPress(captured, context.client, () => {
+    mutationFn: (_input: void, captured) =>
+      runConnectPress(captured, () => {
         connectingRef.current = false;
         setConnecting(false);
       }),
   });
 
   function onConnect(): void {
+    if (connectingRef.current || connectDisabled) return;
     connectPress.mutate(undefined);
   }
 
@@ -766,7 +755,11 @@ function LiveCard(
       returnControls={proposalReturnControls({
         controls: presentation.controls,
         connection,
-        refusal: labelRefusal,
+        line: proposalRefusalLine(
+          labelRefusal,
+          refusal,
+          presentation.connected,
+        ),
         environmentLabel,
         services: connectorServices,
       })}
