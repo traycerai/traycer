@@ -39,6 +39,7 @@ interface Scene {
 declare global {
   interface Window {
     __touchBarScene?: (scene: Scene | null) => void;
+    __touchBarUpdate?: (scene: Scene | null) => void;
     __touchBarHandleBegins?: {
       readonly which: "start" | "end";
       readonly clientX: number;
@@ -518,4 +519,92 @@ test("iOS's menu for a tall, narrow link at the right or left edge keeps every r
       );
     }
   }
+});
+
+const ANDROID_IDLE_SCENE: Scene = {
+  platform: "android",
+  gestures: {
+    gesture: 0,
+    menu: null,
+    selection: null,
+    drag: null,
+  },
+  fieldCaret: null,
+};
+
+const ANDROID_LINK_MENU_SCENE: Scene = {
+  platform: "android",
+  gestures: {
+    gesture: 1,
+    menu: {
+      target: "link",
+      href: "https://example.com/docs",
+      linkText: "Docs",
+      src: null,
+      rect: { x: 100, y: 300, width: 80, height: 20 },
+    },
+    selection: null,
+    drag: null,
+  },
+  fieldCaret: null,
+};
+
+async function updateScene(page: Page, scene: Scene): Promise<void> {
+  await page.evaluate((next) => {
+    window.__touchBarUpdate?.(next);
+  }, scene);
+}
+
+test("Android's link sheet hides the row-0 focus ring on touch open until ArrowDown moves onto it", async ({
+  page,
+}) => {
+  await show(page, ANDROID_IDLE_SCENE);
+  await expect(page.locator('[data-touch-ui="android"]')).toBeAttached();
+
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }),
+    );
+  });
+  await updateScene(page, ANDROID_LINK_MENU_SCENE);
+
+  const menu = page.getByRole("menu");
+  const firstItem = page.getByRole("menuitem").first();
+  await expect(firstItem).toBeVisible();
+  await expect(menu).toBeFocused();
+  expect(await firstItem.evaluate((el) => el.matches(":focus-visible"))).toBe(
+    false,
+  );
+  expect(await firstItem.evaluate((el) => getComputedStyle(el).boxShadow)).toBe(
+    "none",
+  );
+
+  await page.keyboard.press("ArrowDown");
+  await expect(firstItem).toBeFocused();
+  expect(await firstItem.evaluate((el) => el.matches(":focus-visible"))).toBe(
+    true,
+  );
+  await expect
+    .poll(() => firstItem.evaluate((el) => getComputedStyle(el).boxShadow))
+    .not.toBe("none");
+});
+
+test("Android's link sheet focuses row 0 with a visible focus ring when opened after keyboard input", async ({
+  page,
+}) => {
+  await show(page, ANDROID_IDLE_SCENE);
+  await expect(page.locator('[data-touch-ui="android"]')).toBeAttached();
+
+  await page.keyboard.press("Tab");
+  await updateScene(page, ANDROID_LINK_MENU_SCENE);
+
+  const firstItem = page.getByRole("menuitem").first();
+  await expect(firstItem).toBeVisible();
+  await expect(firstItem).toBeFocused();
+  expect(await firstItem.evaluate((el) => el.matches(":focus-visible"))).toBe(
+    true,
+  );
+  await expect
+    .poll(() => firstItem.evaluate((el) => getComputedStyle(el).boxShadow))
+    .not.toBe("none");
 });

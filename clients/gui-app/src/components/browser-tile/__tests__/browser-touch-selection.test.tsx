@@ -1066,6 +1066,39 @@ describe("BrowserTouchLayer Android link and image sheet", () => {
 
     expect(screen.getByRole("dialog", { name: "Docs" })).not.toBeNull();
   });
+
+  it("focuses the menu container on touch open, moves to the first item on ArrowDown, and dismisses on Escape", () => {
+    const { calls, rerender } = mount(NO_TOUCH_GESTURES, "android");
+
+    fireEvent.pointerDown(window, { pointerType: "touch" });
+    rerender(menuOpen(LINK_MENU));
+
+    const sheet = screen.getByRole("dialog");
+    const menu = within(sheet).getByRole("menu");
+    const items = within(sheet).getAllByRole("menuitem");
+
+    expect(document.activeElement).toBe(menu);
+
+    fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[0]);
+
+    fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    expect(calls.onDismissMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("focuses the first item again when a non-modifier keyDown follows a touch before opening", () => {
+    const { rerender } = mount(NO_TOUCH_GESTURES, "android");
+
+    fireEvent.pointerDown(window, { pointerType: "touch" });
+    fireEvent.keyDown(window, { key: "Tab" });
+    rerender(menuOpen(LINK_MENU));
+
+    const items = within(screen.getByRole("dialog")).getAllByRole("menuitem");
+    expect(document.activeElement).toBe(items[0]);
+  });
 });
 
 describe("BrowserTouchLayer iOS link and image menu", () => {

@@ -54,8 +54,9 @@ import {
  * phone hides the bar while the page scrolls or zooms under it.
  */
 const SELECTION_REST_MS = 300;
-/** The bar's height: one row of 44px touch keys on a 4px plate. */
-const BAR_HEIGHT_PX = 52;
+/** The bar's height: Android's 44px Material pill, or iOS's 52px callout. */
+const ANDROID_BAR_HEIGHT_PX = 44;
+const IOS_BAR_HEIGHT_PX = 52;
 /** Android's teardrops hang this far below the caret; a bar below clears them. */
 const TEARDROP_PX = 24;
 
@@ -116,6 +117,7 @@ export function BrowserTouchLayer(props: {
   const size = useLayerSize(root);
   const held = useHeldHandle(props);
   const { hidden, putAway } = useBarVisibility(gestures);
+  const isTouchOpen = useLastInputWasTouch();
   const presented = interactive && frameSize !== null;
   useLongPressTick(gestures, interactive);
   useSelectionBackClaim(
@@ -152,7 +154,10 @@ export function BrowserTouchLayer(props: {
               anchor: visibleRegion(bar.anchor, frameSize),
               frameSize,
               layer: size,
-              floatHeight: BAR_HEIGHT_PX,
+              floatHeight:
+                platform === "android"
+                  ? ANDROID_BAR_HEIGHT_PX
+                  : IOS_BAR_HEIGHT_PX,
               clearBelow:
                 platform === "android" && selection !== null ? TEARDROP_PX : 0,
               platform,
@@ -188,6 +193,7 @@ export function BrowserTouchLayer(props: {
             layer={size}
             boundary={root}
             platform={platform}
+            isTouchOpen={isTouchOpen}
             onAction={props.onAction}
             onDismiss={props.onDismissMenu}
           />
@@ -195,6 +201,52 @@ export function BrowserTouchLayer(props: {
       </div>
     </div>
   );
+}
+
+/**
+ * Tracks whether the latest user input was touch so a touch-opened sheet can
+ * keep focus on its menu container (hiding the keyboard focus ring on row 0)
+ * while keyboard users still land visibly on the first item.
+ */
+function useLastInputWasTouch(): () => boolean {
+  const touchRef = useRef(false);
+  useEffect(() => {
+    const onTouchStart = (): void => {
+      touchRef.current = true;
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      touchRef.current = event.pointerType === "touch";
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.key === "Shift" ||
+        event.key === "Control" ||
+        event.key === "Alt" ||
+        event.key === "Meta"
+      ) {
+        return;
+      }
+      touchRef.current = false;
+    };
+    window.addEventListener("touchstart", onTouchStart, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("pointerdown", onPointerDown, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("keydown", onKeyDown, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      window.removeEventListener("touchstart", onTouchStart, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, []);
+  return useCallback(() => touchRef.current, []);
 }
 
 /** The layer's own size, for placing what floats over the page inside it. */
@@ -593,11 +645,11 @@ function SelectionHandle(props: {
         }}
         {...handlers}
       >
-        <div className="relative h-full w-0.5 bg-primary">
+        <div className="relative h-full w-0.5 rounded-full bg-info">
           <div
             className={cn(
-              "absolute left-1/2 size-2.5 -translate-x-1/2 rounded-full bg-primary",
-              start ? "-top-2.5" : "-bottom-2.5",
+              "absolute left-1/2 size-3.5 -translate-x-1/2 rounded-full bg-info shadow-xs",
+              start ? "-top-3" : "-bottom-3",
             )}
           />
         </div>
@@ -621,7 +673,7 @@ function SelectionHandle(props: {
       >
         <div
           className={cn(
-            "pointer-events-none absolute size-5 rounded-full bg-primary",
+            "pointer-events-none absolute size-5 rounded-full bg-info shadow-xs",
             androidPlaced.pointSide === "right"
               ? "rounded-tr-none"
               : "rounded-tl-none",
@@ -652,7 +704,7 @@ function SelectionHandle(props: {
     >
       <div
         className={cn(
-          "size-5 rounded-full bg-primary",
+          "size-5 rounded-full bg-info shadow-xs",
           start ? "rounded-tr-none" : "rounded-tl-none",
         )}
       />
@@ -697,12 +749,13 @@ function SelectionBar(props: {
         aria-label="Text selection"
         data-text-entry-popup=""
         data-touch-selection-bar={props.forSelection ? "" : undefined}
-        layout="strip"
+        layout={ios ? "strip" : "pill"}
         appearance={ios ? "callout" : "popover"}
         side={placement.side}
         sideOffset={placement.sideOffset}
         sticky="always"
         collisionBoundary={props.boundary}
+        collisionPadding={8}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
         }}
@@ -717,7 +770,7 @@ function SelectionBar(props: {
             key={action}
             ref={undefined}
             variant={ios ? "on-fill" : "ghost"}
-            size="touch"
+            size={ios ? "touch" : "touch-pill"}
             className={ios ? "opacity-100" : undefined}
             onClick={() => {
               props.onAction(action);

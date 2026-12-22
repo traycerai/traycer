@@ -57,6 +57,7 @@ const POPOVER_CONTENT_LAYOUTS = {
   panel: "gap-0 overflow-hidden rounded-xl p-0",
   strip:
     "w-fit max-w-(--radix-popover-content-available-width) flex-row gap-0.5 rounded-2xl p-1",
+  pill: "w-fit max-w-(--radix-popover-content-available-width) flex-row items-center gap-0.5 rounded-full px-1 py-0.5 shadow-lg",
 } as const;
 
 type PopoverContentProps = React.ComponentProps<

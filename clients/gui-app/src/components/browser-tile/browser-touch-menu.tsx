@@ -1,4 +1,5 @@
-import type { KeyboardEvent, ReactElement } from "react";
+import { useRef, type KeyboardEvent, type ReactElement } from "react";
+import { Compass, Copy, CopyPlus, Globe, Image } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -44,6 +45,21 @@ function menuItems(
     : ["openInNewTab", "copyLinkAddress", "copyLinkText"];
 }
 
+function iosMenuIcon(action: ShownTouchAction): ReactElement | null {
+  switch (action) {
+    case "openLink":
+      return <Compass aria-hidden />;
+    case "openInNewTab":
+    case "openImageInNewTab":
+      return <CopyPlus aria-hidden />;
+    case "copyLinkAddress":
+    case "copyImageAddress":
+      return <Copy aria-hidden />;
+    default:
+      return null;
+  }
+}
+
 function moveMenuFocus(event: KeyboardEvent<HTMLDivElement>): void {
   const key = listNavigationKey(event);
   if (key !== "ArrowDown" && key !== "ArrowUp") return;
@@ -70,10 +86,13 @@ export function BrowserTouchMenu(props: {
   readonly layer: LayerSize;
   readonly boundary: HTMLDivElement | null;
   readonly platform: TouchUiPlatform;
+  /** Whether the opening gesture was touch rather than keyboard. */
+  readonly isTouchOpen: () => boolean;
   readonly onAction: (action: ScreencastTouchMenuAction) => void;
   readonly onDismiss: () => void;
 }): ReactElement {
   const { menu, platform, frameSize } = props;
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const address =
     (menu.target === "link" ? (menu.href ?? menu.linkText) : menu.src) ?? "";
   const items = menuItems(platform, menu.target);
@@ -89,20 +108,39 @@ export function BrowserTouchMenu(props: {
       >
         <SheetContent
           side="bottom"
+          appearance="touch-sheet"
           showCloseButton={false}
           aria-describedby={undefined}
           className="gap-0 pb-safe-bottom"
+          onOpenAutoFocus={(event) => {
+            if (!props.isTouchOpen()) return;
+            event.preventDefault();
+            menuRef.current?.focus();
+          }}
         >
           <SheetHeader>
-            <SheetTitle>
-              <span className="block truncate">{address}</span>
-            </SheetTitle>
+            <div className="flex min-w-0 items-center gap-3">
+              <span
+                aria-hidden
+                className="flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-muted-foreground"
+              >
+                {menu.target === "image" ? (
+                  <Image className="size-4" />
+                ) : (
+                  <Globe className="size-4" />
+                )}
+              </span>
+              <SheetTitle className="min-w-0 flex-1 truncate">
+                {address}
+              </SheetTitle>
+            </div>
           </SheetHeader>
           <div
+            ref={menuRef}
             role="menu"
             tabIndex={-1}
             aria-label={address}
-            className="flex flex-col"
+            className="flex flex-col border-t border-border py-1 outline-none"
             onKeyDown={moveMenuFocus}
           >
             {items.map((item) => (
@@ -111,7 +149,7 @@ export function BrowserTouchMenu(props: {
                 type="button"
                 role="menuitem"
                 variant="ghost"
-                size="disclosure-row"
+                size="sheet-row"
                 className="w-full"
                 onClick={() => {
                   props.onAction(item);
@@ -129,7 +167,7 @@ export function BrowserTouchMenu(props: {
     anchor: visibleRegion(menu.rect, frameSize),
     frameSize,
     layer: props.layer,
-    floatHeight: items.length * MENU_ROW_PX + 8,
+    floatHeight: items.length * MENU_ROW_PX + 12,
     clearBelow: 0,
     platform,
   });
@@ -149,6 +187,7 @@ export function BrowserTouchMenu(props: {
         />
       </DropdownMenuTrigger>
       <DropdownMenuContent
+        appearance="touch-menu"
         aria-label={address}
         // Radix names the menu by its trigger, here an empty anchor.
         aria-labelledby={undefined}
@@ -156,7 +195,7 @@ export function BrowserTouchMenu(props: {
         sideOffset={placement.sideOffset}
         sticky="always"
         collisionBoundary={props.boundary}
-        className="w-auto"
+        collisionPadding={8}
       >
         {items.map((item) => (
           <DropdownMenuItem
@@ -168,7 +207,8 @@ export function BrowserTouchMenu(props: {
               props.onAction(item);
             }}
           >
-            {labels[item]}
+            {iosMenuIcon(item)}
+            <span className="min-w-0 flex-1">{labels[item]}</span>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
