@@ -81,8 +81,7 @@ export async function readLedger(props: ReadProps, current: () => boolean) {
     row.id !== sandboxId ||
     row.state !== "destroyed" ||
     row.displayName !== label ||
-    row.environmentId !== environmentId ||
-    row.frozen
+    row.environmentId !== environmentId
   )
     return null;
   const answer = await auth.getSandboxCost(sandboxId);
@@ -91,7 +90,6 @@ export async function readLedger(props: ReadProps, current: () => boolean) {
   if (
     cost.sandboxId !== sandboxId ||
     cost.state !== "destroyed" ||
-    cost.frozen ||
     cost.charged.sinceCreatedAt !== row.createdAt
   )
     return null;

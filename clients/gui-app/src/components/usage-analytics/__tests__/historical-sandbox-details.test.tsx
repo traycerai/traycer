@@ -365,6 +365,28 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
     );
   });
 
+  it("shows exact charges when a destroyed sandbox retains its frozen flag", async () => {
+    const user = userEvent.setup();
+    const { getSandbox, getSandboxCost } = await mountHistory("none");
+    getSandbox.mockResolvedValueOnce({
+      kind: "ok",
+      sandbox: { ...row, frozen: true },
+    });
+    getSandboxCost.mockResolvedValueOnce({
+      kind: "ok",
+      cost: { ...costFixture(), frozen: true },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    const details = await screen.findByRole("region", {
+      name: "Historical sandbox details",
+    });
+    await user.click(within(details).getByText("Charge breakdown"));
+    expect(details.textContent).toContain(
+      "Compute $0.035 · Storage $0.002 · Pending $0.00",
+    );
+  });
+
   it("keeps Details pending with its own label through a same-mount rerender", async () => {
     const user = userEvent.setup();
     const mounted = await mountHistory("none");
