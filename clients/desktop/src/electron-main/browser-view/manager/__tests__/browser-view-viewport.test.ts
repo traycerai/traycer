@@ -1827,3 +1827,458 @@ describe("BrowserViewViewport annotation preservation", () => {
     },
   );
 });
+
+type PhoneDensityPageKind = "responsive" | "no-meta-desktop" | "pinched-2x";
+
+class PhoneDensityWebContents extends FakeWebContents {
+  zoomFactorCalls: number[] = [];
+  private zoom = 1;
+  private presentedWidth = 800;
+  private presentedHeight = 600;
+  private densityMetrics: {
+    readonly width: number;
+    readonly height: number;
+    readonly deviceScaleFactor: number;
+    readonly scale: number;
+  } | null = null;
+  evalExpressions: string[] = [];
+
+  constructor(
+    private readonly readDisplayScale: () => number,
+    private pageKind: PhoneDensityPageKind,
+  ) {
+    super();
+    this.debugger.onSendCommand = (command) => {
+      if (command.method === "Emulation.setDeviceMetricsOverride") {
+        const width = command.params["width"];
+        const height = command.params["height"];
+        const deviceScaleFactor = command.params["deviceScaleFactor"];
+        const scale = command.params["scale"];
+        if (
+          typeof width === "number" &&
+          typeof height === "number" &&
+          typeof deviceScaleFactor === "number" &&
+          typeof scale === "number"
+        ) {
+          this.densityMetrics = { width, height, deviceScaleFactor, scale };
+        }
+      } else if (command.method === "Emulation.clearDeviceMetricsOverride") {
+        this.densityMetrics = null;
+      }
+    };
+  }
+
+  present(width: number, height: number): void {
+    this.presentedWidth = width;
+    this.presentedHeight = height;
+  }
+
+  simulateOriginZoom(factor: number): void {
+    this.zoom = factor;
+  }
+
+  setPageKind(kind: PhoneDensityPageKind): void {
+    this.pageKind = kind;
+  }
+
+  getZoomFactor(): number {
+    return this.zoom;
+  }
+
+  setZoomFactor(factor: number): void {
+    this.zoomFactorCalls.push(factor);
+    this.zoom = factor;
+  }
+
+  executeJavaScript(script: string, _userGesture: boolean): Promise<unknown> {
+    this.evalExpressions.push(script);
+    const metrics = this.densityMetrics;
+    if (metrics === null) {
+      return Promise.resolve({
+        width: this.presentedWidth,
+        height: this.presentedHeight,
+        dpr: this.readDisplayScale() * this.zoom,
+      });
+    }
+    const dpr = Math.round(metrics.deviceScaleFactor * 1_000_000) / 1_000_000;
+    if (this.pageKind === "no-meta-desktop") {
+      // Chromium lays a desktop page without a viewport meta tag out at 980px
+      // wide while visualViewport scales it down to fit the 390px phone box.
+      const scale = metrics.width / 980;
+      const vvWidth = 980;
+      const vvHeight = metrics.height / scale;
+      if (script.includes("visualViewport")) {
+        return Promise.resolve({
+          width: Math.round(vvWidth * scale),
+          height: Math.round(vvHeight * scale),
+          dpr,
+        });
+      }
+      return Promise.resolve({
+        width: 980,
+        height: Math.round(vvHeight),
+        dpr,
+      });
+    }
+    if (this.pageKind === "pinched-2x") {
+      const pinchScale = 2;
+      const vvWidth = metrics.width / pinchScale;
+      const vvHeight = metrics.height / pinchScale;
+      if (script.includes("visualViewport")) {
+        return Promise.resolve({
+          width: Math.round(vvWidth * pinchScale),
+          height: Math.round(vvHeight * pinchScale),
+          dpr,
+        });
+      }
+      return Promise.resolve({
+        width: metrics.width,
+        height: metrics.height,
+        dpr,
+      });
+    }
+    return Promise.resolve({
+      width: metrics.width,
+      height: metrics.height,
+      dpr,
+    });
+  }
+}
+
+interface PhoneDensityPresentation {
+  readonly requestId: string;
+  readonly registrationId: string;
+  readonly revision: number;
+  readonly width: number;
+  readonly height: number;
+  readonly zoom: number;
+  readonly remoteHolder: boolean;
+  readonly densityScale?: number;
+}
+
+function createPhoneDensityViewportHarness(input: {
+  readonly initialDisplayScale: number;
+  readonly pageKind: PhoneDensityPageKind;
+}): {
+  readonly entry: BrowserViewEntry;
+  readonly webContents: PhoneDensityWebContents;
+  readonly viewport: BrowserViewViewport;
+  readonly presentations: PhoneDensityPresentation[];
+  readonly setDisplayScale: (scale: number) => void;
+  readonly onPresentation: (
+    callback: ((presentation: PhoneDensityPresentation) => void) | null,
+  ) => void;
+} {
+  let displayScale = input.initialDisplayScale;
+  const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+  });
+  const annotations = new BrowserViewAnnotationHost({
+    entries,
+    debugSessions,
+    send: () => false,
+    drawHolds: new BrowserViewDrawHolds(() => false),
+  });
+  const webContents = new PhoneDensityWebContents(
+    () => displayScale,
+    input.pageKind,
+  );
+  const presentations: PhoneDensityPresentation[] = [];
+  let presentationCallback:
+    | ((presentation: PhoneDensityPresentation) => void)
+    | null = null;
+  let viewport!: BrowserViewViewport;
+  viewport = new BrowserViewViewport(
+    entries,
+    annotations,
+    (windowId, channel, payload) => {
+      if (
+        channel !== RunnerHostEvent.browserViewGuestViewportRequested ||
+        !isRecord(payload) ||
+        typeof payload.requestId !== "string" ||
+        typeof payload.registrationId !== "string" ||
+        typeof payload.revision !== "number" ||
+        typeof payload.width !== "number" ||
+        typeof payload.height !== "number" ||
+        typeof payload.zoom !== "number" ||
+        typeof payload.remoteHolder !== "boolean"
+      ) {
+        return false;
+      }
+      const presentation: PhoneDensityPresentation = {
+        requestId: payload.requestId,
+        registrationId: payload.registrationId,
+        revision: payload.revision,
+        width: payload.width,
+        height: payload.height,
+        zoom: payload.zoom,
+        remoteHolder: payload.remoteHolder,
+        ...(typeof payload.densityScale === "number"
+          ? { densityScale: payload.densityScale }
+          : {}),
+      };
+      webContents.present(presentation.width, presentation.height);
+      presentations.push(presentation);
+      presentationCallback?.(presentation);
+      queueMicrotask(() => {
+        viewport.reportPresentation(windowId, {
+          requestId: presentation.requestId,
+          registrationId: presentation.registrationId,
+          revision: presentation.revision,
+          applied: true,
+        });
+      });
+      return true;
+    },
+    () => false,
+    () => false,
+    () => ({ release: () => undefined }),
+  );
+  viewport.configurePhoneDensity({
+    ensureDebugSession: (entry) => debugSessions.ensure(entry),
+    displayScaleFactor: () => displayScale,
+  });
+  const entry = createEntry(webContents);
+  entries.register(entry);
+  return {
+    entry,
+    webContents,
+    viewport,
+    presentations,
+    setDisplayScale: (scale: number) => {
+      displayScale = scale;
+    },
+    onPresentation: (callback) => {
+      presentationCallback = callback;
+    },
+  };
+}
+
+describe("BrowserViewViewport phone density", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const PHONE_DENSITY_DPR = 2.509915;
+  const PHONE_INPUT: BrowserViewElectronViewport = {
+    ...viewportInput(),
+    intent: { mode: "fit" },
+    geometry: { width: 390, height: 844, dpr: PHONE_DENSITY_DPR },
+    touch: false,
+    remoteHolder: true,
+    phoneDensity: true,
+  };
+
+  it.each([
+    {
+      displayScale: 1,
+      expectedK: PHONE_DENSITY_DPR,
+      expectedWidth: 979,
+      expectedHeight: 2_118,
+    },
+    {
+      displayScale: 2,
+      expectedK: PHONE_DENSITY_DPR / 2,
+      expectedWidth: 489,
+      expectedHeight: 1_059,
+    },
+  ] as const)(
+    "applies Emulation density metrics and enlarged surface on displayScaleFactor=$displayScale with zero setZoomFactor calls",
+    async ({ displayScale, expectedK, expectedWidth, expectedHeight }) => {
+      const harness = createPhoneDensityViewportHarness({
+        initialDisplayScale: displayScale,
+        pageKind: "responsive",
+      });
+
+      const applied = await harness.viewport.apply(harness.entry, PHONE_INPUT);
+
+      expect(applied).toEqual({
+        width: 390,
+        height: 844,
+        dpr: PHONE_DENSITY_DPR,
+      });
+      expect(harness.webContents.zoomFactorCalls).toEqual([]);
+      expect(harness.webContents.debugger.attached).toBe(true);
+      expect(
+        harness.webContents.debugger.commands.filter(
+          (command) => command.method === "Page.enable",
+        ),
+      ).toEqual([]);
+      const overrideCommand = harness.webContents.debugger.commands.findLast(
+        (command) => command.method === "Emulation.setDeviceMetricsOverride",
+      );
+      expect(overrideCommand).toBeDefined();
+      expect(overrideCommand?.params).toMatchObject({
+        width: 390,
+        height: 844,
+        mobile: true,
+      });
+      expect(overrideCommand?.params["deviceScaleFactor"]).toBeCloseTo(
+        PHONE_DENSITY_DPR,
+        6,
+      );
+      expect(overrideCommand?.params["scale"]).toBeCloseTo(expectedK, 6);
+
+      const presented = harness.presentations.at(-1);
+      expect(presented?.width).toBe(expectedWidth);
+      expect(presented?.height).toBe(expectedHeight);
+      expect(presented?.densityScale).toBeCloseTo(expectedK, 6);
+
+      expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBeCloseTo(
+        expectedK,
+        6,
+      );
+      expect(
+        harness.viewport.effectiveDevicePixelRatio(harness.entry, displayScale),
+      ).toBeCloseTo(PHONE_DENSITY_DPR, 6);
+    },
+  );
+
+  it.each(["no-meta-desktop", "pinched-2x"] as const)(
+    "settles 390x844 immediately via visualViewport on a %s page",
+    async (pageKind) => {
+      vi.useFakeTimers();
+      const harness = createPhoneDensityViewportHarness({
+        initialDisplayScale: 1,
+        pageKind,
+      });
+
+      let settled = false;
+      const applying = harness.viewport
+        .apply(harness.entry, PHONE_INPUT)
+        .then((result) => {
+          settled = true;
+          return result;
+        });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(true);
+      await expect(applying).resolves.toEqual({
+        width: 390,
+        height: 844,
+        dpr: PHONE_DENSITY_DPR,
+      });
+      expect(harness.webContents.evalExpressions).toHaveLength(2);
+      expect(harness.webContents.evalExpressions[1]).toContain(
+        "visualViewport",
+      );
+    },
+  );
+
+  it("uses k=1 with no Emulation override or densityScale when displayScaleFactor >= target dpr", async () => {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 2,
+      pageKind: "responsive",
+    });
+
+    const applied = await harness.viewport.apply(harness.entry, {
+      ...PHONE_INPUT,
+      geometry: { width: 1_024, height: 1_366, dpr: 1.217551 },
+    });
+
+    expect(applied).toEqual({ width: 1_024, height: 1_366, dpr: 2 });
+    expect(harness.webContents.debugger.attached).toBe(false);
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (command) => command.method === "Emulation.setDeviceMetricsOverride",
+      ),
+    ).toEqual([]);
+    expect(harness.presentations).toHaveLength(1);
+    expect(harness.presentations[0]?.width).toBe(1_024);
+    expect(harness.presentations[0]?.height).toBe(1_366);
+    expect(harness.presentations[0]?.densityScale).toBeUndefined();
+    expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBe(1);
+    expect(harness.viewport.effectiveDevicePixelRatio(harness.entry, 2)).toBe(
+      2,
+    );
+  });
+
+  it.each([
+    { label: "phone release", remoteHolder: true },
+    { label: "desktop takeover", remoteHolder: false },
+  ] as const)(
+    "clears Emulation override, releases bare density lease, and restores scale on $label",
+    async ({ remoteHolder }) => {
+      const harness = createPhoneDensityViewportHarness({
+        initialDisplayScale: 1,
+        pageKind: "responsive",
+      });
+
+      await harness.viewport.apply(harness.entry, PHONE_INPUT);
+      expect(harness.webContents.debugger.attached).toBe(true);
+
+      const cleared = await harness.viewport.apply(harness.entry, {
+        ...PHONE_INPUT,
+        revision: 2,
+        geometry: { width: 390, height: 844, dpr: 1 },
+        remoteHolder,
+        phoneDensity: false,
+      });
+
+      expect(cleared).toEqual({ width: 390, height: 844, dpr: 1 });
+      expect(
+        harness.webContents.debugger.commands.some(
+          (command) =>
+            command.method === "Emulation.clearDeviceMetricsOverride",
+        ),
+      ).toBe(true);
+      expect(harness.webContents.debugger.attached).toBe(false);
+      const lastPresented = harness.presentations.at(-1);
+      expect(lastPresented?.densityScale).toBeUndefined();
+      expect(lastPresented?.width).toBe(390);
+      expect(lastPresented?.height).toBe(844);
+      expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBe(1);
+      expect(harness.viewport.effectiveDevicePixelRatio(harness.entry, 1)).toBe(
+        1,
+      );
+      expect(harness.webContents.zoomFactorCalls).toEqual([]);
+    },
+  );
+
+  it("re-lands active phoneDensity on refreshDisplayScale and never calls setZoomFactor on refreshAfterNavigation", async () => {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 1,
+      pageKind: "responsive",
+    });
+
+    await harness.viewport.apply(harness.entry, PHONE_INPUT);
+    expect(harness.presentations).toHaveLength(1);
+    expect(harness.presentations[0]?.densityScale).toBeCloseTo(
+      PHONE_DENSITY_DPR,
+      6,
+    );
+
+    let resolveReland!: (presentation: PhoneDensityPresentation) => void;
+    const relandPresented = new Promise<PhoneDensityPresentation>((resolve) => {
+      resolveReland = resolve;
+    });
+    harness.onPresentation((presentation) => {
+      resolveReland(presentation);
+    });
+
+    harness.setDisplayScale(2);
+    harness.viewport.refreshDisplayScale();
+    const relanded = await relandPresented;
+    expect(relanded.width).toBe(489);
+    expect(relanded.height).toBe(1_059);
+    expect(relanded.densityScale).toBeCloseTo(PHONE_DENSITY_DPR / 2, 6);
+
+    // Wait for refreshDisplayScale's work item to finish via refreshAfterNavigation,
+    // while simulating Chromium applying a saved origin zoom on navigation.
+    harness.webContents.simulateOriginZoom(1.5);
+    await expect(
+      harness.viewport.refreshAfterNavigation(harness.entry),
+    ).resolves.toBe(false);
+
+    expect(harness.webContents.zoomFactorCalls).toEqual([]);
+    expect(harness.viewport.effectiveSurfaceScale(harness.entry)).toBeCloseTo(
+      PHONE_DENSITY_DPR / 2,
+      6,
+    );
+    expect(
+      harness.viewport.effectiveDevicePixelRatio(harness.entry, 2),
+    ).toBeCloseTo(PHONE_DENSITY_DPR, 6);
+  });
+});

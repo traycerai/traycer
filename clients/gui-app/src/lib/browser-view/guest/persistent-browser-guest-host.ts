@@ -351,7 +351,9 @@ export function subscribeBrowserGuestViewport(
 
 /** The transform actually applied, even while a new placement awaits layout. */
 export function browserGuestScale(registrationId: string): number {
-  return guests.get(registrationId)?.displayScale ?? 1;
+  const guest = guests.get(registrationId);
+  if (guest === undefined) return 1;
+  return guest.displayScale / (guest.viewportRequest?.densityScale ?? 1);
 }
 
 export function readBrowserGuestViewport(
@@ -363,6 +365,26 @@ export function readBrowserGuestViewport(
 }
 
 /** A React placement cannot retire a request before its host confirmation. */
+function shouldRetireUnappliedViewport(
+  request: BrowserGuestViewportPresentation,
+  state: BrowserViewportState,
+  acknowledged: boolean,
+): boolean {
+  return (
+    state.applied === null &&
+    (state.revision > request.revision ||
+      (request.intent.mode === "fit" && acknowledged))
+  );
+}
+
+function retainConfirmedViewportRequest(
+  request: BrowserGuestViewportPresentation,
+): BrowserGuestViewportPresentation | null {
+  return request.intent.mode === "fixed" || (request.densityScale ?? 1) > 1
+    ? { ...request, confirmed: true }
+    : null;
+}
+
 export function confirmBrowserGuestViewport(input: {
   readonly registrationId: string | null;
   readonly state: BrowserViewportState | null;
@@ -370,21 +392,18 @@ export function confirmBrowserGuestViewport(input: {
 }): void {
   if (input.registrationId === null || input.state === null) return;
   const guest = guests.get(input.registrationId);
-  const request = guest?.viewportRequest;
-  if (
-    guest === undefined ||
-    request === undefined ||
-    request === null ||
-    input.state.revision < request.revision
-  )
-    return;
+  const request = guest?.viewportRequest ?? null;
+  if (guest === undefined || request === null) return;
+  if (input.state.revision < request.revision) return;
   // No applied size means the host gave up confirming: a newer revision rolled
   // back, or this Fit was kept unconfirmed because the window drew no frame in
   // time. Once that Fit has laid out, it is done; the guest follows its tile.
   if (
-    input.state.applied === null &&
-    (input.state.revision > request.revision ||
-      (request.intent.mode === "fit" && guest.viewportAcknowledged))
+    shouldRetireUnappliedViewport(
+      request,
+      input.state,
+      guest.viewportAcknowledged,
+    )
   ) {
     finishViewportLayout(guest, false);
     guest.viewportRequest = null;
@@ -393,10 +412,10 @@ export function confirmBrowserGuestViewport(input: {
   }
   if (request.confirmed || !guest.viewportAcknowledged) return;
   if (!matchesViewportConfirmation(request, input.state, input.zoom)) return;
-  // Keep the exact intrinsic pixels chosen by native readback. Reconstructing
-  // them from CSS dimensions × zoom can undo its adjacent-pixel correction.
-  guest.viewportRequest =
-    request.intent.mode === "fixed" ? { ...request, confirmed: true } : null;
+  // Keep the exact intrinsic pixels chosen by native readback (and any active
+  // phone density box). Reconstructing them from CSS dimensions × zoom can
+  // undo adjacent-pixel correction or collapse the enlarged k× phone surface.
+  guest.viewportRequest = retainConfirmedViewportRequest(request);
   notifyViewportListeners();
 }
 
@@ -414,9 +433,10 @@ function matchesViewportConfirmation(
       applied.width === request.intent.width &&
       applied.height === request.intent.height
     );
+  const scale = request.densityScale ?? request.zoom;
   return (
-    Math.abs(applied.width - request.width / request.zoom) < 1 &&
-    Math.abs(applied.height - request.height / request.zoom) < 1
+    Math.abs(applied.width - request.width / scale) < 1 &&
+    Math.abs(applied.height - request.height / scale) < 1
   );
 }
 
@@ -598,9 +618,10 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     // so a read then finds no anchor and measures the bare 300x150 webview.
     sizeObserver: new ResizeObserver(() => {
       if (!isPresented(guest.wrapper)) return;
+      const densityScale = guest.viewportRequest?.densityScale ?? 1;
       guest.retainedSize = {
-        width: webview.offsetWidth,
-        height: webview.offsetHeight,
+        width: Math.max(1, Math.round(webview.offsetWidth / densityScale)),
+        height: Math.max(1, Math.round(webview.offsetHeight / densityScale)),
       };
     }),
     // A press inside the guest reaches nothing in this document, so the
@@ -1123,11 +1144,15 @@ function applyGuestViewport(
     };
     return;
   }
-  guest.retainedSize = { width: dimensions.width, height: dimensions.height };
+  const densityScale = request?.densityScale ?? 1;
+  guest.retainedSize = {
+    width: Math.max(1, Math.round(dimensions.width / densityScale)),
+    height: Math.max(1, Math.round(dimensions.height / densityScale)),
+  };
   guest.webview.style.width = `${dimensions.width}px`;
   guest.webview.style.height = `${dimensions.height}px`;
   guest.webview.style.transformOrigin = "top left";
-  guest.webview.style.transform = `scale(${guest.displayScale})`;
+  guest.webview.style.transform = `scale(${guest.displayScale / densityScale})`;
 }
 
 function relinquishGuestFocus(guest: GuestRecord): void {

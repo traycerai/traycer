@@ -9,16 +9,31 @@ import type {
   BrowserViewGuestViewportRequested,
 } from "@traycer-clients/shared/platform/browser-view";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import type {
+  BrowserDebugLease,
+  BrowserDebugSession,
+} from "../debug/browser-debug-session";
 import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import { applyEntryZoom } from "./browser-view-entry-factory";
+
+const DENSITY_EPSILON = 1e-6;
+const DPR_READBACK_TOLERANCE = 1e-3;
+
+export interface BrowserViewPhoneDensityOptions {
+  readonly ensureDebugSession: (entry: BrowserViewEntry) => BrowserDebugSession;
+  readonly displayScaleFactor: (windowId: string) => number;
+}
 
 interface ViewportEntry {
   latest: BrowserViewElectronViewport;
   confirmed: BrowserViewElectronViewport | null;
   unconfirmedAfterFailure: boolean;
   confirmedZoom: number | null;
+  densityScale: number;
+  densityDpr: number | null;
+  densityLease: BrowserDebugLease | null;
   work: Promise<void>;
 }
 
@@ -39,6 +54,7 @@ interface PendingPresentation {
 export class BrowserViewViewport {
   private readonly states = new Map<BrowserViewEntry, ViewportEntry>();
   private readonly pending = new Map<string, PendingPresentation>();
+  private phoneDensity: BrowserViewPhoneDensityOptions | null = null;
 
   constructor(
     private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>,
@@ -51,6 +67,83 @@ export class BrowserViewViewport {
     },
   ) {}
 
+  configurePhoneDensity(options: BrowserViewPhoneDensityOptions): void {
+    this.phoneDensity = options;
+  }
+
+  /** Effective guest surface scale: k while phone-density held, else user zoom. */
+  effectiveSurfaceScale(entry: BrowserViewEntry): number {
+    const state = this.states.get(entry);
+    if (state !== undefined && state.densityScale > 1 + DENSITY_EPSILON) {
+      return state.densityScale;
+    }
+    return entry.webContents.isDestroyed()
+      ? 1
+      : entry.webContents.getZoomFactor();
+  }
+
+  /** Effective backing DPR: target DPR while phone-density held, else monitor * user zoom. */
+  effectiveDevicePixelRatio(
+    entry: BrowserViewEntry,
+    embedderScaleFactor: number,
+  ): number {
+    const state = this.states.get(entry);
+    if (state !== undefined && state.densityDpr !== null) {
+      return state.densityDpr;
+    }
+    const zoom = entry.webContents.isDestroyed()
+      ? 1
+      : entry.webContents.getZoomFactor();
+    return embedderScaleFactor * zoom;
+  }
+
+  /** Re-lands phone-density tabs whose monitor scale factor changed. */
+  refreshDisplayScale(): void {
+    for (const [entry, state] of this.states) {
+      const confirmed = state.confirmed;
+      if (
+        confirmed === null ||
+        confirmed.phoneDensity !== true ||
+        !confirmed.remoteHolder ||
+        !this.entries.isCurrent(entry)
+      ) {
+        continue;
+      }
+      const nextScale = this.phoneDensityScaleFor(entry, confirmed);
+      if (Math.abs(nextScale - state.densityScale) <= DENSITY_EPSILON) {
+        continue;
+      }
+      const expectedLatest = state.latest;
+      const refreshWork = state.work.then(async () => {
+        if (
+          !this.entries.isCurrent(entry) ||
+          this.states.get(entry) !== state ||
+          state.latest !== expectedLatest ||
+          state.confirmed === null ||
+          state.confirmed.phoneDensity !== true ||
+          !state.confirmed.remoteHolder
+        ) {
+          return;
+        }
+        const currentScale = this.phoneDensityScaleFor(entry, state.confirmed);
+        if (Math.abs(currentScale - state.densityScale) <= DENSITY_EPSILON) {
+          return;
+        }
+        const next = {
+          ...state.confirmed,
+          revision: state.latest.revision,
+        };
+        const geometry = await this.land(entry, state, next);
+        this.releaseUnusedDensityLease(state);
+        state.confirmed = { ...state.confirmed, geometry };
+      });
+      state.work = refreshWork.then(
+        () => undefined,
+        () => undefined,
+      );
+    }
+  }
+
   apply(
     entry: BrowserViewEntry,
     input: BrowserViewElectronViewport,
@@ -60,6 +153,9 @@ export class BrowserViewViewport {
       confirmed: null,
       unconfirmedAfterFailure: false,
       confirmedZoom: null,
+      densityScale: 1,
+      densityDpr: null,
+      densityLease: null,
       work: Promise.resolve(),
     };
     if (
@@ -85,50 +181,53 @@ export class BrowserViewViewport {
       const before = state.confirmed ?? {
         ...input,
         intent: { mode: "fit" as const },
-        geometry: await this.readGeometry(entry),
+        geometry: await this.readCurrentGeometry(entry, state),
         touch: false,
         remoteHolder: false,
+        phoneDensity: false,
       };
       try {
-        const geometry = await this.land(entry, input);
+        const geometry = await this.land(entry, state, input);
         this.requireCurrent(entry, state, input);
         if (input.touch === true || state.confirmed?.touch === true)
           await entry.debugSession?.setTouchEmulation(input.touch === true);
+        this.releaseUnusedDensityLease(state);
         this.requireCurrent(entry, state, input);
         state.confirmed = { ...input, geometry };
         state.unconfirmedAfterFailure = false;
         state.confirmedZoom = entry.webContents.getZoomFactor();
         return geometry;
       } catch (error) {
-        // A Fit the guest was sent but the window did not draw is not rolled
-        // back: Fit is where a failed change falls back to, the guest lays it
-        // out on its next frame, and the host keeps it unconfirmed (an older
-        // host rolls the setting back itself). After any other failure the
-        // guest may still be at its previous size, so that size is restored.
         if (
           input.intent.mode === "fit" &&
           !input.remoteHolder &&
           error instanceof ViewportNotDrawnError
         ) {
+          await this.teardownDensityState(entry, state);
           state.confirmed = null;
           state.unconfirmedAfterFailure = true;
           throw error;
         }
         if (this.entries.isCurrent(entry)) {
           try {
-            await this.land(entry, { ...before, revision: input.revision });
+            await this.land(entry, state, {
+              ...before,
+              revision: input.revision,
+            });
             if (input.touch || before.touch)
               await entry.debugSession?.setTouchEmulation(before.touch);
+            this.releaseUnusedDensityLease(state);
           } catch (rollbackError) {
+            await this.teardownDensityState(entry, state);
             state.confirmed = null;
             state.unconfirmedAfterFailure = true;
-            // The guest holds the rollback request and lays it out once the
-            // window draws, so the reason worth reporting is the first one.
             if (rollbackError instanceof ViewportNotDrawnError) throw error;
             throw new Error(
               "The previous viewport could not be restored. Reset to Fit to recover.",
             );
           }
+        } else {
+          await this.teardownDensityState(entry, state);
         }
         throw error;
       }
@@ -176,12 +275,11 @@ export class BrowserViewViewport {
       } catch (error) {
         if (
           !(error instanceof UnrepresentableViewportError) ||
-          previousZoom === null
+          previousZoom === null ||
+          state.confirmed?.phoneDensity === true
         ) {
           throw error;
         }
-        // Electron can choose a saved origin zoom on navigation. Keep the
-        // tab's last working zoom if that origin cannot represent its size.
         const originZoom = entry.webContents.getZoomFactor();
         entry.webContents.setZoomFactor(previousZoom);
         await this.refreshConfirmed(entry, state);
@@ -206,25 +304,31 @@ export class BrowserViewViewport {
       this.states.get(entry) !== state
     )
       return;
-    const current = await this.readGeometry(entry);
-    // Local Fit follows the pane. A remote holder keeps its CSS layout
-    // even when a site's saved zoom changes the required guest size.
+    const current = await this.readCurrentGeometry(entry, state);
+    const densityActive = state.densityScale > 1 + DENSITY_EPSILON;
     const needsResize =
       confirmed.intent.mode === "fixed"
         ? current.width !== confirmed.intent.width ||
           current.height !== confirmed.intent.height
         : confirmed.remoteHolder &&
-          !withinNativePixel(
+          (!withinNativePixel(
             current,
             confirmed.geometry,
-            entry.webContents.getZoomFactor(),
-          );
+            densityActive
+              ? state.densityScale
+              : entry.webContents.getZoomFactor(),
+          ) ||
+            (densityActive &&
+              state.densityDpr !== null &&
+              Math.abs(current.dpr - state.densityDpr) >
+                DPR_READBACK_TOLERANCE));
     const geometry = needsResize
-      ? await this.land(entry, {
+      ? await this.land(entry, state, {
           ...confirmed,
           revision: state.latest.revision,
         })
       : current;
+    this.releaseUnusedDensityLease(state);
     state.confirmed = { ...confirmed, geometry };
     state.confirmedZoom = entry.webContents.getZoomFactor();
   }
@@ -252,7 +356,20 @@ export class BrowserViewViewport {
   }
 
   forget(entry: BrowserViewEntry): void {
+    const state = this.states.get(entry);
     this.states.delete(entry);
+    if (state !== undefined) {
+      state.densityScale = 1;
+      state.densityDpr = null;
+      const lease = state.densityLease;
+      state.densityLease = null;
+      if (lease !== null) {
+        void entry.debugSession
+          ?.setViewportDensityOverride(null)
+          .catch(() => undefined);
+        lease.release();
+      }
+    }
     for (const [requestId, pending] of this.pending) {
       if (pending.entry !== entry) continue;
       this.pending.delete(requestId);
@@ -261,6 +378,57 @@ export class BrowserViewViewport {
         new Error("The browser guest closed during viewport resize."),
       );
     }
+  }
+
+  private releaseUnusedDensityLease(state: ViewportEntry): void {
+    if (state.densityScale > 1 + DENSITY_EPSILON || state.densityLease === null)
+      return;
+    const lease = state.densityLease;
+    state.densityLease = null;
+    lease.release();
+  }
+
+  private async teardownDensityState(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+  ): Promise<void> {
+    const hadDensity =
+      state.densityScale > 1 + DENSITY_EPSILON || state.densityLease !== null;
+    state.densityScale = 1;
+    state.densityDpr = null;
+    if (hadDensity && entry.debugSession !== null) {
+      await entry.debugSession
+        .setViewportDensityOverride(null)
+        .catch(() => undefined);
+    }
+    const lease = state.densityLease;
+    state.densityLease = null;
+    lease?.release();
+  }
+
+  private readDisplayScale(entry: BrowserViewEntry): number {
+    if (this.phoneDensity === null) return 1;
+    const raw = this.phoneDensity.displayScaleFactor(
+      entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+    );
+    return Number.isFinite(raw) && raw > 0 ? Math.max(1, raw) : 1;
+  }
+
+  private phoneDensityScaleFor(
+    entry: BrowserViewEntry,
+    input: BrowserViewElectronViewport,
+  ): number {
+    if (
+      input.phoneDensity !== true ||
+      !input.remoteHolder ||
+      input.intent.mode !== "fit" ||
+      this.phoneDensity === null
+    ) {
+      return 1;
+    }
+    const embedderDpr = this.readDisplayScale(entry);
+    const k = input.geometry.dpr / embedderDpr;
+    return Number.isFinite(k) && k > 1 + DENSITY_EPSILON ? k : 1;
   }
 
   private requireCurrent(
@@ -278,10 +446,11 @@ export class BrowserViewViewport {
 
   private land(
     entry: BrowserViewEntry,
+    state: ViewportEntry,
     input: BrowserViewElectronViewport,
   ): Promise<BrowserViewportGeometry> {
     return withinViewportDeadline(
-      (signal) => this.applyNativeGeometry(entry, input, signal),
+      (signal) => this.applyNativeGeometry(entry, state, input, signal),
       () =>
         new ViewportNotDrawnError(
           "The browser did not apply its viewport in time.",
@@ -291,29 +460,73 @@ export class BrowserViewViewport {
 
   private async applyNativeGeometry(
     entry: BrowserViewEntry,
+    state: ViewportEntry,
     input: BrowserViewElectronViewport,
     signal: AbortSignal,
   ): Promise<BrowserViewportGeometry> {
     const zoom = entry.webContents.getZoomFactor();
     const target =
       input.intent.mode === "fixed" ? input.intent : input.geometry;
-    let width = Math.max(1, Math.round(target.width * zoom));
-    let height = Math.max(1, Math.round(target.height * zoom));
-    // The guest's intrinsic CSS size is the native viewport authority. Clear
-    // stale agent/device metrics before changing that size, so Chromium never
-    // paints an old emulated layout into a differently scaled new surface.
-    // Only a curated agent command can set that override, and it holds a
-    // debugger lease for the tab's life - so an unattached tab has no override
-    // to clear, and must not attach a debugger to find that out. A debugger
-    // not ready yet still forgets it, so its next enable does not put it back.
-    const debug = entry.debugSession;
-    if (debug !== null && (await debug.clearDeviceMetricsOverride())) {
+    const densityScale = this.phoneDensityScaleFor(entry, input);
+    if (densityScale > 1 + DENSITY_EPSILON && this.phoneDensity !== null) {
+      const embedderDpr = this.readDisplayScale(entry);
+      const targetDpr = embedderDpr * densityScale;
+      const debug = this.phoneDensity.ensureDebugSession(entry);
+      if (state.densityLease === null) {
+        state.densityLease = debug.acquireBare();
+      }
+      await state.densityLease.ready();
       signal.throwIfAborted();
+      if (!this.entries.isCurrent(entry))
+        throw new Error("The browser tab closed during resize.");
+      state.densityScale = densityScale;
+      state.densityDpr = targetDpr;
+      await debug.setViewportDensityOverride({
+        width: target.width,
+        height: target.height,
+        deviceScaleFactor: targetDpr,
+        scale: densityScale,
+      });
+      signal.throwIfAborted();
+      if (!this.entries.isCurrent(entry))
+        throw new Error("The browser tab closed during resize.");
+      await this.present(entry, {
+        revision: input.revision,
+        intent: input.intent,
+        zoom,
+        width: Math.max(1, Math.round(target.width * densityScale)),
+        height: Math.max(1, Math.round(target.height * densityScale)),
+        remoteHolder: input.remoteHolder,
+        densityScale,
+      });
+      signal.throwIfAborted();
+      return this.readLaidOutDensityGeometry(
+        entry,
+        target,
+        densityScale,
+        targetDpr,
+        signal,
+      );
+    }
+
+    const hadDensity =
+      state.densityScale > 1 + DENSITY_EPSILON || state.densityLease !== null;
+    state.densityScale = 1;
+    state.densityDpr = null;
+    const debug = entry.debugSession;
+    if (debug !== null) {
+      if (hadDensity) {
+        await debug.setViewportDensityOverride(null);
+        signal.throwIfAborted();
+      } else if (await debug.clearDeviceMetricsOverride()) {
+        signal.throwIfAborted();
+      }
     }
     if (!this.entries.isCurrent(entry))
       throw new Error("The browser tab closed during resize.");
-    // Chromium takes whole native pixels. Try the adjacent pixel if rounding
-    // misses; below 100% some CSS widths have no exact native representation.
+
+    let width = Math.max(1, Math.round(target.width * zoom));
+    let height = Math.max(1, Math.round(target.height * zoom));
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await this.present(entry, {
         revision: input.revision,
@@ -354,21 +567,75 @@ export class BrowserViewViewport {
     for (;;) {
       const geometry = await this.readGeometry(entry);
       signal.throwIfAborted();
-      // The renderer acknowledges the outer size before the guest lays it
-      // out. Within one native pixel Fit is done and fixed can correct it.
       if (withinNativePixel(geometry, target, zoom)) return geometry;
       await new Promise<void>((resolve) => setTimeout(resolve, 25));
       signal.throwIfAborted();
     }
   }
 
+  private async readLaidOutDensityGeometry(
+    entry: BrowserViewEntry,
+    target: Pick<BrowserViewportGeometry, "width" | "height">,
+    densityScale: number,
+    targetDpr: number,
+    signal: AbortSignal,
+  ): Promise<BrowserViewportGeometry> {
+    for (;;) {
+      const geometry = await this.readDensityGeometry(entry);
+      signal.throwIfAborted();
+      if (
+        withinNativePixel(geometry, target, densityScale) &&
+        Math.abs(geometry.dpr - targetDpr) <= DPR_READBACK_TOLERANCE
+      ) {
+        return geometry;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      signal.throwIfAborted();
+    }
+  }
+
+  private readCurrentGeometry(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+  ): Promise<BrowserViewportGeometry> {
+    return state.densityScale > 1 + DENSITY_EPSILON
+      ? this.readDensityGeometry(entry)
+      : this.readGeometry(entry);
+  }
+
   private readGeometry(
     entry: BrowserViewEntry,
+  ): Promise<BrowserViewportGeometry> {
+    return this.evaluateGeometry(
+      entry,
+      "({width:innerWidth,height:innerHeight,dpr:Math.round(devicePixelRatio*1000000)/1000000})",
+    );
+  }
+
+  /**
+   * Under `mobile: true`, a page without `<meta name="viewport">` lays out at
+   * ~980 CSS px while scaling its visual viewport down to fit the 390 px phone
+   * surface, and pinch-zoom changes `visualViewport.width` inversely to
+   * `visualViewport.scale`. `visualViewport.width * visualViewport.scale`
+   * recovers the visual device geometry in both cases without conflating pinch.
+   */
+  private readDensityGeometry(
+    entry: BrowserViewEntry,
+  ): Promise<BrowserViewportGeometry> {
+    return this.evaluateGeometry(
+      entry,
+      "({width:Math.round(typeof visualViewport==='object'&&visualViewport!==null?visualViewport.width*visualViewport.scale:innerWidth),height:Math.round(typeof visualViewport==='object'&&visualViewport!==null?visualViewport.height*visualViewport.scale:innerHeight),dpr:Math.round(devicePixelRatio*1000000)/1000000})",
+    );
+  }
+
+  private evaluateGeometry(
+    entry: BrowserViewEntry,
+    expression: string,
   ): Promise<BrowserViewportGeometry> {
     return withinViewportDeadline(
       async (signal) => {
         const value = await entry.webContents.executeJavaScript(
-          "({width:innerWidth,height:innerHeight,dpr:Math.round(devicePixelRatio*1000000)/1000000})",
+          expression,
           false,
         );
         signal.throwIfAborted();
@@ -391,17 +658,10 @@ export class BrowserViewViewport {
     const requestId = randomUUID();
     const { revision } = presentation;
     const windowId = entry.identity.lifecycleWindowId;
-    // Local placement waits for a frame; a remote holder checks the guest's
-    // own geometry after the renderer applies its intrinsic size instead.
     const drawing = presentation.remoteHolder
       ? null
       : this.holdWindowDrawing(windowId);
     const acknowledged = new Promise<void>((resolve, reject) => {
-      // A window the hold cannot reach still stops drawing behind a lock, so
-      // then the request is still sent (the guest lays it out once the screen
-      // is unlocked) but not waited for. A window can also stop drawing with
-      // no signal this process can read, such as a display asleep without a
-      // lock; this deadline ends that wait.
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         reject(
@@ -443,11 +703,6 @@ export class BrowserViewViewport {
   }
 }
 
-/**
- * A local pane resize while staying in Fit mode: the guest reflows in place
- * without switching viewport presets, so an open annotation session stays
- * active instead of auto-attaching and closing.
- */
 function isLocalFitResize(
   confirmed: BrowserViewElectronViewport | null,
   unconfirmedAfterFailure: boolean,
