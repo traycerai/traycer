@@ -140,9 +140,37 @@ jobs:
       - name: Install Scoop
         shell: pwsh
         run: |
+          # Repeats a 5xx or a broken connection; any other answer ends at once.
+          # -MaximumRetryCount would repeat a 4xx too.
+          $waits = @(2, 5, 10)
+          for ($attempt = 1; ; $attempt++) {
+            try {
+              $installer = Invoke-RestMethod -TimeoutSec 30 -Uri https://get.scoop.sh
+              break
+            } catch {
+              $reason = $_.Exception.GetType().FullName
+              $transient = $false
+              for ($cause = $_.Exception; $null -ne $cause; $cause = $cause.InnerException) {
+                $status = [int]$cause.Response.StatusCode
+                if ($status -ge 300) {
+                  $reason = "HTTP $status"
+                  $transient = $status -ge 500
+                  break
+                }
+                if ($cause -is [IO.IOException] -or $cause -is [Net.Sockets.SocketException] -or
+                    $cause -is [TimeoutException]) { $transient = $true }
+              }
+              if (-not $transient -or $attempt -gt $waits.Count) {
+                throw "Reading get.scoop.sh failed: $reason (attempt $attempt of 4)"
+              }
+              $wait = $waits[$attempt - 1]
+              Write-Host "Reading get.scoop.sh failed: $reason (attempt $attempt of 4); next attempt in $wait s"
+              Start-Sleep -Seconds $wait
+            }
+          }
           # The runner is elevated; Scoop's installer refuses that without
           # -RunAsAdmin.
-          Invoke-Expression "& {$(Invoke-RestMethod https://get.scoop.sh)} -RunAsAdmin"
+          Invoke-Expression "& {$installer} -RunAsAdmin"
           "$env:USERPROFILE\scoop\shims" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Install, check and uninstall traycer-desktop
         shell: pwsh
