@@ -23,6 +23,7 @@ import {
 import { useProviderModels } from "@/components/settings/model-routing/use-provider-models";
 import { useRoutingPickerRows } from "@/components/settings/model-routing/use-routing-picker-rows";
 import { useRoutingPickerProviders } from "@/components/settings/model-routing/use-routing-picker-providers";
+import { offeredEffort } from "@/components/settings/model-routing/routing-catalogs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -39,13 +40,15 @@ export interface RoutingModelPickerProps {
   readonly tabs: "model-and-pattern" | "model-only";
   readonly value: TierCandidate | null;
   /**
-   * `"again"` replaces what this same opening already committed: in Add mode
-   * a second pick replaces the model the first one added.
+   * `replaces` is the row as this opening left it: what it opened on, then what
+   * it last committed; `null` while Add has committed nothing. The caller
+   * changes a row only if it still reads so.
    */
-  readonly onCommit: (candidate: TierCandidate, commit: PickerCommit) => void;
+  readonly onCommit: (
+    candidate: TierCandidate,
+    replaces: TierCandidate | null,
+  ) => void;
 }
-
-export type PickerCommit = "first" | "again";
 
 type PickerTab = "model" | "pattern";
 
@@ -256,20 +259,15 @@ function RoutingModelPickerPanel(
   );
 }
 
-/**
- * The row as this opening has left it, and the way to change it: the first
- * change is told apart from the ones that replace it.
- */
+/** The row as this opening has left it, and the way to change it. */
 function useOpeningCommits(
   value: TierCandidate | null,
   onCommit: RoutingModelPickerProps["onCommit"],
 ) {
   const [draft, setDraft] = useState(value);
-  const committed = useRef(false);
   const commit = (candidate: TierCandidate): void => {
     setDraft(candidate);
-    onCommit(candidate, committed.current ? "again" : "first");
-    committed.current = true;
+    onCommit(candidate, draft);
   };
   return { draft, commit };
 }
@@ -313,7 +311,7 @@ function effortFooter(
 ): ReasoningFooterConfig | null {
   if (draft === null || model === null) return null;
   return {
-    value: draft.reasoningEffort ?? model.defaultReasoningEffort ?? "",
+    value: offeredEffort(draft.reasoningEffort, model) ?? "",
     options: model.supportedReasoningEfforts,
     disabled: false,
     onChange: (reasoningEffort) => commit({ ...draft, reasoningEffort }),

@@ -38,6 +38,14 @@ export type RoutingSaveStatus =
       readonly sent: FallbackPolicy;
     };
 
+/** One write and the policy it sends. */
+interface QueuedWrite {
+  readonly policy: FallbackPolicy;
+  readonly write: RoutingWrite;
+}
+
+const UNCONFIRMED = "Couldn't confirm your changes were saved.";
+
 export interface RoutingSaveQueueState {
   readonly saved: RoutingSaved;
   readonly status: RoutingSaveStatus;
@@ -52,7 +60,7 @@ export interface RoutingSaveQueueState {
  */
 export class RoutingSaveQueue {
   private state: RoutingSaveQueueState;
-  private waiting: RoutingWrite | null = null;
+  private waiting: QueuedWrite | null = null;
   private inFlight = false;
   private readonly listeners = new Set<() => void>();
 
@@ -69,19 +77,28 @@ export class RoutingSaveQueue {
 
   readonly snapshot = (): RoutingSaveQueueState => this.state;
 
-  submit(write: RoutingWrite): void {
+  submit(policy: FallbackPolicy, write: RoutingWrite): void {
     if (this.inFlight) {
-      this.waiting = write;
+      this.waiting = { policy, write };
       this.update({ busy: true });
       return;
     }
-    void this.send(write);
+    void this.send({ policy, write }, false);
   }
 
-  /** A read the page has taken in as what is saved, with nothing out. */
-  adopt(saved: RoutingSaved, status: RoutingSaveStatus): void {
-    if (this.inFlight || this.waiting !== null) return;
+  /**
+   * Takes in a read begun when the queue stood at `since`. False, with nothing
+   * taken, once a write has gone since: the read may be older than it.
+   */
+  adopt(
+    since: RoutingSaveQueueState,
+    saved: RoutingSaved,
+    status: RoutingSaveStatus,
+  ): boolean {
+    if (this.state !== since || this.inFlight || this.waiting !== null)
+      return false;
     this.update({ saved, status });
+    return true;
   }
 
   /** Clears a message the person has moved past. */
@@ -90,18 +107,19 @@ export class RoutingSaveQueue {
     this.update({ status: { kind: "idle" } });
   }
 
-  private async send(write: RoutingWrite): Promise<void> {
+  /** `afterLost`: an earlier write of this run lost its answer. */
+  private async send(entry: QueuedWrite, afterLost: boolean): Promise<void> {
     this.inFlight = true;
     this.update({ status: { kind: "saving" }, busy: true });
-    const result = await write(this.state.saved.revision).catch(
-      (error: unknown): RoutingWriteResult => ({
+    const result = await entry
+      .write(this.state.saved.revision)
+      .catch((error: unknown): RoutingWriteResult => ({
         kind: "failed",
         message:
           error instanceof Error && error.message.length > 0
             ? error.message
             : "Couldn't save this change.",
-      }),
-    );
+      }));
     this.inFlight = false;
     const next = this.waiting;
     this.waiting = null;
@@ -109,14 +127,14 @@ export class RoutingSaveQueue {
       case "saved":
         this.update({ saved: result.saved });
         if (next !== null) {
-          void this.send(next);
+          void this.send(next, false);
           return;
         }
         this.update({ status: { kind: "saved" }, busy: false });
         return;
       case "abandoned":
         if (next !== null) {
-          void this.send(next);
+          void this.send(next, afterLost);
           return;
         }
         this.update({ status: { kind: "idle" }, busy: false });
@@ -128,12 +146,20 @@ export class RoutingSaveQueue {
         });
         return;
       case "failed":
+        // With an earlier answer lost, only a read says what is saved.
         this.update({
-          status: { kind: "failed", message: result.message },
+          status: afterLost
+            ? { kind: "unknown", message: UNCONFIRMED, sent: entry.policy }
+            : { kind: "failed", message: result.message },
           busy: false,
         });
         return;
       case "unknown":
+        // What waits holds the lost write's change too, so it still goes.
+        if (next !== null) {
+          void this.send(next, true);
+          return;
+        }
         this.update({ status: result, busy: false });
         return;
     }

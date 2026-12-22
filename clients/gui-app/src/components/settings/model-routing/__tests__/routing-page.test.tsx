@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement, ReactNode } from "react";
+import { useRef, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -35,22 +35,32 @@ interface PickerProps {
   readonly value: TierCandidate | null;
   readonly onCommit: (
     candidate: TierCandidate,
-    commit: "first" | "again",
+    replaces: TierCandidate | null,
   ) => void;
 }
 
 const lists = vi.hoisted(
   (): {
     models: Partial<Record<string, readonly GuiAgentModelOption[]>>;
+    /** Providers with an account still to answer, and with a failed one. */
+    pending: ReadonlySet<string>;
+    failed: ReadonlySet<string>;
     signedIn: ReadonlySet<string> | null;
-  } => ({ models: {}, signedIn: null }),
+    turnedOff: ReadonlySet<string>;
+  } => ({
+    models: {},
+    pending: new Set(),
+    failed: new Set(),
+    signedIn: null,
+    turnedOff: new Set(),
+  }),
 );
 
 vi.mock("@/components/settings/model-routing/use-provider-models", () => ({
   useProviderModels: (_client: unknown, harnessId: string) => ({
     models: lists.models[harnessId] ?? [],
-    accountsPending: 0,
-    error: null,
+    accountsPending: lists.pending.has(harnessId) ? 1 : 0,
+    error: lists.failed.has(harnessId) ? "Couldn't list models." : null,
     loaded: lists.models[harnessId] !== undefined,
     refresh: () => {},
   }),
@@ -59,23 +69,30 @@ vi.mock("@/components/settings/model-routing/use-provider-models", () => ({
 vi.mock("@/components/settings/model-routing/use-signed-in-harnesses", () => ({
   useSignedInHarnesses: (client: unknown) =>
     client === null ? null : lists.signedIn,
+  useTurnedOffHarnesses: () => lists.turnedOff,
 }));
 
 vi.mock("@/components/settings/model-routing/routing-model-picker", () => ({
   RoutingModelPicker: (props: PickerProps) => {
     const name = props.value?.modelFamily ?? "new";
-    const pick = (modelFamily: string, commit: "first" | "again") => () =>
-      props.onCommit(
-        { harnessId: "claude", modelFamily, reasoningEffort: null },
-        commit,
-      );
+    // As the picker does: each pick replaces what this opening last left.
+    const left = useRef(props.value);
+    const pick = (modelFamily: string) => () => {
+      const candidate: TierCandidate = {
+        harnessId: "claude",
+        modelFamily,
+        reasoningEffort: null,
+      };
+      props.onCommit(candidate, left.current);
+      left.current = candidate;
+    };
     return (
       <div>
         {props.trigger}
-        <button type="button" onClick={pick("haiku", "first")}>
+        <button type="button" onClick={pick("haiku")}>
           {name}: pick haiku
         </button>
-        <button type="button" onClick={pick("sonnet", "again")}>
+        <button type="button" onClick={pick("sonnet")}>
           {name}: then sonnet
         </button>
       </div>
@@ -121,6 +138,8 @@ interface FakeStore {
   }[];
 }
 
+let storeCount = 0;
+
 function fakeStore(options: {
   readonly saved: RoutingSaved;
   readonly canEdit: boolean;
@@ -131,6 +150,7 @@ function fakeStore(options: {
   readonly reread: () => Promise<RoutingSaved | null>;
 }): FakeStore {
   const writes: FakeStore["writes"] = [];
+  storeCount += 1;
   const prepareWrite =
     (policy: FallbackPolicy) => (revision: number | null) => {
       writes.push({ policy, revision });
@@ -139,6 +159,7 @@ function fakeStore(options: {
   return {
     writes,
     store: {
+      key: `store-${String(storeCount)}`,
       read: { kind: "ready", saved: options.saved },
       canEdit: options.canEdit,
       prepareWrite,
@@ -218,7 +239,10 @@ const ids = (policy: FallbackPolicy) => policy.tierGroups.map(({ id }) => id);
 
 beforeEach(() => {
   lists.models = {};
+  lists.pending = new Set();
+  lists.failed = new Set();
   lists.signedIn = null;
+  lists.turnedOff = new Set();
 });
 afterEach(cleanup);
 
@@ -442,6 +466,160 @@ describe("saving", () => {
     expect(master().getAttribute("aria-checked")).toBe("true");
   });
 
+  const wait = () =>
+    screen.getByRole("switch", { name: "Wait for the limit to reset" });
+
+  it("sends what waits behind a write whose answer was lost, then says saved", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<RoutingWriteResult>();
+    let calls = 0;
+    const { store, writes } = fakeStore({
+      saved: { policy: policyWith({}), revision: null },
+      canEdit: true,
+      answer: (policy, revision) => {
+        calls += 1;
+        return calls === 1 ? first.promise : accept(policy, revision);
+      },
+      reread: () => Promise.resolve(null),
+    });
+    mount(store, NO_COMPUTER);
+    await user.click(master());
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(wait());
+
+    await act(async () => {
+      first.resolve({
+        kind: "unknown",
+        message: "Lost.",
+        sent: policyWith({}),
+      });
+      await first.promise;
+    });
+
+    expect(writes).toHaveLength(2);
+    expect(writes[1].policy.enabled).toBe(false);
+    expect(writes[1].policy.ladder).not.toContain("wait");
+    expect(await screen.findByText("Saved")).toBeTruthy();
+  });
+
+  it("reads what is saved when a write fails behind one whose answer was lost", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<RoutingWriteResult>();
+    let calls = 0;
+    const { store, writes } = fakeStore({
+      saved: { policy: policyWith({}), revision: null },
+      canEdit: true,
+      answer: () => {
+        calls += 1;
+        return calls === 1
+          ? first.promise
+          : Promise.resolve({ kind: "failed", message: "Nothing was saved." });
+      },
+      reread: () =>
+        Promise.resolve({
+          policy: policyWith({ enabled: false }),
+          revision: null,
+        }),
+    });
+    mount(store, NO_COMPUTER);
+    await user.click(master());
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(wait());
+
+    await act(async () => {
+      first.resolve({
+        kind: "unknown",
+        message: "Lost.",
+        sent: policyWith({}),
+      });
+      await first.promise;
+    });
+
+    expect(writes).toHaveLength(2);
+    // The first write had arrived, so the page shows it.
+    expect(master().getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByText("Nothing was saved.")).toBeNull();
+  });
+
+  it("keeps an edit made while a lost write is being read back", async () => {
+    const user = userEvent.setup();
+    const read = Promise.withResolvers<RoutingSaved | null>();
+    let calls = 0;
+    const { store, writes } = fakeStore({
+      saved: { policy: policyWith({}), revision: null },
+      canEdit: true,
+      answer: (policy) => {
+        calls += 1;
+        return calls === 1
+          ? Promise.resolve({ kind: "unknown", message: "Lost.", sent: policy })
+          : Promise.withResolvers<RoutingWriteResult>().promise;
+      },
+      reread: () => read.promise,
+    });
+    mount(store, NO_COMPUTER);
+    await user.click(master());
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(wait());
+    expect(writes).toHaveLength(2);
+
+    await act(async () => {
+      read.resolve({ policy: policyWith({}), revision: null });
+      await read.promise;
+    });
+
+    expect(master().getAttribute("aria-checked")).toBe("false");
+    expect(wait().getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps a write that is out when the page is left and opened again", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<RoutingWriteResult>();
+    const { store, writes } = fakeStore({
+      saved: { policy: policyWith({}), revision: 1 },
+      canEdit: true,
+      answer: (policy, revision) =>
+        revision === 1 ? first.promise : accept(policy, revision),
+      reread: () => Promise.resolve(null),
+    });
+    mount(store, NO_COMPUTER).unmount();
+    const view = mount(store, NO_COMPUTER);
+    await user.click(master());
+    view.unmount();
+
+    mount(store, NO_COMPUTER);
+    expect(master().getAttribute("aria-checked")).toBe("false");
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(wait());
+    await act(async () => {
+      first.resolve({
+        kind: "saved",
+        saved: { policy: writes[0].policy, revision: 2 },
+      });
+      await first.promise;
+    });
+
+    expect(writes.map((write) => write.revision)).toEqual([1, 2]);
+    expect(writes[1].policy.enabled).toBe(false);
+    expect(writes[1].policy.ladder).not.toContain("wait");
+  });
+
+  it("takes Undo away when the delete did not save", async () => {
+    const user = userEvent.setup();
+    const { store } = fakeStore({
+      saved: { policy: policyWith({}), revision: 1 },
+      canEdit: true,
+      answer: () =>
+        Promise.resolve({ kind: "failed", message: "Couldn't save." }),
+      reread: () => Promise.resolve(null),
+    });
+    mount(store, NO_COMPUTER);
+
+    await user.click(screen.getByRole("button", { name: "Remove sonnet" }));
+
+    expect(await screen.findByText("Couldn't save.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
   it("resets to routing off with the default steps and tiers, after asking", async () => {
     const user = userEvent.setup();
     const { store, writes } = editable(
@@ -541,6 +719,145 @@ describe("tiers", () => {
         "button",
       ),
     ).toHaveLength(1);
+  });
+
+  it("keeps focus on the page through deletes, a new tier, and opening and leaving a tier", async () => {
+    const user = userEvent.setup();
+    const { store } = editable(
+      policyWith({
+        tierGroups: [
+          tier("standard", ["sonnet", "haiku"]),
+          tier("light", ["haiku"]),
+        ],
+      }),
+    );
+    mount(store, NO_COMPUTER);
+    const focused = () => document.activeElement;
+    const button = (name: string | RegExp) =>
+      screen.getByRole("button", { name });
+
+    await user.click(button("Remove sonnet"));
+    expect(focused()?.textContent).toContain("haiku");
+    expect(focused()?.hasAttribute("data-sort-focus")).toBe(true);
+    await user.click(button("Remove haiku"));
+    expect(focused()).toBe(button("Add model"));
+
+    await user.click(button("Delete tier"));
+    expect(focused()).toBe(tierRow(/^light/));
+    await user.click(button("Undo"));
+    expect(focused()).toBe(tierRow(/^Standard/));
+
+    // A narrow page hides the list behind a tier, and the tier behind the list.
+    await user.click(tierRow(/^light/));
+    expect(focused()).toBe(button("All tiers"));
+    await user.click(button("All tiers"));
+    expect(focused()).toBe(tierRow(/^light/));
+
+    await user.click(button("New tier"));
+    expect(focused()).toBe(screen.getByRole("textbox", { name: "Tier name" }));
+  });
+
+  it("leaves a row another window changed alone, and adds rather than replaces", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    const view = mount(store, NO_COMPUTER);
+    const theirs = (models: readonly string[], revision: number) =>
+      view.rerender(
+        page(
+          {
+            ...store,
+            read: {
+              kind: "ready",
+              saved: {
+                policy: policyWith({ tierGroups: [tier("standard", models)] }),
+                revision,
+              },
+            },
+          },
+          NO_COMPUTER,
+          null,
+        ),
+      );
+
+    theirs(["opus"], 2);
+    await user.click(screen.getByRole("button", { name: "opus: pick haiku" }));
+    expect(writes).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "new: pick haiku" }));
+    theirs(["opus", "opus"], 4);
+    await user.click(screen.getByRole("button", { name: "new: then sonnet" }));
+
+    expect(
+      writes
+        .at(-1)
+        ?.policy.tierGroups[0].candidates.map((entry) => entry.modelFamily),
+    ).toEqual(["opus", "opus", "sonnet"]);
+  });
+
+  it("says a pattern matches nothing only once every account has answered", () => {
+    lists.models = { claude: [], codex: [], opencode: [] };
+    lists.pending = new Set(["claude"]);
+    lists.failed = new Set(["codex"]);
+    const candidates = (["claude", "codex", "opencode"] as const).map(
+      (harnessId) => ({
+        harnessId,
+        modelFamily: "*zzz*",
+        reasoningEffort: null,
+      }),
+    );
+    mount(
+      editable(policyWith({ tierGroups: [{ id: "standard", candidates }] }))
+        .store,
+      ONLINE,
+    );
+
+    expect(screen.getAllByText("matches nothing")).toHaveLength(1);
+  });
+
+  it("says a provider is turned off rather than signed out", () => {
+    lists.signedIn = new Set();
+    lists.turnedOff = new Set(["claude"]);
+    mount(
+      editable(policyWith({ tierGroups: [tier("standard", ["sonnet"])] }))
+        .store,
+      ONLINE,
+    );
+
+    expect(screen.getByText("Claude Code is turned off")).toBeTruthy();
+    expect(screen.queryByText(/account signed in/)).toBeNull();
+  });
+
+  it("shows a model's default for a stored effort it doesn't offer", () => {
+    lists.models = { claude: CLAUDE_MODELS };
+    const candidates = [
+      {
+        harnessId: "claude" as const,
+        modelFamily: "opus",
+        reasoningEffort: "low",
+      },
+    ];
+    mount(
+      editable(policyWith({ tierGroups: [{ id: "standard", candidates }] }))
+        .store,
+      ONLINE,
+    );
+
+    expect(screen.getByText("· high")).toBeTruthy();
+    expect(screen.queryByText("· low")).toBeNull();
+  });
+
+  it("drops one computer's lists as soon as another one answers", () => {
+    lists.models = { claude: CLAUDE_MODELS };
+    const { store } = editable(
+      policyWith({ tierGroups: [tier("standard", ["*o*"])] }),
+    );
+    const view = mount(store, ONLINE);
+    expect(screen.getByText("matches Opus, Sonnet")).toBeTruthy();
+
+    lists.models = {};
+    view.rerender(page(store, { ...ONLINE, hostId: "host-b" }, null));
+
+    expect(screen.queryByText(/^matches/)).toBeNull();
   });
 
   it("shows what a pattern matches, a model's default effort and a signed-out provider", () => {

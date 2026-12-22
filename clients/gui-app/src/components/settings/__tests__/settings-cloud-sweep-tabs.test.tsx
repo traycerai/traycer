@@ -162,8 +162,9 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     const view = await renderSection("fallback");
     expect(refusalReport()).toEqual([]);
 
-    const test = screen.queryByRole("button", { name: "Test a model" });
-    if (test !== null) await user.click(test);
+    await user.click(
+      await screen.findByRole("button", { name: "Test a model" }),
+    );
     await settle();
     expect(refusalReport()).toEqual([]);
     expect(view.container.textContent).not.toMatch(RAW_REFUSAL);

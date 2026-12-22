@@ -157,21 +157,21 @@ describe("RoutingModelPicker", () => {
     await user.keyboard("max{Enter}");
     expect(onCommit).toHaveBeenLastCalledWith(
       { harnessId: "claude", modelFamily: "opus-max", reasoningEffort: "max" },
-      "first",
+      null,
     );
     // The slider has that model's own levels, one step down from "max".
     act(() => screen.getByRole("slider").focus());
     await user.keyboard("{ArrowLeft}");
     expect(onCommit).toHaveBeenLastCalledWith(
       { harnessId: "claude", modelFamily: "opus-max", reasoningEffort: "high" },
-      "again",
+      { harnessId: "claude", modelFamily: "opus-max", reasoningEffort: "max" },
     );
     // The picker stays open, and a second pick replaces the first.
     await user.clear(search);
     await user.keyboard("sonnet{Enter}");
     expect(onCommit).toHaveBeenLastCalledWith(
       { harnessId: "claude", modelFamily: "sonnet", reasoningEffort: "low" },
-      "again",
+      { harnessId: "claude", modelFamily: "opus-max", reasoningEffort: "high" },
     );
     expect(host.calls).not.toContain("listCommands");
     expect(host.calls).not.toContain("listModels");
@@ -228,7 +228,7 @@ describe("RoutingModelPicker", () => {
         modelFamily: "*sonnet*",
         reasoningEffort: "high",
       },
-      "first",
+      value,
     );
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -313,7 +313,7 @@ describe("RoutingModelPicker", () => {
     await user.click(screen.getByRole("button", { name: "Add this pattern" }));
     expect(onCommit).toHaveBeenCalledWith(
       { harnessId: "codex", modelFamily: "*opus*", reasoningEffort: null },
-      "first",
+      null,
     );
   });
 

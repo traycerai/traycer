@@ -77,6 +77,7 @@ vi.mock("@/hooks/providers/use-fallback-policy-set-mutation", () => ({
 }));
 vi.mock("@/components/settings/model-routing/use-signed-in-harnesses", () => ({
   useSignedInHarnesses: () => null,
+  useTurnedOffHarnesses: () => new Set(),
 }));
 vi.mock("@/components/settings/model-routing/use-provider-models", () => ({
   useProviderModels: () => ({

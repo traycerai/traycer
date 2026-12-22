@@ -5366,8 +5366,9 @@ min`): "The judge didn't finish in time, so it's asking you instead."
     page closes. `routing-save-queue.ts` has one write out at a time with only
     the latest policy waiting, sent against the revision the write before it
     returned. A conflict shows who changed it and their values, a failure puts
-    the saved values back, and a computer write whose answer was lost is read
-    back before anything is claimed.
+    the saved values back, and a write whose answer was lost is read back
+    before anything is claimed; a write waiting behind it still goes. While a
+    write is out or unsettled the queue outlives the page, by store key.
   - **Nothing saved yet** (`revision: null`) shows the default tiers, and the
     first save writes them with the change. No path writes an empty tier list
     the person did not make. A tier joins what is saved once it has a name and

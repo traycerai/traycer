@@ -51,8 +51,20 @@ const POLICY: FallbackPolicy = {
   defaultTierGroupId: "standard",
 };
 
-function mount(firstWrite: Promise<RoutingWriteResult> | null) {
-  const computer = routingComputer({ merges: true, accountsPending: 0 });
+let storeCount = 0;
+
+const PLAIN = { policy: POLICY, accountsPending: 0, firstWrite: null };
+
+function mount(input: {
+  readonly policy: FallbackPolicy;
+  readonly accountsPending: number;
+  readonly firstWrite: Promise<RoutingWriteResult> | null;
+}) {
+  const { firstWrite } = input;
+  const computer = routingComputer({
+    merges: true,
+    accountsPending: input.accountsPending,
+  });
   hostBindingMock.current = { hostClient: computer.client };
   const writes: FallbackPolicy[] = [];
   render(
@@ -64,9 +76,10 @@ function mount(firstWrite: Promise<RoutingWriteResult> | null) {
         <TooltipProvider>
           <RoutingPage
             store={{
+              key: `picker-${String((storeCount += 1))}`,
               read: {
                 kind: "ready",
-                saved: { policy: POLICY, revision: 1 },
+                saved: { policy: input.policy, revision: 1 },
               },
               canEdit: true,
               prepareWrite: (policy) => (revision) => {
@@ -106,6 +119,12 @@ function mount(firstWrite: Promise<RoutingWriteResult> | null) {
 
 const option = (name: RegExp) => screen.findByRole("option", { name });
 
+const row = (modelFamily: string) => ({
+  harnessId: "claude" as const,
+  modelFamily,
+  reasoningEffort: null,
+});
+
 afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
@@ -114,7 +133,7 @@ afterEach(() => {
 describe("the page with its picker", () => {
   it("keeps Add model open over later picks and effort steps, replacing one row and saving only the latest", async () => {
     const first = Promise.withResolvers<RoutingWriteResult>();
-    const page = mount(first.promise);
+    const page = mount({ ...PLAIN, firstWrite: first.promise });
 
     await page.user.click(screen.getByRole("button", { name: "Add model" }));
     await page.user.click(await option(/Opus Max/));
@@ -139,12 +158,12 @@ describe("the page with its picker", () => {
   });
 
   it("keeps an existing row's picker open through an effort step", async () => {
-    const page = mount(null);
-    const row = await screen.findByRole("button", {
+    const page = mount(PLAIN);
+    const trigger = await screen.findByRole("button", {
       name: /^Claude Code.*Sonnet/,
     });
 
-    await page.user.click(row);
+    await page.user.click(trigger);
     await option(/Opus Max/);
     act(() => screen.getByRole("slider").focus());
     await page.user.keyboard("{ArrowRight}");
@@ -154,7 +173,7 @@ describe("the page with its picker", () => {
   });
 
   it("tests a model picked from the chip against the computer's walk", async () => {
-    const page = mount(null);
+    const page = mount(PLAIN);
 
     await page.user.click(screen.getByRole("button", { name: "Test a model" }));
     const panel = screen.getByRole("region", { name: "Test a model" });
@@ -174,5 +193,62 @@ describe("the page with its picker", () => {
     expect(within(order).getByText("Goes here")).toBeTruthy();
     expect(page.computer.calls).toContain("previewTierGroups");
     expect(page.writes).toHaveLength(0);
+  });
+
+  it("asks the computer again once the accounts still being checked answer", async () => {
+    const page = mount({
+      ...PLAIN,
+      accountsPending: 1,
+      policy: {
+        ...POLICY,
+        tierGroups: [
+          { id: "standard", candidates: [row("sonnet"), row("opus")] },
+        ],
+      },
+    });
+    await page.user.click(screen.getByRole("button", { name: "Test a model" }));
+    const order = await screen.findByRole("list", { name: "Order tried" });
+    await within(order).findByText("Opus");
+    expect(within(order).queryByText("Goes here")).toBeNull();
+    const asked = () =>
+      page.computer.calls.filter((call) => call === "previewTierGroups").length;
+    expect(asked()).toBe(1);
+
+    page.computer.accountsPending = 0;
+    await act(() => page.computer.queryClient.invalidateQueries());
+
+    await vi.waitFor(() => expect(asked()).toBeGreaterThan(1));
+    expect(await within(order).findByText("Goes here")).toBeTruthy();
+  });
+
+  it("starts the test on the first row that reaches a model", async () => {
+    const page = mount({
+      ...PLAIN,
+      policy: {
+        ...POLICY,
+        tierGroups: [
+          { id: "standard", candidates: [row("gone*"), row("opus")] },
+        ],
+      },
+    });
+    await page.user.click(screen.getByRole("button", { name: "Test a model" }));
+    const panel = screen.getByRole("region", { name: "Test a model" });
+
+    expect(
+      await within(panel).findByRole("button", { name: /Opus$/ }),
+    ).toBeTruthy();
+  });
+
+  it("offers to pick a model when no row reaches one", async () => {
+    const page = mount({
+      ...PLAIN,
+      policy: {
+        ...POLICY,
+        tierGroups: [{ id: "standard", candidates: [row("gone*")] }],
+      },
+    });
+    await page.user.click(screen.getByRole("button", { name: "Test a model" }));
+
+    expect(screen.getByRole("button", { name: "Pick a model" })).toBeTruthy();
   });
 });

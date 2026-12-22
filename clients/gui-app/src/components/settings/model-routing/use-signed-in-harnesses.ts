@@ -53,3 +53,23 @@ export function useSignedInHarnesses(
     );
   }, [client, harnesses, providers]);
 }
+
+const NONE_TURNED_OFF: ReadonlySet<GuiHarnessId> = new Set();
+
+/** The providers turned off on `client`'s computer; none until it answers. */
+export function useTurnedOffHarnesses(
+  client: HostClient<HostRpcRegistry> | null,
+): ReadonlySet<GuiHarnessId> {
+  const providers = useProvidersListForClient(client, {
+    enabled: client !== null,
+    subscribed: client !== null,
+  }).data;
+  return useMemo(() => {
+    if (client === null || providers === undefined) return NONE_TURNED_OFF;
+    return new Set(
+      providers.providers.flatMap((provider) =>
+        provider.enabled ? [] : [providerIdToGuiHarnessId(provider.providerId)],
+      ),
+    );
+  }, [client, providers]);
+}

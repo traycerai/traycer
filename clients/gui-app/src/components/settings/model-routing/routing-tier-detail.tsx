@@ -21,6 +21,7 @@ import {
   editTierCandidates,
   moveInList,
   renameTier,
+  sameCandidate,
   stepIsOn,
   tierDisplayName,
   tierNameProblem,
@@ -33,6 +34,7 @@ import {
   rowEffort,
   rowLabel,
   rowModels,
+  useRoutingCatalog,
   useRoutingModels,
 } from "./routing-catalogs";
 import { waitLabel } from "./routing-copy";
@@ -129,19 +131,26 @@ function ChipContent(props: { readonly candidate: TierCandidate }): ReactNode {
 function CandidateNotes(props: {
   readonly candidate: TierCandidate;
   readonly signedIn: ReadonlySet<GuiHarnessId> | null;
+  readonly turnedOff: ReadonlySet<GuiHarnessId>;
 }): ReactNode {
   const { candidate, signedIn } = props;
-  const models = useRoutingModels(candidate.harnessId);
+  const catalog = useRoutingCatalog(candidate.harnessId);
   const matches =
-    isPatternRow(candidate) && models !== null
-      ? rowModels(candidate, models).map((model) => model.label)
+    isPatternRow(candidate) && catalog !== null
+      ? rowModels(candidate, catalog.models).map((model) => model.label)
       : null;
   const harnessId = asGuiHarnessId(candidate.harnessId);
+  const turnedOff = harnessId !== null && props.turnedOff.has(harnessId);
   const signedOut =
-    signedIn !== null && harnessId !== null && !signedIn.has(harnessId);
+    !turnedOff &&
+    signedIn !== null &&
+    harnessId !== null &&
+    !signedIn.has(harnessId);
   let matchLine: string | null = null;
   if (matches !== null) {
-    if (matches.length === 0) matchLine = "matches nothing";
+    // With an account still unheard from, an empty list proves nothing.
+    if (matches.length === 0)
+      matchLine = catalog?.complete === true ? "matches nothing" : null;
     else if (matches.length <= 3) matchLine = `matches ${matches.join(", ")}`;
     else
       matchLine = `matches ${matches[0]} +${String(matches.length - 1)} more`;
@@ -160,6 +169,11 @@ function CandidateNotes(props: {
           </span>
         </TooltipWrapper>
       )}
+      {turnedOff ? (
+        <span className="text-ui-sm text-warning-foreground">
+          {harnessLabel(candidate.harnessId)} is turned off
+        </span>
+      ) : null}
       {signedOut ? (
         <span className="text-ui-sm text-warning-foreground">
           No {harnessLabel(candidate.harnessId)} account signed in
@@ -179,8 +193,12 @@ function CandidateRow(props: {
   readonly count: number;
   readonly readOnly: boolean;
   readonly signedIn: ReadonlySet<GuiHarnessId> | null;
+  readonly turnedOff: ReadonlySet<GuiHarnessId>;
   readonly hintId: string;
-  readonly onChange: (candidate: TierCandidate) => void;
+  readonly onChange: (
+    candidate: TierCandidate,
+    replaces: TierCandidate | null,
+  ) => void;
   readonly onRemove: () => void;
   readonly onMove: (from: number, to: number) => void;
 }): ReactNode {
@@ -227,7 +245,11 @@ function CandidateRow(props: {
             }
           />
         )}
-        <CandidateNotes candidate={candidate} signedIn={props.signedIn} />
+        <CandidateNotes
+          candidate={candidate}
+          signedIn={props.signedIn}
+          turnedOff={props.turnedOff}
+        />
         {readOnly ? null : (
           <Button
             type="button"
@@ -263,13 +285,13 @@ function AddModelRow(props: {
           client={props.client}
           tabs="model-and-pattern"
           value={null}
-          onCommit={(candidate, commit) =>
+          onCommit={(candidate, replaces) =>
             onEdit((current) =>
               editTierCandidates(current, tier.key, (candidates) => {
+                // Another window may have moved or changed the row this added.
                 const at =
-                  commit === "again" &&
                   added.current !== null &&
-                  added.current < candidates.length
+                  sameCandidate(candidates[added.current], replaces)
                     ? added.current
                     : candidates.length;
                 added.current = at;
@@ -278,7 +300,7 @@ function AddModelRow(props: {
             )
           }
           trigger={
-            <Button type="button" variant="muted" size="sm">
+            <Button type="button" variant="muted" size="sm" data-add-model>
               <Plus aria-hidden />
               Add model
             </Button>
@@ -296,6 +318,7 @@ export function RoutingTierDetail(props: {
   readonly tier: RoutingTier;
   readonly readOnly: boolean;
   readonly signedIn: ReadonlySet<GuiHarnessId> | null;
+  readonly turnedOff: ReadonlySet<GuiHarnessId>;
   readonly backClassName: string;
   readonly onBack: () => void;
   readonly onEdit: EditRouting;
@@ -327,6 +350,7 @@ export function RoutingTierDetail(props: {
           size="icon"
           className={props.backClassName}
           aria-label="All tiers"
+          data-tier-back
           onClick={props.onBack}
         >
           <ArrowLeft aria-hidden />
@@ -387,11 +411,17 @@ export function RoutingTierDetail(props: {
               count={count}
               readOnly={readOnly}
               signedIn={props.signedIn}
+              turnedOff={props.turnedOff}
               hintId={hintId}
               onMove={move}
               onRemove={() => props.onRemoveModel(index)}
-              onChange={(next) =>
-                editModels((candidates) => candidates.with(index, next))
+              onChange={(next, replaces) =>
+                editModels((candidates) =>
+                  // Changed in another window since: that change stands.
+                  sameCandidate(candidates[index], replaces)
+                    ? candidates.with(index, next)
+                    : candidates,
+                )
               }
             />
           ))}

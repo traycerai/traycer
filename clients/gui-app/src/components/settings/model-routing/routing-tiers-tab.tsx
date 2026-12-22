@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/agent/shared";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -16,7 +16,7 @@ import {
   type RoutingDraft,
   type RoutingTier,
 } from "./routing-draft";
-import { rowLabel, useRoutingCatalogs } from "./routing-catalogs";
+import { modelsIn, rowLabel, useRoutingCatalogs } from "./routing-catalogs";
 import { RoutingSelect } from "./routing-select";
 import { RoutingTierDetail } from "./routing-tier-detail";
 import { RoutingTierRail } from "./routing-tier-rail";
@@ -25,6 +25,20 @@ import { RoutingTierRail } from "./routing-tier-rail";
 export interface RoutingUndo {
   readonly text: string;
   readonly undo: () => void;
+}
+
+/** The rail's row for the tier shown. */
+const SELECTED_ROW = 'ul[data-sort-list] [aria-current="true"]';
+
+/** Focuses the first of `selectors` that is on the page. */
+function focusFirst(root: HTMLElement, ...selectors: readonly string[]): void {
+  for (const selector of selectors) {
+    const target = root.querySelector<HTMLElement>(selector);
+    if (target !== null) {
+      target.focus();
+      return;
+    }
+  }
 }
 
 const NO_DEFAULT_TIER = "none";
@@ -36,6 +50,7 @@ export function RoutingTiersTab(props: {
   readonly draft: RoutingDraft;
   readonly readOnly: boolean;
   readonly signedIn: ReadonlySet<GuiHarnessId> | null;
+  readonly turnedOff: ReadonlySet<GuiHarnessId>;
   readonly selectedKey: string | null;
   readonly onSelect: (key: string) => void;
   readonly onEdit: (change: (draft: RoutingDraft) => RoutingDraft) => void;
@@ -46,12 +61,24 @@ export function RoutingTiersTab(props: {
   const catalogs = useRoutingCatalogs();
   // On a narrow page the list and one tier take turns.
   const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  // Where focus goes once the change just made is on the page.
+  const afterRender = useRef<((page: HTMLElement) => void) | null>(null);
+  useLayoutEffect(() => {
+    const move = afterRender.current;
+    if (move === null || root.current === null) return;
+    afterRender.current = null;
+    move(root.current);
+  });
   const selected =
     draft.tiers.find((tier) => tier.key === props.selectedKey) ??
     draft.tiers.at(0) ??
     null;
 
   const select = (key: string): void => {
+    // Takes focus only on a narrow page, where the list it was in is hidden:
+    // on a wide one the button is not shown.
+    afterRender.current = (page) => focusFirst(page, "[data-tier-back]");
     onEdit((current) => discardBlankTiers(current, key));
     onSelect(key);
     setOpen(true);
@@ -64,6 +91,8 @@ export function RoutingTiersTab(props: {
     // With no tier left, the page starts a new one to write in.
     const blank = newTier();
     const next = rest.at(Math.min(index, rest.length - 1)) ?? blank;
+    afterRender.current = (page) =>
+      focusFirst(page, SELECTED_ROW, "[data-new-tier]");
     onEdit((current) => {
       const removed = removeTier(current, tier.key);
       return removed.tiers.length > 0 ? removed : addTier(removed, blank);
@@ -73,6 +102,7 @@ export function RoutingTiersTab(props: {
     props.onUndoable({
       text: `${tier.name === "" ? "Tier" : tierDisplayName(tier.name)} deleted`,
       undo: () => {
+        afterRender.current = (page) => focusFirst(page, SELECTED_ROW);
         onEdit((current) =>
           restoreTier(
             discardBlankTiers(current, null),
@@ -87,22 +117,27 @@ export function RoutingTiersTab(props: {
 
   const removeModel = (tier: RoutingTier, index: number): void => {
     const candidate = tier.candidates[index];
+    // The row that took its place; past the last one there is none.
+    const row = `ol [data-sort-focus="${String(index)}"]`;
+    afterRender.current = (page) => focusFirst(page, row, "[data-add-model]");
     onEdit((current) =>
       editTierCandidates(current, tier.key, (candidates) =>
         candidates.toSpliced(index, 1),
       ),
     );
     props.onUndoable({
-      text: `${rowLabel(candidate, catalogs.get(candidate.harnessId) ?? null)} removed`,
-      undo: () =>
+      text: `${rowLabel(candidate, modelsIn(catalogs, candidate.harnessId))} removed`,
+      undo: () => {
+        afterRender.current = (page) => focusFirst(page, row);
         onEdit((current) =>
           restoreCandidate(current, tier.key, candidate, index),
-        ),
+        );
+      },
     });
   };
 
   return (
-    <div className="@container flex flex-col">
+    <div ref={root} className="@container flex flex-col">
       <div className="flex flex-col @2xl:grid @2xl:h-[60dvh] @2xl:grid-cols-[minmax(0,1fr)_minmax(0,2.5fr)]">
         <RoutingTierRail
           tiers={draft.tiers}
@@ -118,6 +153,12 @@ export function RoutingTiersTab(props: {
           }
           onNewTier={() => {
             const tier = newTier();
+            afterRender.current = (page) => {
+              page
+                .querySelector(SELECTED_ROW)
+                ?.scrollIntoView({ block: "nearest" });
+              focusFirst(page, '[aria-label="Tier name"]');
+            };
             onEdit((current) => addTier(current, tier));
             onSelect(tier.key);
             setOpen(true);
@@ -137,8 +178,10 @@ export function RoutingTiersTab(props: {
               tier={selected}
               readOnly={readOnly}
               signedIn={props.signedIn}
+              turnedOff={props.turnedOff}
               backClassName="@2xl:hidden"
               onBack={() => {
+                afterRender.current = (page) => focusFirst(page, SELECTED_ROW);
                 onEdit((current) => discardBlankTiers(current, null));
                 setOpen(false);
               }}

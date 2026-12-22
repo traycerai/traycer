@@ -16,7 +16,10 @@ import type { RoutingSaved, RoutingSaveStatus } from "./routing-save-queue";
 import type { RoutingStore } from "./routing-store";
 import { asGuiHarnessId, type RoutingComputer } from "./use-routing-computer";
 import { useRoutingEditor } from "./use-routing-editor";
-import { useSignedInHarnesses } from "./use-signed-in-harnesses";
+import {
+  useSignedInHarnesses,
+  useTurnedOffHarnesses,
+} from "./use-signed-in-harnesses";
 
 /** A saved policy the computer could not read, and what that means here. */
 export interface RoutingUnreadable {
@@ -114,12 +117,19 @@ function ReadyRoutingPage(
     initial,
   );
   const signedIn = useSignedInHarnesses(computer.client);
+  const turnedOff = useTurnedOffHarnesses(computer.client);
   const readOnly = !store.canEdit;
   const [tab, setTab] = useState<RoutingTab>("tiers");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testPick, setTestPick] = useState<TierCandidate | null>(null);
   const [undo, setUndo] = useState<RoutingUndo | null>(null);
+  const [seenStatus, setSeenStatus] = useState(status);
+  if (seenStatus !== status) {
+    setSeenStatus(status);
+    // A failed or lost save already put the deleted thing back.
+    if (status.kind === "failed" || status.kind === "conflict") setUndo(null);
+  }
   const testId = useId();
   const testButton = useRef<HTMLButtonElement | null>(null);
 
@@ -148,7 +158,11 @@ function ReadyRoutingPage(
   const testShown = testing && computer.client !== null && computer.canSimulate;
 
   return (
-    <RoutingCatalogsProvider client={computer.client} harnessIds={harnessIds}>
+    <RoutingCatalogsProvider
+      client={computer.client}
+      hostId={computer.hostId}
+      harnessIds={harnessIds}
+    >
       {props.unreadable === null ? null : (
         <div
           role="alert"
@@ -229,6 +243,7 @@ function ReadyRoutingPage(
             draft={draft}
             readOnly={readOnly}
             signedIn={signedIn}
+            turnedOff={turnedOff}
             selectedKey={selectedKey}
             onSelect={setSelectedKey}
             onEdit={edit}

@@ -20,6 +20,28 @@ import {
 } from "./routing-save-queue";
 import type { RoutingStore } from "./routing-store";
 
+/**
+ * A configuration's save queue, by store key, kept past the page while a write
+ * is out or unsettled: coming back must not start over from a read older than
+ * that write.
+ */
+const unsettled = new Map<string, RoutingSaveQueue>();
+
+/** The latest draft of each queue's page. */
+const drafts = new WeakMap<RoutingSaveQueue, RoutingDraft>();
+
+function openQueue(key: string, initial: RoutingSaved): RoutingSaveQueue {
+  const held = unsettled.get(key);
+  if (held !== undefined) return held;
+  const queue = new RoutingSaveQueue(initial);
+  queue.subscribe(() => {
+    const { busy, status } = queue.snapshot();
+    if (busy || status.kind === "unknown") unsettled.set(key, queue);
+    else if (unsettled.get(key) === queue) unsettled.delete(key);
+  });
+  return queue;
+}
+
 export interface RoutingEditor {
   readonly draft: RoutingDraft;
   /** Applies a change to the draft as it is now; a change to what is saved saves at once. */
@@ -42,30 +64,34 @@ function isNewer(incoming: RoutingSaved, saved: RoutingSaved): boolean {
 
 /**
  * The page's draft over one store and its save queue. Mount it once per
- * environment or computer, never per revision: a save keeps focus, Undo and
+ * store key, never per revision: a save keeps focus, Undo and
  * an open picker.
  */
 export function useRoutingEditor(
   store: RoutingStore,
   initial: RoutingSaved,
 ): RoutingEditor {
-  const [queue] = useState(() => new RoutingSaveQueue(initial));
+  const [queue] = useState(() => openQueue(store.key, initial));
   const state = useSyncExternalStore(
     queue.subscribe,
     queue.snapshot,
     queue.snapshot,
   );
-  const [draft, setDraft] = useState(() =>
-    draftFromPolicy(initial.policy, null),
+  const [draft, setDraft] = useState(
+    () => drafts.get(queue) ?? draftFromPolicy(initial.policy, null),
   );
   const draftRef = useRef(draft);
   useLayoutEffect(() => {
     draftRef.current = draft;
   }, [draft]);
-  const show = useCallback((next: RoutingDraft): void => {
-    draftRef.current = next;
-    setDraft(next);
-  }, []);
+  const show = useCallback(
+    (next: RoutingDraft): void => {
+      drafts.set(queue, next);
+      draftRef.current = next;
+      setDraft(next);
+    },
+    [queue],
+  );
 
   const prepareWrite = store.prepareWrite;
   const edit = useCallback(
@@ -76,7 +102,7 @@ export function useRoutingEditor(
       show(next);
       const policy = policyFromDraft(next);
       if (samePolicy(policy, policyFromDraft(before))) return;
-      queue.submit(prepareWrite(policy));
+      queue.submit(policy, prepareWrite(policy));
     },
     [prepareWrite, queue, show],
   );
@@ -91,9 +117,11 @@ export function useRoutingEditor(
   const reread = store.reread;
   const reconcile = useCallback(
     async (sent: RoutingSaved["policy"]): Promise<void> => {
+      const since = queue.snapshot();
       const saved = await reread();
       if (saved === null) return;
-      queue.adopt(
+      const taken = queue.adopt(
+        since,
         saved,
         samePolicy(saved.policy, sent)
           ? { kind: "saved" }
@@ -103,7 +131,7 @@ export function useRoutingEditor(
                 "That change wasn't saved, so the saved settings are back.",
             },
       );
-      show(draftFromPolicy(saved.policy, draftRef.current));
+      if (taken) show(draftFromPolicy(saved.policy, draftRef.current));
     },
     [queue, reread, show],
   );
@@ -125,8 +153,8 @@ export function useRoutingEditor(
     if (state.busy && incoming.revision !== null) return;
     taken.current = incoming;
     if (state.busy || !isNewer(incoming, state.saved)) return;
-    queue.adopt(incoming, state.status);
-    show(draftFromPolicy(incoming.policy, draftRef.current));
+    if (queue.adopt(queue.snapshot(), incoming, state.status))
+      show(draftFromPolicy(incoming.policy, draftRef.current));
   }, [incoming, queue, show, state.busy, state.saved, state.status]);
 
   return {

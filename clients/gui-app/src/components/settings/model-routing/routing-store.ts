@@ -8,18 +8,21 @@ import {
   mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationModelRoutingQuery } from "@/hooks/environment/team/use-model-routing-query";
-import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { useConfigurationItemWrites } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useFallbackPolicyQuery } from "@/hooks/providers/use-fallback-policy-query";
 import { useFallbackPolicySetMutation } from "@/hooks/providers/use-fallback-policy-set-mutation";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import { seededRoutingPolicy } from "./routing-draft";
+import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
+import { samePolicy, seededRoutingPolicy } from "./routing-draft";
 import type {
   RoutingSaved,
   RoutingWrite,
@@ -36,6 +39,8 @@ export type RoutingStoreRead =
  * policy. The page reads and writes through this alone.
  */
 export interface RoutingStore {
+  /** Names the person and the configuration written to. */
+  readonly key: string;
   readonly read: RoutingStoreRead;
   readonly canEdit: boolean;
   /** One write of `policy`, made now so it keeps what the person was signed in as. */
@@ -49,6 +54,11 @@ export interface RoutingStore {
 
 const SAVE_FAILED = "Couldn't save this change.";
 
+function useStoreKey(): string {
+  const configurationKey = useConfigurationKey();
+  return `${useCloudChatViewerId()}:${configurationKey}`;
+}
+
 /** An environment's `fallback_policy` item; `revision: null` shows and first saves the default tiers. */
 export function useEnvironmentRoutingPolicy(): RoutingStore {
   const source = useConfigurationSource();
@@ -56,7 +66,8 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
   const canEdit = useCanEditConfiguration();
   const query = useConfigurationModelRoutingQuery();
   const bounded = useBoundedRead(query);
-  const { put, armOrigin } = useConfigurationItemMutations();
+  const key = useStoreKey();
+  const { put, armOrigin } = useConfigurationItemWrites();
   const cloudSource = useEnvironmentCloud();
   const data = query.data;
   const saved = useMemo<RoutingSaved | null>(
@@ -70,6 +81,18 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
           },
     [data],
   );
+  const refetch = query.refetch;
+  const reread = useCallback(async (): Promise<RoutingSaved | null> => {
+    const result = await refetch();
+    if (!result.isSuccess) return null;
+    return {
+      policy:
+        result.data.revision === null
+          ? seededRoutingPolicy()
+          : result.data.policy,
+      revision: result.data.revision,
+    };
+  }, [refetch]);
   const send = put.mutateAsync;
   const prepareWrite = useCallback(
     (policy: FallbackPolicy): RoutingWrite => {
@@ -107,27 +130,27 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
               };
           }
         } catch (error) {
-          return reportedSaveFailure(error, SAVE_FAILED) === null
-            ? { kind: "abandoned" }
-            : { kind: "failed", message: SAVE_FAILED };
+          if (reportedSaveFailure(error, SAVE_FAILED) === null)
+            return { kind: "abandoned" };
+          if (!mayHaveBeenSaved(error))
+            return { kind: "failed", message: SAVE_FAILED };
+          // Read back here too: a write waiting behind this one needs the
+          // revision this one left.
+          const now = await reread();
+          return now !== null && samePolicy(now.policy, policy)
+            ? { kind: "saved", saved: now }
+            : {
+                kind: "unknown",
+                message: "Couldn't confirm this change was saved.",
+                sent: policy,
+              };
         }
       };
     },
-    [armOrigin, cloudSource, environmentId, send],
+    [armOrigin, cloudSource, environmentId, reread, send],
   );
-  const refetch = query.refetch;
-  const reread = useCallback(async (): Promise<RoutingSaved | null> => {
-    const result = await refetch();
-    if (!result.isSuccess) return null;
-    return {
-      policy:
-        result.data.revision === null
-          ? seededRoutingPolicy()
-          : result.data.policy,
-      revision: result.data.revision,
-    };
-  }, [refetch]);
   return {
+    key,
     read: storeRead(saved, bounded.failed, bounded.retry),
     canEdit,
     prepareWrite,
@@ -137,6 +160,7 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
 
 /** The scoped computer's own policy, which it seeds with the default tiers itself. */
 export function useComputerRoutingPolicy(): RoutingStore {
+  const key = useStoreKey();
   const query = useFallbackPolicyQuery();
   const setPolicy = useFallbackPolicySetMutation().mutateAsync;
   const data = query.data;
@@ -170,6 +194,7 @@ export function useComputerRoutingPolicy(): RoutingStore {
       : null;
   }, [refetch]);
   return {
+    key,
     read: storeRead(saved, query.isError, () => {
       void refetch();
     }),
@@ -186,6 +211,13 @@ function storeRead(
 ): RoutingStoreRead {
   if (saved !== null) return { kind: "ready", saved };
   return failed ? { kind: "failed", retry } : { kind: "loading" };
+}
+
+/** A refusal the service gave is an answer; any other failure may have saved. */
+function mayHaveBeenSaved(error: unknown): boolean {
+  if (!(error instanceof HostRpcError)) return false;
+  if (mayHaveReachedHost(error)) return true;
+  return error.code === "RPC_ERROR" && !wasRequestNotSent(error);
 }
 
 function computerSaveFailure(

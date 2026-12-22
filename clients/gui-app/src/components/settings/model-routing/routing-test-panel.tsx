@@ -23,8 +23,17 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { cn } from "@/lib/utils";
-import { policyFromDraft, type RoutingDraft } from "./routing-draft";
-import { rowModels, useRoutingCatalogs } from "./routing-catalogs";
+import {
+  policyFromDraft,
+  type RoutingDraft,
+  type RoutingTier,
+} from "./routing-draft";
+import {
+  modelsIn,
+  rowModels,
+  useRoutingCatalogs,
+  type RoutingCatalogs,
+} from "./routing-catalogs";
 import { RoutingModelPicker } from "./routing-model-picker";
 import { RoutingSelect } from "./routing-select";
 import {
@@ -43,13 +52,27 @@ import {
 } from "./routing-test-model";
 import { asGuiHarnessId } from "./use-routing-computer";
 
-/** The model the test starts on: the default tier's first, else the first tier's. */
-function defaultTestCandidate(draft: RoutingDraft): TierCandidate | null {
-  const tier =
-    draft.tiers.find(
-      (entry) => entry.saved && entry.name === draft.defaultTierGroupId,
-    ) ?? draft.tiers.find((entry) => entry.candidates.length > 0);
-  return tier?.candidates.at(0) ?? null;
+/**
+ * The model the test starts on: the first row, the default tier's first, whose
+ * list reaches a model.
+ */
+function defaultTestCandidate(
+  draft: RoutingDraft,
+  catalogs: RoutingCatalogs,
+): TierCandidate | null {
+  const isDefault = (tier: RoutingTier): boolean =>
+    tier.saved && tier.name === draft.defaultTierGroupId;
+  return (
+    [
+      ...draft.tiers.filter(isDefault),
+      ...draft.tiers.filter((tier) => !isDefault(tier)),
+    ]
+      .flatMap((tier) => tier.candidates)
+      .find((candidate) => {
+        const models = modelsIn(catalogs, candidate.harnessId);
+        return models !== null && rowModels(candidate, models).length > 0;
+      }) ?? null
+  );
 }
 
 const LOCAL_ACCOUNT = "local";
@@ -143,8 +166,8 @@ function useTestSubject(candidate: TierCandidate | null): {
 } {
   const catalogs = useRoutingCatalogs();
   const models =
-    candidate === null ? undefined : catalogs.get(candidate.harnessId);
-  if (candidate === null || models === undefined)
+    candidate === null ? null : modelsIn(catalogs, candidate.harnessId);
+  if (candidate === null || models === null)
     return { model: null, subject: null };
   const model = rowModels(candidate, models).at(0);
   if (model === undefined) return { model: null, subject: null };
@@ -165,6 +188,8 @@ function useTierWalk(args: {
   readonly subject: TestSubject | null;
   /** The tier step runs and a tier is used. */
   readonly walks: boolean;
+  /** The used tier's lists; a change asks the computer again. */
+  readonly lists: ReadonlyArray<unknown>;
   readonly accountId: string | null;
   readonly problem: RoutingProblem;
 }): TestWalk {
@@ -197,7 +222,9 @@ function useTierWalk(args: {
   >({
     client,
     cacheKeyIdentity:
-      source.kind === "pool" ? [viewerId, source.environmentId] : undefined,
+      source.kind === "pool"
+        ? [viewerId, source.environmentId, args.lists]
+        : [args.lists],
     method: "providers.fallbackPolicy.previewTierGroups",
     params: asked ?? { groups: [], defaultTierGroupId: null },
     options: { enabled: asked !== null, staleTime: 30 * 1000 },
@@ -226,12 +253,20 @@ function useTestAnswer(args: {
   const tiers =
     subject === null
       ? null
-      : testTiers(policy, subject, catalogs.get(subject.harnessId) ?? null);
+      : testTiers(policy, subject, modelsIn(catalogs, subject.harnessId));
   const walk = useTierWalk({
     client,
     policy,
     subject,
     walks: steps.includes("tier") && tiers !== null && tiers.used !== null,
+    lists: (tiers?.used?.candidates ?? []).map(({ harnessId }) => {
+      const catalog = catalogs.get(harnessId);
+      return [
+        harnessId,
+        catalog?.pending,
+        catalog?.models.map((entry) => entry.slug),
+      ];
+    }),
     accountId,
     problem,
   });
@@ -253,9 +288,12 @@ function useTestAnswer(args: {
       model,
       tier: tiers.used,
       walk,
+      problem,
+      catalogOf: (harnessId) => catalogs.get(harnessId) ?? null,
       modelName: (row, slug) =>
-        catalogs.get(row.harnessId)?.find((option) => option.slug === slug)
-          ?.label ?? slug,
+        modelsIn(catalogs, row.harnessId)?.find(
+          (option) => option.slug === slug,
+        )?.label ?? slug,
       accountName: (harnessId, profileId) => {
         if (profilesOf(providers, harnessId).length === 0) return null;
         return profileId === null
@@ -289,7 +327,8 @@ export function RoutingTestPanel(props: {
   const [account, setAccount] = useState<string | null>(null);
   const [problem, setProblem] = useState<RoutingProblem>("rate_limit");
 
-  const candidate = props.picked ?? defaultTestCandidate(draft);
+  const catalogs = useRoutingCatalogs();
+  const candidate = props.picked ?? defaultTestCandidate(draft, catalogs);
   const accounts =
     candidate === null
       ? []

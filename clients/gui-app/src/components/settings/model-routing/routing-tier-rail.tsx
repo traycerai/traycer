@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { tierDisplayName, type RoutingTier } from "./routing-draft";
-import { rowLabel, useRoutingCatalogs } from "./routing-catalogs";
+import { modelsIn, rowLabel, useRoutingCatalogs } from "./routing-catalogs";
 import {
   REORDER_HINT,
   reorderOnKey,
@@ -104,7 +104,7 @@ export function RoutingTierRail(props: {
       tier,
       index,
       models: tier.candidates.map((candidate) =>
-        rowLabel(candidate, catalogs.get(candidate.harnessId) ?? null),
+        rowLabel(candidate, modelsIn(catalogs, candidate.harnessId)),
       ),
     }))
     .filter(
@@ -170,6 +170,7 @@ export function RoutingTierRail(props: {
             type="button"
             variant="muted"
             size="sm"
+            data-new-tier
             disabled={hasBlank}
             onClick={() => {
               setQuery("");

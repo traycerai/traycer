@@ -9,6 +9,7 @@ import {
   testLead,
   testRows,
   testTiers,
+  type TestRow,
   type TestSubject,
   type TestWalk,
 } from "../routing-test-model";
@@ -75,12 +76,11 @@ function match(model: string) {
   return { model, profileId: "spare", skipReason: null, skipLabel: null };
 }
 
-/** Each row as "number name — note", with `>` on the one the chat goes to. */
-function lines(
+function testInput(
   profiles: readonly ProviderProfile[],
   walk: TestWalk,
-): readonly string[] {
-  return testRows({
+): Parameters<typeof testRows>[0] {
+  return {
     draft: DRAFT,
     steps: problemSteps(DRAFT, "rate_limit"),
     subject: SUBJECT,
@@ -89,9 +89,16 @@ function lines(
     model: null,
     tier: TIER,
     walk,
+    problem: "rate_limit",
+    catalogOf: () => ({ models: [], pending: false, complete: true }),
     modelName: (_candidate, model) => model,
     accountName: (_harnessId, profileId) => profileId,
-  }).map((row) =>
+  };
+}
+
+/** Each row as "number name — note", with `>` on the one the chat goes to. */
+function drawn(rows: readonly TestRow[]): readonly string[] {
+  return rows.map((row) =>
     [
       row.goesHere ? ">" : "",
       row.number === null ? "-" : String(row.number),
@@ -103,6 +110,13 @@ function lines(
   );
 }
 
+function lines(
+  profiles: readonly ProviderProfile[],
+  walk: TestWalk,
+): readonly string[] {
+  return drawn(testRows(testInput(profiles, walk)));
+}
+
 const current = account("current", "hard_limit", "authenticated");
 const answered: TestWalk = {
   kind: "answered",
@@ -110,6 +124,75 @@ const answered: TestWalk = {
 };
 
 describe("testRows", () => {
+  it("shows a tier's matches as far as the first one the chat can go to", () => {
+    const skipped = (model: string) => ({
+      ...match(model),
+      skipReason: "profile_unavailable",
+      skipLabel: "used up",
+    });
+    expect(
+      lines([current], {
+        kind: "answered",
+        preview: [
+          preview([
+            skipped("a"),
+            skipped("b"),
+            skipped("c"),
+            match("d"),
+            match("e"),
+          ]),
+        ],
+      }).slice(1, 6),
+    ).toEqual([
+      "- a Skipped, used up",
+      "- b Skipped, used up",
+      "- c Skipped, used up",
+      "> 1 d on spare",
+      "2 1 more matching *",
+    ]);
+  });
+
+  it("never sends a signed-out chat to the signed-out account, or past it", () => {
+    const rows = drawn(
+      testRows({
+        ...testInput([current], {
+          kind: "answered",
+          preview: [
+            preview([
+              { ...match("sonnet"), profileId: "current" },
+              match("haiku"),
+            ]),
+          ],
+        }),
+        problem: "auth",
+      }),
+    );
+    expect(rows).toContain("1 sonnet on current");
+    expect(rows.filter((row) => row.startsWith(">"))).toEqual([]);
+  });
+
+  it("claims no next model while one of the tier's accounts is unheard from", () => {
+    const rows = drawn(
+      testRows({
+        ...testInput([current], answered),
+        catalogOf: () => ({ models: [], pending: true, complete: false }),
+      }),
+    );
+    expect(rows).toContain("1 sonnet on spare");
+    expect(rows.filter((row) => row.startsWith(">"))).toEqual([]);
+  });
+
+  it("says it couldn't check when the answer has nothing on the tier", () => {
+    expect(lines([current], { kind: "answered", preview: [] })).toContain(
+      "1 Couldn’t check the next models",
+    );
+    expect(
+      lines([current], { kind: "answered", preview: [] }).filter((row) =>
+        row.startsWith(">"),
+      ),
+    ).toEqual([]);
+  });
+
   it("tries an account with room before a near-limit one and says why others can't", () => {
     expect(
       lines(

@@ -331,6 +331,20 @@ export function editTierCandidates(
   };
 }
 
+/** Whether two rows say the same; `b` null is no row. */
+export function sameCandidate(
+  a: TierCandidate | undefined,
+  b: TierCandidate | null,
+): boolean {
+  return (
+    a !== undefined &&
+    b !== null &&
+    a.harnessId === b.harnessId &&
+    a.modelFamily === b.modelFamily &&
+    a.reasoningEffort === b.reasoningEffort
+  );
+}
+
 /** Puts back a removed model, if its tier is still on the page. */
 export function restoreCandidate(
   draft: RoutingDraft,

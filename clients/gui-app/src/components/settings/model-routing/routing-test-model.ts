@@ -15,6 +15,7 @@ import { profileCommitId } from "@/components/providers/provider-profile-model";
 import { assessProfileRateLimit } from "@/lib/rate-limits/rate-limit-scope-match";
 import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
 import { stepIsOn, tierDisplayName, type RoutingDraft } from "./routing-draft";
+import type { RoutingCatalog } from "./routing-catalogs";
 import type { RoutingStepKind } from "./routing-draft";
 import { waitLabel } from "./routing-copy";
 
@@ -274,36 +275,59 @@ function accountRows(args: {
 
 const MATCHES_SHOWN = 3;
 
+/** The one row for a tier the computer's answer says nothing about. */
+const WALK_FAILED: DraftRow = {
+  key: "tier-walk",
+  harnessId: null,
+  name: "Couldn’t check the next models",
+  note: null,
+  kind: "listed",
+  unsure: true,
+};
+
 function tierRows(args: {
   readonly subject: TestSubject;
   readonly tier: NonNullable<TestTiers["used"]>;
   readonly preview: readonly TierCandidatePreview[];
+  readonly accountId: string | null;
+  readonly problem: RoutingProblem;
+  readonly catalogOf: (harnessId: HarnessId) => RoutingCatalog | null;
   readonly modelName: (candidate: TierCandidate, model: string) => string;
   readonly accountName: (
     harnessId: HarnessId,
     profileId: string | null,
   ) => string | null;
 }): readonly DraftRow[] {
-  const { subject, tier, preview, modelName, accountName } = args;
+  const { subject, tier, preview, catalogOf, modelName, accountName } = args;
+  if (
+    tier.candidates.length > 0 &&
+    !preview.some((row) => row.groupId === tier.id)
+  )
+    return [WALK_FAILED];
+  // An account still to answer can change which model each row reaches.
+  const waiting = tier.candidates.some(
+    (candidate) => catalogOf(candidate.harnessId)?.pending !== false,
+  );
   return tier.candidates.flatMap((candidate, index): readonly DraftRow[] => {
     const answer = preview.find(
       (row) => row.groupId === tier.id && row.candidateIndex === index,
     );
     if (answer === undefined) return [];
-    const base = { harnessId: candidate.harnessId, unsure: false };
+    const base = { harnessId: candidate.harnessId, unsure: waiting };
     if (answer.matches.length === 0) {
-      return [
-        {
-          ...base,
-          key: `tier-${String(index)}`,
-          name: candidate.modelFamily,
-          note:
-            answer.skipReason === "family-unmatched"
-              ? "Skipped, matches nothing"
-              : `Skipped, ${answer.skipLabel ?? "can’t be used"}`,
-          kind: "passed",
-        },
-      ];
+      const row = {
+        ...base,
+        key: `tier-${String(index)}`,
+        name: candidate.modelFamily,
+        kind: "passed" as const,
+      };
+      if (answer.skipReason !== "family-unmatched")
+        return [
+          { ...row, note: `Skipped, ${answer.skipLabel ?? "can’t be used"}` },
+        ];
+      return catalogOf(candidate.harnessId)?.complete === true
+        ? [{ ...row, note: "Skipped, matches nothing" }]
+        : [{ ...row, note: null, unsure: true }];
     }
     // The stopped model itself is the account step's business, not a next model.
     const matches = answer.matches.filter(
@@ -311,25 +335,36 @@ function tierRows(args: {
         candidate.harnessId !== subject.harnessId ||
         match.model !== subject.model,
     );
-    const shown = matches.slice(0, MATCHES_SHOWN).map((match): DraftRow => {
+    // Enough to reach the first one the chat can go to.
+    const count = Math.max(
+      MATCHES_SHOWN,
+      matches.findIndex((match) => match.skipReason === null) + 1,
+    );
+    const shown = matches.slice(0, count).map((match): DraftRow => {
       const account = accountName(candidate.harnessId, match.profileId);
       const model = modelName(candidate, match.model);
       const passed = match.skipReason !== null;
+      // The test says this account is signed out; the computer's walk does not.
+      const signedOut =
+        args.problem === "auth" &&
+        candidate.harnessId === subject.harnessId &&
+        match.profileId === args.accountId;
       return {
         ...base,
+        unsure: base.unsure || (signedOut && !passed),
         key: `tier-${String(index)}-${match.model}`,
         name: account === null || passed ? model : `${model} on ${account}`,
         note: passed ? `Skipped, ${match.skipLabel ?? "can’t be used"}` : null,
         kind: passed ? "passed" : "takes",
       };
     });
-    if (matches.length <= MATCHES_SHOWN) return shown;
+    if (matches.length <= count) return shown;
     return [
       ...shown,
       {
         ...base,
         key: `tier-${String(index)}-more`,
-        name: `${String(matches.length - MATCHES_SHOWN)} more matching ${candidate.modelFamily}`,
+        name: `${String(matches.length - count)} more matching ${candidate.modelFamily}`,
         note: null,
         kind: "listed",
       },
@@ -342,7 +377,7 @@ function answered(rows: readonly DraftRow[]): readonly TestRow[] {
   let number = 0;
   let settled = false;
   return rows.map((row) => {
-    const goesHere = row.kind === "takes" && !settled;
+    const goesHere = row.kind === "takes" && !row.unsure && !settled;
     if (goesHere || row.unsure) settled = true;
     if (row.kind !== "passed") number += 1;
     return {
@@ -374,6 +409,8 @@ export function testRows(args: {
   readonly model: GuiAgentModelOption | null;
   readonly tier: TestTiers["used"];
   readonly walk: TestWalk;
+  readonly problem: RoutingProblem;
+  readonly catalogOf: (harnessId: HarnessId) => RoutingCatalog | null;
   readonly modelName: (candidate: TierCandidate, model: string) => string;
   readonly accountName: (
     harnessId: HarnessId,
@@ -399,19 +436,9 @@ export function testRows(args: {
     if (walk.kind === "answered") {
       return tierRows({ ...args, subject, tier, preview: walk.preview });
     }
-    return [
-      {
-        key: "tier-walk",
-        harnessId: null,
-        name:
-          walk.kind === "pending"
-            ? "Checking the next models…"
-            : "Couldn’t check the next models",
-        note: null,
-        kind: "listed",
-        unsure: true,
-      },
-    ];
+    return walk.kind === "pending"
+      ? [{ ...WALK_FAILED, name: "Checking the next models…" }]
+      : [WALK_FAILED];
   });
   return answered([
     ...rows,
