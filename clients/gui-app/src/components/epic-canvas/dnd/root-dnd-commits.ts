@@ -47,6 +47,7 @@ import {
 import { requestSimulatorConnect } from "@/lib/simulator-view/simulator-connect-requests";
 import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
@@ -684,7 +685,10 @@ export function commitResolvedCanvasDrop(
       },
       navigateNested,
     );
-    if (placed) requestConnectForDroppedSimulator(drop.source);
+    if (placed) {
+      requestConnectForDroppedSimulator(drop.source);
+      revealDroppedFileLine(drop.source, drop.source.viewTabId);
+    }
     return placed;
   }
   return false;
@@ -729,7 +733,23 @@ export function commitHeaderStripDrop(
   if (tabId === null) return null;
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
+  revealDroppedFileLine(source, tabId);
   return { epicId: source.epicId, tabId };
+}
+
+/**
+ * A dropped link to a line of a file scrolls to that line, as its click does.
+ * Only in a tile the drop opened: a drop on a pane that has just closed opens
+ * none, and the file would jump to the line whenever it was next opened.
+ */
+function revealDroppedFileLine(
+  source: EpicCanvasDragSourceData,
+  viewTabId: string,
+): void {
+  if (source.kind !== WORKSPACE_FILE_DND_TYPE || !source.reveal) return;
+  if (findOpenTileInTab(viewTabId, source.ref) === null) return;
+  const { line, col } = source.reveal;
+  setWorkspaceFileRevealTarget(viewTabId, source.ref.id, line, col);
 }
 
 /**

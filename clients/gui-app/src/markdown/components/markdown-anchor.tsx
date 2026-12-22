@@ -1,10 +1,21 @@
-import { use, useCallback, type MouseEvent, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
+import { useFileLinkDragSource } from "@/components/chat/use-file-link-drag-source";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { useOpenLink } from "@/lib/links/open-link";
+import { cn } from "@/lib/utils";
 import { classifyHref } from "@/markdown/links/classify-href";
-import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
+import {
+  MarkdownLinkContext,
+  type MarkdownFileLink,
+} from "@/markdown/links/markdown-link-context";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -83,13 +94,7 @@ export function MarkdownAnchor({
         // feedback that click is a silent no-op - surface a subtle toast. A
         // missing policy (`undefined`) is left silent: the surface simply opts
         // out of file routing.
-        const opened = linkPolicy?.openFileLink({
-          path: classified.path,
-          line: classified.line,
-          col: classified.col,
-          isDirectory: false,
-          mustExist: false,
-        });
+        const opened = linkPolicy?.openFileLink(fileLinkOf(classified));
         if (opened === false) {
           toast(
             "Couldn't open link",
@@ -127,17 +132,29 @@ export function MarkdownAnchor({
   // `title` is where a Markdown link title belongs. Routing it through the
   // app's tooltip surface would restyle author content as UI and strip the
   // attribute off the rendered anchor.
+  const anchorProps = {
+    href: navigableHref,
+    title,
+    "data-single-token":
+      /^[!-~]+$/.test(extractText(children).trim()) || undefined,
+    onClick: routeLinkClick,
+    onAuxClick: onMiddleClick(routeLinkClick),
+  };
+  const classified =
+    navigableHref === undefined ? null : classifyHref(navigableHref);
+  if (classified?.kind === "file") {
+    return (
+      <FileLinkAnchor
+        {...anchorProps}
+        className={className}
+        link={fileLinkOf(classified)}
+      >
+        {children}
+      </FileLinkAnchor>
+    );
+  }
   const anchor = (
-    <a
-      href={navigableHref}
-      className={className}
-      data-single-token={
-        /^[!-~]+$/.test(extractText(children).trim()) || undefined
-      }
-      title={title}
-      onClick={routeLinkClick}
-      onAuxClick={onMiddleClick(routeLinkClick)}
-    >
+    <a {...anchorProps} href={navigableHref} className={className}>
       {children}
     </a>
   );
@@ -149,4 +166,36 @@ export function MarkdownAnchor({
     navigableHref === undefined ? null : parseHttpUrl(navigableHref.trim());
   if (webUrl === null || coarsePointer) return anchor;
   return <WebLinkContextMenu url={webUrl.href}>{anchor}</WebLinkContextMenu>;
+}
+
+function fileLinkOf({
+  path,
+  line,
+  col,
+}: Pick<MarkdownFileLink, "path" | "line" | "col">): MarkdownFileLink {
+  return { path, line, col, isDirectory: false, mustExist: false };
+}
+
+/** A file link, which in a chat also drags what it opens to a pane. */
+function FileLinkAnchor(
+  props: ComponentProps<"a"> & { readonly link: MarkdownFileLink },
+) {
+  const { link, href, className, children, ...anchorProps } = props;
+  const { isDraggable, setNodeRef, listeners, isDragging, onPointerEnter } =
+    useFileLinkDragSource(link);
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
+  return (
+    <a
+      {...anchorProps}
+      ref={setNodeRef}
+      {...listeners}
+      onPointerEnter={onPointerEnter}
+      href={href}
+      // The browser's own drag of a link would take the pointer from this one.
+      draggable={isDraggable ? false : undefined}
+      className={cn(className, isDraggable ? grabCursor : null)}
+    >
+      {children}
+    </a>
+  );
 }
