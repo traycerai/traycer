@@ -33,7 +33,12 @@ import {
   LIST_CLOUD_TASKS_REQUEST,
   cloudEpicTasksLastKnownQueryKey,
   cloudEpicTasksQueryKey,
+  listCloudTasksRequestForHistorySearch,
 } from "@/lib/cloud-epic-tasks-query";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  patchHistorySearch,
+} from "@/lib/history-search";
 import * as cloudEpicTasksCache from "@/lib/cloud-epic-tasks-query/cache";
 import { removeDeletedEpicsFromCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
@@ -2193,6 +2198,134 @@ describe("useCloudEpicTasksQuery", () => {
       });
       expect(mockHostClient.request).toHaveBeenCalledTimes(1);
       expect(result.current.isFetchingNextPage).toBe(false);
+      unmount();
+    });
+  });
+
+  describe("organization.history@1.4 fail-closed acknowledgement", () => {
+    const envRequest = listCloudTasksRequestForHistorySearch(
+      patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+        environmentIds: ["env_TEAM_A"],
+      }),
+    );
+
+    it("refuses a first page missing appliedFilterContract without exposing stale rows", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "organization.history": { major: 1, minor: 4 },
+      });
+      mockHostClient.request.mockResolvedValue({
+        tasks: [taskLight("unfiltered-1", "Leaked task")],
+        hasMore: true,
+        nextCursor: "cursor-1",
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () => useCloudEpicTasksQuery(envRequest, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(result.current.filterUnsupported).toBe("environment");
+      });
+      expect(result.current.tasks).toEqual([]);
+      expect(result.current.hasNextPage).toBe(false);
+      expect(result.current.hasUnloadedItems).toBe(false);
+      unmount();
+    });
+
+    it("refuses a cursor page missing appliedFilterContract without appending and fails Select All", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "organization.history": { major: 1, minor: 4 },
+      });
+      mockHostClient.request
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p1-row", "Page 1 row")],
+          hasMore: true,
+          nextCursor: "cursor-2",
+          appliedFilterContract: "v1.4",
+        } as ListTasksResponse)
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p2-leaked", "Leaked page 2 row")],
+          hasMore: false,
+        });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () => useCloudEpicTasksQuery(envRequest, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(taskLightIds(result.current.tasks)).toEqual(["p1-row"]);
+        expect(result.current.hasNextPage).toBe(true);
+      });
+
+      // Trigger cursor page 2 (missing ack): must NOT append and must flip filterUnsupported.
+      act(() => {
+        result.current.fetchNextPage();
+      });
+      await waitFor(() => {
+        expect(result.current.filterUnsupported).toBe("environment");
+      });
+      expect(result.current.tasks).toEqual([]);
+      expect(result.current.hasNextPage).toBe(false);
+
+      // Select All on a refused query must return null without dispatching.
+      const all = await result.current.fetchAllPages(
+        new AbortController().signal,
+      );
+      expect(all).toBeNull();
+      unmount();
+    });
+
+    it("fails Select All (fetchAllPages) cleanly when a later cursor page omits appliedFilterContract", async () => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "organization.history": { major: 1, minor: 4 },
+      });
+      mockHostClient.request
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p1-row", "Page 1 row")],
+          hasMore: true,
+          nextCursor: "cursor-2",
+          appliedFilterContract: "v1.4",
+        } as ListTasksResponse)
+        .mockResolvedValueOnce({
+          tasks: [taskLight("p2-leaked", "Leaked page 2 row")],
+          hasMore: false,
+        });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const { result, unmount } = renderHook(
+        () => useCloudEpicTasksQuery(envRequest, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
+
+      await waitFor(() => {
+        expect(taskLightIds(result.current.tasks)).toEqual(["p1-row"]);
+      });
+
+      let all: readonly ListTaskLight[] | null = [];
+      await act(async () => {
+        all = await result.current.fetchAllPages(new AbortController().signal);
+      });
+      expect(all).toBeNull();
+      await waitFor(() => {
+        expect(result.current.filterUnsupported).toBe("environment");
+      });
+      expect(result.current.tasks).toEqual([]);
       unmount();
     });
   });

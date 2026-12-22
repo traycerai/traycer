@@ -147,14 +147,24 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 // task-context query, which also reads a host client and throws outside a
 // `<HostRuntimeProvider>`. No case here supplies an organization host or
 // asserts that submenu's data, so keep it inert at its host-query boundary.
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
+  const emptyResult = () => ({
     tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set(),
+    homeAnsweredTaskIds: new Set(),
     localHomedTaskIds: new Set(),
     isFetching: false,
     error: null,
-  }),
-}));
+    refetch: () => Promise.resolve(),
+    refetchSettled: () => Promise.resolve(true),
+    refetchBatches: [],
+  });
+  return {
+    useEpicGetTaskContexts: emptyResult,
+    useEpicGetTaskContextsForClient: emptyResult,
+  };
+});
 
 vi.mock(
   "@/hooks/epic/use-epic-task-pinned-states-query",

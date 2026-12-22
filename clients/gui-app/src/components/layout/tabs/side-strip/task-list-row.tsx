@@ -7,7 +7,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { LayoutList, Users, X } from "lucide-react";
+import { LayoutList, Pin, Users, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -70,6 +70,8 @@ export function TaskListRow(props: {
   /** The tab's name, or its rename input while it is being renamed. */
   readonly title: ReactNode;
   readonly selected: boolean;
+  /** Whether the row sits in its section's pinned slice; draws a pin mark and screen-reader label. */
+  readonly pinned: boolean;
   /** The row is a draft not yet sent, which says so in place of a time. */
   readonly draft: boolean;
   /**
@@ -158,6 +160,7 @@ export function TaskListRow(props: {
         {...touchPress}
         onPointerLeave={card.clearPressShut}
         data-task-list-row={props.row.id}
+        data-pinned={props.pinned ? true : undefined}
         data-selected={props.selected ? true : undefined}
         className={cn(
           "group/side-tab relative flex items-center rounded-lg select-none",
@@ -187,6 +190,7 @@ export function TaskListRow(props: {
                 fullStrength={props.selected || card.open || props.lifted}
                 row={props.row}
                 title={props.title}
+                pinned={props.pinned}
                 peopleMark={props.peopleMark}
                 className={box.title}
               />
@@ -282,6 +286,7 @@ function RowTitle(props: {
   readonly fullStrength: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
+  readonly pinned: boolean;
   readonly peopleMark: boolean;
   readonly className: string;
 }): ReactNode {
@@ -291,6 +296,13 @@ function RowTitle(props: {
   const peopleMark = props.peopleMark && typeof props.title === "string";
   return (
     <>
+      {props.pinned ? (
+        <Pin
+          aria-hidden
+          data-testid="task-list-row-pin"
+          className="size-3 shrink-0 fill-current text-muted-foreground"
+        />
+      ) : null}
       {props.row.kind === "factory" ? (
         <FactoryBadge color={props.row.badgeColor} className={undefined} />
       ) : null}
@@ -307,6 +319,7 @@ function RowTitle(props: {
           props.className,
         )}
       >
+        {props.pinned ? <span className="sr-only">Pinned, </span> : null}
         {typeof props.title === "string" ? (
           <span className="header-tab-title-text min-w-0 flex-1">
             {/* The name in its own element, apart from the unread word. */}

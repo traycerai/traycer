@@ -284,6 +284,44 @@ describe("composeHistoryPage", () => {
     expect(composed.completeness?.localRows).toBe("none");
   });
 
+  it("suppresses a mid-promotion pool copy of a local-home epic on filtered first pages and cursor pages", () => {
+    const localInFlight = localRow({
+      id: "promoting-1",
+      recentAt: 9,
+      updatedAt: 9,
+      pinned: false,
+      createdAt: 1,
+    });
+    const poolWithCloudCopy = pageOf(
+      [plain("promoting-1", 8), plain("cloud-2", 5)],
+      { hasMore: true, nextCursor: "c-2" },
+    );
+
+    const filteredFirst = compose(
+      poolWithCloudCopy,
+      readOf({ localHomeRows: [localInFlight] }),
+      "unprovable-filter",
+    );
+    expect(ids(filteredFirst)).toEqual(["cloud-2"]);
+    expect(filteredFirst.completeness).toMatchObject({
+      localRows: "suppressed-unprovable-filter",
+      facets: "partial",
+      sort: "server",
+    });
+
+    const cursorPage = compose(
+      poolWithCloudCopy,
+      readOf({ localHomeRows: [localInFlight] }),
+      "cursor-page",
+    );
+    expect(ids(cursorPage)).toEqual(["cloud-2"]);
+    expect(cursorPage.completeness).toMatchObject({
+      localRows: "none",
+      facets: "partial",
+      sort: "server",
+    });
+  });
+
   it("states reduced coverage when the host contributes nothing", () => {
     const composed = compose(
       pageOf([plain("a", 5)], { hasMore: false, nextCursor: undefined }),

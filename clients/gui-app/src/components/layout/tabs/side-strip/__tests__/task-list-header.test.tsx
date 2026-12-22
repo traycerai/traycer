@@ -69,6 +69,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 });
 vi.mock("../use-task-list-environments", () => ({
   useTaskListEnvironments: () => world.environments,
+  useTaskListEnvironmentsRead: () => ({
+    environments: world.environments,
+    answered: true,
+  }),
 }));
 vi.mock("../host-local-tasks-probe", () => ({
   HostLocalTasksProbes: () => null,
@@ -186,7 +190,7 @@ describe("the Tasks line", () => {
 describe("the view options", () => {
   const OWN_IN_ONE_ENVIRONMENT = [mine("a"), mine("b")];
 
-  it("are drawn with all three choices and no Reset item over one environment of the person's own tasks", async () => {
+  it("are drawn with the three groupings over one environment of the person's own tasks", async () => {
     openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
     await renderList();
 
@@ -196,28 +200,26 @@ describe("the view options", () => {
 
     expect(
       screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(["None", "Environment", "Ownership"]);
+    ).toEqual(["Task / Factory", "Ownership", "Environment"]);
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
   });
 
   it("draw one Personal heading when Environment is chosen over those tasks", async () => {
     openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
     await renderList();
-    expect(sectionKeys()).toEqual(["all"]);
+    expect(sectionKeys()).toEqual(["tasks"]);
 
     chooseGrouping("Environment");
 
     expect(sectionKeys()).toEqual(["personal"]);
-    expect(
-      screen.getByRole("button", { name: "Personal, 2 open" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Personal, 2" })).toBeTruthy();
     expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
   });
 
   it("draw the picked grouping's headings and mark the icon while the list is grouped", async () => {
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     await renderList();
-    expect(sectionKeys()).toEqual(["all"]);
+    expect(sectionKeys()).toEqual(["tasks"]);
     expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
 
     chooseGrouping("Ownership");
@@ -233,17 +235,17 @@ describe("the view options", () => {
     ).toBe("true");
   });
 
-  it("go back to the flat list with None", async () => {
+  it("returns to the default Task / Factory grouping", async () => {
     useSideTabStripStore.setState({ groupBy: "environment" });
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     await renderList();
     expect(sectionKeys()).toEqual(["personal", "shared"]);
 
-    chooseGrouping("None");
+    chooseGrouping("Task / Factory");
 
-    expect(sectionKeys()).toEqual(["all"]);
+    expect(sectionKeys()).toEqual(["tasks"]);
     expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
-    expect(useSideTabStripStore.getState().groupBy).toBe("none");
+    expect(useSideTabStripStore.getState().groupBy).toBe("kind");
   });
 
   it("keep drawing the stored grouping's heading while it is the only one, and a second as one comes", async () => {
@@ -252,7 +254,7 @@ describe("the view options", () => {
     const redraw = await renderList();
 
     expect(sectionKeys()).toEqual(["mine"]);
-    expect(screen.getByRole("button", { name: "Mine, 1 open" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mine, 1" })).toBeTruthy();
     expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
 
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
@@ -277,7 +279,7 @@ describe("the people icon", () => {
   }
 
   it.each([
-    { grouping: "none", marked: ["t1", "s"] },
+    { grouping: "kind", marked: ["t1", "s"] },
     { grouping: "ownership", marked: ["t1", "s"] },
     { grouping: "environment", marked: [] },
   ] as const)(
@@ -292,7 +294,7 @@ describe("the people icon", () => {
   );
 
   it.each([
-    { grouping: "none", marked: ["g"], keys: ["all"] },
+    { grouping: "kind", marked: ["g"], keys: ["tasks"] },
     { grouping: "ownership", marked: ["g"], keys: ["mine", "others"] },
     { grouping: "environment", marked: [], keys: ["personal", "shared"] },
   ] as const)(
@@ -333,7 +335,7 @@ describe("while no viewer is known", () => {
     await renderList();
 
     expect(sectionKeys()).toEqual(["mine"]);
-    expect(screen.getByRole("button", { name: "Mine, 3 open" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mine, 3" })).toBeTruthy();
     expect(screen.queryByTestId("task-list-row-people")).toBeNull();
   });
 });
@@ -343,7 +345,7 @@ describe("a change of grouping", () => {
     useSideTabStripStore.setState({ groupBy: "environment" });
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     await renderList();
-    const heading = screen.getByRole("button", { name: "Shared, 1 open" });
+    const heading = screen.getByRole("button", { name: "Shared, 1" });
     act(() => {
       heading.focus();
     });
@@ -351,7 +353,7 @@ describe("a change of grouping", () => {
 
     // The list moves focus in a microtask once the change has committed.
     await act(() => {
-      useSideTabStripStore.getState().setGroupBy("none");
+      useSideTabStripStore.getState().setGroupBy("kind");
       return Promise.resolve();
     });
 

@@ -74,8 +74,10 @@ export function useReactiveHostsReadiness<
   const subscribe = useCallback(
     (callback: () => void) => {
       const offRows = subscribeAnyHostRowChanged(callback);
-      const offClients = clients.map(
-        (client) => client?.onChange(() => callback()) ?? null,
+      const offClients = clients.map((client) =>
+        typeof client?.onChange === "function"
+          ? client.onChange(() => callback())
+          : null,
       );
       return () => {
         offRows();

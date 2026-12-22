@@ -65,28 +65,17 @@ interface OrganizationFixtureState {
   loadTaskContext: Mock<() => Promise<GetTaskContextsResponse>>;
 }
 
-// The Factory row reads the task list and the host's methods, which this file
-// does not stand up; its own cases are in organization-revision2.test.tsx (the submenu) and
-// use-epic-get-task-contexts-query.test.tsx. Here it only marks where the tab
-// menu puts it.
-vi.mock("@/components/task-bots/factory-label", async () => {
-  const { ContextMenuCheckboxItem } =
-    await import("@/components/ui/context-menu");
-  return {
-    FactoryLabelItem: (props: {
-      readonly taskId: string;
-      readonly rightsUnknown: boolean;
-    }) => (
-      <ContextMenuCheckboxItem checked={false}>
-        Factory of {props.taskId}
-        {props.rightsUnknown ? " (rights unknown)" : ""}
-      </ContextMenuCheckboxItem>
-    ),
-    FactoryLabelSheetRow: (props: { readonly taskId: string }) => (
-      <button type="button">Factory of {props.taskId}</button>
-    ),
-  };
-});
+const localHomeState = vi.hoisted(() => ({ value: false }));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useRegisteredEpicLocalHome: () => localHomeState.value,
+}));
+
+vi.mock("@/components/task-bots/task-type-menu", () => ({
+  TaskTypeMenu: () => <div data-testid="stub-task-type-menu" />,
+}));
+
 const navigation = vi.hoisted(() => ({ navigate: vi.fn(), open: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigation.navigate,
@@ -157,6 +146,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       pendingTaskIds: new Set<string>(),
       localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
       homeAnsweredTaskIds: new Set<string>(),
+      ownerEnvironmentAnsweredTaskIds: new Set<string>(),
       taskIdsWithHomeAnswer: new Set(
         Object.entries(query.data?.tasks ?? {}).flatMap(
           ([taskId, resolution]) =>
@@ -171,6 +161,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       isPending: query.isPending,
       error: query.error,
       refetch: () => Promise.resolve(),
+      refetchSettled: () => Promise.resolve(true),
       refetchBatches: [],
     };
   },
@@ -418,10 +409,8 @@ describe("tab appearance controls", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
     expect(
-      screen.getByRole("menuitemcheckbox", {
-        name: "Factory of epic-a (rights unknown)",
-      }),
-    ).toBeTruthy();
+      screen.queryByRole("menuitemcheckbox", { name: /Factory/ }),
+    ).toBeNull();
     expect(
       screen
         .getByRole("menuitemcheckbox", { name: "Mine" })
@@ -771,7 +760,7 @@ describe("tab appearance controls", () => {
       return organization;
     }
 
-    it("lists only the person's own labels, then Factory", () => {
+    it("lists only the person's own labels", () => {
       labelsMenu();
       renderMenu();
 
@@ -781,11 +770,9 @@ describe("tab appearance controls", () => {
         document.querySelectorAll('[role^="menuitem"]'),
         (item) => item.textContent,
       );
-      expect(
-        names.filter((name) =>
-          ["Factory of epic-a", "Mine", "Theirs"].includes(name),
-        ),
-      ).toEqual(["Mine", "Factory of epic-a"]);
+      expect(names.filter((name) => ["Mine", "Theirs"].includes(name))).toEqual(
+        ["Mine"],
+      );
     });
 
     it("gives a task of the account's own computer New label and the pencils before the host holds a label entry for it, and sends create, then attach", async () => {
@@ -887,5 +874,22 @@ describe("tab appearance controls", () => {
       expect(screen.queryByRole("menuitem", { name })).toBeNull();
     }
     expect(screen.queryByLabelText("Icon")).toBeNull();
+  });
+
+  it("hides Type for a local-home epic while keeping Labels available", async () => {
+    organizationState.organization = organizationFixture(accountView());
+    organizationState.loadTaskContext.mockResolvedValue(
+      taskContextsResponse(personalTaskContextScenarios(["epic-a"])),
+    );
+    localHomeState.value = true;
+    try {
+      renderMenu();
+      expect(
+        await screen.findByRole("menuitem", { name: "Labels" }),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("stub-task-type-menu")).toBeNull();
+    } finally {
+      localHomeState.value = false;
+    }
   });
 });

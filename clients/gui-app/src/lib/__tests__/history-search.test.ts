@@ -25,6 +25,7 @@ describe("history search params", () => {
 
     expect(search).toEqual({
       taskKinds: [],
+      environmentIds: [],
       labelNames: [],
       labelMode: "any",
       query: "  api  ",
@@ -197,7 +198,68 @@ describe("history search params", () => {
     expect(historySearchToParams(search).historyLabelMode).toBeUndefined();
   });
 
-  it("round-trips historyKinds, counts Factory as an active filter, and serializes label mode across Factory plus a custom label", () => {
+  it("normalizes and round-trips environment selections without truncating them", () => {
+    const environmentIds = Array.from(
+      { length: 51 },
+      (_, index) => `env-${index}`,
+    );
+    const parsed = parseHistorySearch({
+      historyEnvironments: [" env-b ", "env-a", "env-b"],
+    });
+    expect(parsed.environmentIds).toEqual(["env-a", "env-b"]);
+    expect(historySearchToParams(parsed).historyEnvironments).toEqual([
+      "env-a",
+      "env-b",
+    ]);
+    expect(
+      parseHistorySearch({ historyEnvironments: environmentIds })
+        .environmentIds,
+    ).toHaveLength(51);
+    expect(
+      normalizePersistedHistorySearch({ environmentIds }).environmentIds,
+    ).toHaveLength(51);
+    expect(
+      clearHistorySearchParams({ historyEnvironments: ["env-a"], keep: true }),
+    ).toEqual({ keep: true });
+  });
+
+  it("keeps valid route and persisted fields when historyKinds is malformed", () => {
+    const route = parseHistorySearch({
+      historyKinds: ["broken"],
+      historyQuery: "  api  ",
+      historyLabels: [" Ops "],
+      historyRepos: [" traycer/gui-app "],
+      historySort: "oldest",
+      historyEnvironments: [" env-a "],
+    });
+    expect(route).toMatchObject({
+      taskKinds: [],
+      query: "  api  ",
+      labelNames: ["Ops"],
+      repos: ["traycer/gui-app"],
+      sort: "oldest",
+      environmentIds: ["env-a"],
+    });
+    expect(
+      normalizePersistedHistorySearch({
+        taskKinds: ["broken"],
+        query: "api",
+        labelNames: ["Ops"],
+        repos: ["traycer/gui-app"],
+        sort: "oldest",
+        environmentIds: ["env-a"],
+      }),
+    ).toMatchObject({
+      taskKinds: [],
+      query: "api",
+      labelNames: ["Ops"],
+      repos: ["traycer/gui-app"],
+      sort: "oldest",
+      environmentIds: ["env-a"],
+    });
+  });
+
+  it("round-trips historyKinds and counts Factory as an active filter without serializing label mode for one label", () => {
     expect(hasActiveHistoryFilters(DEFAULT_HISTORY_SEARCH)).toBe(false);
 
     const factoryOnly = parseHistorySearch({
@@ -225,12 +287,12 @@ describe("history search params", () => {
     expect(combinedParams).toMatchObject({
       historyKinds: ["factory"],
       historyLabels: ["Ops"],
-      historyLabelMode: "all",
+      historyLabelMode: undefined,
     });
     expect(parseHistorySearch(combinedParams)).toMatchObject({
       taskKinds: ["factory"],
       labelNames: ["Ops"],
-      labelMode: "all",
+      labelMode: "any",
     });
 
     expect(

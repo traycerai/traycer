@@ -105,7 +105,7 @@ export function composeHistoryPage(
     const epicId = epicIdOf(task);
     return epicId === null || !tombstones.has(epicId);
   });
-  const removedPoolRows = poolRows.length !== page.tasks.length;
+  const localHomeIds = collectEpicIds(read.localHomeRows);
   const admitted = input.placement === "admit";
   const localHomeRows = admitted ? read.localHomeRows : [];
   const preservedRows = admitted ? read.preservedRows : [];
@@ -114,12 +114,10 @@ export function composeHistoryPage(
     const epicId = epicIdOf(task);
     if (epicId !== null) poolRowsById.set(epicId, task);
   }
-  const localHomeIds = new Set<string>();
   const composedLocalHomes = localHomeRows.map((row) => {
     const supplied = withHistoryRowPeer(row, contributingPeerId);
     const epicId = epicIdOf(supplied);
     if (epicId === null) return supplied;
-    localHomeIds.add(epicId);
     const poolRow = poolRowsById.get(epicId);
     return poolRow === undefined
       ? supplied
@@ -129,6 +127,9 @@ export function composeHistoryPage(
     const epicId = epicIdOf(task);
     return epicId === null || !localHomeIds.has(epicId);
   });
+  const removedPoolRows =
+    poolRows.length !== page.tasks.length ||
+    (!admitted && poolWithoutLocalHomes.length !== poolRows.length);
   const gapFillers = preservedRows
     .filter((row) => {
       const epicId = epicIdOf(row);
@@ -340,6 +341,15 @@ function activityAt(row: ListTaskLight): number {
     row.phase?.light?.updatedAt ??
     0
   );
+}
+
+function collectEpicIds(rows: readonly ListTaskLight[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    const epicId = epicIdOf(row);
+    if (epicId !== null) ids.add(epicId);
+  }
+  return ids;
 }
 
 function epicIdOf(task: ListTaskLight): string | null {

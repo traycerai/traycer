@@ -264,12 +264,14 @@ function TaskListTabItemRow(
             frame={{
               ...presentation.dragListeners,
               ...item.rootProps,
+              "data-task-list-row-focus-id": row.itemId,
               className: "cursor-pointer [-webkit-app-region:no-drag]",
             }}
             shell={{ ...joinedAttribute(joined), ref: bindRow }}
             row={row}
             title={rowTitleOf(item, tab, title)}
             selected={props.isActive}
+            pinned={pinnedSlot !== null}
             draft={row.draft}
             unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
             peopleMark={props.peopleMark}

@@ -9,6 +9,7 @@ import type {
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { TaskOrganization } from "@traycer/protocol/host/organization/schemas";
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
+import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import {
@@ -20,16 +21,24 @@ import {
 // no listed page carries through `epic.getTaskContexts`, which needs a host
 // runtime this suite deliberately does not mount. Inert here: nothing is
 // running in these fixtures, so the lift has nothing to lift either way.
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
+  const emptyResult = () => ({
     tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set<string>(),
+    homeAnsweredTaskIds: new Set<string>(),
     localHomedTaskIds: new Set<string>(),
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(),
+    refetchSettled: () => Promise.resolve(true),
     refetchBatches: [],
-  }),
-}));
+  });
+  return {
+    useEpicGetTaskContexts: emptyResult,
+    useEpicGetTaskContextsForClient: emptyResult,
+  };
+});
 
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
@@ -363,6 +372,7 @@ const testState = vi.hoisted(() => ({
   isFetching: false,
   isCountPending: false,
   chatHostFilterUnsupported: false,
+  filterUnsupported: null as UnsupportedHistoryFilterReason | null,
   mobileViewport: false,
   cloudPagePending: false,
   completeness: null as ListTasksCompleteness | null,
@@ -509,6 +519,7 @@ vi.mock("@/hooks/home/use-history-query", async () => {
           worktreesByEpicId: testState.worktreesByEpicId,
           completeness: testState.completeness,
           chatHostFilterUnsupported: testState.chatHostFilterUnsupported,
+          filterUnsupported: testState.filterUnsupported,
         },
         isPending: history.isPending,
         isFetching: history.isFetching,
@@ -973,6 +984,7 @@ describe("<EpicsListPanel />", () => {
     testState.isFetching = false;
     testState.isCountPending = false;
     testState.chatHostFilterUnsupported = false;
+    testState.filterUnsupported = null;
     testState.cloudPagePending = false;
     testState.mobileViewport = false;
     testState.completeness = null;
@@ -6217,6 +6229,83 @@ describe("<EpicsListPanel />", () => {
 
       expect(phaseRow.querySelector("svg.lucide-layers")).not.toBeNull();
       expect(findFactoryBadge(phaseRow)).toBeNull();
+    });
+  });
+
+  describe("environment filter selection reset and unsupported refusal", () => {
+    it("clears destructive selection and closes the delete dialog when environmentIds change, while keeping selection on sort-only changes", async () => {
+      testState.items = [
+        historyItem({ id: "h-1", epicId: "epic-1", title: "Task One" }),
+        historyItem({ id: "h-2", epicId: "epic-2", title: "Task Two" }),
+      ];
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, environmentIds: ["env-a"] },
+      });
+      renderPanel("page", "/");
+
+      const checkboxes = await screen.findAllByTestId("epics-list-row-select");
+      fireEvent.click(checkboxes[0]);
+      await waitFor(() => {
+        expect(checkboxes[0].getAttribute("aria-checked")).toBe("true");
+        expect(screen.getByTestId("epics-list-delete-selected")).toBeTruthy();
+      });
+
+      // Sort-only change keeps the selection intact.
+      act(() => {
+        useHistorySearchStore.setState({
+          search: {
+            ...DEFAULT_HISTORY_SEARCH,
+            environmentIds: ["env-a"],
+            sort: "created-desc",
+          },
+        });
+      });
+      expect(
+        screen
+          .getAllByTestId("epics-list-row-select")[0]
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+
+      // Open the delete confirmation dialog, then change environmentIds.
+      fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
+      await screen.findByTestId("delete-tasks-confirm");
+
+      act(() => {
+        useHistorySearchStore.setState({
+          search: {
+            ...DEFAULT_HISTORY_SEARCH,
+            environmentIds: ["env-b"],
+            sort: "created-desc",
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("delete-tasks-confirm")).toBeNull();
+        expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
+        expect(
+          screen
+            .getAllByTestId("epics-list-row-select")
+            .every((cb) => cb.getAttribute("aria-checked") === "false"),
+        ).toBe(true);
+      });
+    });
+
+    it("renders the unsupported filter state and withholds rows and pagination when filterUnsupported is set", async () => {
+      testState.items = [
+        historyItem({ id: "h-1", epicId: "epic-1", title: "Hidden Task" }),
+      ];
+      testState.hasNextPage = true;
+      testState.filterUnsupported = "environment";
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH, environmentIds: ["env-a"] },
+      });
+      renderPanel("page", "/");
+
+      const banner = await screen.findByTestId("epics-list-filter-unsupported");
+      expect(banner.getAttribute("data-reason")).toBe("environment");
+      expect(screen.queryByText("Hidden Task")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Show more/i })).toBeNull();
     });
   });
 });

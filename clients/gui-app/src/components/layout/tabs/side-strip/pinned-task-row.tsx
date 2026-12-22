@@ -19,8 +19,10 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
 import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import { usePendingSetPinnedEpicIds } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { useTaskLabelColors } from "@/hooks/organization/organization-context";
@@ -172,6 +174,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
                 role: "button",
                 tabIndex: 0,
                 "data-testid": `pinned-task-row-${row.id}`,
+                "data-task-list-row-focus-id": `closed:${row.id}`,
                 onClick: onOpen,
                 onKeyDown,
                 className: "cursor-pointer [-webkit-app-region:no-drag]",
@@ -180,6 +183,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
               row={row}
               title={row.title}
               selected={false}
+              pinned
               draft={false}
               unread={unread}
               peopleMark={props.peopleMark}
@@ -222,6 +226,7 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
         </ContextMenuTrigger>
         <PinnedTaskUnpinMenu
           epicId={row.id}
+          taskType={row.taskType}
           title={row.title}
           isLocalHome={isLocalHome}
           answeringPeerId={props.answeringPeerId}
@@ -234,12 +239,13 @@ export function PinnedTaskRow(props: PinnedTaskRowProps): ReactNode {
 
 function PinnedTaskUnpinMenu(props: {
   readonly epicId: string;
+  readonly taskType: "epic" | "phase";
   readonly title: string;
   readonly isLocalHome: boolean;
   readonly answeringPeerId: string | null;
   readonly onUnpin: (input: ClosedPinnedUnpinInput) => void;
 }): ReactNode {
-  const { epicId, title, isLocalHome, onUnpin } = props;
+  const { epicId, taskType, title, isLocalHome, onUnpin } = props;
   const pendingPinIds = usePendingSetPinnedEpicIds();
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
   const dispatchHostId =
@@ -255,11 +261,18 @@ function PinnedTaskUnpinMenu(props: {
   });
   const unavailable = unavailableReason !== null;
   const isPending = pendingPinIds.has(epicId);
+  const showTypeMenu = !isLocalHome && taskType === "epic";
   return (
     <ContextMenuContent
       className="max-w-(--radix-popper-available-width)"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
+      {showTypeMenu ? (
+        <>
+          <TaskTypeMenu taskId={epicId} dropdown={false} />
+          <ContextMenuSeparator />
+        </>
+      ) : null}
       <ContextMenuItem
         disabled={isPending}
         aria-disabled={unavailable || undefined}

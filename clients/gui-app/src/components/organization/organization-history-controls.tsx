@@ -1,5 +1,4 @@
 import { useId, type ReactNode } from "react";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
@@ -10,7 +9,7 @@ import {
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
-import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
+import { negotiatedOrganizationHistorySupportsV14 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import type {
   HistorySearchPatch,
   HistorySearchState,
@@ -27,7 +26,6 @@ import {
   FilterSection,
   FilterOption,
 } from "@/components/epics/history-filter-section";
-import { FactoryBadge } from "@/components/task-bots/factory-badge";
 
 export function OrganizationHistoryOverflow() {
   const organization = useOrganization();
@@ -76,8 +74,9 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
     client,
     "organization.history",
   );
-  const supportsTaskKinds =
-    negotiatedOrganizationHistorySupportsTaskKinds(historyVersion);
+  const supportsV14 = negotiatedOrganizationHistorySupportsV14(historyVersion);
+  const disableAddingNewLabels =
+    !supportsV14 && (search.taskKinds?.length ?? 0) > 0;
   const facets = useHostQuery({
     client,
     method: "organization.history",
@@ -89,13 +88,12 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
   const model = buildHistoryLabelFilterModel(
     search,
     facets.data?.organizationFacets?.labelNames ?? [],
-    supportsTaskKinds,
   );
   return (
     <FilterSection
       label="Labels"
       trailing={
-        model.totalSelectedCount > 1 ? (
+        model.selectedLabelKeys.size > 1 ? (
           <MatchModeToggle
             value={search.labelMode ?? "any"}
             selectedLabel="labels"
@@ -104,18 +102,17 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
         ) : null
       }
     >
+      {disableAddingNewLabels ? (
+        <p className="px-1 py-0.5 text-ui-xs text-muted-foreground">
+          Update to combine Type and Labels.
+        </p>
+      ) : null}
       <div className="flex max-h-44 flex-col gap-0.5 overflow-y-auto">
         {model.hasSystemLabels ? (
           <SystemLabelFilterGroup
-            showFactory={model.showFactory}
-            factorySelected={model.factorySelected}
-            onToggleFactory={() =>
-              onSearchChange({
-                taskKinds: toggleTaskKind(model.selectedTaskKinds, "factory"),
-              })
-            }
             systemLabels={model.systemLabels}
             selectedLabelKeys={model.selectedLabelKeys}
+            disableUnselected={disableAddingNewLabels}
             onToggleLabel={(key, name) =>
               onSearchChange({
                 labelNames: toggleLabelName(model.selectedLabels, key, name),
@@ -130,6 +127,7 @@ function LabelHistoryFilters(props: OrganizationFilterProps) {
           <CustomLabelFilterGroup
             labels={model.customLabels}
             selectedLabelKeys={model.selectedLabelKeys}
+            disableUnselected={disableAddingNewLabels}
             onToggleLabel={(key, name) =>
               onSearchChange({
                 labelNames: toggleLabelName(model.selectedLabels, key, name),
@@ -156,23 +154,10 @@ function toggleLabelName(
     ? selectedLabels.filter((selected) => labelNameKey(selected) !== key)
     : [...selectedLabels, name];
 }
-function toggleTaskKind(
-  selectedTaskKinds: ReadonlyArray<TaskKind>,
-  kind: TaskKind,
-): ReadonlyArray<TaskKind> {
-  return selectedTaskKinds.includes(kind)
-    ? selectedTaskKinds.filter((selected) => selected !== kind)
-    : [...selectedTaskKinds, kind];
-}
 function buildHistoryLabelFilterModel(
   search: HistorySearchState,
   facetLabels: ReadonlyArray<string>,
-  supportsTaskKinds: boolean,
 ) {
-  const selectedTaskKinds = search.taskKinds ?? [];
-  const selectedTaskKindSet = new Set(selectedTaskKinds);
-  const factorySelected = selectedTaskKindSet.has("factory");
-  const showFactory = supportsTaskKinds || factorySelected;
   const selectedLabels = search.labelNames ?? [];
   const selectedLabelKeys = new Set(selectedLabels.map(labelNameKey));
   const { systemLabels, customLabels } = partitionHistoryLabels(
@@ -180,19 +165,15 @@ function buildHistoryLabelFilterModel(
     selectedLabelKeys,
     facetLabels,
   );
-  const hasSystemLabels = showFactory || systemLabels.length > 0;
+  const hasSystemLabels = systemLabels.length > 0;
   const hasCustomLabels = customLabels.length > 0;
   return {
-    selectedTaskKinds,
-    factorySelected,
-    showFactory,
     selectedLabels,
     selectedLabelKeys,
     systemLabels,
     customLabels,
     hasSystemLabels,
     hasCustomLabels,
-    totalSelectedCount: selectedTaskKindSet.size + selectedLabelKeys.size,
   };
 }
 function partitionHistoryLabels(
@@ -231,60 +212,56 @@ function partitionHistoryLabels(
   return { systemLabels, customLabels };
 }
 function SystemLabelFilterGroup(props: {
-  readonly showFactory: boolean;
-  readonly factorySelected: boolean;
-  readonly onToggleFactory: () => void;
   readonly systemLabels: ReadonlyArray<LabelEntry>;
   readonly selectedLabelKeys: ReadonlySet<string>;
+  readonly disableUnselected: boolean;
   readonly onToggleLabel: (key: string, name: string) => void;
 }): ReactNode {
   return (
     <LabelFilterGroup heading="System labels">
-      {props.showFactory ? (
-        <FilterOption
-          label="Factory"
-          truncateLabelFromStart={false}
-          count={undefined}
-          leadingIcon={<FactoryBadge color={null} className={undefined} />}
-          trailing={<SystemLabelTag />}
-          checked={props.factorySelected}
-          onToggle={props.onToggleFactory}
-        />
-      ) : null}
-      {props.systemLabels.map(([key, name]) => (
-        <FilterOption
-          key={key}
-          label={name}
-          truncateLabelFromStart={false}
-          count={undefined}
-          leadingIcon={undefined}
-          trailing={<SystemLabelTag />}
-          checked={props.selectedLabelKeys.has(key)}
-          onToggle={() => props.onToggleLabel(key, name)}
-        />
-      ))}
+      {props.systemLabels.map(([key, name]) => {
+        const checked = props.selectedLabelKeys.has(key);
+        return (
+          <FilterOption
+            key={key}
+            label={name}
+            truncateLabelFromStart={false}
+            count={undefined}
+            leadingIcon={undefined}
+            trailing={<SystemLabelTag />}
+            checked={checked}
+            disabled={props.disableUnselected ? !checked : false}
+            onToggle={() => props.onToggleLabel(key, name)}
+          />
+        );
+      })}
     </LabelFilterGroup>
   );
 }
 function CustomLabelFilterGroup(props: {
   readonly labels: ReadonlyArray<LabelEntry>;
   readonly selectedLabelKeys: ReadonlySet<string>;
+  readonly disableUnselected: boolean;
   readonly onToggleLabel: (key: string, name: string) => void;
 }): ReactNode {
   return (
     <LabelFilterGroup heading="Your & shared labels">
-      {props.labels.map(([key, name]) => (
-        <FilterOption
-          key={key}
-          label={name}
-          truncateLabelFromStart={false}
-          count={undefined}
-          leadingIcon={undefined}
-          trailing={undefined}
-          checked={props.selectedLabelKeys.has(key)}
-          onToggle={() => props.onToggleLabel(key, name)}
-        />
-      ))}
+      {props.labels.map(([key, name]) => {
+        const checked = props.selectedLabelKeys.has(key);
+        return (
+          <FilterOption
+            key={key}
+            label={name}
+            truncateLabelFromStart={false}
+            count={undefined}
+            leadingIcon={undefined}
+            trailing={undefined}
+            checked={checked}
+            disabled={props.disableUnselected ? !checked : false}
+            onToggle={() => props.onToggleLabel(key, name)}
+          />
+        );
+      })}
     </LabelFilterGroup>
   );
 }

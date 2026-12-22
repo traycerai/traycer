@@ -47,6 +47,12 @@ export interface EpicTaskContexts {
   readonly pendingTaskIds: ReadonlySet<string>;
   /** Refreshes each mounted context batch once, including inside staleTime. */
   readonly refetch: () => Promise<void>;
+  /**
+   * Joins an in-flight batch fetch or starts a fresh refetch inside staleTime,
+   * returning `true` iff every batch settled without an error (excluding an
+   * older host's unsupported-method code).
+   */
+  readonly refetchSettled: () => Promise<boolean>;
   /** Individual query batches so shared History scopes can dedupe by key. */
   readonly refetchBatches: readonly EpicTaskContextRefetchBatch[];
   /**
@@ -74,6 +80,12 @@ export interface EpicTaskContexts {
   readonly homeAnsweredTaskIds: ReadonlySet<string>;
   /** Rows whose response affirmatively reported their home status. */
   readonly taskIdsWithHomeAnswer: ReadonlySet<string>;
+  /**
+   * Found task IDs whose batch came from a `@1.6+` peer that sent the
+   * authoritative `ownerEnvironmentIdByTaskId` sibling map. Absent IDs come
+   * from older peers that stripped explicit owner environment IDs.
+   */
+  readonly ownerEnvironmentAnsweredTaskIds: ReadonlySet<string>;
   readonly isFetching: boolean;
   /**
    * Some batch has not answered yet. Unlike `isFetching`, a background
@@ -197,9 +209,17 @@ function combineTaskContextResults(
   const localHomedTaskIds = new Set<string>();
   const homeAnsweredTaskIds = new Set<string>();
   const taskIdsWithHomeAnswer = new Set<string>();
+  const ownerEnvironmentAnsweredTaskIds = new Set<string>();
   const batchRefetches = results.map((result) => async () => {
     await result.refetch();
   });
+  const refetchSettled = async (): Promise<boolean> => {
+    if (results.length === 0) return false;
+    const settled = await Promise.all(
+      results.map((result) => result.refetch({ cancelRefetch: false })),
+    );
+    return settled.every((outcome) => !outcome.isError);
+  };
   for (const [index, result] of results.entries()) {
     if (result.data === undefined) {
       if (result.isFetching) {
@@ -217,8 +237,11 @@ function combineTaskContextResults(
     // A row is attributed to the requester's own host, so only a known host
     // lists one.
     if (hostId !== null) {
+      const answeredOwner =
+        result.data.ownerEnvironmentIdByTaskId !== undefined;
       for (const [taskId, task] of foundTaskContextRows(result.data)) {
         tasksById.set(taskId, withHistoryRowPeer(task, hostId));
+        if (answeredOwner) ownerEnvironmentAnsweredTaskIds.add(taskId);
       }
     }
     addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });
@@ -230,10 +253,12 @@ function combineTaskContextResults(
     refetch: async () => {
       await Promise.all(batchRefetches.map((refetch) => refetch()));
     },
+    refetchSettled,
     batchRefetches,
     localHomedTaskIds,
     homeAnsweredTaskIds,
     taskIdsWithHomeAnswer,
+    ownerEnvironmentAnsweredTaskIds,
     isFetching: results.some((result) => result.isFetching),
     isPending: results.some((result) => result.isPending),
     // Older host: method unsupported → degrade silently to an empty map.

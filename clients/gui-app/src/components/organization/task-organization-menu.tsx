@@ -1,3 +1,6 @@
+import type { ReactNode } from "react";
+import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
@@ -24,6 +27,8 @@ export function TaskOrganizationMenu(props: {
   readonly title: string | undefined;
   readonly dropdown?: boolean;
   readonly poolLabelFallback?: boolean;
+  /** Whether to include the standalone Type control (false only for excluded rows such as preserved orphans). */
+  readonly includeType?: boolean;
   /** Whether the read that says if the person may change the task failed. */
   readonly rightsUnknown: boolean;
 }) {
@@ -33,26 +38,19 @@ export function TaskOrganizationMenu(props: {
     : ContextMenuSeparator;
   const organization = useOrganization();
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
+  const isMobile = useIsMobileViewport();
+  const showType = props.includeType !== false;
+  const showLabels = organization !== null && hasView;
+  const showUpdatePrompt =
+    organization !== null && !hasView && organization.hostSupport === false;
+  const hasOrganizationEntry = showLabels || showUpdatePrompt;
+  if (!showType && !hasOrganizationEntry) return null;
   // A row's context menu goes on with its own items below these; the "⋯"
   // dropdown holds these alone, and a divider would end it.
   const trailingSeparator = props.dropdown === true ? null : <MenuSeparator />;
-  if (organization === null) return null;
-  // A host that has answered and does not have the RPC is the one case worth
-  // saying out loud. Everything else - no handshake yet, a readiness flap, a
-  // momentary loss of cloud authorization - keeps the account's cached labels
-  // on screen and only stops them being changed.
-  if (!hasView)
-    return organization.hostSupport === false ? (
-      <>
-        <MenuItem disabled>
-          <Tag />
-          Update this device to organize tasks
-        </MenuItem>
-        {trailingSeparator}
-      </>
-    ) : null;
-  return (
-    <>
+  let labelsEntry: ReactNode = null;
+  if (showLabels) {
+    labelsEntry = (
       <TaskLabelsSubmenu
         taskId={props.taskId}
         canEdit={props.canEdit}
@@ -61,6 +59,25 @@ export function TaskOrganizationMenu(props: {
         poolLabelFallback={props.poolLabelFallback === true}
         rightsUnknown={props.rightsUnknown}
       />
+    );
+  } else if (showUpdatePrompt) {
+    labelsEntry = (
+      <MenuItem disabled>
+        <Tag />
+        Update this device to organize tasks
+      </MenuItem>
+    );
+  }
+  return (
+    <>
+      {showType ? (
+        <TaskTypeMenu
+          taskId={props.taskId}
+          dropdown={props.dropdown === true}
+        />
+      ) : null}
+      {showType && hasOrganizationEntry && isMobile ? <MenuSeparator /> : null}
+      {labelsEntry}
       {trailingSeparator}
     </>
   );
@@ -71,16 +88,6 @@ export function TaskOrganizationDropdown(props: {
   readonly canEdit: boolean;
   readonly title: string;
 }) {
-  const organization = useOrganization();
-  const hasView = useOrganizationView((view) => view !== undefined, Object.is);
-  // The same availability question the menu inside answers, asked the same
-  // way. Hiding the trigger on `supported` alone threw away everything that
-  // change was for: a readiness or authorization flap would take the
-  // account's cached labels off screen, and a host too old for the RPC
-  // would show nothing at all rather than saying so. The trigger appears
-  // when the menu has something to put behind it, and not otherwise.
-  if (organization === null) return null;
-  if (!hasView && organization.hostSupport !== false) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>

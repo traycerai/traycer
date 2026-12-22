@@ -25,6 +25,7 @@ const reorderRequestSchema = z.object({
 const probeStateSchema = z.object({
   pinnedOrder: z.array(z.string()),
   belowOrder: z.array(z.string()),
+  sectionOrder: z.array(z.string()),
   stripItems: z.array(z.array(z.string())),
   reorderRequests: z.array(reorderRequestSchema),
   setPinnedCount: z.number(),
@@ -41,6 +42,7 @@ async function readProbe(page: Page): Promise<ProbeState> {
       return {
         pinnedOrder: p.pinnedOrder(),
         belowOrder: p.belowOrder(),
+        sectionOrder: p.sectionOrder(),
         stripItems: p.stripItems(),
         reorderRequests: p.reorderRequests(),
         setPinnedCount: p.setPinnedRequests().length,
@@ -54,7 +56,7 @@ async function readProbe(page: Page): Promise<ProbeState> {
 async function openFixture(page: Page): Promise<void> {
   await page.goto(PAGE_URL);
   await page.waitForFunction("window.__pinnedDragProbe?.ready === true");
-  await page.locator('[data-task-list-section="pinned"]').waitFor();
+  await page.locator('[data-task-list-section="tasks"]').waitFor();
   await expect
     .poll(async () => (await readProbe(page)).pinnedOrder)
     .toEqual(["pin-open-a", "pin-closed-b", "pin-open-c", "pin-local-d"]);
@@ -164,7 +166,7 @@ test("a Pinned drag never splits, tears off, or leaves Pinned", async ({
   expect(state.stripItems).toEqual(initialStrip);
   expect(state.pinnedOrder).toContain("pin-open-a");
 
-  // 2. Drop an open pinned row onto the middle of an unpinned task below: never splits.
+  // 2. Drop an open pinned row onto the middle of an unpinned task below: never splits or reorders.
   const openAAgain = await centreOf(rowLocator(page, "pin-open-a"));
   const task1 = await centreOf(rowLocator(page, "task-1"));
   await dragByPointer(page, openAAgain, task1);
@@ -173,7 +175,13 @@ test("a Pinned drag never splits, tears off, or leaves Pinned", async ({
   expect(state.stripItems).toEqual(initialStrip);
   expect(state.stripItems.every((item) => item.length === 1)).toBe(true);
   expect(state.detachRequests).toEqual([]);
-  expect(state.pinnedOrder).toContain("pin-open-a");
+  expect(state.reorderRequests).toEqual([]);
+  expect(state.pinnedOrder).toEqual([
+    "pin-open-a",
+    "pin-closed-b",
+    "pin-open-c",
+    "pin-local-d",
+  ]);
 });
 
 test("tabs below cannot be dropped into Pinned", async ({ page }) => {
@@ -241,7 +249,12 @@ test("local pinned rows sit at the bottom of Pinned, cannot be dragged, and noth
 test("a factory row can be dragged among regular tasks with no factories-first barrier", async ({
   page,
 }) => {
-  await openFixture(page);
+  await page.goto(`${PAGE_URL}?groupBy=environment`);
+  await page.waitForFunction("window.__pinnedDragProbe?.ready === true");
+  await page.locator('[data-task-list-section="personal"]').waitFor();
+  await expect
+    .poll(async () => (await readProbe(page)).pinnedOrder)
+    .toEqual(["pin-open-a", "pin-closed-b", "pin-open-c", "pin-local-d"]);
   expect((await readProbe(page)).belowOrder).toEqual([
     "task-1",
     "factory-1",
@@ -399,18 +412,21 @@ test("disables dragging in Pinned while a reorder is in flight and re-enables it
   ]);
 });
 
-test("selecting a pinned open tab near the top keeps it in the visible scrollport when Pinned overflows", async ({
+test("selecting a pinned open tab keeps it in the section when the pin list overflows", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1100, height: 360 });
   await page.goto(`${PAGE_URL}?overflow=1`);
   await page.waitForFunction("window.__pinnedDragProbe?.ready === true");
-  await page.locator('[data-task-list-section="pinned"]').waitFor();
+  await page.locator('[data-task-list-section="tasks"]').waitFor();
   await expect
     .poll(async () => (await readProbe(page)).pinnedOrder.length)
     .toBe(24);
   await nextFrames(page, 4);
 
+  // Selecting an off-screen pinned open tab scrolls that specific row into the
+  // strip viewport (proving `selectedStripMember` resolves the individual pin
+  // row rather than the whole sortable wrapper).
   const scrollStateSchema = z.object({
     scrollHeight: z.number(),
     clientHeight: z.number(),
@@ -446,17 +462,28 @@ test("selecting a pinned open tab near the top keeps it in the visible scrollpor
       }, epicId),
     );
 
-  // First confirm Pinned genuinely overflows the sidebar scrollport.
+  // Confirm the pinned slice genuinely overflows the sidebar scrollport.
   const initial = await readScrollState("pin-02");
   expect(initial.scrollHeight).toBeGreaterThan(initial.clientHeight + 100);
 
-  // 1. Activate pin-24 (bottom) so the scrollport scrolls down, then activate pin-02 (near top).
+  // 1. Activate pin-24 (bottom) so the scrollport scrolls down to reveal it.
   await page.evaluate('window.__pinnedDragProbe.activate("pin-24")');
+  await expect(rowLocator(page, "pin-24")).toHaveAttribute(
+    "data-selected",
+    "true",
+  );
   await nextFrames(page, 4);
   const atBottom = await readScrollState("pin-24");
   expect(atBottom.scrollTop).toBeGreaterThan(100);
+  expect(atBottom.rowTop).toBeGreaterThanOrEqual(atBottom.scrollerTop - 1);
+  expect(atBottom.rowBottom).toBeLessThanOrEqual(atBottom.scrollerBottom + 1);
 
+  // 2. Activate pin-02 (near top) so the scrollport scrolls back up to reveal it.
   await page.evaluate('window.__pinnedDragProbe.activate("pin-02")');
+  await expect(rowLocator(page, "pin-02")).toHaveAttribute(
+    "data-selected",
+    "true",
+  );
   await nextFrames(page, 4);
   const afterTopSelect = await readScrollState("pin-02");
   expect(afterTopSelect.rowTop).toBeGreaterThanOrEqual(
@@ -466,4 +493,80 @@ test("selecting a pinned open tab near the top keeps it in the visible scrollpor
     afterTopSelect.scrollerBottom + 1,
   );
   expect(afterTopSelect.scrollTop).toBeLessThan(atBottom.scrollTop - 200);
+  await expect(
+    rowLocator(page, "pin-02").locator(
+      "xpath=ancestor::*[@data-task-list-section='tasks']",
+    ),
+  ).toHaveCount(1);
+});
+
+test("dragging a section header reorders sections, including from the grip handle, and Escape cancels without reordering", async ({
+  page,
+}) => {
+  await openFixture(page);
+  expect((await readProbe(page)).sectionOrder).toEqual(["factories", "tasks"]);
+
+  const tasksHeader = page.locator('[data-section-fold="tasks"]');
+  const tasksGrip = page.getByTestId("section-drag-grip-tasks");
+  const factoriesHeader = page.locator('[data-section-fold="factories"]');
+  const tasksCenter = await centreOf(tasksHeader);
+  const factoriesBox = await boxOf(factoriesHeader);
+
+  // 1. Escape mid-drag cancels without reordering or toggling fold.
+  await page.mouse.move(tasksCenter.x, tasksCenter.y);
+  await page.mouse.down();
+  await page.mouse.move(tasksCenter.x, factoriesBox.y + 4, { steps: 10 });
+  await nextFrames(page, 2);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await nextFrames(page, 4);
+
+  expect((await readProbe(page)).sectionOrder).toEqual(["factories", "tasks"]);
+  await expect(tasksHeader).toHaveAttribute("aria-expanded", "true");
+
+  // 2. Starting the drag directly on the grip handle reorders Tasks ahead of Factories.
+  const gripStart = await centreOf(tasksGrip);
+  const factoriesTarget = await boxOf(factoriesHeader);
+  await dragByPointer(page, gripStart, {
+    x: gripStart.x,
+    y: factoriesTarget.y + 4,
+  });
+
+  await expect
+    .poll(async () => (await readProbe(page)).sectionOrder)
+    .toEqual(["tasks", "factories"]);
+  await expect(tasksHeader).toHaveAttribute("aria-expanded", "true");
+});
+
+test("unpinned tab reorder, Escape cancel, and tear-off stay intact with two expanded sections", async ({
+  page,
+}) => {
+  await openFixture(page);
+  expect((await readProbe(page)).sectionOrder).toEqual(["factories", "tasks"]);
+  expect((await readProbe(page)).belowOrder).toEqual([
+    "factory-1",
+    "task-1",
+    "task-2",
+  ]);
+
+  // 1. Reorder task-1 below task-2 inside the Tasks section.
+  const task1Center = await centreOf(rowLocator(page, "task-1"));
+  const task2Box = await boxOf(rowLocator(page, "task-2"));
+  await dragByPointer(page, task1Center, {
+    x: task1Center.x,
+    y: Math.round(task2Box.y + task2Box.height - 2),
+  });
+
+  await expect
+    .poll(async () => (await readProbe(page)).belowOrder)
+    .toEqual(["factory-1", "task-2", "task-1"]);
+
+  // 2. Pull task-1 into the content pane to tear it off into a window.
+  const movedTask1Center = await centreOf(rowLocator(page, "task-1"));
+  const contentCenter = await centreOf(page.locator("[data-fixture-content]"));
+  await dragByPointer(page, movedTask1Center, contentCenter);
+
+  await expect
+    .poll(async () => (await readProbe(page)).detachRequests)
+    .toEqual(["epic:task-1"]);
 });

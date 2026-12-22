@@ -378,7 +378,13 @@ function listedCloudTask(
       },
       permission:
         permissionUserId === null
-          ? null
+          ? {
+              role: "owner",
+              accessType: "direct",
+              userId: owner,
+              grantedBy: owner,
+              grantedAt: 0,
+            }
           : {
               role: "editor",
               accessType: "direct",
@@ -846,7 +852,7 @@ function resetStores(): void {
     widthPx: 240,
     collapsed: false,
     dragCollapsed: null,
-    groupBy: "none",
+    groupBy: "kind",
   });
   useAuthStore.setState({ status: "signed-in", profile: AUTH_PROFILE });
 }
@@ -6032,7 +6038,7 @@ describe("<SideTabStrip />", () => {
       });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      const toggle = screen.getByRole("button", { name: "Shared, 2 open" });
+      const toggle = screen.getByRole("button", { name: "Shared, 2" });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(descriptionOf("button", toggle)).toBe("Needs you");
     });
@@ -6809,18 +6815,18 @@ describe("<SideTabStrip />", () => {
 
       it.each([
         {
-          sections: "the flat list",
+          sections: "the single Task section",
           multiple: false,
-          recoverySelector: '[data-testid="task-list-new-task"]',
+          sectionKey: "tasks",
         },
         {
           sections: "multiple sections",
           multiple: true,
-          recoverySelector: '[data-section-fold="personal"]',
+          sectionKey: "personal",
         },
       ])(
-        "recovers a focused panel toggle in $sections after a same-count selection switch",
-        async ({ multiple, recoverySelector }) => {
+        "keeps the focused section heading stable as $sections change",
+        async ({ multiple, sectionKey }) => {
           phone.viewport = true;
           if (multiple) {
             useSideTabStripStore.setState({ groupBy: "environment" });
@@ -6832,68 +6838,40 @@ describe("<SideTabStrip />", () => {
                 listedCloudTask("e-alpha", LISTING_VIEWER, null),
                 listedCloudTask("e-beta", LISTING_VIEWER, null),
               ];
-          const selected = openEpicTabs(["Alpha", "Beta"])[1];
+          openEpicTabs(["Alpha", "Beta"]);
+          await renderStrip("/elsewhere", LEFT_STRIP);
+          expect(
+            document.querySelectorAll("[data-task-list-section]"),
+          ).toHaveLength(multiple ? 2 : 1);
+          const heading = document.querySelector<HTMLElement>(
+            `[data-section-fold="${sectionKey}"]`,
+          );
+          expect(heading).not.toBeNull();
+          act(() => heading?.focus());
+          expect(document.activeElement).toBe(heading);
 
-          let member = { top: 0, bottom: 32 };
-          const geometry = installRevealGeometry(() => member);
-          DeliverableResizeObserver.instances.clear();
-          vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
-          let recoveryScrollTop: number | null = null;
-          let recoveryControl: HTMLElement | null = null;
-          const onFocus = (event: FocusEvent): void => {
-            if (
-              event.target instanceof HTMLElement &&
-              event.target.matches(recoverySelector)
-            ) {
-              recoveryControl = event.target;
-              recoveryScrollTop = geometry.scrolled();
-            }
-          };
-          document.addEventListener("focusin", onFocus);
-          try {
-            await renderStrip("/elsewhere", LEFT_STRIP);
-            act(() => DeliverableResizeObserver.deliver());
-            expect(geometry.scrolled()).toBe(0);
-
-            // Personal and Shared.
+          setListing(betaShared);
+          await waitFor(() => {
             expect(
               document.querySelectorAll("[data-task-list-section]"),
             ).toHaveLength(multiple ? 2 : 1);
-            const focusedToggle = screen.getByTestId("task-row-panel-toggle");
-            act(() => focusedToggle.focus());
-            expect(document.activeElement).toBe(focusedToggle);
-            member = { top: 368, bottom: 400 };
-            geometry.resetReads();
+          });
+          expect(
+            document.querySelector(`[data-section-fold="${sectionKey}"]`),
+          ).toBe(heading);
+          expect(document.activeElement).toBe(heading);
 
-            act(() => {
-              useTabsStore.getState().focusRef(selected);
-            });
-            expect(useTabsStore.getState().items).toHaveLength(2);
-            expect(useTabsStore.getState().activeItemId).toBe(
-              tabItemId(selected),
-            );
-            await waitFor(() => {
-              expect(recoveryControl).not.toBeNull();
-            });
-
-            expect(document.activeElement).toBe(recoveryControl);
-            expect(recoveryScrollTop).toBe(100);
-            expect(geometry.reads()).toBeGreaterThan(0);
-            expect(geometry.scrolled()).toBe(100);
-
-            geometry.resetReads();
-            act(() => DeliverableResizeObserver.deliver());
-
-            expect(geometry.reads()).toBe(0);
-            expect(geometry.scrolled()).toBe(100);
-            expect(document.activeElement).toBe(recoveryControl);
-          } finally {
-            phone.viewport = false;
-            document.removeEventListener("focusin", onFocus);
-            geometry.restore();
-            DeliverableResizeObserver.instances.clear();
-            vi.unstubAllGlobals();
-          }
+          setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+          await waitFor(() => {
+            expect(
+              document.querySelectorAll("[data-task-list-section]"),
+            ).toHaveLength(1);
+          });
+          expect(
+            document.querySelector(`[data-section-fold="${sectionKey}"]`),
+          ).toBe(heading);
+          expect(document.activeElement).toBe(heading);
+          phone.viewport = false;
         },
       );
 
@@ -6910,19 +6888,25 @@ describe("<SideTabStrip />", () => {
         ).toBe(true);
       });
 
-      it("draws one run of rows, under no heading, while the grouping is None", async () => {
+      it("draws tasks in the default Task / Factory section", async () => {
         const strip = await renderPersonalAlpha();
 
         const tablist = within(strip).getByRole("tablist", {
           name: "Open tabs",
         });
         expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
-        expect(
-          within(tablist).queryByRole("button", { name: /, \d+ open$/ }),
-        ).toBeNull();
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
           .closest("[data-strip-section]");
+        expect(
+          within(tablist).getByRole("button", { name: "Tasks, 2" }),
+        ).toBeTruthy();
+        expect(
+          screen
+            .getByTestId("tab-epic-e-alpha")
+            .closest("[data-task-list-section]")
+            ?.getAttribute("data-task-list-section"),
+        ).toBe("tasks");
         expect(rows?.className).toBe(TASK_LIST_SECTION_ROWS_CLASS);
       });
 
@@ -6936,7 +6920,7 @@ describe("<SideTabStrip />", () => {
         });
         expect(
           await within(tablist).findByRole("button", {
-            name: "Shared, 1 open",
+            name: "Shared, 1",
           }),
         ).toBeTruthy();
         // The computer's group holds no row, so it has no heading.
@@ -6977,7 +6961,7 @@ describe("<SideTabStrip />", () => {
               <RouterProvider router={router} />
             </KeybindingProvider>,
           );
-          await screen.findByRole("button", { name: "Shared, 2 open" });
+          await screen.findByRole("button", { name: "Shared, 2" });
 
           vi.useFakeTimers();
           try {
@@ -7030,18 +7014,19 @@ describe("<SideTabStrip />", () => {
       // keeps its key as the Shared heading comes beside it.
       describe.each([
         {
-          groupBy: "none",
-          headingsAlone: 0,
-          shown: () => screen.queryByTestId("task-list-row-people"),
+          groupBy: "kind",
+          headingsAlone: 1,
+          extraSection: () => null,
         },
         {
           groupBy: "environment",
           headingsAlone: 1,
-          shown: () => screen.queryByRole("button", { name: "Shared, 1 open" }),
+          extraSection: () =>
+            document.querySelector('[data-task-list-section="shared"]'),
         },
       ] as const)(
         "with the stored grouping $groupBy",
-        ({ groupBy, headingsAlone, shown }) => {
+        ({ groupBy, headingsAlone, extraSection }) => {
           beforeEach(() => {
             useSideTabStripStore.setState({ groupBy });
           });
@@ -7049,7 +7034,7 @@ describe("<SideTabStrip />", () => {
           it("keeps a focused row, and its node, as a second group comes and goes", async () => {
             await renderPersonalAlpha();
             expect(
-              screen.queryAllByRole("button", { name: /, \d+ open$/ }),
+              screen.queryAllByRole("button", { name: /, \d+$/ }),
             ).toHaveLength(headingsAlone);
             const alpha = screen.getByTestId("tab-epic-e-alpha");
             act(() => {
@@ -7059,14 +7044,18 @@ describe("<SideTabStrip />", () => {
 
             setListing(betaShared);
             await waitFor(() => {
-              expect(shown()).not.toBeNull();
+              if (groupBy === "environment") {
+                expect(extraSection()).not.toBeNull();
+              }
             });
             expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
             expect(document.activeElement).toBe(alpha);
 
             setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
             await waitFor(() => {
-              expect(shown()).toBeNull();
+              if (groupBy === "environment") {
+                expect(extraSection()).toBeNull();
+              }
             });
             expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
             expect(document.activeElement).toBe(alpha);
@@ -7087,7 +7076,9 @@ describe("<SideTabStrip />", () => {
 
             setListing(betaShared);
             await waitFor(() => {
-              expect(shown()).not.toBeNull();
+              if (groupBy === "environment") {
+                expect(extraSection()).not.toBeNull();
+              }
             });
             expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
               input,
@@ -7097,7 +7088,9 @@ describe("<SideTabStrip />", () => {
 
             setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
             await waitFor(() => {
-              expect(shown()).toBeNull();
+              if (groupBy === "environment") {
+                expect(extraSection()).toBeNull();
+              }
             });
             expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
               input,

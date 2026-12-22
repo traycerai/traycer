@@ -21,7 +21,6 @@ import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
-import { TASK_LIST_PINNED_KEY } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { publishTabDetachHandler } from "@/components/layout/tabs/tab-detach-channel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -52,6 +51,7 @@ interface PinnedDragProbe {
   readonly ready: boolean;
   readonly pinnedOrder: () => readonly string[];
   readonly belowOrder: () => readonly string[];
+  readonly sectionOrder: () => readonly string[];
   readonly stripItems: () => ReadonlyArray<ReadonlyArray<string>>;
   readonly reorderRequests: () => readonly ReorderPinnedTasksRequest[];
   readonly setPinnedRequests: () => readonly SetEpicPinnedRequest[];
@@ -342,7 +342,11 @@ function seedState(): void {
     },
   });
   useSideTabStripStore.setState({
-    groupBy: "none",
+    groupBy:
+      new URLSearchParams(window.location.search).get("groupBy") ===
+      "environment"
+        ? "environment"
+        : "kind",
     foldedSectionKeys: [],
   });
   useAuthStore.getState().setSignedIn(
@@ -398,14 +402,35 @@ function itemKeys(item: StripItem): ReadonlyArray<string> {
   );
 }
 
-function sectionRowIds(sectionKey: string): readonly string[] {
-  const section = document.querySelector<HTMLElement>(
-    `[data-task-list-section="${sectionKey}"]`,
-  );
-  if (section === null) return [];
+function unpinnedRowIds(): readonly string[] {
   return Array.from(
-    section.querySelectorAll<HTMLElement>("[data-task-list-row]"),
-  ).map((node) => node.getAttribute("data-task-list-row") ?? "");
+    document.querySelectorAll<HTMLElement>("[data-task-list-row]"),
+  ).flatMap((node) => {
+    if (node.querySelector('[data-testid="task-list-row-pin"]') !== null) {
+      return [];
+    }
+    const id = node.getAttribute("data-task-list-row");
+    return id === null ? [] : [id];
+  });
+}
+
+function headedSectionOrder(): readonly string[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("[data-task-list-section-headed]"),
+  ).flatMap((node) => {
+    const key = node.dataset.taskListSectionHeaded;
+    return key === undefined ? [] : [key];
+  });
+}
+
+function pinnedRowIds(): readonly string[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>('[data-testid="task-list-row-pin"]'),
+  ).flatMap((pin) => {
+    const id = pin.closest<HTMLElement>("[data-task-list-row]")?.dataset
+      .taskListRow;
+    return id === undefined ? [] : [id];
+  });
 }
 
 export function PinnedDragFixture(): ReactNode {
@@ -418,8 +443,9 @@ export function PinnedDragFixture(): ReactNode {
     });
     window.__pinnedDragProbe = {
       ready: true,
-      pinnedOrder: () => sectionRowIds(TASK_LIST_PINNED_KEY),
-      belowOrder: () => sectionRowIds("all"),
+      pinnedOrder: pinnedRowIds,
+      belowOrder: unpinnedRowIds,
+      sectionOrder: headedSectionOrder,
       stripItems: () => useTabsStore.getState().items.map(itemKeys),
       reorderRequests: () => [...reorderRequests],
       setPinnedRequests: () => [...setPinnedRequests],

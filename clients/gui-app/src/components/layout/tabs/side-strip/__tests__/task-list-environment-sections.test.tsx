@@ -72,6 +72,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 });
 vi.mock("../use-task-list-environments", () => ({
   useTaskListEnvironments: () => world.environments,
+  useTaskListEnvironmentsRead: () => ({
+    environments: world.environments,
+    answered: true,
+  }),
 }));
 vi.mock("../host-local-tasks-probe", () => ({
   HostLocalTasksProbes: () => null,
@@ -127,26 +131,22 @@ afterEach(() => {
   useTabVisualOrderStore.setState({ keys: null });
 });
 
-describe("the flat list", () => {
-  it("draws every task in one run under no heading, which is never folded", async () => {
+describe("grouped by Task / Factory", () => {
+  it("draws tasks in a headed section that can be folded", async () => {
     openTabs(
       [epicTab("a"), epicTab("t1"), epicTab("s")],
       [mine("a"), inTeam("t1"), sharedWithMe("s")],
       "a",
     );
-    useSideTabStripStore.setState({ foldedSectionKeys: ["all"] });
+    useSideTabStripStore.setState({ foldedSectionKeys: ["tasks"] });
     await renderList();
 
-    expect(sectionKeys()).toEqual(["all"]);
-    expect(screen.queryByRole("button", { name: /, \d+ open$/ })).toBeNull();
-    expect(rowsOf("all").map(([, id]) => id)).toEqual([
-      "tab-epic-a",
-      "tab-epic-t1",
-      "tab-epic-s",
-    ]);
+    expect(sectionKeys()).toEqual(["tasks"]);
+    expect(screen.getByRole("button", { name: "Tasks, 3" })).toBeTruthy();
+    expect(rowsOf("tasks").map(([, id]) => id)).toEqual(["tab-epic-a"]);
   });
 
-  it("keeps factories in strip order among tasks in a single lane", async () => {
+  it("keeps factories and tasks in their own lanes", async () => {
     openTabs(
       [epicTab("t1"), epicTab("f1"), epicTab("t2"), epicTab("f2")],
       [mine("t1"), mineFactory("f1"), mine("t2"), mineFactory("f2")],
@@ -154,14 +154,17 @@ describe("the flat list", () => {
     );
     await renderList();
 
-    expect(rowsOf("all")).toEqual([
-      ["all", "tab-epic-t1"],
-      ["all", "tab-epic-f1"],
-      ["all", "tab-epic-t2"],
-      ["all", "tab-epic-f2"],
+    expect(rowsOf("tasks")).toEqual([
+      ["tasks", "tab-epic-t1"],
+      ["tasks", "tab-epic-t2"],
+    ]);
+    expect(rowsOf("factories")).toEqual([
+      ["factories", "tab-epic-f1"],
+      ["factories", "tab-epic-f2"],
     ]);
     const lanes = document.querySelectorAll("[data-strip-section]");
     expect(Array.from(lanes).map((lane) => lane.className)).toEqual([
+      TASK_LIST_SECTION_ROWS_CLASS,
       TASK_LIST_SECTION_ROWS_CLASS,
     ]);
   });
@@ -217,7 +220,7 @@ describe("grouped by ownership", () => {
 describe("the order the tab shortcuts follow", () => {
   // Strip order is m1, t1, s1, m2, f1: each grouping draws it differently.
   it.each([
-    { grouping: "none", drawn: ["m1", "t1", "s1", "m2", "f1"] },
+    { grouping: "kind", drawn: ["f1", "m1", "t1", "s1", "m2"] },
     { grouping: "environment", drawn: ["m1", "m2", "f1", "t1", "s1"] },
     { grouping: "ownership", drawn: ["m1", "t1", "m2", "f1", "s1"] },
   ] as const)(
@@ -252,7 +255,7 @@ describe("the order the tab shortcuts follow", () => {
 
 describe("the new-task draft", () => {
   it.each([
-    { grouping: "none", keys: ["all"] },
+    { grouping: "kind", keys: ["tasks"] },
     { grouping: "environment", keys: ["personal", "shared", "draft"] },
     { grouping: "ownership", keys: ["mine", "others"] },
   ] as const)(
@@ -318,9 +321,7 @@ describe("a split pair of a draft and a task", () => {
     expect(sectionKeys()).toEqual(["personal", TEAM.environmentId]);
     expect(screen.getByTestId("task-list-count").textContent).toBe("2");
     expect(
-      within(screen.getByRole("button", { name: "acme, 1 open" })).getByText(
-        "1",
-      ),
+      within(screen.getByRole("button", { name: "acme, 1" })).getByText("1"),
     ).toBeTruthy();
   });
 });
@@ -341,7 +342,7 @@ describe("a heading's count", () => {
       await renderList();
 
       expect(
-        screen.getByRole("button", { name: `${heading}, 1 open` }),
+        screen.getByRole("button", { name: `${heading}, 1` }),
       ).toBeTruthy();
       expect(screen.getByTestId("task-list-count").textContent).toBe("2");
     },

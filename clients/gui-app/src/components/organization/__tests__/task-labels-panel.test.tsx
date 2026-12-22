@@ -688,7 +688,9 @@ describe("the Labels panel in a task's menu", () => {
       await advance(0);
 
       expect(document.activeElement).toBe(searchField());
-      expect(ownRow(/^Factory/).getAttribute("aria-disabled")).toBeNull();
+      expect(
+        screen.queryByRole("menuitemcheckbox", { name: /^Factory/ }),
+      ).toBeNull();
     });
   });
 
@@ -1325,7 +1327,6 @@ describe("the Labels panel in a task's menu", () => {
       ["an empty name", "   ", "Give the label a name."],
       ["a system label's name", "Imported", SYSTEM_NAME_REFUSAL],
       ["a system label's name in capitals", "AUTOMATION", SYSTEM_NAME_REFUSAL],
-      ["Factory, padded", "  factory ", SYSTEM_NAME_REFUSAL],
       [
         "a name the person uses, in other case",
         "bug",
@@ -1410,17 +1411,24 @@ describe("the Labels panel in a task's menu", () => {
       expect(state.command).not.toHaveBeenCalled();
     });
 
-    it("refuses renaming a label to a system label's name", async () => {
+    it("allows renaming a custom label to Factory", async () => {
       const user = openPanel(EDITOR);
       const form = await openLabelEditor(user, "Docs");
 
       await user.clear(nameField(form));
       await user.type(nameField(form), "Factory{Enter}");
 
-      expect(within(form).getByRole("alert").textContent).toBe(
-        SYSTEM_NAME_REFUSAL,
-      );
-      expect(state.command).not.toHaveBeenCalled();
+      expect(commands()).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "update",
+            labelId: "docs",
+            name: "Factory",
+            color: RED,
+          },
+        },
+      ]);
     });
 
     it("lets a label that already has a system label's name keep it through a recolour", async () => {
@@ -1473,6 +1481,7 @@ describe("the Labels panel in a task's menu", () => {
           ROADMAP,
           otherPersonsLabel("user-2", "elsewhere", "Elsewhere"),
           systemLabel("imported", "Imported"),
+          systemLabel("automation", "Automation"),
         ],
         [
           ROADMAP,
@@ -1503,7 +1512,7 @@ describe("the Labels panel in a task's menu", () => {
       ).toBeTruthy();
     });
 
-    it("shows Factory and a locked Imported there, and never Automation", async () => {
+    it("shows Imported there and never Factory", async () => {
       seedSharedImportedTask();
       const user = openPanel(EDITOR);
       const system = screen.getByRole("group", { name: "System labels" });
@@ -1519,34 +1528,14 @@ describe("the Labels panel in a task's menu", () => {
       await user.click(imported);
       expect(state.command).not.toHaveBeenCalled();
       expect(
-        within(system).getByRole("menuitemcheckbox", { name: /^Factory/ }),
-      ).toBeTruthy();
-      expect(screen.queryByText("Automation")).toBeNull();
+        screen.queryByRole("menuitemcheckbox", { name: /^Factory/ }),
+      ).toBeNull();
     });
 
     it("leaves Imported out of a task that does not carry it", () => {
       seedLabels([BUG, systemLabel("imported", "Imported")], []);
       openPanel(EDITOR);
-
-      const system = screen.getByRole("group", { name: "System labels" });
-      expect(within(system).getAllByRole("menuitemcheckbox")).toHaveLength(1);
-      expect(
-        within(system).getByRole("menuitemcheckbox", { name: /^Factory/ }),
-      ).toBeTruthy();
-    });
-
-    it("makes the task a factory from Factory, and closes the menu as it always has", async () => {
-      const user = openPanel(EDITOR);
-
-      await user.click(ownRow(/^Factory/));
-
-      expect(state.setTaskKind).toHaveBeenCalledWith({
-        hostId: "host-1",
-        epicId: TASK_ID,
-        kind: "factory",
-        appearance: { color: "blue", mascot: null },
-      });
-      expect(screen.queryByRole("menu")).toBeNull();
+      expect(screen.queryByRole("group", { name: "System labels" })).toBeNull();
     });
 
     it("lists what others put on the task read-only, with the owner's name", () => {
@@ -1609,7 +1598,7 @@ describe("the Labels panel in a task's menu", () => {
       searchField().focus();
       const seen: Array<string | null> = [];
 
-      for (let step = 0; step < 7; step += 1) {
+      for (let step = 0; step < 6; step += 1) {
         seen.push(focused());
         await user.keyboard("{ArrowDown}");
       }
@@ -1621,11 +1610,10 @@ describe("the Labels panel in a task's menu", () => {
         "Docs",
         "New label",
         "Copy Roadmap from Priya Shah to my labels",
-        "FactorySystem",
       ]);
       expect(focused()).toBe("Search labels");
       await user.keyboard("{ArrowUp}");
-      expect(focused()).toBe("FactorySystem");
+      expect(focused()).toBe("Copy Roadmap from Priya Shah to my labels");
     });
 
     it("sends a character typed on a row to the search field", async () => {
@@ -1761,7 +1749,7 @@ describe("the Labels panel in a task's menu", () => {
     it("creates a label with the keyboard alone, choosing its colour with the arrow keys", async () => {
       const user = openPanel(EDITOR);
       searchField().focus();
-      await user.keyboard("{ArrowUp}{ArrowUp}");
+      await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
       expect(focused()).toBe("New label");
 
       await user.keyboard("{Enter}");
@@ -1800,9 +1788,9 @@ describe("the Labels panel in a task's menu", () => {
       expect(ownRow("Bug").getAttribute("aria-checked")).toBe("true");
       expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
       expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
-      expect(ownRow(/^Factory/).textContent).toContain(
-        "You can't edit this task.",
-      );
+      expect(
+        screen.queryByRole("menuitemcheckbox", { name: /^Factory/ }),
+      ).toBeNull();
       await user.type(searchField(), "docs{Enter}");
       expect(state.command).not.toHaveBeenCalled();
     });
@@ -2070,17 +2058,6 @@ describe("the Labels sheet on a phone", () => {
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Done" }));
 
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("closes once a Factory press has switched the task's kind", async () => {
-    render(null, sheet);
-
-    await userEvent
-      .setup()
-      .click(screen.getByRole("checkbox", { name: /^Factory/ }));
-
-    expect(state.setTaskKind).toHaveBeenCalledOnce();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

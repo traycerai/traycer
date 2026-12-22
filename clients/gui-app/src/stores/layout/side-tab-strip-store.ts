@@ -7,6 +7,7 @@ import {
   SIDE_STRIP_MIN_WIDTH_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import {
+  DEFAULT_TASK_LIST_GROUP_BY,
   TASK_LIST_GROUPINGS,
   type TaskListGroupBy,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
@@ -21,27 +22,43 @@ import {
   withPreferenceOperation,
 } from "@/lib/persist/preference-storage";
 
+export type TaskListSectionOrderByGroup = Readonly<
+  Record<TaskListGroupBy, readonly string[]>
+>;
+
+const DEFAULT_SECTION_ORDER_BY_GROUP: TaskListSectionOrderByGroup = {
+  kind: [],
+  ownership: [],
+  environment: [],
+};
+
 /**
- * The vertical tab strip's width and collapsed state. Global across windows
- * and persisted outside the layout arrangement: resizing the strip is not a
- * layout change, so it takes no part in presets or undo.
+ * The vertical tab strip's width, collapsed state, task list grouping, folded
+ * sections and per-grouping section order. Global across windows and persisted
+ * outside the layout arrangement.
  */
 export interface SideTabStripState {
   readonly widthPx: number;
   readonly collapsed: boolean;
-  /** How the task list is grouped on this device; "none" draws one flat list. */
+  /** How the task list is grouped on this device; "kind" (Task / Factory) is the default. */
   readonly groupBy: TaskListGroupBy;
   /**
-   * The task list's folded sections, by section key (an environment's,
-   * "Shared"'s, or an ownership's). A section that is not here is
-   * open.
+   * The task list's folded sections, by section key (e.g. `"factories"`,
+   * `"tasks"`, an environment's id, `"shared"`, or an ownership's key). A
+   * section that is not here is open.
    */
   readonly foldedSectionKeys: readonly string[];
+  /** Saved user order of section keys for each Group by mode. */
+  readonly sectionOrderByGroup: TaskListSectionOrderByGroup;
   /** Clamped to the strip's minimum and maximum. */
   readonly setWidthPx: (widthPx: number) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setGroupBy: (groupBy: TaskListGroupBy) => void;
   readonly setSectionFolded: (key: string, folded: boolean) => void;
+  readonly setSectionOrder: (
+    groupBy: TaskListGroupBy,
+    order: readonly string[],
+  ) => void;
   /** Back to the default width. */
   readonly resetWidth: () => void;
   /**
@@ -76,13 +93,31 @@ function persistedIdList(value: unknown): readonly string[] {
   if (!Array.isArray(value)) return [];
   const ids: string[] = [];
   for (const entry of value) {
-    if (typeof entry === "string" && !ids.includes(entry)) ids.push(entry);
+    if (typeof entry === "string" && entry.length > 0 && !ids.includes(entry)) {
+      ids.push(entry);
+    }
   }
   return ids;
 }
 
 function persistedGroupBy(value: unknown): TaskListGroupBy {
-  return TASK_LIST_GROUPINGS.find((groupBy) => groupBy === value) ?? "none";
+  return (
+    TASK_LIST_GROUPINGS.find((groupBy) => groupBy === value) ??
+    DEFAULT_TASK_LIST_GROUP_BY
+  );
+}
+
+function persistedSectionOrderByGroup(
+  value: unknown,
+): TaskListSectionOrderByGroup {
+  if (value === null || typeof value !== "object") {
+    return DEFAULT_SECTION_ORDER_BY_GROUP;
+  }
+  return {
+    kind: persistedIdList(Reflect.get(value, "kind")),
+    ownership: persistedIdList(Reflect.get(value, "ownership")),
+    environment: persistedIdList(Reflect.get(value, "environment")),
+  };
 }
 
 export const useSideTabStripStore = create<SideTabStripState>()(
@@ -90,8 +125,9 @@ export const useSideTabStripStore = create<SideTabStripState>()(
     (set) => ({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
-      groupBy: "none",
+      groupBy: DEFAULT_TASK_LIST_GROUP_BY,
       foldedSectionKeys: [],
+      sectionOrderByGroup: DEFAULT_SECTION_ORDER_BY_GROUP,
       setWidthPx: (widthPx) => {
         set({ widthPx: clampSideStripWidth(widthPx) });
       },
@@ -120,6 +156,15 @@ export const useSideTabStripStore = create<SideTabStripState>()(
             }),
         );
       },
+      setSectionOrder: (groupBy, order) => {
+        const normalized = persistedIdList(order);
+        set((state) => ({
+          sectionOrderByGroup: {
+            ...state.sectionOrderByGroup,
+            [groupBy]: normalized,
+          },
+        }));
+      },
       resetWidth: () => {
         set({ widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX });
       },
@@ -136,14 +181,11 @@ export const useSideTabStripStore = create<SideTabStripState>()(
         collapsed: state.collapsed,
         groupBy: state.groupBy,
         foldedSectionKeys: state.foldedSectionKeys,
+        sectionOrderByGroup: state.sectionOrderByGroup,
       }),
       // Field by field: a record from another build, or hand-edited storage,
-      // cannot put an out-of-range width, a non-boolean flag or a grouping
-      // the list has no name for in the store.
-      // A payload from before the list existed has none of the list fields, so
-      // those stay at their defaults and the old width still loads. The folds
-      // an older build kept for its Factories and Tasks headings name no
-      // section now and are not read.
+      // cannot put an out-of-range width, a non-boolean flag or an unknown
+      // grouping into the store. Legacy `"none"` resolves to `"kind"`.
       merge: (persistedState, currentState) => {
         const widthPx = persistedField(persistedState, "widthPx");
         const collapsed = persistedField(persistedState, "collapsed");
@@ -157,6 +199,9 @@ export const useSideTabStripStore = create<SideTabStripState>()(
           groupBy: persistedGroupBy(persistedField(persistedState, "groupBy")),
           foldedSectionKeys: persistedIdList(
             persistedField(persistedState, "foldedSectionKeys"),
+          ),
+          sectionOrderByGroup: persistedSectionOrderByGroup(
+            persistedField(persistedState, "sectionOrderByGroup"),
           ),
         };
       },
