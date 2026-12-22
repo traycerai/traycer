@@ -1888,7 +1888,13 @@ export function createScreencastController(options: {
     channel: BrowserInputChannelLabel | null,
   ): void => {
     const armEpoch = inputEnabled ? leavingEpoch(input) : null;
-    if (armEpoch === null) {
+    // A touch choice can wait in the field's queue across a reconnect to a
+    // host without the touch contract, whose stream drops the frame unsent.
+    const unserved =
+      (input.kind === "touchMenuAction" ||
+        input.kind === "touchSelectionHandle") &&
+      !readTouchGestures();
+    if (armEpoch === null || unserved) {
       noteTouchMenuActionLeaving(input, null);
       return;
     }

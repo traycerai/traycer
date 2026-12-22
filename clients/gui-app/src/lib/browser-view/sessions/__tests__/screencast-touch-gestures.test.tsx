@@ -1476,6 +1476,41 @@ describe("copies in flight", () => {
     expect(mounted.fieldConflicts.filter(Boolean)).toEqual([]);
   });
 
+  it("fails a queued copy, once and unsent, when a reconnect lands on a host without touch gestures", async () => {
+    const writes = copyWrites();
+    let toasted: () => void = () => undefined;
+    const told = new Promise<void>((resolve) => {
+      toasted = resolve;
+    });
+    const error = vi.spyOn(toast, "error").mockImplementation(() => {
+      toasted();
+      return "toast";
+    });
+    const mounted = mirroredPhoneHoldingAnArrow();
+    mounted.controller.chooseTouchMenuAction("copy");
+
+    loseStream(mounted);
+    mounted.setTouchGestures(false);
+    const resume = reopenStream(mounted);
+    if (resume === null) throw new Error("the reconnect asked for no arm");
+    mounted.controller.noteArmed(resume.armEpoch);
+    mounted.controller.noteTextFieldReady(true);
+    mounted.controller.noteTextField(
+      field({
+        text: "ab",
+        selectionStart: 2,
+        selectionEnd: 2,
+        sampleSeq: 9,
+        appliedSeq: 0,
+      }),
+    );
+
+    expect(framesOf(mounted, "touchMenuAction")).toEqual([]);
+    await expect(textOf(writes[0])).rejects.toThrow("Nothing was copied.");
+    await told;
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores an answer naming a copy it never sent", async () => {
     const writes = copyWrites();
     const mounted = mountPhone();
