@@ -76,6 +76,7 @@ async function mountConfirmed(destination: string, rows: ChatProjection[]) {
       thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
       fork: null,
       anchorTitle: null,
+      anchorText: null,
     },
     null,
   );

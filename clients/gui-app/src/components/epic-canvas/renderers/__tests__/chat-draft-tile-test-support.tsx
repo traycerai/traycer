@@ -312,7 +312,7 @@ export async function mountDraftTileRig(
   runtime.start();
   for (const host of hosts) {
     recordNegotiatedHostManifest(host.hostId, {
-      "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
+      "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
       "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
     });
   }
@@ -332,6 +332,7 @@ export async function mountDraftTileRig(
       thread: setup.thread,
       fork: null,
       anchorTitle: null,
+      anchorText: null,
     },
     null,
   );

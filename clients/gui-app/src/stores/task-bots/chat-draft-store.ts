@@ -37,6 +37,7 @@ interface DraftBody {
 interface DraftTarget {
   userId: string;
   epicId: string;
+  /** The computer the chat is created on. A fork's is fixed; any other can change until Send. */
   hostId: string;
   thread: CreateChatThread | null;
   fork: ThreadFork | null;
@@ -46,6 +47,11 @@ interface DraftTarget {
    * names by their first message.
    */
   anchorTitle: string | null;
+  /**
+   * The text of the message a thread is from, for a thread moved to a computer
+   * that cannot read it. `undefined` in a draft saved by an earlier build.
+   */
+  anchorText: string | null | undefined;
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {
@@ -212,13 +218,33 @@ export async function recordDraftPick(
   });
 }
 
+/** An account is one computer's, so a pick of one is not kept across a move. */
+function withoutAccountPick(
+  draft: ChatDraft,
+): Pick<ChatDraft, "overrides" | "overrideMask"> {
+  const overrides = { ...draft.overrides };
+  delete overrides.profileBinding;
+  // Another provider's thread cannot take the bot's account in its place.
+  if (draft.overrideMask.harnessId)
+    return {
+      overrides: { ...overrides, profileId: null },
+      overrideMask: { ...draft.overrideMask, profileId: true },
+    };
+  delete overrides.profileId;
+  return {
+    overrides,
+    overrideMask: { ...draft.overrideMask, profileId: false },
+  };
+}
+
+/** A fork stays on its source's computer; any other draft moves until Send. */
 export async function setChatDraftHost(
   draft: Pick<ChatDraft, "userId" | "id">,
   hostId: string,
 ): Promise<ChatDraft | undefined> {
   return changeChatDraft(draft, (current) => {
     if (
-      current.thread !== null ||
+      current.fork !== null ||
       current.submission !== null ||
       current.destination !== null ||
       current.hostId === hostId
@@ -227,6 +253,7 @@ export async function setChatDraftHost(
     }
     return {
       ...current,
+      ...withoutAccountPick(current),
       hostId,
       workspace: null,
       revision: current.revision + 1,
@@ -241,7 +268,7 @@ export async function setChatDraftWorkspace(
 ): Promise<ChatDraft | undefined> {
   return changeChatDraft(draft, (current) => {
     if (
-      current.thread !== null ||
+      current.fork !== null ||
       current.submission !== null ||
       current.destination !== null ||
       current.hostId !== hostId
@@ -275,7 +302,7 @@ export async function closeChatDraft(
 }
 
 function clearDraftWorkspaceStaging(draft: ChatDraft): void {
-  if (draft.thread !== null) return;
+  if (draft.fork !== null) return;
   const key = {
     surface: "owner" as const,
     hostId: draft.hostId,

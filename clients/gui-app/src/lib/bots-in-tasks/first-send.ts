@@ -39,6 +39,10 @@ import {
 } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { prefixedThreadTitle } from "./thread-title";
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+
+/** The most of an anchor message a thread away from its bot quotes. */
+const ANCHOR_QUOTE_MAX_CHARS = 4096;
 
 export class FirstSendValidationError extends Error {
   constructor(message: string) {
@@ -61,6 +65,12 @@ export interface RecoverChatDraftOptions {
 
 interface FirstSend {
   settings: ChatRunSettings | null;
+  /**
+   * Whether this is a thread on another computer than its bot's, which can read
+   * neither the bot's settings and folders nor the message the thread is from.
+   */
+  threadIsAway: boolean;
+  /** The chat's own folders, or both `null` for a thread that takes its bot's. */
   workspaceMode: WorktreeBindingWorkspaceMode | null;
   worktreeIntent?: WorktreeIntent | null;
   deferWorktreeProvisioning?: boolean;
@@ -78,10 +88,10 @@ function openingSettings(
   draft: ChatDraft,
   input: FirstSend,
 ): Pick<CreateChatRequestV18, "settings"> {
-  if (!draft.thread) {
+  if (!draft.thread || input.threadIsAway) {
     if (input.settings === null || input.workspaceMode === null)
       throw new FirstSendValidationError(
-        "Check the bot's settings and task folders before sending.",
+        "Check the model and folders before sending.",
       );
     return { settings: input.settings };
   }
@@ -103,6 +113,44 @@ function openingSettings(
     picks.model = input.settings.model;
   }
   return Object.keys(picks).length > 0 ? { settings: picks } : {};
+}
+
+function ownWorkspace(
+  input: FirstSend,
+): Pick<
+  CreateChatRequestV18,
+  "workspaceMode" | "worktreeIntent" | "deferWorktreeProvisioning"
+> {
+  const { workspaceMode, worktreeIntent, deferWorktreeProvisioning } = input;
+  if (workspaceMode === null) return {};
+  return {
+    workspaceMode,
+    ...(worktreeIntent ? { worktreeIntent } : {}),
+    ...(deferWorktreeProvisioning === true
+      ? { deferWorktreeProvisioning: true }
+      : {}),
+  };
+}
+
+/** `content` under the message a thread is from, when only it can carry it. */
+function withAnchorQuote(
+  draft: ChatDraft,
+  input: FirstSend,
+  content: JsonContent,
+): JsonContent {
+  const anchor = draft.anchorText?.trim() ?? "";
+  if (!input.threadIsAway || anchor.length === 0) return content;
+  const text =
+    anchor.length <= ANCHOR_QUOTE_MAX_CHARS
+      ? anchor
+      : `${anchor.slice(0, ANCHOR_QUOTE_MAX_CHARS)}…`;
+  return {
+    ...content,
+    content: [
+      buildQuoteBlockquote({ text, fenceLanguage: null }),
+      ...(content.content ?? []),
+    ],
+  };
 }
 
 function draftTitle(draft: ChatDraft, content: JsonContent): string {
@@ -144,18 +192,9 @@ function freeze(
       title: draftTitle(draft, content),
       parentId: thread?.botChatId ?? null,
       ...opening,
-      ...(thread === null
-        ? {
-            workspaceMode: input.workspaceMode ?? undefined,
-            ...(input.worktreeIntent === undefined ||
-            input.worktreeIntent === null
-              ? {}
-              : { worktreeIntent: input.worktreeIntent }),
-            ...(input.deferWorktreeProvisioning === true
-              ? { deferWorktreeProvisioning: true }
-              : {}),
-          }
-        : { thread, overrideMask }),
+      ...ownWorkspace(input),
+      ...(thread === null ? {} : { thread }),
+      ...(thread === null || input.threadIsAway ? {} : { overrideMask }),
       ...(draft.fork === null
         ? {}
         : {
@@ -166,7 +205,7 @@ function freeze(
         messageId,
         clientActionId,
         sender: { type: "user", userId },
-        content,
+        content: withAnchorQuote(draft, input, content),
         sentFromHostId: readLocalHostIdSnapshot(),
         accountContext: useAccountContextStore.getState().accountContext,
         ...opening,

@@ -133,6 +133,7 @@ async function rig(): Promise<Rig> {
       thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
       fork: null,
       anchorTitle: null,
+      anchorText: null,
     },
     null,
   );
@@ -182,6 +183,7 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
   >(() => Promise.resolve({ chatId: draft.chatId, resolution: "created" }));
   await sendChatDraft(stored, {
     settings: null,
+    threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,
     readPendingEdit: null,

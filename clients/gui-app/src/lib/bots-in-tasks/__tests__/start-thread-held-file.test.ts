@@ -329,6 +329,7 @@ async function refusedThreadDraftSend() {
       thread: { botChatId: BOT_ID, anchorMessageId: null, anchorAt: null },
       fork: null,
       anchorTitle: null,
+      anchorText: null,
     },
     null,
   );
@@ -340,6 +341,7 @@ async function refusedThreadDraftSend() {
 
   const sending = sendChatDraft(draft, {
     settings: SETTINGS,
+    threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,
     readPendingEdit: null,
