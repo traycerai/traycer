@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -62,6 +62,7 @@ import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-s
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT CHAT'S FIRST SEND, in real Chrome.
@@ -440,9 +441,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   metadata: {},
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 // The folders Send seeds into the task's binding listing at dispatch.
 if (HANDOFF) {

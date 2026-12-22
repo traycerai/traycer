@@ -1,5 +1,4 @@
 import { useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -50,6 +49,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT'S CONVERSATION WHERE IT EXCHANGED MESSAGES WITH OTHER BOTS, in real
@@ -791,9 +791,7 @@ useSettingsStore
   .getState()
   .setTheme(PARAMS.get("theme") === "light" ? "light" : "dark");
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-bot-exchange-line",

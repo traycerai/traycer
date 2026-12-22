@@ -20,7 +20,7 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -38,6 +38,7 @@ import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "../../../../mobile/src/web/index.native.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /** Production split view with mocked host transport for browser touch checks. */
 const EPIC_ID = "fixture-epic";
@@ -91,9 +92,7 @@ const epicHandle = openStoreForTest({
   writeCommand: null,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 declare global {
   interface Window {

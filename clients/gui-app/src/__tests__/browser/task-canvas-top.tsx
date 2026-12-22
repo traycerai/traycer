@@ -1,9 +1,10 @@
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real `EpicShell` of a task whose session is not open yet, filling the
@@ -16,7 +17,7 @@ if (root === null) throw new Error("no root");
 root.style.cssText = "display:flex;height:100vh;width:100vw;";
 
 createRoot(root).render(
-  <QueryClientProvider client={new QueryClient()}>
+  <QueryClientProvider client={createPageQueryClient()}>
     <TooltipProvider>
       <div
         data-testid="column"

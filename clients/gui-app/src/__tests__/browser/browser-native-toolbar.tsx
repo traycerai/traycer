@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { NativeBrowserToolbar } from "@/components/browser-tile/native-browser-toolbar";
@@ -15,8 +15,9 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
-const queryClient = new QueryClient();
+const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "https://auth.example/sign-in",
   authnBaseUrl: "https://auth.example",
