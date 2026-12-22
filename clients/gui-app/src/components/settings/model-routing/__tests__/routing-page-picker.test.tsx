@@ -327,4 +327,39 @@ describe("the page with its picker", () => {
       await within(order).findByText("Goes here", {}, { timeout: 5_000 }),
     ).toBeTruthy();
   });
+
+  it("opens at its trigger's left edge and stays there when a pick moves the trigger", async () => {
+    let top = 100;
+    const rects = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute("data-add-model")
+          ? new DOMRect(300, top, 80, 20)
+          : new DOMRect(0, 0, 0, 0);
+      });
+    const page = mount(PLAIN);
+    const placed = () =>
+      screen.getByRole("dialog", { name: "Select model" }).parentElement?.style
+        .transform;
+
+    await page.user.click(screen.getByRole("button", { name: "Add model" }));
+    await vi.waitFor(() => expect(placed()).toContain("translate(300px"));
+    expect(
+      screen
+        .getByRole("dialog", { name: "Select model" })
+        .getAttribute("data-align"),
+    ).toBe("start");
+    const opened = placed();
+
+    // The added row pushes "Add model" down.
+    top = 200;
+    await page.user.click(await option(/Opus Max/));
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"));
+      await Promise.resolve();
+    });
+
+    expect(placed()).toBe(opened);
+    rects.mockRestore();
+  });
 });

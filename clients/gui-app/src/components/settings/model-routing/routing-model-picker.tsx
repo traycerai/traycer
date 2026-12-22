@@ -2,6 +2,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactElement,
@@ -17,6 +18,7 @@ import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harne
 import { HarnessModelPickerPanel } from "@/components/home/pickers/harness-model-picker-panel";
 import {
   PickerPopover,
+  PickerPopoverAnchor,
   PickerPopoverTrigger,
 } from "@/components/home/pickers/picker-popover";
 import {
@@ -62,9 +64,19 @@ type PickerTab = "model" | "pattern";
 
 export function RoutingModelPicker(props: RoutingModelPickerProps) {
   const [open, setOpen] = useState(false);
+  const { trigger, anchor, place } = usePlaceAtOpen();
   return (
-    <PickerPopover open={open} onOpenChange={setOpen}>
-      <PickerPopoverTrigger asChild>{props.trigger}</PickerPopoverTrigger>
+    <PickerPopover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) place();
+        setOpen(next);
+      }}
+    >
+      <PickerPopoverTrigger asChild ref={trigger}>
+        {props.trigger}
+      </PickerPopoverTrigger>
+      {anchor === null ? null : <PickerPopoverAnchor virtualRef={anchor} />}
       {/* Mounted only while open, so nothing is read or polled when closed
           and each opening starts from the row's own value. */}
       {open ? (
@@ -72,6 +84,27 @@ export function RoutingModelPicker(props: RoutingModelPickerProps) {
       ) : null}
     </PickerPopover>
   );
+}
+
+/**
+ * Holds the popover where its trigger was when it opened: a pick can add a row
+ * above the trigger, and the list being picked from must not move with it.
+ */
+function usePlaceAtOpen() {
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const [opened, setOpened] = useState<DOMRect | null>(null);
+  const anchor = useMemo(
+    () =>
+      opened === null
+        ? null
+        : { current: { getBoundingClientRect: () => opened } },
+    [opened],
+  );
+  const place = (): void => {
+    if (trigger.current === null) return;
+    setOpened(trigger.current.getBoundingClientRect());
+  };
+  return { trigger, anchor, place };
 }
 
 const NO_PROFILE_IDS: ReadonlyMap<GuiHarnessId, string | null> = new Map();
@@ -150,6 +183,7 @@ function RoutingModelPickerPanel(
 
   return (
     <HarnessModelPickerPanel
+      align="start"
       hideAccountControls
       header={
         <RoutingPickerHeader
@@ -396,12 +430,15 @@ function RoutingPickerHeader(props: {
           <TabsList>
             <TabsTrigger value="model">One model</TabsTrigger>
             <TabsTrigger value="pattern">
-              Pattern
-              {tab === "model" ? (
-                <span>
-                  , like <code>{example}</code>
-                </span>
-              ) : null}
+              {/* One run of text: the trigger spaces its children apart. */}
+              <span>
+                Pattern
+                {tab === "model" ? (
+                  <>
+                    , like <code>{example}</code>
+                  </>
+                ) : null}
+              </span>
             </TabsTrigger>
           </TabsList>
         </Tabs>

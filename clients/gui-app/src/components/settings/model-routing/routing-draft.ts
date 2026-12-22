@@ -64,23 +64,21 @@ function newTierKey(): string {
   return `tier-${String(nextTierKey)}`;
 }
 
-function stepsFromLadder(
-  ladder: FallbackPolicy["ladder"],
-  shown: readonly RoutingStep[] | null,
-): readonly RoutingStep[] {
-  const on = ladder.filter(
-    (kind): kind is RoutingStepKind => kind !== "notify",
-  );
-  if (shown !== null && sameOrder(ladderFromSteps(shown), on)) {
-    return shown.map((step) => ({ ...step, on: on.includes(step.kind) }));
-  }
-  return [
-    ...on.map((kind) => ({ kind, on: true })),
-    ...STEP_KINDS.filter((kind) => !on.includes(kind)).map((kind) => ({
-      kind,
-      on: false,
-    })),
-  ];
+/**
+ * The steps as listed: the ones on in their order, and each one off after the
+ * last listed step that comes before it by default. Only the order of those on
+ * is saved, so this is the same before and after a reload.
+ */
+function arrangeSteps(on: readonly RoutingStepKind[]): readonly RoutingStep[] {
+  const listed: RoutingStepKind[] = [...on];
+  STEP_KINDS.forEach((kind, at) => {
+    if (listed.includes(kind)) return;
+    const earlier = STEP_KINDS.slice(0, at).map((before) =>
+      listed.indexOf(before),
+    );
+    listed.splice(Math.max(-1, ...earlier) + 1, 0, kind);
+  });
+  return listed.map((kind) => ({ kind, on: on.includes(kind) }));
 }
 
 function ladderFromSteps(
@@ -89,17 +87,9 @@ function ladderFromSteps(
   return steps.filter((step) => step.on).map((step) => step.kind);
 }
 
-function sameOrder(
-  a: readonly RoutingStepKind[],
-  b: readonly RoutingStepKind[],
-): boolean {
-  return a.length === b.length && a.every((kind, at) => kind === b[at]);
-}
-
 /**
  * The draft for `policy`. With the draft on screen, tiers keep their keys by
- * name, the steps keep their order where the ladder agrees, and tiers not yet
- * saved stay on the page.
+ * name, and tiers not yet saved stay on the page.
  */
 export function draftFromPolicy(
   policy: FallbackPolicy,
@@ -110,7 +100,11 @@ export function draftFromPolicy(
     newTierKey();
   return {
     enabled: policy.enabled,
-    steps: stepsFromLadder(policy.ladder, shown?.steps ?? null),
+    steps: arrangeSteps(
+      policy.ladder.filter(
+        (kind): kind is RoutingStepKind => kind !== "notify",
+      ),
+    ),
     maxWaitMinutes: policy.maxWaitMinutes,
     returnToPreferred: policy.returnToPreferred,
     tiers: [
@@ -357,26 +351,28 @@ export function restoreCandidate(
   );
 }
 
+/** Moves a step that is on one place among those on. */
 export function moveStep(
   draft: RoutingDraft,
-  from: number,
-  to: number,
+  kind: RoutingStepKind,
+  by: -1 | 1,
 ): RoutingDraft {
-  const steps = moveInList(draft.steps, from, to);
-  return steps === draft.steps ? draft : { ...draft, steps };
+  const on = ladderFromSteps(draft.steps);
+  const from = on.indexOf(kind);
+  const moved = moveInList(on, from, from + by);
+  return moved === on ? draft : { ...draft, steps: arrangeSteps(moved) };
 }
 
+/** Turns a step on or off, where it is listed. */
 export function toggleStep(
   draft: RoutingDraft,
   kind: RoutingStepKind,
   on: boolean,
 ): RoutingDraft {
-  return {
-    ...draft,
-    steps: draft.steps.map((step) =>
-      step.kind === kind ? { ...step, on } : step,
-    ),
-  };
+  const steps = draft.steps.map((step) =>
+    step.kind === kind ? { ...step, on } : step,
+  );
+  return { ...draft, steps: arrangeSteps(ladderFromSteps(steps)) };
 }
 
 export function stepIsOn(draft: RoutingDraft, kind: RoutingStepKind): boolean {

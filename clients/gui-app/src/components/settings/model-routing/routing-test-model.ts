@@ -18,6 +18,7 @@ import { stepIsOn, tierDisplayName, type RoutingDraft } from "./routing-draft";
 import type { RoutingCatalog } from "./routing-catalogs";
 import type { RoutingStepKind } from "./routing-draft";
 import { waitLabel } from "./routing-copy";
+import type { ProviderNotice } from "./use-provider-notice";
 
 export type RoutingProblem =
   | "rate_limit"
@@ -292,6 +293,7 @@ function tierRows(args: {
   readonly accountId: string | null;
   readonly problem: RoutingProblem;
   readonly catalogOf: (harnessId: HarnessId) => RoutingCatalog | null;
+  readonly providerNotice: ProviderNotice;
   readonly modelName: (candidate: TierCandidate, model: string) => string;
   readonly accountName: (
     harnessId: HarnessId,
@@ -312,6 +314,11 @@ function tierRows(args: {
     // An account still to answer can change which model this row reaches.
     const waiting = catalogOf(candidate.harnessId)?.pending !== false;
     const base = { harnessId: candidate.harnessId, unsure: waiting };
+    // The provider's own trouble, worded as on the tier card, says more than
+    // the computer's label for the same row.
+    const notice = args.providerNotice(candidate.harnessId);
+    const skipped = (label: string | null): string =>
+      notice ?? `Skipped, ${label ?? "can’t be used"}`;
     if (answer.matches.length === 0) {
       const row = {
         ...base,
@@ -319,10 +326,8 @@ function tierRows(args: {
         name: candidate.modelFamily,
         kind: "passed" as const,
       };
-      if (answer.skipReason !== "family-unmatched")
-        return [
-          { ...row, note: `Skipped, ${answer.skipLabel ?? "can’t be used"}` },
-        ];
+      if (notice !== null || answer.skipReason !== "family-unmatched")
+        return [{ ...row, note: skipped(answer.skipLabel) }];
       return catalogOf(candidate.harnessId)?.complete === true
         ? [{ ...row, note: "Skipped, matches nothing" }]
         : [{ ...row, note: null, unsure: true }];
@@ -342,32 +347,50 @@ function tierRows(args: {
       const account = accountName(candidate.harnessId, match.profileId);
       const model = modelName(candidate, match.model);
       const passed = match.skipReason !== null;
-      // The test says this account is signed out; the computer's walk does not.
-      const signedOut =
-        args.problem === "auth" &&
-        candidate.harnessId === subject.harnessId &&
-        match.profileId === args.accountId;
+      const signedOut = onSignedOutAccount(args, candidate, match.profileId);
       return {
         ...base,
         unsure: base.unsure || (signedOut && !passed),
         key: `tier-${String(index)}-${match.model}`,
         name: account === null || passed ? model : `${model} on ${account}`,
-        note: passed ? `Skipped, ${match.skipLabel ?? "can’t be used"}` : null,
+        note: passed ? skipped(match.skipLabel) : null,
         kind: passed ? "passed" : "takes",
       };
     });
-    if (matches.length <= count) return shown;
+    const rest = matches.slice(count);
+    if (rest.length === 0) return shown;
+    // One row for the others: counted only when the chat can go to one of them.
+    const usable = rest.some((match) => match.skipReason === null);
+    const reasons = [...new Set(rest.map((match) => skipped(match.skipLabel)))];
+    const shared = reasons.length === 1 ? reasons[0] : "Skipped";
     return [
       ...shown,
       {
         ...base,
         key: `tier-${String(index)}-more`,
-        name: `${String(matches.length - count)} more matching ${candidate.modelFamily}`,
-        note: null,
-        kind: "listed",
+        name: `${String(rest.length)} more matching ${candidate.modelFamily}`,
+        note: usable ? null : shared,
+        kind: usable ? "listed" : "passed",
       },
     ];
   });
+}
+
+/** The test says this account is signed out; the computer's walk does not. */
+function onSignedOutAccount(
+  args: {
+    readonly subject: TestSubject;
+    readonly problem: RoutingProblem;
+    readonly accountId: string | null;
+  },
+  candidate: TierCandidate,
+  profileId: string | null,
+): boolean {
+  return (
+    args.problem === "auth" &&
+    candidate.harnessId === args.subject.harnessId &&
+    profileId === args.accountId
+  );
 }
 
 /** Numbers the rows and marks the first place the chat can go. */
@@ -409,6 +432,7 @@ export function testRows(args: {
   readonly walk: TestWalk;
   readonly problem: RoutingProblem;
   readonly catalogOf: (harnessId: HarnessId) => RoutingCatalog | null;
+  readonly providerNotice: ProviderNotice;
   readonly modelName: (candidate: TierCandidate, model: string) => string;
   readonly accountName: (
     harnessId: HarnessId,

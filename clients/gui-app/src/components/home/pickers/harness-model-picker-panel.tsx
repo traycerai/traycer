@@ -180,6 +180,8 @@ export interface HarnessModelPickerPanelBodyProps {
 }
 
 interface HarnessModelPickerPanelProps extends HarnessModelPickerPanelBodyProps {
+  /** Which of the trigger's edges the popover lines up with. */
+  readonly align: "start" | "end";
   readonly sandboxPicker: ReactNode;
   readonly trimmedQuery: string;
   readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
@@ -208,6 +210,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
+    align,
     sandboxPicker,
     trimmedQuery,
     onQueryChange,
@@ -221,7 +224,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
     <PickerPopoverContent
       sheetTitle="Model"
       side="bottom"
-      align="end"
+      align={align}
       sideOffset={8}
       collisionPadding={12}
       role="dialog"

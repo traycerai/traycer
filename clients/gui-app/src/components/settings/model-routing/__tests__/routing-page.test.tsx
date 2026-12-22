@@ -603,6 +603,37 @@ describe("saving", () => {
     expect(writes[1].policy.ladder).not.toContain("wait");
   });
 
+  it("lists a step that is off in its default place and turns it on there", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(
+      policyWith({ ladder: ["profile", "wait", "notify"] }),
+    );
+    mount(store, NO_COMPUTER);
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    const steps = () =>
+      screen
+        .getAllByRole("switch", { name: /account|next model|reset/ })
+        .map((element) => element.getAttribute("aria-label"));
+    const inDefaultOrder = [
+      "Another account on the same provider",
+      "The next model in the tier",
+      "Wait for the limit to reset",
+    ];
+    expect(steps()).toEqual(inDefaultOrder);
+    const nextModel = screen.getByRole("switch", {
+      name: "The next model in the tier",
+    });
+
+    await user.click(nextModel);
+    await user.click(nextModel);
+
+    expect(steps()).toEqual(inDefaultOrder);
+    expect(writes.map((write) => write.policy.ladder)).toEqual([
+      ["profile", "tier", "wait", "notify"],
+      ["profile", "wait", "notify"],
+    ]);
+  });
+
   it("opens on a saved change that no read has shown yet", async () => {
     const user = userEvent.setup();
     const { store, writes } = editable(policyWith({}));

@@ -55,12 +55,11 @@ function RailRow(props: {
       >
         <Button
           type="button"
-          variant="ghost"
+          variant="pane-row"
           size="card-row"
           {...drag}
           data-sort-focus={position}
           aria-current={selected ? "true" : undefined}
-          aria-pressed={selected}
           aria-describedby={readOnly ? undefined : props.hintId}
           onClick={props.onSelect}
           onKeyDown={(event) => {

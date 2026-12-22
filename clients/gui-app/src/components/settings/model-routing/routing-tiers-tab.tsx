@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { GuiHarnessId } from "@traycer/protocol/host/agent/shared";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import {
@@ -20,6 +19,7 @@ import { modelsIn, rowLabel, useRoutingCatalogs } from "./routing-catalogs";
 import { RoutingSelect } from "./routing-select";
 import { RoutingTierDetail } from "./routing-tier-detail";
 import { RoutingTierRail } from "./routing-tier-rail";
+import type { ProviderNotice } from "./use-provider-notice";
 
 /** What the page offers to take back after a delete. */
 export interface RoutingUndo {
@@ -49,8 +49,7 @@ export function RoutingTiersTab(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly draft: RoutingDraft;
   readonly readOnly: boolean;
-  readonly signedIn: ReadonlySet<GuiHarnessId> | null;
-  readonly turnedOff: ReadonlySet<GuiHarnessId>;
+  readonly providerNotice: ProviderNotice;
   readonly selectedKey: string | null;
   readonly onSelect: (key: string) => void;
   readonly onEdit: (change: (draft: RoutingDraft) => RoutingDraft) => void;
@@ -177,8 +176,7 @@ export function RoutingTiersTab(props: {
               draft={draft}
               tier={selected}
               readOnly={readOnly}
-              signedIn={props.signedIn}
-              turnedOff={props.turnedOff}
+              providerNotice={props.providerNotice}
               backClassName="@2xl:hidden"
               onBack={() => {
                 afterRender.current = (page) => focusFirst(page, SELECTED_ROW);

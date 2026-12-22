@@ -8,7 +8,6 @@ import {
 } from "react";
 import { ArrowLeft, ChevronDown, Plus, Trash2, X } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { GuiHarnessId } from "@traycer/protocol/host/agent/shared";
 import type { TierCandidate } from "@traycer/protocol/host/fallback-policy";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,7 +44,7 @@ import {
   useRoutingSortRow,
 } from "./routing-sort-row";
 import { RoutingSortable } from "./routing-sortable";
-import { asGuiHarnessId } from "./use-routing-computer";
+import type { ProviderNotice } from "./use-provider-notice";
 
 type EditRouting = (change: (draft: RoutingDraft) => RoutingDraft) => void;
 
@@ -130,22 +129,15 @@ function ChipContent(props: { readonly candidate: TierCandidate }): ReactNode {
 /** What a pattern reaches now, and whether anybody can run the row. */
 function CandidateNotes(props: {
   readonly candidate: TierCandidate;
-  readonly signedIn: ReadonlySet<GuiHarnessId> | null;
-  readonly turnedOff: ReadonlySet<GuiHarnessId>;
+  readonly providerNotice: ProviderNotice;
 }): ReactNode {
-  const { candidate, signedIn } = props;
+  const { candidate } = props;
   const catalog = useRoutingCatalog(candidate.harnessId);
   const matches =
     isPatternRow(candidate) && catalog !== null
       ? rowModels(candidate, catalog.models).map((model) => model.label)
       : null;
-  const harnessId = asGuiHarnessId(candidate.harnessId);
-  const turnedOff = harnessId !== null && props.turnedOff.has(harnessId);
-  const signedOut =
-    !turnedOff &&
-    signedIn !== null &&
-    harnessId !== null &&
-    !signedIn.has(harnessId);
+  const notice = props.providerNotice(candidate.harnessId);
   let matchLine: string | null = null;
   if (matches !== null) {
     // With an account still unheard from, an empty list proves nothing.
@@ -169,16 +161,9 @@ function CandidateNotes(props: {
           </span>
         </TooltipWrapper>
       )}
-      {turnedOff ? (
-        <span className="text-ui-sm text-warning-foreground">
-          {harnessLabel(candidate.harnessId)} is turned off
-        </span>
-      ) : null}
-      {signedOut ? (
-        <span className="text-ui-sm text-warning-foreground">
-          No {harnessLabel(candidate.harnessId)} account signed in
-        </span>
-      ) : null}
+      {notice === null ? null : (
+        <span className="text-ui-sm text-warning-foreground">{notice}</span>
+      )}
     </>
   );
 }
@@ -192,8 +177,7 @@ function CandidateRow(props: {
   readonly index: number;
   readonly count: number;
   readonly readOnly: boolean;
-  readonly signedIn: ReadonlySet<GuiHarnessId> | null;
-  readonly turnedOff: ReadonlySet<GuiHarnessId>;
+  readonly providerNotice: ProviderNotice;
   readonly hintId: string;
   readonly onChange: (
     candidate: TierCandidate,
@@ -247,8 +231,7 @@ function CandidateRow(props: {
         )}
         <CandidateNotes
           candidate={candidate}
-          signedIn={props.signedIn}
-          turnedOff={props.turnedOff}
+          providerNotice={props.providerNotice}
         />
         {readOnly ? null : (
           <Button
@@ -317,8 +300,7 @@ export function RoutingTierDetail(props: {
   readonly draft: RoutingDraft;
   readonly tier: RoutingTier;
   readonly readOnly: boolean;
-  readonly signedIn: ReadonlySet<GuiHarnessId> | null;
-  readonly turnedOff: ReadonlySet<GuiHarnessId>;
+  readonly providerNotice: ProviderNotice;
   readonly backClassName: string;
   readonly onBack: () => void;
   readonly onEdit: EditRouting;
@@ -410,8 +392,7 @@ export function RoutingTierDetail(props: {
               index={index}
               count={count}
               readOnly={readOnly}
-              signedIn={props.signedIn}
-              turnedOff={props.turnedOff}
+              providerNotice={props.providerNotice}
               hintId={hintId}
               onMove={move}
               onRemove={() => props.onRemoveModel(index)}

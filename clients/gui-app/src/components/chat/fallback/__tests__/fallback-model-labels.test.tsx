@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
@@ -62,6 +62,21 @@ const harnessesQueryState = vi.hoisted(() => ({
 
 const modelsByHarness = vi.hoisted(() => ({
   value: new Map<string, ReadonlyArray<{ slug: string; label: string }>>(),
+}));
+
+/**
+ * The merged `listProviderModels` read: what every account of a provider has,
+ * and how many accounts have yet to answer. `supported` is off by default, so
+ * the other cases resolve from the one-account list alone.
+ */
+const merged = vi.hoisted(() => ({
+  supported: false,
+  accountsPending: 0,
+  byHarness: new Map<string, ReadonlyArray<GuiAgentModelOption>>(),
+}));
+
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostMethodSupport: () => merged.supported,
 }));
 
 const hostQueriesCalls = vi.hoisted(() => ({
@@ -135,6 +150,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 vi.mock("@/hooks/host/use-host-queries", () => ({
   useHostQueries: (args: {
     readonly requests: ReadonlyArray<{
+      readonly method: string;
       readonly params: {
         readonly harnessId: string;
         readonly workingDirectory: string | null;
@@ -155,9 +171,15 @@ vi.mock("@/hooks/host/use-host-queries", () => ({
   }) => {
     hostQueriesCalls.requests = args.requests;
     const results = args.requests.map((request) => ({
-      data: {
-        models: modelsByHarness.value.get(request.params.harnessId) ?? [],
-      },
+      data:
+        request.method === "agent.gui.listProviderModels"
+          ? {
+              models: merged.byHarness.get(request.params.harnessId) ?? [],
+              accountsPending: merged.accountsPending,
+            }
+          : {
+              models: modelsByHarness.value.get(request.params.harnessId) ?? [],
+            },
       isPending: !modelsSettled.value,
       isError: false,
       // Production's `combine` treats `isSuccess || isError || !enabled` as
@@ -707,5 +729,61 @@ describe("useFallbackModelCatalogues.settledFor", () => {
     );
 
     expect(result.current.settledFor("claude")).toBe(true);
+  });
+});
+
+describe("useFallbackModelCatalogues across a provider's accounts", () => {
+  beforeEach(() => {
+    harnessesQueryState.isPending = false;
+    harnessesQueryState.isError = false;
+    harnessesData.value = {
+      harnesses: [settledRow("codex", true, SETTLED_TRUE)],
+    };
+    // The account in use lists nothing called `gpt-standin-pro`.
+    modelsByHarness.value = new Map();
+    modelsSettled.value = true;
+    hostCanExecute.value = true;
+    merged.supported = true;
+    merged.accountsPending = 0;
+    merged.byHarness = new Map([
+      [
+        "codex",
+        [
+          {
+            ...modelOption("codex", "gpt-standin-pro", "GPT-Standin-Pro"),
+            supportedReasoningEfforts: [
+              { id: "ultra", label: "Ultra", description: null },
+            ],
+          },
+        ],
+      ],
+    ]);
+  });
+  afterEach(() => {
+    merged.supported = false;
+  });
+
+  it("names a model and effort that only another account has, as the merged list words them", () => {
+    const { result } = renderHook(() =>
+      useFallbackModelCatalogues(HOST_SPINE, ["codex"], true),
+    );
+
+    expect(result.current.labelFor("codex", "gpt-standin-pro")).toBe(
+      "GPT-Standin-Pro",
+    );
+    expect(
+      result.current.effortLabelFor("codex", "gpt-standin-pro", "ultra"),
+    ).toBe("Ultra");
+    expect(result.current.settledFor("codex")).toBe(true);
+  });
+
+  it("is not settled while an account has yet to answer", () => {
+    merged.accountsPending = 1;
+
+    const { result } = renderHook(() =>
+      useFallbackModelCatalogues(HOST_SPINE, ["codex"], true),
+    );
+
+    expect(result.current.settledFor("codex")).toBe(false);
   });
 });

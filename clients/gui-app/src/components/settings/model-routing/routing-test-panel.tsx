@@ -50,6 +50,7 @@ import {
   type TestSubject,
   type TestWalk,
 } from "./routing-test-model";
+import type { ProviderNotice } from "./use-provider-notice";
 import { asGuiHarnessId } from "./use-routing-computer";
 
 /**
@@ -244,6 +245,7 @@ function useTestAnswer(args: {
   readonly accounts: readonly TestAccount[];
   readonly accountId: string | null;
   readonly problem: RoutingProblem;
+  readonly providerNotice: ProviderNotice;
 }): { readonly lead: string; readonly rows: readonly TestRow[] } {
   const { client, draft, providers, accounts, accountId, problem } = args;
   const catalogs = useRoutingCatalogs();
@@ -290,6 +292,7 @@ function useTestAnswer(args: {
       walk,
       problem,
       catalogOf: (harnessId) => catalogs.get(harnessId) ?? null,
+      providerNotice: args.providerNotice,
       modelName: (row, slug) =>
         modelsIn(catalogs, row.harnessId)?.find(
           (option) => option.slug === slug,
@@ -315,6 +318,7 @@ export function RoutingTestPanel(props: {
   readonly id: string;
   readonly client: HostClient<HostRpcRegistry>;
   readonly draft: RoutingDraft;
+  readonly providerNotice: ProviderNotice;
   /** The model picked to test, or `null` for the one it starts on. */
   readonly picked: TierCandidate | null;
   readonly onPick: (candidate: TierCandidate) => void;
@@ -348,6 +352,7 @@ export function RoutingTestPanel(props: {
     accounts,
     accountId: chosen?.profileId ?? null,
     problem,
+    providerNotice: props.providerNotice,
   });
   const goes = rows.find((row) => row.goesHere);
 

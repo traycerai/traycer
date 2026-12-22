@@ -16,10 +16,7 @@ import type { RoutingSaved, RoutingSaveStatus } from "./routing-save-queue";
 import type { RoutingStore } from "./routing-store";
 import { asGuiHarnessId, type RoutingComputer } from "./use-routing-computer";
 import { useRoutingEditor } from "./use-routing-editor";
-import {
-  useSignedInHarnesses,
-  useTurnedOffHarnesses,
-} from "./use-signed-in-harnesses";
+import { useProviderNotice } from "./use-provider-notice";
 
 /** A saved policy the computer could not read, and what that means here. */
 export interface RoutingUnreadable {
@@ -116,8 +113,7 @@ function ReadyRoutingPage(
     store,
     initial,
   );
-  const signedIn = useSignedInHarnesses(computer.client);
-  const turnedOff = useTurnedOffHarnesses(computer.client);
+  const providerNotice = useProviderNotice(computer.client);
   const readOnly = !store.canEdit;
   const [tab, setTab] = useState<RoutingTab>("tiers");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -229,6 +225,7 @@ function ReadyRoutingPage(
             id={testId}
             client={computer.client}
             draft={draft}
+            providerNotice={providerNotice}
             picked={testPick}
             onPick={setTestPick}
             onClose={() => {
@@ -242,8 +239,7 @@ function ReadyRoutingPage(
             client={computer.client}
             draft={draft}
             readOnly={readOnly}
-            signedIn={signedIn}
-            turnedOff={turnedOff}
+            providerNotice={providerNotice}
             selectedKey={selectedKey}
             onSelect={setSelectedKey}
             onEdit={edit}

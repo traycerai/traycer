@@ -41,7 +41,8 @@ export function RoutingStepsTab(props: {
 }): ReactNode {
   const { draft, readOnly, onEdit } = props;
   const [confirmingReset, setConfirmingReset] = useState(false);
-  const last = draft.steps.length - 1;
+  // Only a step that is on has a place of its own to move.
+  const on = draft.steps.filter((step) => step.on).map((step) => step.kind);
   return (
     <div className="flex flex-col gap-4.5 p-4 sm:p-5">
       <section className="flex flex-col gap-3">
@@ -97,9 +98,9 @@ export function RoutingStepsTab(props: {
                     variant="muted"
                     size="icon-sm"
                     aria-label={`Move ${STEP_LABELS[step.kind].long} up`}
-                    disabled={index === 0}
+                    disabled={on.indexOf(step.kind) <= 0}
                     onClick={() =>
-                      onEdit((current) => moveStep(current, index, index - 1))
+                      onEdit((current) => moveStep(current, step.kind, -1))
                     }
                   >
                     <ArrowUp aria-hidden />
@@ -109,9 +110,9 @@ export function RoutingStepsTab(props: {
                     variant="muted"
                     size="icon-sm"
                     aria-label={`Move ${STEP_LABELS[step.kind].long} down`}
-                    disabled={index === last}
+                    disabled={!step.on || step.kind === on.at(-1)}
                     onClick={() =>
-                      onEdit((current) => moveStep(current, index, index + 1))
+                      onEdit((current) => moveStep(current, step.kind, 1))
                     }
                   >
                     <ArrowDown aria-hidden />

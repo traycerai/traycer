@@ -72,7 +72,9 @@ function preview(
   };
 }
 
-function match(model: string) {
+type Match = TierCandidatePreview["matches"][number];
+
+function match(model: string): Match {
   return { model, profileId: "spare", skipReason: null, skipLabel: null };
 }
 
@@ -91,6 +93,7 @@ function testInput(
     walk,
     problem: "rate_limit",
     catalogOf: () => ({ models: [], pending: false, complete: true }),
+    providerNotice: () => null,
     modelName: (_candidate, model) => model,
     accountName: (_harnessId, profileId) => profileId,
   };
@@ -150,6 +153,45 @@ describe("testRows", () => {
       "> 1 d on spare",
       "2 1 more matching *",
     ]);
+  });
+
+  it("counts the rows behind the roll-up only when the chat can go to one", () => {
+    const skipped = (model: string) => ({
+      ...match(model),
+      skipReason: "profile_unavailable",
+      skipLabel: "used up",
+    });
+    const rolledUp = (matches: readonly Match[]) =>
+      lines([current], {
+        kind: "answered",
+        preview: [preview([match("a"), match("b"), match("c"), ...matches])],
+      }).find((row) => row.includes("more matching"));
+
+    expect(rolledUp([skipped("d"), skipped("e")])).toBe(
+      "- 2 more matching * Skipped, used up",
+    );
+    expect(rolledUp([skipped("d"), match("e")])).toBe("4 2 more matching *");
+  });
+
+  it("says why a provider can't run a row in the tier card's words", () => {
+    const notice = "No Claude Code account signed in";
+    expect(
+      drawn(
+        testRows({
+          ...testInput([current], {
+            kind: "answered",
+            preview: [
+              {
+                ...preview([]),
+                skipReason: "catalog_unavailable",
+                skipLabel: "model list unavailable",
+              },
+            ],
+          }),
+          providerNotice: () => notice,
+        }),
+      ),
+    ).toContain(`- * ${notice}`);
   });
 
   it("never sends a signed-out chat to the signed-out account, or past it", () => {
