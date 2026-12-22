@@ -15,6 +15,13 @@ import { unhydratedRowCount } from "@/stores/chats/transcript-window";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
+import {
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /**
  * Where a press on a reply's quote lands. A message named by id is jumped to
@@ -283,6 +290,54 @@ describe("an older reply's text match", () => {
 });
 
 describe("buildReplyQuoteIndex: who wrote each person's message", () => {
+  it("indexes a settled request's loaded answer, but not an unloaded answer or another row", () => {
+    const request: Extract<MessageSegment, { kind: "tool" }> = {
+      id: "request-block",
+      kind: "tool",
+      toolName: "traycer_request_input",
+      inputSummary: null,
+      inputDetail: null,
+      taskTodoItems: null,
+      error: null,
+      agentMessageSend: null,
+      managedCommand: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      status: "completed",
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: false,
+      imageResults: [],
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      startedAt: 1,
+      durationMs: null,
+      parentId: null,
+      request: stampOf("request-1", null, settlement({ by: "member" })),
+    };
+    const answerId = requestAnswerMessageId("request-1");
+    const unloadedAnswerId = requestAnswerMessageId("request-not-loaded");
+    const index = buildReplyQuoteIndex(
+      [
+        { ...model("assistant-request"), segments: [request] },
+        { ...model(answerId), role: "user" },
+        { ...model("ordinary-user-row"), role: "user" },
+      ],
+      null,
+    );
+    const settledBy: ChatRequestSettlement["by"] | null | undefined =
+      index.answeredBy.get(answerId);
+
+    expect(settledBy).toBe("member");
+    expect(index.answeredBy.has(unloadedAnswerId)).toBe(false);
+    expect(index.answeredBy.has("ordinary-user-row")).toBe(false);
+  });
+
   it("names another person's message by its sender and the viewer's own as null, and skips an agent's", () => {
     const index = buildReplyQuoteIndex(
       [

@@ -73,8 +73,7 @@ import {
 const BASE = "/api/v3/environments/env-a";
 const BROWSER_SIGN_IN_UNAVAILABLE =
   "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
-const REVISION_CONFLICT_LINE =
-  "This connector changed. Refresh Connectors and try again.";
+const REVISION_CONFLICT_LINE = "This connector changed. Try again.";
 const UNAVAILABLE_LINE =
   "Connecting is temporarily unavailable. Try again in a few minutes.";
 const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
@@ -705,7 +704,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     fireEvent.click(within(slack).getByRole("button", { name: "Connect" }));
     expect(
       await screen.findByText(
-        "A connector already uses this name. Refresh Connectors and check the existing connection.",
+        "A connector already uses this name. Check the existing connection.",
       ),
     ).toBeTruthy();
     // The unrelated connector's failure is still on its own row.
@@ -724,7 +723,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
     expect(
       screen.getByText(
-        "A connector already uses this name. Refresh Connectors and check the existing connection.",
+        "A connector already uses this name. Check the existing connection.",
       ),
     ).toBeTruthy();
     secondPrepare.resolve(wireRefusal(409, "revision_conflict", null));
@@ -814,6 +813,12 @@ describe("Guarded catalogue writes from the combined list", () => {
       snapshot: () => FIRST,
       custom: [],
     });
+    harness.queryClient.setQueryDefaults(
+      ["environment", "connector-services"],
+      {
+        retryDelay: 0,
+      },
+    );
     const heldPrepare = Promise.withResolvers<EnvironmentTransportAnswer>();
     let prepares = 0;
     const { wire } = await mountConnectorReturns(harness, {
@@ -1789,7 +1794,7 @@ describe("mapped direct connector starts from an environment row", () => {
       code: "name_taken",
       status: 409,
       message:
-        "A connector already uses this name. Refresh Connectors and check the existing connection.",
+        "A connector already uses this name. Check the existing connection.",
       stage: "prepare",
     },
     {

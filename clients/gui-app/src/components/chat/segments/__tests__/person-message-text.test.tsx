@@ -50,7 +50,10 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
-  useRegisteredEpicLiveAgents: () => [],
+  // One entry for each ref asked, as the real selector answers.
+  useRegisteredEpicLiveAgents: (refs: ReadonlyArray<unknown>) =>
+    refs.map(() => null),
+  useRegisteredEpicSessionHostId: () => null,
   useEpicAgentReference: (referenceId: string) =>
     referenceId === "agent-receiver-1"
       ? {

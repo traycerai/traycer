@@ -20,8 +20,8 @@ import {
 } from "@/lib/canvas/tile-open/intent";
 import { useShadowScrollerTouchShield } from "@/hooks/ui/use-shadow-scroller-touch-shield";
 import {
-  GIT_DIFF_TILE_DND_TYPE,
-  getGitDiffTileDragId,
+  DIFF_TILE_DND_TYPE,
+  getDiffTileDragId,
   type EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { makeGitFileDiffTileForFile } from "@/lib/git/git-diff-tile";
@@ -276,12 +276,12 @@ function GitTreeSectionBody(props: GitTreeSectionBodyProps): ReactNode {
       const tile = tileForTreePath(treePath);
       return tile === null
         ? null
-        : { kind: GIT_DIFF_TILE_DND_TYPE, epicId, viewTabId, tile };
+        : { kind: DIFF_TILE_DND_TYPE, epicId, viewTabId, tile };
     },
     [epicId, tileForTreePath, viewTabId],
   );
   const bridge = usePierreCanvasDragBridge({
-    id: getGitDiffTileDragId(`tree:${props.viewTabId}:${props.group}`),
+    id: getDiffTileDragId(`tree:${props.viewTabId}:${props.group}`),
     resolveSourceData: resolveDragSourceData,
   });
   const touchShieldRef = useShadowScrollerTouchShield();

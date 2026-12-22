@@ -13,6 +13,10 @@ import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/c
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { deriveA2ASendCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useSetA2ASendOpen } from "@/stores/chats/a2a-open-store-context";
 import {
   chatTranscriptJumpKey,
@@ -149,8 +153,9 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useMaybeTabHostClient: () => null,
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useRegisteredEpicLiveAgents: () => [],
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  // Read from the open task's session, as a name's drag reads its chat.
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicAgentReference: (referenceId: string) => {
     if (referenceId === "agent-receiver-1") {
       return {
@@ -297,6 +302,51 @@ function ForceA2ASendButton(props: ForceA2ASendButtonProps) {
     <button type="button" onClick={() => setFindForcedOpen(key, true)}>
       {props.label}
     </button>
+  );
+}
+
+interface SendReceipt {
+  readonly receiverAgentId: string;
+  readonly messageId: string;
+}
+
+/** A Sent card to `receiverAgentId`. */
+function sendCard(
+  receiverAgentId: string,
+  receipt: SendReceipt | null,
+  delivery: {
+    targetHostId: string;
+    eventId: string;
+    state: "queued" | "delivered" | "expired" | "failed";
+    targetHostOffline: boolean;
+  } | null,
+): ReactNode {
+  return (
+    <ToolSegment
+      headerFindUnitId={null}
+      id="a2a-send-cross"
+      toolName="traycer_a2a/traycer_send_message"
+      {...inputProps("traycer_a2a/traycer_send_message", {})}
+      error={null}
+      agentMessageSend={{
+        receiverAgentId,
+        message: "Please continue in the other task.",
+        responseId: null,
+        expectReply: false,
+      }}
+      managedCommand={null}
+      agentMessageReceipt={receipt}
+      agentMessageDelivery={delivery}
+      isStreaming={false}
+      endState={null}
+      stopped={false}
+      progress={null}
+      backgroundOutput={null}
+      backgroundTask={false}
+      startedAt={0}
+      durationMs={null}
+      variant="card"
+    />
   );
 }
 
@@ -735,6 +785,126 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     ).toBeUndefined();
   });
 
+  describe("the receiver's name as a drag source", () => {
+    const RECEIVER = "agent-receiver-1";
+    const RECEIPT = {
+      receiverAgentId: RECEIVER,
+      messageId: "receiver-message-1",
+    };
+
+    afterEach(() => {
+      peerMocks.byId = {};
+    });
+
+    /** The card in a chat tab of the task, which holds the receiver's chat. */
+    function renderInTab(
+      receipt: SendReceipt | null,
+      receiverChat: Partial<ChatProjection>,
+    ) {
+      holdTask([
+        chatProjection(RECEIVER, { hostId: "host-1", ...receiverChat }),
+      ]);
+      const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+      render(
+        <DragSurface onDrag={onDrag}>
+          <EpicViewTabContext value="view-tab">
+            {sendCard(RECEIVER, receipt, null)}
+          </EpicViewTabContext>
+        </DragSurface>,
+      );
+      return onDrag;
+    }
+
+    function folded(): boolean {
+      return screen.queryByRole("button", { name: "Copy message" }) === null;
+    }
+
+    it.each([
+      {
+        place: "at the message it was delivered as",
+        receipt: RECEIPT,
+        jump: { kind: "message", messageId: "receiver-message-1" },
+      },
+      {
+        place: "with no place in it when the send left no receipt",
+        receipt: null,
+        jump: undefined,
+      },
+    ])("drags the receiver's chat $place", ({ receipt, jump }) => {
+      const onDrag = renderInTab(receipt, {});
+
+      dragWithMouse(
+        screen.getByRole("button", { name: "Receiver Agent" }),
+        document.body,
+      );
+
+      expect(onDrag.mock.calls).toMatchObject([
+        [
+          {
+            kind: "sidebar-node",
+            epicId: OPEN_TASK_ID,
+            viewTabId: "view-tab",
+            hostId: "host-1",
+            nodeId: RECEIVER,
+            chatRow: true,
+            rowKind: null,
+            jump,
+          },
+        ],
+      ]);
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("still opens the chat at the message on a click, leaving the card folded", () => {
+      const onDrag = renderInTab(RECEIPT, {});
+
+      fireEvent.click(screen.getByRole("button", { name: "Receiver Agent" }));
+
+      expect(tileNavigationMocks.openTile).toHaveBeenCalledOnce();
+      const key = chatTranscriptJumpKey("host-1", RECEIVER);
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key]?.target,
+      ).toEqual({ kind: "message", messageId: "receiver-message-1" });
+      expect(folded()).toBe(true);
+      expect(onDrag).not.toHaveBeenCalled();
+    });
+
+    // The open task holds a chat of this id on this host, so only whose the
+    // receiver is keeps either from dragging that one.
+    it.each([
+      { receiver: "of another task", epicId: "epic-2", bot: null },
+      {
+        receiver: "that is a bot's session",
+        epicId: OPEN_TASK_ID,
+        bot: { botId: "bot-1", title: "A bot" },
+      },
+    ])("does not drag an agent $receiver", ({ epicId, bot }) => {
+      peerMocks.byId[RECEIVER] = {
+        epicId,
+        agentId: RECEIVER,
+        hostId: "host-1",
+        title: "Receiver Agent",
+        surface: "gui",
+        bot,
+      };
+      const onDrag = renderInTab(RECEIPT, {});
+
+      dragWithMouse(screen.getByText("Receiver Agent"), document.body);
+
+      expect(onDrag).not.toHaveBeenCalled();
+    });
+
+    it("does not drag a receiver whose chat is still being moved", () => {
+      const onDrag = renderInTab(RECEIPT, { pendingMove: true });
+      const name = screen.getByRole("button", { name: "Receiver Agent" });
+
+      dragWithMouse(name, document.body);
+
+      expect(onDrag).not.toHaveBeenCalled();
+      expect(name.hasAttribute("data-drag")).toBe(false);
+    });
+  });
+
   describe("cross-task receivers", () => {
     const CROSS_ID = "cross-receiver-1";
     const CANONICAL_ID = "cccc1234-1111-4111-8111-111111111111";
@@ -754,50 +924,16 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       peerMocks.origins = [];
     });
 
-    function renderSend(
-      receiverAgentId: string,
-      receipt: { receiverAgentId: string; messageId: string } | null,
-    ) {
-      renderSendWith(receiverAgentId, receipt, null);
+    function renderSend(receiverAgentId: string, receipt: SendReceipt | null) {
+      render(sendCard(receiverAgentId, receipt, null));
     }
 
     function renderSendWith(
       receiverAgentId: string,
-      receipt: { receiverAgentId: string; messageId: string } | null,
-      delivery: {
-        targetHostId: string;
-        eventId: string;
-        state: "queued" | "delivered" | "expired" | "failed";
-        targetHostOffline: boolean;
-      } | null,
+      receipt: SendReceipt | null,
+      delivery: Parameters<typeof sendCard>[2],
     ) {
-      render(
-        <ToolSegment
-          headerFindUnitId={null}
-          id="a2a-send-cross"
-          toolName="traycer_a2a/traycer_send_message"
-          {...inputProps("traycer_a2a/traycer_send_message", {})}
-          error={null}
-          agentMessageSend={{
-            receiverAgentId,
-            message: "Please continue in the other task.",
-            responseId: null,
-            expectReply: false,
-          }}
-          managedCommand={null}
-          agentMessageReceipt={receipt}
-          agentMessageDelivery={delivery}
-          isStreaming={false}
-          endState={null}
-          stopped={false}
-          progress={null}
-          backgroundOutput={null}
-          backgroundTask={false}
-          startedAt={0}
-          durationMs={null}
-          variant="card"
-        />,
-      );
+      render(sendCard(receiverAgentId, receipt, delivery));
     }
 
     it("shows the cross-task title and opens the OTHER task on its host, jumping to the receipt", () => {

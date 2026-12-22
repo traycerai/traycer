@@ -13,6 +13,21 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 
 const openedHandles: OpenedStoreForTest[] = [];
 
+/** An html artifact folder; spread it with `layout: "file"` for a loose page. */
+export const PAGE_PROJECTION: ArtifactProjection = {
+  id: "page-1",
+  kind: "html",
+  title: "Checkout",
+  folderName: "checkout",
+  parentId: null,
+  artifactRoomId: null,
+  createdAt: 1,
+  updatedAt: 1,
+  status: null,
+  createdManually: false,
+  layout: "folder",
+};
+
 /**
  * Provides a real open-epic store holding `artifacts`, which is what the
  * artifact rows of the chat change surfaces resolve their live title and

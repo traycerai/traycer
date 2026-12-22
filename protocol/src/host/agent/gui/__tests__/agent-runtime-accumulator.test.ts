@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { z } from "zod";
 import {
   accumulateEvent,
   accumulateTurnContent,
@@ -10,13 +11,18 @@ import {
   toolCallCompletedEventSchema,
   toolCallErroredEventSchema,
   toolCallStartedEventSchema,
+  type RuntimeEvent,
 } from "../agent-runtime";
 import type {
   ContentBlock,
   InterviewAnswer,
   ToolCallManagedCommandRestarted,
 } from "@traycer/protocol/persistence/epic/schemas";
-import { interviewBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  contentBlockSchema,
+  interviewBlockSchema,
+  type ChatRequestStamp,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import { applyInterviewSettlement } from "../interview-settlement";
 
 function makeBlocks(): ContentBlock[] {
@@ -4741,4 +4747,511 @@ describe("accumulateEvent - blocks of different types sharing one blockId", () =
     expect(blocks[0].type).toBe("tool_call");
     expect(blocks[0].status).toBe("completed");
   });
+});
+
+// A row's digest is taken over its block's JSON encoding, so a live block and
+// the copy parsed back from storage must encode identically, keys in the same
+// order, or storing an unchanged block announces its row as rewritten.
+describe("accumulateEvent block encoding", () => {
+  const openedRequest: ChatRequestStamp = {
+    requestId: "request-1",
+    input: null,
+    secret: null,
+    settlement: null,
+  };
+  const planSource = {
+    harnessId: "claude" as const,
+    sessionId: null,
+    turnId: null,
+    kind: "plan_mode",
+  };
+  const question = {
+    questionId: null,
+    question: "Which library?",
+    header: "Library",
+    options: [{ label: "date-fns", description: "Small", preview: "Preview" }],
+    multiSelect: false,
+    allowsCustomAnswer: null,
+  };
+  const notice = {
+    type: "provider_notice.upsert" as const,
+    blockId: "b",
+    harnessId: "codex" as const,
+    noticeKind: "harness_message" as const,
+    tone: "info" as const,
+    title: "Notice",
+    message: null,
+    details: [{ label: "Label", value: "Value" }],
+    metadata: null,
+    fallbackText: "Notice",
+  };
+
+  interface Sequence {
+    readonly name: string;
+    readonly kind: ContentBlock["type"];
+    readonly events: readonly RuntimeEvent[];
+  }
+
+  const sequences: readonly Sequence[] = [
+    {
+      name: "text whose first browser use arrives on a later delta",
+      kind: "text",
+      events: [
+        { type: "text.delta", blockId: "b", timestamp: 1, delta: "Open" },
+        {
+          type: "text.delta",
+          blockId: "b",
+          timestamp: 2,
+          delta: "ing",
+          browserSession: {
+            hostId: "host-1",
+            sessionId: "session-1",
+            tabId: "tab-1",
+            profile: "primary",
+          },
+        },
+        { type: "text.completed", blockId: "b", timestamp: 3 },
+      ],
+    },
+    {
+      name: "text holding a provider notice",
+      kind: "text",
+      events: [
+        { ...notice, timestamp: 1, status: "streaming" },
+        { ...notice, timestamp: 2, status: "completed" },
+      ],
+    },
+    {
+      name: "reasoning",
+      kind: "reasoning",
+      events: [
+        { type: "reasoning.delta", blockId: "b", timestamp: 1, delta: "Th" },
+        { type: "reasoning.delta", blockId: "b", timestamp: 2, delta: "ink" },
+        { type: "reasoning.completed", blockId: "b", timestamp: 3 },
+      ],
+    },
+    {
+      name: "tool_call that completes",
+      kind: "tool_call",
+      events: [
+        {
+          type: "tool_call.started",
+          blockId: "b",
+          timestamp: 1,
+          toolName: "Bash",
+          input: { command: "echo hi" },
+          agentMessageSend: null,
+        },
+        {
+          type: "tool_call.progress",
+          blockId: "b",
+          timestamp: 2,
+          update: "running",
+        },
+        {
+          type: "request.stamped",
+          blockId: "b",
+          timestamp: 3,
+          blockType: "tool_call",
+          request: openedRequest,
+        },
+        {
+          type: "tool_call.completed",
+          blockId: "b",
+          timestamp: 4,
+          toolName: "Bash",
+          agentMessageSend: null,
+          imageResults: [],
+          nextSteps: ["Ship it"],
+          externalReply: { sendId: "send-1", status: "queued" },
+        },
+      ],
+    },
+    {
+      name: "tool_call that errors",
+      kind: "tool_call",
+      events: [
+        {
+          type: "tool_call.errored",
+          blockId: "b",
+          timestamp: 1,
+          toolName: "Bash",
+          error: "boom",
+          terminationReason: "error",
+          agentMessageSend: null,
+        },
+        {
+          type: "tool_call.completed",
+          blockId: "b",
+          timestamp: 2,
+          toolName: "Bash",
+          agentMessageSend: null,
+          imageResults: [],
+        },
+      ],
+    },
+    {
+      name: "file_change",
+      kind: "file_change",
+      events: [
+        {
+          type: "file_change.started",
+          blockId: "b",
+          timestamp: 1,
+          filePath: "a.ts",
+          operation: "edit",
+        },
+        {
+          type: "request.stamped",
+          blockId: "b",
+          timestamp: 2,
+          blockType: "file_change",
+          request: openedRequest,
+        },
+        {
+          type: "file_change.completed",
+          blockId: "b",
+          timestamp: 3,
+          filePath: "a.ts",
+          operation: "edit",
+          diffSource: "snapshot",
+          beforeHash: "before",
+          afterHash: "after",
+          additions: 1,
+          deletions: 1,
+          reason: "snapshot",
+        },
+      ],
+    },
+    {
+      name: "command",
+      kind: "command",
+      events: [
+        {
+          type: "command.started",
+          blockId: "b",
+          timestamp: 1,
+          command: "bun dev",
+        },
+        {
+          type: "command.started",
+          blockId: "b",
+          timestamp: 2,
+          command: "bun dev",
+          backgroundTask: true,
+        },
+        {
+          type: "command.completed",
+          blockId: "b",
+          timestamp: 3,
+          command: "bun dev",
+          exitCode: 0,
+        },
+      ],
+    },
+    {
+      name: "subagent",
+      kind: "subagent",
+      events: [
+        {
+          type: "subagent.started",
+          blockId: "b",
+          timestamp: 1,
+          name: "explorer",
+          task: "Look around",
+        },
+        {
+          type: "subagent.progress",
+          blockId: "b",
+          timestamp: 2,
+          update: "Reading",
+        },
+        {
+          type: "subagent.completed",
+          blockId: "b",
+          timestamp: 3,
+          outcome: "completed",
+          result: "Done",
+        },
+      ],
+    },
+    {
+      name: "subagent from a workflow",
+      kind: "subagent",
+      events: [
+        {
+          type: "workflow.started",
+          blockId: "b",
+          timestamp: 1,
+          name: "review",
+          intent: "Review the diff",
+        },
+        {
+          type: "workflow.progress",
+          blockId: "b",
+          timestamp: 2,
+          activity: { kind: "phase", text: "Finding" },
+          agentsStarted: 2,
+          agentsFinished: 1,
+          totalTokens: 100,
+        },
+        {
+          type: "workflow.completed",
+          blockId: "b",
+          timestamp: 3,
+          outcome: "completed",
+          result: "Done",
+        },
+      ],
+    },
+    {
+      name: "approval",
+      kind: "approval",
+      events: [
+        {
+          type: "approval.requested",
+          blockId: "b",
+          timestamp: 1,
+          toolName: "Bash",
+          description: "Run it",
+          input: { command: "echo hi" },
+        },
+        {
+          type: "request.stamped",
+          blockId: "b",
+          timestamp: 2,
+          blockType: "approval",
+          request: openedRequest,
+        },
+        {
+          type: "approval.resolved",
+          blockId: "b",
+          timestamp: 3,
+          decision: { approved: true },
+        },
+      ],
+    },
+    {
+      name: "todo",
+      kind: "todo",
+      events: [
+        {
+          type: "todo.updated",
+          blockId: "b",
+          timestamp: 1,
+          items: [{ text: "First", status: "pending" }],
+        },
+        {
+          type: "todo.updated",
+          blockId: "b",
+          timestamp: 2,
+          items: [
+            {
+              activeForm: "Doing first",
+              priority: "high",
+              status: "completed",
+              text: "First",
+              id: "1",
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "plan",
+      kind: "plan",
+      events: [
+        {
+          type: "plan.delta",
+          blockId: "b",
+          timestamp: 1,
+          planId: "plan-1",
+          source: planSource,
+          delta: "# Plan",
+        },
+        {
+          type: "plan.updated",
+          blockId: "b",
+          timestamp: 2,
+          planId: "plan-1",
+          source: planSource,
+          planStatus: "awaiting_approval",
+          title: "Plan",
+          summary: null,
+          markdownPreview: "# Plan",
+          fullContentRef: null,
+          steps: [
+            { id: null, text: "Step", status: "pending", activeForm: null },
+          ],
+          actions: [],
+          approvalId: null,
+          supersededByPlanId: null,
+          metadata: null,
+        },
+        {
+          type: "plan.completed",
+          blockId: "b",
+          timestamp: 3,
+          planId: "plan-1",
+          source: planSource,
+          planStatus: "ready",
+          markdownPreview: null,
+          fullContentRef: null,
+          actions: [],
+          approvalId: null,
+        },
+      ],
+    },
+    {
+      name: "error",
+      kind: "error",
+      events: [
+        {
+          type: "error",
+          blockId: "b",
+          timestamp: 1,
+          message: "boom",
+          recoverable: true,
+        },
+        {
+          type: "error",
+          blockId: "b",
+          timestamp: 2,
+          message: "boom again",
+          recoverable: false,
+          code: "E1",
+        },
+      ],
+    },
+    {
+      name: "compaction that completes",
+      kind: "compaction",
+      events: [
+        { type: "compaction.started", blockId: "b", timestamp: 1 },
+        {
+          type: "compaction.completed",
+          blockId: "b",
+          timestamp: 2,
+          trigger: "auto",
+          postTokens: 10,
+        },
+      ],
+    },
+    {
+      name: "compaction that errors",
+      kind: "compaction",
+      events: [
+        {
+          type: "compaction.errored",
+          blockId: "b",
+          timestamp: 1,
+          error: "boom",
+        },
+        {
+          type: "compaction.started",
+          blockId: "b",
+          timestamp: 2,
+          preTokens: 100,
+        },
+      ],
+    },
+    {
+      name: "steer",
+      kind: "steer",
+      events: [
+        {
+          type: "steer.submitted",
+          blockId: "b",
+          timestamp: 1,
+          queueItemId: "queue-1",
+          messageId: "message-1",
+          content: { type: "doc", content: [] },
+          mode: "safe_point",
+          sender: null,
+        },
+      ],
+    },
+    {
+      name: "interview",
+      kind: "interview",
+      events: [
+        {
+          type: "interview.requested",
+          blockId: "b",
+          timestamp: 1,
+          toolName: "AskUserQuestion",
+          questions: [question],
+        },
+        {
+          type: "interview.resolved",
+          blockId: "b",
+          timestamp: 2,
+          answers: [
+            {
+              questionId: null,
+              question: "Which library?",
+              values: ["date-fns"],
+              notes: null,
+              selection: null,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "artifact_operation",
+      kind: "artifact_operation",
+      events: [
+        {
+          type: "artifact_operation",
+          blockId: "b",
+          timestamp: 1,
+          operation: "create",
+          kind: "spec",
+          artifactId: "artifact-1",
+        },
+        {
+          type: "artifact_operation",
+          blockId: "b",
+          timestamp: 2,
+          operation: "update",
+          kind: "spec",
+          artifactId: "artifact-1",
+          title: "Spec",
+          afterHash: "after",
+        },
+      ],
+    },
+  ];
+
+  it("has a sequence for every kind of block an event builds", () => {
+    // The one member that is not an object is the resume divider, which no
+    // event builds.
+    const built = contentBlockSchema.options.flatMap((option) =>
+      option instanceof z.ZodObject ? [option.shape.type.value] : [],
+    );
+
+    expect(new Set(sequences.map((sequence) => sequence.kind))).toEqual(
+      new Set(built),
+    );
+  });
+
+  it.each(sequences)(
+    "keeps the stored copy's encoding after every event: $name",
+    ({ kind, events }) => {
+      let blocks = makeBlocks();
+      for (const event of events) {
+        const next = accumulateEvent(blocks, event);
+        // An ignored event would leave its shape unchecked.
+        expect(next).not.toBe(blocks);
+        blocks = next;
+        expect(JSON.stringify(blocks)).toBe(
+          JSON.stringify(
+            blocks.map((block) => contentBlockSchema.parse(block)),
+          ),
+        );
+      }
+      expect(blocks.map((block) => block.type)).toEqual([kind]);
+    },
+  );
 });

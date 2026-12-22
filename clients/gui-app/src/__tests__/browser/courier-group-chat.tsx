@@ -473,6 +473,7 @@ function Conversation(): ReactNode {
   const { messageActionsFor } = useChatMessageActions(actionsInput);
   // What the chat tile provides, so a reply's quote draws as its strip.
   const quoteJump = useChatQuoteJumpValue({
+    memberName: () => null,
     enabled: true,
     jump: noop,
     messages,

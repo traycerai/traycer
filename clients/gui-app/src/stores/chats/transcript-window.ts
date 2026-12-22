@@ -5667,47 +5667,86 @@ export function bodyInvalidatingOrdinals(
 const STEER_ROW_ID_PREFIX = queueSteerRowId("");
 
 /**
- * Is this `updated` frame the index's own echo of the turn the client is
- * already streaming?
+ * How the rows an index frame rewrote relate to the turn being streamed.
  *
- * While a turn streams, the host emits `blockDelta` frames per token batch and,
- * on the same ordered stream, an `updated` index frame naming the growing
- * assistant slice. By the time that `updated` arrives, every delta that
- * produced it has already been applied in place ({@link streamWindowMessage}
- * rewrites the record wherever the window holds it, live or span), so the
- * client's copy of the turn's records is at least as fresh as the body the
- * index frame describes. Dropping spans and superseding in-flight hydration
- * for such a frame buys nothing - and on a chat dominated by one long-running
- * turn it is a starvation loop: the per-token-batch `updated` widens to the
- * whole turn, so every hydration answer for the turn's rows is discarded on
- * arrival and every span that does seat is destroyed before the next frame,
- * leaving the entire mid-transcript as placeholders (and a continuous
- * request/discard traffic loop) for as long as the turn streams.
+ * `echoed` is the index's own echo of that turn. While a turn streams, the host
+ * emits `blockDelta` frames per token batch and, on the same ordered stream, an
+ * `updated` index frame naming the growing assistant slice. By the time that
+ * `updated` arrives, every delta that produced it has already been applied in
+ * place ({@link streamWindowMessage} rewrites the record wherever the window
+ * holds it, live or span), so the client's copy of the turn's records is at
+ * least as fresh as the body the index frame describes. Dropping spans and
+ * superseding in-flight hydration for such a row buys nothing - and on a chat
+ * dominated by one long-running turn it is a starvation loop: the
+ * per-token-batch `updated` widens to the whole turn, so every hydration answer
+ * for the turn's rows is discarded on arrival and every span that does seat is
+ * destroyed before the next frame, leaving the entire mid-transcript as
+ * placeholders for as long as the turn streams.
  *
- * The judgement is deliberately strict: every `updated` entry must name a row
- * of the ACTIVE turn, matched through the same canonical row-turn identity the
- * rest of this module uses. A frame naming any other row - a steer body, an
- * event row, a historical turn - keeps today's drop-and-refetch, because those
- * rewrites are not mirrored by the delta stream. A `reindexed` in the frame
- * disqualifies it outright; that path voids the window before this question is
- * ever asked, and answering `true` for it here would be a lie waiting for a
- * reordering.
+ * `joined` is a person's or an agent's message that joined that turn. Its row
+ * draws its own record and its own block, so its rewrite stales that one row.
+ * The slices around it are still the delta stream's, and widening the rewrite
+ * to them is the same starvation loop.
+ *
+ * `other` is every row the delta stream does not mirror. Those rewrites reach
+ * whatever shares their records - see {@link recordSharingOrdinals}.
+ *
+ * Judged per row, because one frame routinely names all three. Reads the
+ * window the frame was already folded into, so a row the frame itself appended
+ * can place its neighbour.
  */
-export function isActiveTurnStreamingEcho(
+export interface RewrittenRows {
+  readonly echoed: readonly number[];
+  readonly joined: readonly number[];
+  readonly other: readonly number[];
+}
+
+export function classifyRewrittenRows(
+  window: TranscriptWindow,
   changes: readonly ChatIndexChange[],
   activeTurnId: string | null,
-): boolean {
-  if (activeTurnId === null) return false;
-  let sawUpdated = false;
+): RewrittenRows {
+  const echoed: number[] = [];
+  const joined: number[] = [];
+  const other: number[] = [];
   for (const change of changes) {
-    if (change.type === "reindexed") return false;
     if (change.type !== "updated") continue;
-    for (const { entry } of change.entries) {
-      sawUpdated = true;
-      if (assistantRowTurnKey(entry.rowId) !== activeTurnId) return false;
+    for (const { ordinal, entry } of change.entries) {
+      if (activeTurnId === null) other.push(ordinal);
+      else if (assistantRowTurnKey(entry.rowId) === activeTurnId)
+        echoed.push(ordinal);
+      else if (joinsTurn(window, ordinal, entry, activeTurnId))
+        joined.push(ordinal);
+      else other.push(ordinal);
     }
   }
-  return sawUpdated;
+  return { echoed, joined, other };
+}
+
+/**
+ * Every row of a turn carries the turn's anchor time, so a message that joined
+ * it reaches one of its slices without crossing another time or a hole.
+ */
+function joinsTurn(
+  window: TranscriptWindow,
+  ordinal: number,
+  message: RowSkeletonEntry,
+  turnId: string,
+): boolean {
+  if (message.role !== "user") return false;
+  for (const step of [-1, 1]) {
+    for (let probe = ordinal + step; ; probe += step) {
+      const entry = window.skeleton[probe];
+      if (
+        entry === undefined ||
+        entry.role === "system" ||
+        entry.createdAt !== message.createdAt
+      )
+        break;
+      if (assistantRowTurnKey(entry.rowId) === turnId) return true;
+    }
+  }
+  return false;
 }
 
 function turnKeyAt(window: TranscriptWindow, ordinal: number): string | null {
@@ -6522,10 +6561,9 @@ export function applyIndexChange(
     readonly indexRevision: number;
     readonly changes: readonly ChatIndexChange[];
     /**
-     * The turn currently streaming, if any - the store's `activeTurn`. An
-     * `updated` frame that is purely that turn's streaming echo skips the
-     * span drop (see {@link isActiveTurnStreamingEcho}); the skeleton entries
-     * it carries are folded either way.
+     * The turn currently streaming, if any - the store's `activeTurn`. It
+     * decides what an `updated` row's rewrite reaches (see
+     * {@link RewrittenRows}); its skeleton entry is folded either way.
      */
     readonly activeTurnId: string | null;
   },
@@ -6700,47 +6738,26 @@ export function applyIndexChange(
       ? reconcileSpansWithSkeleton(fenced, appendBase, appendCursor, undefined)
       : fenced;
   return finishIndexedBodySeats(
-    reconcileUpdatedBodies(reconciled, input, invalidated),
+    reconcileUpdatedBodies(reconciled, input),
     namesNewRow || !window.skeletonComplete,
   );
 }
 
 /**
- * The `updated` half of a delta's fold: drop the rewritten bodies' spans -
- * unless the frame is the ACTIVE turn's own streaming echo, whose deltas have
- * already rewritten the held records in place, in which case there is nothing
- * stale to drop and dropping anyway starves the turn's hydration for as long
- * as it streams. See {@link isActiveTurnStreamingEcho}.
+ * The `updated` half of a delta's fold, by what each rewritten row is to the
+ * turn being streamed (see {@link RewrittenRows}).
  *
- * Widened to the turn BEFORE the reach is computed: the containing-span seed
- * inside the drop is exact only when the rewritten row is hydrated, and a
- * sibling slice holding the same turn's records is the case where it is not.
- * See {@link recordSharingOrdinals}.
+ * An echoed slice drops nothing: its deltas have already rewritten the held
+ * records in place. A message that joined the turn retires its own row alone.
+ * Every other row drops the spans its records reach, widened to the turn BEFORE
+ * the reach is computed: the containing-span seed inside the drop is exact only
+ * when the rewritten row is hydrated, and a sibling slice holding the same
+ * turn's records is the case where it is not. See {@link recordSharingOrdinals}.
  *
- * ## The echo test alone, on both halves of the decision
- *
- * The store's half - whether to supersede in-flight hydration - asks exactly
- * this same question and nothing more. It once carried a second conjunct,
- * {@link holdsActiveTurnAssistantMessage}, on the reasoning that an unheld copy
- * is not being rewritten so an answer generated before those deltas must be
- * discarded. That conjunct was the starvation loop it was meant to prevent:
- * unheld is precisely the state each supersede re-created, so every echo of a
- * long turn discarded the answer for its own row and the row never hydrated.
- * The store now supersedes on the echo test alone and repairs the trailing body
- * a different way - see `chat-session-store`'s dropped-write mark, which asks
- * whether the ANSWER predates a write this client dropped rather than whether a
- * copy happens to be held at fold time.
- *
- * Holding is still what decides whether such a write was dropped at all, so the
- * scan survives in the store on that path. It is deliberately absent HERE, and
- * would be a no-op if added: {@link dropSpansForUpdatedOrdinals} drops by
- * ordinal containment, every ordinal it is given names an `assistant:` row of
- * the active turn (the entry test in {@link isActiveTurnStreamingEcho}, widened
- * along the same axis by {@link recordSharingOrdinals}), and a span covering
- * such an ordinal was served the records backing it - so "no span holds the
- * turn's assistant message" already implies "no span contains one of these
- * ordinals". Adding the scan would buy no behavioural change and would put an
- * O(records held) walk on the per-token path.
+ * Whether the window HOLDS the active turn is deliberately not asked here.
+ * Unheld is the state each drop re-creates, so gating on it starves the turn's
+ * hydration. The store repairs a body that trails a dropped write instead - see
+ * `chat-session-store`'s dropped-write mark.
  */
 function reconcileUpdatedBodies(
   window: TranscriptWindow,
@@ -6748,22 +6765,60 @@ function reconcileUpdatedBodies(
     readonly changes: readonly ChatIndexChange[];
     readonly activeTurnId: string | null;
   },
-  invalidated: readonly number[],
 ): TranscriptWindow {
-  if (
-    input.activeTurnId !== null &&
-    isActiveTurnStreamingEcho(input.changes, input.activeTurnId)
-  ) {
-    return withholdUnavailableProofForTurn(window, input.activeTurnId);
-  }
-  const affected = recordSharingOrdinals(window, invalidated);
-  if (window.skeletonComplete || invalidated.length === 0)
-    return dropSpansForUpdatedOrdinals(window, affected);
+  const { activeTurnId } = input;
+  const { echoed, joined, other } = classifyRewrittenRows(
+    window,
+    input.changes,
+    activeTurnId,
+  );
+  const written =
+    activeTurnId === null || echoed.length === 0
+      ? window
+      : withholdUnavailableProofForTurn(window, activeTurnId);
+  const retired = retireRows(written, joined);
+  if (other.length === 0) return retired;
+  const affected = recordSharingOrdinals(retired, other);
+  if (retired.skeletonComplete)
+    return dropSpansForUpdatedOrdinals(retired, affected);
   // Before the index is complete a hole can also hide a sibling whose
   // range already landed. Retire that span by the same rule as a late read.
-  const shares = partialRewriteMatcher(window, invalidated);
-  const held = window.spans.filter(shares).map((span) => span.fromOrdinal);
-  return dropSpansForUpdatedOrdinals(window, [...affected, ...held]);
+  const shares = partialRewriteMatcher(retired, other);
+  const held = retired.spans.filter(shares).map((span) => span.fromOrdinal);
+  return dropSpansForUpdatedOrdinals(retired, [...affected, ...held]);
+}
+
+/** Whether a current body is seated at this ordinal. */
+export function isOrdinalSeated(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  return window.spans.some(
+    (span) => ordinal >= span.fromOrdinal && ordinal < spanEnd(span),
+  );
+}
+
+/**
+ * Move just these rows to the stale tier: they stay drawn and read as gaps, so
+ * the planner asks for them again, while the rows beside them keep their seats.
+ */
+export function retireRows(
+  window: TranscriptWindow,
+  ordinals: readonly number[],
+): TranscriptWindow {
+  if (ordinals.length === 0) return window;
+  const retired = new Set(ordinals);
+  const kept: HydratedSpan[] = [];
+  const dropped: HydratedSpan[] = [];
+  for (const span of window.spans) {
+    partitionSpanRows(
+      window,
+      span,
+      (index) => retired.has(span.fromOrdinal + index),
+      { kept, dropped },
+    );
+  }
+  return demoteHydratedSpans(window, kept, dropped);
 }
 
 /**
@@ -6949,19 +7004,29 @@ function finishRetainedBodyRestream(
     }
     const changedAt = (index: number) =>
       restream.changed.get(span.fromOrdinal + index) === span.rowIds[index];
-    if (!span.rowIds.some((_rowId, index) => changedAt(index))) {
-      kept.push(span);
-      continue;
-    }
-    if (span.rowIds.every((_rowId, index) => changedAt(index))) {
-      dropped.push(span);
-      continue;
-    }
-    splitRetainedBodySpan(window, span, changedAt, (run, stale) => {
-      (stale ? dropped : kept).push(run);
-    });
+    partitionSpanRows(window, span, changedAt, { kept, dropped });
   }
   return demoteHydratedSpans(completed, kept, dropped);
+}
+
+/** Sort one span's rows into the tiers, splitting it only when it holds both. */
+function partitionSpanRows(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  changedAt: (index: number) => boolean,
+  tiers: { readonly kept: HydratedSpan[]; readonly dropped: HydratedSpan[] },
+): void {
+  if (!span.rowIds.some((_rowId, index) => changedAt(index))) {
+    tiers.kept.push(span);
+    return;
+  }
+  if (span.rowIds.every((_rowId, index) => changedAt(index))) {
+    tiers.dropped.push(span);
+    return;
+  }
+  splitRetainedBodySpan(window, span, changedAt, (run, stale) => {
+    (stale ? tiers.dropped : tiers.kept).push(run);
+  });
 }
 
 function splitRetainedBodySpan(
@@ -7200,7 +7265,7 @@ function demoteHydratedSpans(
  * span's" - so the live set answers only for an id the ledger does not hold.
  * It is a fallback, not a first look.
  */
-function heldMessageCopy(
+export function heldMessageCopy(
   window: TranscriptWindow,
   messageId: string,
 ): OpenMessage | null {

@@ -238,6 +238,7 @@ describe("a file edit that became a permission request", () => {
         hideReasoning: false,
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
+        drawnReplyQuote: null,
       })
         .flatMap((row) => row.units.map((unit) => unit.text))
         .join("\n");

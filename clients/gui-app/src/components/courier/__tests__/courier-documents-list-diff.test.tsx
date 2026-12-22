@@ -51,11 +51,23 @@ afterEach(() => {
 describe("document list diffs", () => {
   it("shows the exact captured hashes inline and opens the same pair in the full diff", async () => {
     const onClick = vi.fn();
-    const hash = vi.fn(() => ({ onClick, onDoubleClick: vi.fn() }));
+    const hash = vi.fn(() => ({
+      onClick,
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const opener: ChatSnapshotDiffOpener = {
-      segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulativeBundle: () => vi.fn(),
+      segment: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulative: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       hash,
     };
     const session = openDocumentTask([
@@ -96,10 +108,22 @@ describe("document list diffs", () => {
 
   it("removes every diff affordance when a later change is uncaptured", async () => {
     const opener: ChatSnapshotDiffOpener = {
-      segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulativeBundle: () => vi.fn(),
-      hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+      segment: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulative: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      hash: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
     };
     const session = openDocumentTask([
       documentArtifact("edited-doc", "ticket", "Document edited"),
@@ -151,11 +175,23 @@ describe("document list diffs", () => {
 
   it("keeps each open full-diff control inside its own row and opens its hashes", async () => {
     const onClick = vi.fn();
-    const hash = vi.fn(() => ({ onClick, onDoubleClick: vi.fn() }));
+    const hash = vi.fn(() => ({
+      onClick,
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const opener: ChatSnapshotDiffOpener = {
-      segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulativeBundle: () => vi.fn(),
+      segment: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulative: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       hash,
     };
     const session = openDocumentTask([

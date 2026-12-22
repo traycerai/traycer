@@ -537,9 +537,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         ),
       );
       expect(
-        await screen.findByText(
-          "This connector changed. Refresh Connectors and try again.",
-        ),
+        await screen.findByText("This connector changed. Try again."),
       ).toBeTruthy();
 
       phase = "second";
@@ -991,7 +989,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       );
       expect(
         await within(customRow).findByText(
-          "This connector changed. Refresh Connectors and try again.",
+          "This connector changed. Try again.",
         ),
       ).toBeTruthy();
 
@@ -1035,9 +1033,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       });
       if (!eventsConnected) expectPlainConnectRow(settledRow, "Slack");
       expect(
-        within(settledRow).queryByText(
-          "This connector changed. Refresh Connectors and try again.",
-        ),
+        within(settledRow).queryByText("This connector changed. Try again."),
       ).toBeNull();
       expect(within(settledRow).queryByRole("alert")).toBeNull();
       expect(within(settledRow).queryByText(/^Waiting for /u)).toBeNull();

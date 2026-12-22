@@ -31,6 +31,7 @@ import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-s
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
@@ -46,6 +47,7 @@ import {
   CourierBotDoingContext,
   CourierSkinContext,
   CourierWorkingContext,
+  botChatView,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import { courierBotDoing } from "@/components/courier/courier-bot-doing";
@@ -182,6 +184,7 @@ import {
 import {
   ChatDiffTargetContext,
   type ChatSnapshotDiffOpener,
+  type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import {
   ChatScrollToBlockContext,
@@ -296,7 +299,10 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useWaitingTriggerEditor } from "@/components/chat/segments/use-waiting-trigger-editor";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
-import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type {
+  EpicNodeRef,
+  SnapshotDiffTileRef,
+} from "@/stores/epics/canvas/types";
 import {
   mentionRootsFromWorktreeBinding,
   mentionRootsFromWorktreeBindingAndIntent,
@@ -360,6 +366,7 @@ import {
   chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type BotChatView,
   type ChatTranscriptJumpRequest,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -665,7 +672,14 @@ import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  DIFF_TILE_DND_TYPE,
+  type EpicCanvasDiffTileDragData,
+} from "@/components/epic-canvas/dnd/dnd";
+import {
+  tileIntent,
+  type TileOpenGesture,
+} from "@/lib/canvas/tile-open/intent";
 import { chatNoun } from "@/lib/display-title";
 import {
   useChatTitleKind,
@@ -2334,18 +2348,18 @@ type QuoteGlide = Pick<
 const NO_GLIDE: QuoteGlide = {};
 
 /**
- * The parked jump this view takes. A reply quote's jump belongs to the
- * conversation it was pressed in: another view of the chat never takes it,
- * and `retire` drops it there, so a switch while its row was being fetched
- * does not carry it across.
+ * The parked jump this view takes. A reply quote's jump belongs to the view of
+ * the chat it was pressed in: the other view never takes it, and `retire`
+ * drops it there, so a switch while its row was being fetched does not carry
+ * it across.
  */
 function useQuoteJumpForView(
   parked: ChatTranscriptJumpRequest | undefined,
-  courierSkin: boolean,
+  view: BotChatView,
   retire: (requestId: number) => void,
 ): ChatTranscriptJumpRequest | undefined {
   const foreignId =
-    parked !== undefined && parked.glide === true && !courierSkin
+    parked?.glide !== undefined && parked.glide !== view
       ? parked.requestId
       : null;
   const retireRef = useRef(retire);
@@ -2364,7 +2378,9 @@ function quoteGlideOf(
   request: ChatTranscriptJumpRequest,
   held: boolean,
 ): QuoteGlide {
-  return request.glide === true && !held ? { glide: true } : NO_GLIDE;
+  return request.glide === undefined || held
+    ? NO_GLIDE
+    : { glide: request.glide };
 }
 
 /**
@@ -2610,6 +2626,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightGeneration,
   );
   const courierSkin = useCourierChatSkin(view.node.id);
+  const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
@@ -2918,7 +2935,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   );
   const transcriptJump = useQuoteJumpForView(
     parkedTranscriptJump,
-    courierSkin,
+    quoteView,
     (requestId) => {
       consumeTranscriptJump(hostId, props.node.id, requestId);
       requestTranscriptOrdinal(null);
@@ -3236,158 +3253,97 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     props.node.id,
     requestTranscriptOrdinal,
   ]);
-  // Canvas-owned implementation of the chat file-change click contract. The
-  // chat components receive only inert row handlers; they do not know about
-  // canvas stores, tab ids, or tile factories. A diff reads the chat where
-  // this view does, and keeps the host the chat lives on for its reason.
+  // Canvas-owned implementation of the chat file-change contract. The chat
+  // components receive only inert row targets; they do not know about canvas
+  // stores, tab ids, or tile factories. A diff reads the chat where this view
+  // does, and keeps the host the chat lives on for its reason.
   const diffChatHostId = view.chatHostId;
-  const diffOpener = useMemo<ChatSnapshotDiffOpener>(
-    () => ({
-      segment: (request) => {
-        const tile = withSnapshotDiffChatHost(
-          makeSnapshotSegmentDiffTile({
-            hostId,
-            chatId: view.node.id,
-            sourceBlockIds: request.sourceBlockIds,
-            filePath: request.filePath,
-            beforeHash: request.beforeHash,
-            afterHash: request.afterHash,
-          }),
-          diffChatHostId,
-        );
-        return {
-          onClick: () =>
-            openTile(
-              tileIntent(
-                tile,
-                { tabId: view.viewTabId },
-                "single",
-                "direct_ui",
-              ),
-              "user",
-            ),
-          onDoubleClick: () =>
-            openTile(
-              tileIntent(
-                tile,
-                { tabId: view.viewTabId },
-                "double",
-                "direct_ui",
-              ),
-              "user",
-            ),
-        };
-      },
-      cumulative: (filePath) => {
-        const tile = withSnapshotDiffChatHost(
-          makeSnapshotCumulativeDiffTile({
-            hostId,
-            chatId: view.node.id,
-            filePath,
-          }),
-          diffChatHostId,
-        );
-        return {
-          onClick: () =>
-            openTile(
-              tileIntent(
-                tile,
-                { tabId: view.viewTabId },
-                "single",
-                "direct_ui",
-              ),
-              "user",
-            ),
-          onDoubleClick: () =>
-            openTile(
-              tileIntent(
-                tile,
-                { tabId: view.viewTabId },
-                "double",
-                "direct_ui",
-              ),
-              "user",
-            ),
-        };
-      },
+  const diffOpener = useMemo<ChatSnapshotDiffOpener>(() => {
+    const chat = { hostId, chatId: view.node.id };
+    const openDiff = (tile: SnapshotDiffTileRef, gesture: TileOpenGesture) =>
+      openTile(
+        tileIntent(tile, { tabId: view.viewTabId }, gesture, "direct_ui"),
+        "user",
+      );
+    const dragDataOf = (
+      tile: SnapshotDiffTileRef,
+    ): EpicCanvasDiffTileDragData => ({
+      kind: DIFF_TILE_DND_TYPE,
+      epicId: view.currentEpicId,
+      viewTabId: view.viewTabId,
+      tile,
+    });
+    const rowTarget = (diff: SnapshotDiffTileRef): DiffRowTarget => {
+      const tile = withSnapshotDiffChatHost(diff, diffChatHostId);
+      return {
+        onClick: () => openDiff(tile, "single"),
+        onDoubleClick: () => openDiff(tile, "double"),
+        dragData: dragDataOf(tile),
+      };
+    };
+    return {
+      segment: (request) =>
+        rowTarget(makeSnapshotSegmentDiffTile({ ...chat, ...request })),
+      cumulative: (filePath) =>
+        rowTarget(makeSnapshotCumulativeDiffTile({ ...chat, filePath })),
       cumulativeBundle: (filePaths) => {
         const tile = withSnapshotDiffChatHost(
-          makeSnapshotCumulativeBundleDiffTile({
-            hostId,
-            chatId: view.node.id,
-            filePaths,
-          }),
-          diffChatHostId,
-        );
-        return () =>
-          openTile(
-            tileIntent(
-              tile,
-              { tabId: view.viewTabId },
-              "explicit",
-              "direct_ui",
-            ),
-            "user",
-          );
-      },
-      hash: (request) => {
-        const tile = withSnapshotDiffChatHost(
-          makeSnapshotHashDiffTile({
-            hostId,
-            chatId: view.node.id,
-            filePath: request.filePath,
-            beforeHash: request.beforeHash,
-            afterHash: request.afterHash,
-            title: request.title,
-          }),
+          makeSnapshotCumulativeBundleDiffTile({ ...chat, filePaths }),
           diffChatHostId,
         );
         return {
-          onClick: () =>
-            openTile(
-              tileIntent(
-                tile,
-                { tabId: view.viewTabId },
-                "single",
-                "direct_ui",
-              ),
-              "user",
-            ),
-          onDoubleClick: () =>
-            openTile(
-              tileIntent(
-                tile,
-                { tabId: view.viewTabId },
-                "double",
-                "direct_ui",
-              ),
-              "user",
-            ),
+          onClick: () => openDiff(tile, "explicit"),
+          dragData: dragDataOf(tile),
         };
       },
-    }),
-    [diffChatHostId, hostId, openTile, view.node.id, view.viewTabId],
-  );
+      hash: (request) =>
+        rowTarget(makeSnapshotHashDiffTile({ ...chat, ...request })),
+    };
+  }, [
+    diffChatHostId,
+    hostId,
+    openTile,
+    view.currentEpicId,
+    view.node.id,
+    view.viewTabId,
+  ]);
 
-  // In a bot's chat or thread drawn as its conversation, a reply's quote
-  // takes the reader to the message it answers through this tile's own
-  // transcript jump, keyed as the tile consumes it, so the jump lands here and
-  // nowhere else the chat is open. The Detailed view draws quotes as written.
-  // The landing scrolls visibly there, so the reader sees which way they went.
+  // In a bot's chat or thread, in either view, a reply's quote takes the
+  // reader to the message it answers through this tile's own transcript jump,
+  // keyed as the tile consumes it, so the jump lands here and nowhere else the
+  // chat is open, and only in the view it was pressed in. The landing scrolls
+  // visibly, so the reader sees which way they went. Any other chat draws a
+  // quote as written.
   const requestTileGlideJump = useChatTranscriptJumpStore(
     (s) => s.requestTileGlideJump,
   );
   const quoteJumpTarget = useCallback(
     (target: ChatTranscriptJumpTarget) => {
-      requestTileGlideJump(hostId, view.node.id, view.node.instanceId, target);
+      requestTileGlideJump(hostId, view.node.id, view.node.instanceId, {
+        target,
+        view: quoteView,
+      });
     },
-    [hostId, requestTileGlideJump, view.node.id, view.node.instanceId],
+    [
+      hostId,
+      quoteView,
+      requestTileGlideJump,
+      view.node.id,
+      view.node.instanceId,
+    ],
+  );
+  const identifyPerson = usePersonIdentityResolver();
+  const memberName = useCallback(
+    (memberId: string): string | null =>
+      identifyPerson(memberId)?.displayName ?? null,
+    [identifyPerson],
   );
   const quoteJump = useChatQuoteJumpValue({
-    enabled: courierSkin,
+    enabled: courierChat,
     jump: quoteJumpTarget,
     messages: view.messages,
     transcriptWindow: view.transcriptWindow,
+    memberName,
   });
 
   // Where text typed while the window was starting can be delivered: this
@@ -7601,7 +7557,9 @@ export function ChatSessionMessagesSurface(
                     </CourierConversationScope>
                   </TileFindContext>
                 ) : (
-                  messagesView
+                  <DetailedBotScope chatId={props.node.id}>
+                    {messagesView}
+                  </DetailedBotScope>
                 )}
               </ChatMarkdownLinkProvider>
             </ThinkingTokensSourceContext.Provider>

@@ -16,7 +16,7 @@ describe("useChatTranscriptJumpStore glide requests", () => {
     useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   });
 
-  it("requestTileGlideJump parks a tile-scoped request with glide: true and an advancing requestId", () => {
+  it("requestTileGlideJump parks a tile-scoped request with the view it was pressed in and an advancing requestId", () => {
     const firstTarget: ChatTranscriptJumpTarget = {
       kind: "block",
       blockId: "send-1",
@@ -29,13 +29,16 @@ describe("useChatTranscriptJumpStore glide requests", () => {
 
     useChatTranscriptJumpStore
       .getState()
-      .requestTileGlideJump(HOST_ID, CHAT_ID, TILE_ID, firstTarget);
+      .requestTileGlideJump(HOST_ID, CHAT_ID, TILE_ID, {
+        target: firstTarget,
+        view: "conversation",
+      });
     const first = useChatTranscriptJumpStore.getState().requestsByChatId[key];
 
     expect(first).toMatchObject({
       target: firstTarget,
       tileInstanceId: TILE_ID,
-      glide: true,
+      glide: "conversation",
     });
     expect(typeof first?.requestId).toBe("number");
     expect(chatTranscriptJumpForTile(first, TILE_ID)).toEqual(first);
@@ -43,13 +46,16 @@ describe("useChatTranscriptJumpStore glide requests", () => {
 
     useChatTranscriptJumpStore
       .getState()
-      .requestTileGlideJump(HOST_ID, CHAT_ID, TILE_ID, secondTarget);
+      .requestTileGlideJump(HOST_ID, CHAT_ID, TILE_ID, {
+        target: secondTarget,
+        view: "conversation",
+      });
     const second = useChatTranscriptJumpStore.getState().requestsByChatId[key];
 
     expect(second).toMatchObject({
       target: secondTarget,
       tileInstanceId: TILE_ID,
-      glide: true,
+      glide: "conversation",
     });
     expect(second?.requestId).toBeGreaterThan(first?.requestId ?? 0);
   });

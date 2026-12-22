@@ -7,7 +7,7 @@ import {
   ARTIFACT_TAB_DND_TYPE,
   BROWSER_TILE_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
@@ -40,20 +40,29 @@ import {
   sameChatIdentity,
   taskChatIdentity,
 } from "@/components/task-bots/chat-authority";
-import { getBasename } from "@/lib/path/cross-platform-path";
+import { getBasename, isAbsolutePath } from "@/lib/path/cross-platform-path";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { workspaceFileRefFromLinkPath } from "@/components/epic-canvas/workspace-file/workspace-file-link-ref";
 import {
   WORKSPACE_FILE_TAB_KIND,
+  isGitDiffTileRef,
+  isPrDiffTileRef,
   type EpicCanvasTileRef,
+  type GitDiffTileRef,
+  type PrDiffTileRef,
+  type SnapshotDiffTileRef,
+  type WorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 
 /**
- * The message box a drop lands on: the host its chat runs on, and the chat
- * itself (`null` for a box with no chat yet).
+ * The message box a drop lands on: the host its chat runs on, the chat itself
+ * (`null` for a box with no chat yet), and the folders its @-menu offers files
+ * from.
  */
 export interface ComposerMentionDropBox {
   readonly hostId: string;
   readonly chatId: string | null;
+  readonly mentionRoots: ReadonlyArray<string>;
 }
 
 /**
@@ -234,22 +243,63 @@ function pathMentionAttachment(args: {
   };
 }
 
-function gitDiffMention(
-  source: Extract<
-    EpicCanvasDragSourceData,
-    { readonly kind: typeof GIT_DIFF_TILE_DND_TYPE }
-  >,
-  targetHostId: string,
-): MentionAttachment | null {
-  if (source.tile.hostId !== targetHostId || source.tile.diff.kind !== "file") {
-    return null;
-  }
+function workspaceFileMention(ref: WorkspaceFileRef): FileMentionAttachment {
   return pathMentionAttachment({
     pathKind: "file",
-    workspacePath: source.tile.diff.runningDir,
-    relPath: source.tile.diff.filePath,
-    label: getBasename(source.tile.diff.filePath),
+    workspacePath: ref.workspacePath,
+    relPath: ref.filePath,
+    label: ref.name,
   });
+}
+
+function gitDiffMention(
+  tile: GitDiffTileRef,
+  targetHostId: string,
+): MentionAttachment | null {
+  if (tile.hostId !== targetHostId || tile.diff.kind !== "file") return null;
+  return pathMentionAttachment({
+    pathKind: "file",
+    workspacePath: tile.diff.runningDir,
+    relPath: tile.diff.filePath,
+    label: getBasename(tile.diff.filePath),
+  });
+}
+
+/**
+ * The file a chat changed, when it is in one of the box's folders; a relative
+ * path, which an imported chat can hold, does not say which folder it is in.
+ * Neither a diff of many files nor an artifact's diff (`snapshot-hash`) is one
+ * file the @-menu offers.
+ */
+function snapshotDiffMention(
+  tile: SnapshotDiffTileRef,
+  target: ComposerMentionDropBox,
+): MentionAttachment | null {
+  if ((tile.chatHostId ?? tile.hostId) !== target.hostId) return null;
+  if (
+    tile.diff.kind !== "snapshot-segment" &&
+    tile.diff.kind !== "snapshot-cumulative"
+  ) {
+    return null;
+  }
+  if (!isAbsolutePath(tile.diff.filePath)) return null;
+  const file = workspaceFileRefFromLinkPath(
+    target.hostId,
+    target.mentionRoots,
+    tile.diff.filePath,
+  );
+  return file === null ? null : workspaceFileMention(file);
+}
+
+/** The one file a diff is of; a diff of many files is no message context. */
+function diffMention(
+  tile: GitDiffTileRef | SnapshotDiffTileRef | PrDiffTileRef,
+  target: ComposerMentionDropBox,
+): MentionAttachment | null {
+  if (isPrDiffTileRef(tile)) return null;
+  return isGitDiffTileRef(tile)
+    ? gitDiffMention(tile, target.hostId)
+    : snapshotDiffMention(tile, target);
 }
 
 function activeAgentMention(
@@ -319,12 +369,7 @@ function canvasTabMention(
   switch (ref.type) {
     case WORKSPACE_FILE_TAB_KIND:
       if (ref.hostId !== target.hostId) return null;
-      return pathMentionAttachment({
-        pathKind: "file",
-        workspacePath: ref.workspacePath,
-        relPath: ref.filePath,
-        label: ref.name,
-      });
+      return workspaceFileMention(ref);
     case "chat":
       if (ref.hostId !== target.hostId) return null;
       return chatMention(source.epicId, ref.id, target);
@@ -366,12 +411,7 @@ export function mentionAttachmentFromDragSource(
       return sidebarNodeMention(source, target);
     case WORKSPACE_FILE_DND_TYPE:
       if (source.ref.hostId !== targetHostId) return null;
-      return pathMentionAttachment({
-        pathKind: "file",
-        workspacePath: source.ref.workspacePath,
-        relPath: source.ref.filePath,
-        label: source.ref.name,
-      });
+      return workspaceFileMention(source.ref);
     case WORKSPACE_FOLDER_DND_TYPE:
       if (source.hostId !== targetHostId) return null;
       return pathMentionAttachment({
@@ -380,8 +420,8 @@ export function mentionAttachmentFromDragSource(
         relPath: source.folderPath,
         label: source.name,
       });
-    case GIT_DIFF_TILE_DND_TYPE:
-      return gitDiffMention(source, targetHostId);
+    case DIFF_TILE_DND_TYPE:
+      return diffMention(source.tile, target);
     case CHAT_ARTIFACT_DND_TYPE:
       return chatArtifactMention(source, targetHostId);
     case ACTIVE_AGENT_DND_TYPE:
