@@ -1325,10 +1325,11 @@ export class DesktopRunnerHost implements IRunnerHost {
   }
 
   async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+    const fence = this.adoptedListingFenceSeq;
     const result = await this.bridge.listRegisteredHosts(bearerToken);
     if (result.kind !== "ok") return result;
     if (result.adoptedInFleet === true) {
-      this.adoptedListings.set(result.response, this.adoptedListingFenceSeq);
+      this.adoptedListings.set(result.response, fence);
     }
     return { kind: "ok", response: result.response };
   }

@@ -4648,6 +4648,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
       response: { hosts: [remoteHost] },
     });
     await expect(joined).resolves.toEqual({
+      kind: "result",
       result: {
         kind: "ok",
         response: { hosts: [remoteHost] },
@@ -4694,6 +4695,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     const claimed = fleet.joinPendingVerificationRead(verifiedSnapshot);
     expect(claimed).not.toBeNull();
     await expect(claimed).resolves.toEqual({
+      kind: "result",
       result: {
         kind: "ok",
         response: { hosts: [remoteHost] },
@@ -4703,6 +4705,108 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     // One-shot: a subsequent call must fetch fresh rows.
     expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
     expect(registry.calls).toHaveLength(1);
+
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("reissues initial discovery when a verified bearer rotates during await readLocalHostId() before listRegisteredHosts starts", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fetchedTokens: string[] = [];
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: (_authnBaseUrl, bearerToken) => {
+        fetchedTokens.push(bearerToken);
+        return registry.fetch();
+      },
+    });
+    const engine = openPoolEngine(identity, fleet);
+
+    // Verification starts read #0 with token-1 (suspended at await readLocalHostId),
+    // then immediately rotates verified token-1 -> verified token-2 before
+    // listRegisteredHosts is ever invoked for token-1.
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+
+    await registry.started(0);
+    expect(fetchedTokens).toEqual(["token-2"]);
+
+    const settled = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await settled;
+
+    expect(registry.calls).toHaveLength(1);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    engine.dispose();
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("settles a joined verification read as superseded and clears pending join when an ordinary refresh starts", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const supersededDropped = deferred<void>();
+    const fleet = new DesktopHostFleetSource({
+      authnBaseUrl: "http://localhost:5005",
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+      publishRegistryResponse: () => undefined,
+      now: () => 1_000,
+      log: {
+        ...silentLog,
+        debug: (message) => {
+          if (
+            message.includes(
+              "dropped a superseded registry read before publish",
+            )
+          ) {
+            supersededDropped.resolve();
+          }
+        },
+      },
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const joined = fleet.joinPendingVerificationRead(verifiedSnapshot);
+    expect(joined).not.toBeNull();
+
+    // Ordinary refresh starts (e.g. after host removal): it clears the pending
+    // verification read and settles any joined waiter as superseded rather than
+    // synthetic network-error.
+    const ordinaryRefresh = fleet.refresh();
+    await registry.started(1);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+    await expect(joined).resolves.toEqual({ kind: "superseded" });
+
+    // Even when ordinary refresh B resolves before stale verification read A,
+    // no stale completedVerificationRead is published for later callers.
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await expect(ordinaryRefresh).resolves.toEqual({ kind: "published" });
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("removed-host")] },
+    });
+    await supersededDropped.promise;
+    expect(fleet.snapshot().hosts).toEqual([]);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
 
     fleet.dispose();
     identity.dispose();

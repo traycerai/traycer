@@ -2396,4 +2396,53 @@ describe("DesktopRunnerHost.fleetHoldsListing", () => {
 
     host.dispose();
   });
+
+  it("rejects adoptedInFleet when auth session changes while listRegisteredHosts is in flight", async () => {
+    let fireAuthChange: () => void = () => undefined;
+    const fake = buildFakeBridge(null);
+    const pending = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly response: { hosts: [] };
+      readonly adoptedInFleet: true;
+    }>();
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts: vi.fn(() => pending.promise),
+        windows: {
+          ...fake.bridge.windows,
+          authSession: {
+            ...fake.bridge.windows.authSession,
+            onChange: (handler) => {
+              fireAuthChange = () => {
+                handler({
+                  status: "signed-out",
+                  token: null,
+                  profile: null,
+                  credentialVersion: 1,
+                });
+              };
+              return { dispose: () => undefined };
+            },
+          },
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    const inFlight = host.listRegisteredHosts("token-1");
+    fireAuthChange();
+    pending.resolve({
+      kind: "ok",
+      response: { hosts: [] },
+      adoptedInFleet: true,
+    });
+
+    const result = await inFlight;
+    expect(result).toEqual({ kind: "ok", response: { hosts: [] } });
+    if (result.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(result.response)).toBe(false);
+
+    host.dispose();
+  });
 });

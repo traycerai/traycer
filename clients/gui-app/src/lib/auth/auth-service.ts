@@ -1371,11 +1371,12 @@ export class AuthService
     SESSION_RECOVERY_INITIAL_DELAY_MS;
   private provisionalValidationPending: {
     readonly stored: StoredCredentials;
-    readonly provisional: AuthenticatedUser;
+    readonly provisionalUserId: string;
     readonly startGeneration: number;
     readonly credentialGeneration: number;
   } | null = null;
-  private provisionalValidationInFlight: boolean = false;
+  private provisionalValidationRunId: number = 0;
+  private provisionalValidationInFlightRunId: number | null = null;
   private provisionalValidationRerunRequested: boolean = false;
   // Set when authn issued a TERMINAL verdict on the stored refresh token - a
   // rejection, as opposed to an unreachable authn. `settleSessionRecovery`
@@ -1802,12 +1803,14 @@ export class AuthService
             snapshot.desktopAvatar !== undefined))
       ) {
         const { userId, userName, email } = snapshot.profile;
-        this.applyUnverifiedSession({
+        const applied = this.applyUnverifiedSession({
           token: snapshot.token,
           user: { id: userId, name: userName, email },
           desktopAvatar: snapshot.desktopAvatar,
         });
-        this.scheduleSessionRecovery("desktop-local-session");
+        if (applied || !this.hasVerifiedSession()) {
+          this.scheduleSessionRecovery("desktop-local-session");
+        }
       }
       return;
     }
@@ -2134,7 +2137,11 @@ export class AuthService
         // silently narrow that guard to the part of the flow that no longer
         // contains the validation.
         settlesInBackground = true;
-        void this.settleProvisionalSession(stored, provisional, startGeneration)
+        void this.settleProvisionalSession(
+          stored,
+          provisional.user.id,
+          startGeneration,
+        )
           // `validateToken` is unguarded on the awaited path too, where a
           // rejection escapes into `start()`'s caller. Nothing awaits this
           // one, so the same rejection would surface as a process-level
@@ -2267,18 +2274,22 @@ export class AuthService
    */
   private async settleProvisionalSession(
     stored: StoredCredentials,
-    provisional: AuthenticatedUser,
+    provisionalUserId: string,
     startGeneration: number,
   ): Promise<void> {
     const credentialGeneration = this.getCredentialGeneration();
-    this.provisionalValidationInFlight = true;
+    const runId = (this.provisionalValidationRunId += 1);
+    this.provisionalValidationInFlightRunId = runId;
     try {
       const outcome = await this.validateToken(stored.token);
       if (
         this.shouldStopStartFlow(startGeneration) ||
-        !this.currentBearerIs(stored.token)
+        !this.currentBearerIs(stored.token) ||
+        this.getCredentialGeneration() !== credentialGeneration
       ) {
-        this.clearProvisionalValidationRetry();
+        if (this.provisionalValidationRunId === runId) {
+          this.clearProvisionalValidationRetry();
+        }
         return;
       }
 
@@ -2290,19 +2301,11 @@ export class AuthService
         // `revalidateLiveSession` already applies to a validated live session:
         // project the entitlement, and re-sign-in only when the bearer turns out
         // to name a different user.
-        // The same bearer can still have been demoted while authn answered (a
-        // revocation withdraws the verdict and latches without rotating), and
-        // that newer state outranks this verdict, which then writes nothing.
-        // Every bearer change advances the credential generation, a same-token
-        // demotion included.
         this.clearProvisionalValidationRetry();
-        if (this.getCredentialGeneration() !== credentialGeneration) {
-          return;
-        }
         this.commitSubscriptionStatus(
           outcome.user.userSubscription.subscriptionStatus,
         );
-        if (outcome.user.user.id !== provisional.user.id) {
+        if (outcome.user.user.id !== provisionalUserId) {
           this.applySignedIn(stored.token, outcome.user, undefined, null);
           return;
         }
@@ -2333,13 +2336,10 @@ export class AuthService
           "[auth] provisional session could not be validated at startup",
           {},
         );
-        if (
-          this.currentProfile?.displayCachedAvatar === true &&
-          this.getCredentialGeneration() === credentialGeneration
-        ) {
+        if (this.currentProfile?.displayCachedAvatar === true) {
           this.scheduleProvisionalValidationRetry({
             stored,
-            provisional,
+            provisionalUserId,
             startGeneration,
             credentialGeneration,
           });
@@ -2368,16 +2368,18 @@ export class AuthService
         "startup:provisional",
       );
     } finally {
-      this.provisionalValidationInFlight = false;
-      if (this.provisionalValidationRerunRequested) {
-        this.provisionalValidationRerunRequested = false;
-        const pending = this.provisionalValidationPending;
-        if (
-          pending !== null &&
-          !this.disposed &&
-          this.isProvisionalRetryStillRelevant(pending)
-        ) {
-          this.replaceProvisionalValidationRetry(pending);
+      if (this.provisionalValidationInFlightRunId === runId) {
+        this.provisionalValidationInFlightRunId = null;
+        if (this.provisionalValidationRerunRequested) {
+          this.provisionalValidationRerunRequested = false;
+          const pending = this.provisionalValidationPending;
+          if (
+            pending !== null &&
+            !this.disposed &&
+            this.isProvisionalRetryStillRelevant(pending)
+          ) {
+            this.replaceProvisionalValidationRetry(pending);
+          }
         }
       }
     }
@@ -2875,7 +2877,6 @@ export class AuthService
 
   /** Disarm the loop and reset the backoff - the session state is settled. */
   private settleSessionRecovery(reason: string): void {
-    this.clearProvisionalValidationRetry();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
@@ -2890,11 +2891,6 @@ export class AuthService
     this.sessionRecoveryRerunRequested = false;
   }
 
-  /**
-   * One recovery tick: re-read the file, validate access-only, and either
-   * adopt, spend through the locked rotate, or re-arm. Stands down for a live
-   * session, an interactive attempt, or an emptied file.
-   */
   private isProvisionalRetryStillRelevant(pending: {
     readonly stored: StoredCredentials;
     readonly startGeneration: number;
@@ -2910,7 +2906,7 @@ export class AuthService
 
   private scheduleProvisionalValidationRetry(pending: {
     readonly stored: StoredCredentials;
-    readonly provisional: AuthenticatedUser;
+    readonly provisionalUserId: string;
     readonly startGeneration: number;
     readonly credentialGeneration: number;
   }): void {
@@ -2936,7 +2932,7 @@ export class AuthService
       }
       void this.settleProvisionalSession(
         current.stored,
-        current.provisional,
+        current.provisionalUserId,
         current.startGeneration,
       ).catch((error: unknown) => {
         appLogger.warn("[auth] provisional session validation retry threw", {
@@ -2948,7 +2944,7 @@ export class AuthService
 
   private replaceProvisionalValidationRetry(pending: {
     readonly stored: StoredCredentials;
-    readonly provisional: AuthenticatedUser;
+    readonly provisionalUserId: string;
     readonly startGeneration: number;
     readonly credentialGeneration: number;
   }): void {
@@ -2971,7 +2967,7 @@ export class AuthService
     if (pending === null || !this.isProvisionalRetryStillRelevant(pending)) {
       return;
     }
-    if (this.provisionalValidationInFlight) {
+    if (this.provisionalValidationInFlightRunId !== null) {
       this.provisionalValidationRerunRequested = true;
       return;
     }
@@ -2988,6 +2984,11 @@ export class AuthService
     this.provisionalValidationRerunRequested = false;
   }
 
+  /**
+   * One recovery tick: re-read the file, validate access-only, and either
+   * adopt, spend through the locked rotate, or re-arm. Stands down for a live
+   * session, an interactive attempt, or an emptied file.
+   */
   private async runSessionRecovery(generation: number): Promise<void> {
     if (!this.isIdentityCurrent(generation)) {
       return;
@@ -3452,6 +3453,7 @@ export class AuthService
       // recovery loop stands down for the same reason (explicit intent settles
       // it - nothing to recover after a deliberate sign-out).
       this.refreshScheduler.stop();
+      this.clearProvisionalValidationRetry();
       this.settleSessionRecovery("explicit-sign-out");
       this.clearReconcileRetry();
       this.clearPendingTimeout();
@@ -5771,6 +5773,21 @@ export class AuthService
       return { status: "transient" };
     }
     this.rotateLiveBearer(userId, pair.token);
+    if (this.currentProfile?.displayCachedAvatar === true) {
+      // A same-user rotation replaced the cached provisional bearer before
+      // `/api/v3/user` confirmed it, so any retry armed for the old bearer is
+      // now superseded. Validate the replacement bearer right away (arming its
+      // own bounded retry on network-error) so desktop main does not stay
+      // unverified behind the retained `displayCachedAvatar` mark.
+      this.clearProvisionalValidationRetry();
+      void this.settleProvisionalSession(pair, userId, generation).catch(
+        (error: unknown) => {
+          appLogger.warn("[auth] provisional post-rotation validation threw", {
+            error: describeLogError(error),
+          });
+        },
+      );
+    }
     return { status: "rotated", token: pair.token };
   }
 
@@ -6211,6 +6228,18 @@ export class AuthService
         // Same-user adopt (external sibling rotation or a self-write echo that
         // raced past the pre-validate no-op): rotate the lease in place.
         this.rotateLiveBearer(liveUserId, stored.token);
+        if (
+          this.currentProfile?.displayCachedAvatar === true &&
+          !this.disposed &&
+          this.currentBearer === stored.token
+        ) {
+          this.clearProvisionalValidationRetry();
+          this.commitSubscriptionStatus(
+            outcome.user.userSubscription.subscriptionStatus,
+          );
+          this.reprojectSameUserIdentity(outcome.user);
+          this.cacheValidatedIdentity(outcome.user);
+        }
         return;
       }
       // Signed-out → present, or account switch: full signed-in projection.
@@ -7215,6 +7244,7 @@ export class AuthService
     // verdict. See the announcement at the end of this method.
     const heldVerdict = this.hasVerifiedSession();
     this.settleSessionRecovery("signed-in");
+    this.clearProvisionalValidationRetry();
     // A session being established IS the recovery: any prior transient error
     // (store-unavailable, session-expired) is stale the moment a bearer
     // lands - including on the automatic watcher/recovery paths that never
@@ -7389,6 +7419,7 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    this.clearProvisionalValidationRetry();
     const outgoingFact =
       this.currentBearer !== null && this.currentProfile !== null
         ? this.localCredentialRemoval
@@ -7773,6 +7804,7 @@ export class AuthService
       return;
     }
     const profile = this.profileFromUser(user);
+    this.clearProvisionalValidationRetry();
     const contextMetadata = this.contextMetadataFromUser(user);
     const shareableTeams = projectShareableTeams(user);
     // Keyed by id, not by INDEX. `projectShareableTeams` preserves the server's
@@ -8035,6 +8067,7 @@ export class AuthService
     // `applySignedIn` clears the latch when authn accepts something again.
     this.setSessionRecoveryTerminallyRejected(loss);
     this.settleSessionRecovery("terminal-verdict");
+    this.clearProvisionalValidationRetry();
     // Read BEFORE the projection commits: this is the only moment the two
     // states are distinguishable, and only a session that HELD a verdict is
     // losing one.
@@ -8214,6 +8247,7 @@ export class AuthService
     // "no unverified session carries a running refresh scheduler", which holds
     // for a caller added later without that caller having to know it.
     this.refreshScheduler.stop();
+    this.clearProvisionalValidationRetry();
     // COMMIT BEFORE EMIT, for the same reason `applySignedIn` documents at
     // length: the context transition below announces synchronously and its
     // listeners fetch, so every ambient auth read they can reach must already

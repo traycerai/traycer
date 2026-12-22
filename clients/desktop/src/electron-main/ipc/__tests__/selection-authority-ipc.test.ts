@@ -1676,6 +1676,143 @@ describe("an offline start", () => {
       bridge.dispose();
     }
   });
+
+  it("falls back to a fresh fenced list instead of network-error when a newer same-session refresh supersedes a joined verification read", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+    await flushIo();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const verificationRead = Promise.withResolvers<HostListFetchResult>();
+      const freshHost = buildHostListItem("fresh-host");
+      const staleHost = buildHostListItem("stale-host");
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock
+        .mockImplementationOnce(() => verificationRead.promise)
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [freshHost] } })
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: { hosts: [freshHost] },
+        });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      await vi.waitFor(() => {
+        expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+          callsBefore + 1,
+        );
+      });
+
+      const rendererListPromise = invokeHandler(
+        RunnerHostInvoke.listRegisteredHosts,
+      )(sender(101), token);
+
+      // A newer same-session refresh starts and resolves before the
+      // verification read completes.
+      await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
+        kind: "published",
+      });
+
+      // Renderer receives fresh rows via fallback — never a synthetic network-error.
+      await expect(rendererListPromise).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [freshHost] },
+      });
+
+      // Stale verification read A resolves last and is dropped.
+      verificationRead.resolve({
+        kind: "ok",
+        response: { hosts: [staleHost] },
+      });
+      await flushIo();
+      expect(await listedHostIds(101)).toEqual(["fresh-host"]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("does not let a post-refresh listRegisteredHosts join a pre-refresh in-flight verification read", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+    await flushIo();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const preRemovalRead = Promise.withResolvers<HostListFetchResult>();
+      const removedHost = buildHostListItem("removed-host");
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock
+        .mockImplementationOnce(() => preRemovalRead.promise)
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [] } })
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [] } });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      await vi.waitFor(() => {
+        expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+          callsBefore + 1,
+        );
+      });
+
+      // Host removal triggers refreshFleet while the pre-removal verification
+      // read is still in flight.
+      await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
+        kind: "published",
+      });
+
+      // Post-removal listRegisteredHosts must fetch fresh rows omitting the
+      // removed host rather than joining preRemovalRead.
+      await expect(
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+      ).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [] },
+      });
+      preRemovalRead.resolve({
+        kind: "ok",
+        response: { hosts: [removedHost] },
+      });
+      await flushIo();
+      expect(await listedHostIds(101)).toEqual([]);
+    } finally {
+      bridge.dispose();
+    }
+  });
 });
 
 describe("selection authority IPC binding", () => {

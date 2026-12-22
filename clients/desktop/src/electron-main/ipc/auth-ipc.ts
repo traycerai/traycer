@@ -1318,29 +1318,31 @@ export function registerAuthIpc(
         if (bridge.authSession.get() !== session) {
           return { kind: "network-error" };
         }
-        if (joinedOutcome.result.kind !== "ok") {
-          return joinedOutcome.result;
+        if (joinedOutcome.kind === "result") {
+          if (joinedOutcome.result.kind !== "ok") {
+            return joinedOutcome.result;
+          }
+          const admittedHosts = joinedOutcome.result.response.hosts.filter(
+            (host) =>
+              isHostKeyRowAdmitted(
+                host.hostId,
+                host.publicKey,
+                host.pqPublicKey ?? null,
+              ),
+          );
+          const allStillAdmitted =
+            admittedHosts.length === joinedOutcome.result.response.hosts.length;
+          return {
+            kind: "ok",
+            response: {
+              ...joinedOutcome.result.response,
+              hosts: admittedHosts,
+            },
+            ...(joinedOutcome.adoptedInFleet && allStillAdmitted
+              ? { adoptedInFleet: true as const }
+              : {}),
+          };
         }
-        const admittedHosts = joinedOutcome.result.response.hosts.filter(
-          (host) =>
-            isHostKeyRowAdmitted(
-              host.hostId,
-              host.publicKey,
-              host.pqPublicKey ?? null,
-            ),
-        );
-        const allStillAdmitted =
-          admittedHosts.length === joinedOutcome.result.response.hosts.length;
-        return {
-          kind: "ok",
-          response: {
-            ...joinedOutcome.result.response,
-            hosts: admittedHosts,
-          },
-          ...(joinedOutcome.adoptedInFleet && allStillAdmitted
-            ? { adoptedInFleet: true as const }
-            : {}),
-        };
       }
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,

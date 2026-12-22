@@ -804,7 +804,7 @@ describe("AuthService provisional boot session", () => {
       expect(emissions).toBe(2);
     });
 
-    it("C13b: desktop provisional network-error retries validation on backoff and clears displayCachedAvatar once authn answers so main can verify", async () => {
+    it("C13b: desktop provisional network-error retries validation on backoff even after restoreLocal echoes an unverified avatar snapshot", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
@@ -829,6 +829,28 @@ describe("AuthService provisional boot session", () => {
       expect(useAuthStore.getState().status).toBe("signed-in");
       expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
 
+      // Main echoes restoreLocal's unverified cached-avatar snapshot while the
+      // initial validation is failing. That echo must not arm an ordinary
+      // recovery tick whose already-signed-in settle cancels the provisional
+      // validation retry.
+      await vi.advanceTimersByTimeAsync(800);
+      await service.ingestProjectedSessionSnapshot({
+        status: "unverified",
+        token: "persisted-token",
+        profile: {
+          userId: "user-1",
+          userName: "user-1 display",
+          email: "user-1@example.com",
+          avatarUrl: null,
+        },
+        contextMetadata: null,
+        signedOutCause: null,
+        desktopAvatar: {
+          userName: "user-1 display",
+          avatarUrl: null,
+        },
+      });
+
       // Exhaust initial validation attempts -> network-error arms bounded retry.
       for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
         await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
@@ -850,6 +872,108 @@ describe("AuthService provisional boot session", () => {
       expect(service.currentSubscriptionStatus()).toBe("PRO");
       expect(snapshots.length).toBeGreaterThan(emissionsBeforeRecovery);
       expect(snapshots.at(-1)).toBe(false);
+    });
+
+    it("C13c: same-user proactive rotation while provisional validates the replacement bearer instead of stranding displayCachedAvatar", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const { service, host } = makeService();
+      const nearExpiryPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 120,
+          iat: Math.floor(Date.now() / 1_000) - 60,
+        }),
+      ).toString("base64url");
+      const nearExpiryToken = `hdr.${nearExpiryPayload}.sig`;
+      const rotatedPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 3_600,
+          iat: Math.floor(Date.now() / 1_000),
+        }),
+      ).toString("base64url");
+      const rotatedToken = `hdr.${rotatedPayload}.sig`;
+
+      await signInStoredCredentials(host, "user-1", nearExpiryToken);
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      const validatedBearers: string[] = [];
+      restoreFetch();
+      restoreFetch = installFetch((_input, init) => {
+        const authHeader = init?.headers?.Authorization ?? "";
+        const bearer = authHeader.startsWith("Bearer ")
+          ? authHeader.slice("Bearer ".length)
+          : authHeader;
+        validatedBearers.push(bearer);
+        if (bearer === rotatedToken) {
+          return okWithUser("user-1", "PRO");
+        }
+        return status(500);
+      });
+
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
+          outcome: "applied" as const,
+          diskPressure: null,
+          pair: {
+            token: rotatedToken,
+            refreshToken: "rotated-refresh",
+            user: {
+              id: "user-1",
+              email: "user-1@example.com",
+              name: "Test User",
+            },
+            savedAt: "2026-01-01T00:00:00.000Z",
+          },
+          rejection: null,
+        });
+      };
+
+      const snapshots: Array<{
+        readonly token: string | null;
+        readonly provisional: boolean;
+      }> = [];
+      service.onSessionSnapshotChange((snapshot) => {
+        snapshots.push({
+          token: snapshot.token,
+          provisional: snapshot.profile?.displayCachedAvatar === true,
+        });
+      });
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      expect(useAuthStore.getState().status).toBe("signed-in");
+
+      // Exhaust initial validation attempts -> network-error arms provisional retry.
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Wake fires: refreshScheduler.notifyResumed() rotates the near-expiry
+      // bearer first while the old provisional retry is pending.
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(rotateCalls).toBe(1);
+      expect(validatedBearers).toContain(rotatedToken);
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+      expect(snapshots.at(-1)).toEqual({
+        token: rotatedToken,
+        provisional: false,
+      });
     });
 
     // The defect this pins: rotating with the rejected session still installed
@@ -1172,6 +1296,46 @@ describe("AuthService provisional boot session", () => {
       expect(
         service.getRequestContextProvider().current()?.cloudAuthorized,
       ).toBe(false);
+    });
+
+    it("C21b: a rejected verdict that lands after a revocation demoted the same bearer does not sign out or rotate the refused credential", async () => {
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+      const deferred = createDeferredResponse();
+      restoreFetch();
+      restoreFetch = installFetch(() => deferred.promise);
+
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
+          outcome: "lock-busy" as const,
+          diskPressure: null,
+          pair: null,
+          rejection: null,
+        });
+      };
+
+      await service.start();
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      const retainedContext = service.getRequestContextProvider().current();
+      expect(retainedContext).not.toBeNull();
+
+      service.ingestCloudAuthorizationRevoked("persisted-token", null);
+      expect(useAuthStore.getState().status).toBe("unverified");
+
+      deferred.resolve(await status(401));
+      await flush();
+
+      expect(rotateCalls).toBe(0);
+      expect(useAuthStore.getState().status).toBe("unverified");
+      expect(useAuthStore.getState().cloudVerdictLoss).toBe("ended-elsewhere");
+      expect(service.getRequestContextProvider().current()).toBe(
+        retainedContext,
+      );
+      expect(retainedContext?.credentials.isReleased).toBe(false);
+      expect(retainedContext?.cloudAuthorized).toBe(false);
     });
   });
 
