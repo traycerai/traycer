@@ -7237,6 +7237,269 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
+  it("retains cold turn and image repair entries across many absent turns without dropping repairs", () => {
+    const harness = createDeferredFlushHarness();
+    try {
+      const initial = windowedSnapshot({
+        epoch: 1,
+        indexRevision: 1,
+        rowCount: 11,
+        tailFromOrdinal: 11,
+        tailMessages: [],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      const updatedResolution = {
+        source: "chart.png",
+        canonicalSource: "chart.png",
+        state: "resolved" as const,
+        attachmentHash: "hash-1",
+        mediaType: "image/png" as const,
+        width: null,
+        height: null,
+      };
+      harness.callbacks().onBlockDelta(
+        createImageResolutionUpdatedFrame({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "image_resolution.updated",
+            blockId: "assistant-10",
+            messageId: "assistant-10",
+            timestamp: 12,
+            turnId: "t-9",
+            entry: updatedResolution,
+          },
+        }),
+      );
+      for (let index = 0; index < 70; index += 1) {
+        harness.callbacks().onBlockDelta(
+          createImageResolutionUpdatedFrame({
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            event: {
+              type: "image_resolution.updated",
+              blockId: `assistant-absent-msg-${index}`,
+              messageId: `assistant-absent-msg-${index}`,
+              timestamp: 100 + index,
+              turnId: `t-msg-${index}`,
+              entry: updatedResolution,
+            },
+          }),
+        );
+        harness.callbacks().onBlockDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "turn.completed",
+            blockId: `turn-absent-${index}`,
+            timestamp: index,
+            turnId: `t-absent-${index}`,
+          },
+        });
+      }
+
+      const omittedTail = windowedSnapshot({
+        epoch: 1,
+        indexRevision: null,
+        rowCount: 11,
+        tailFromOrdinal: 11,
+        tailMessages: [],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...omittedTail,
+        snapshot: {
+          ...omittedTail.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+
+      const beforeAbsentSnapshot = harness.rangeRequests.length;
+      const absent = windowedSnapshot({
+        epoch: 1,
+        indexRevision: null,
+        rowCount: 11,
+        tailFromOrdinal: 10,
+        tailMessages: [
+          assistantWithBlocks("assistant-absent-0", 10, "t-absent-0", [
+            textBlock("b-0", "old"),
+          ]),
+        ],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...absent,
+        snapshot: {
+          ...absent.snapshot,
+          tail: {
+            ...absent.snapshot.tail,
+            rowIds: [assistantRowId("t-absent-0")],
+          },
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      expect(harness.rangeRequests.length).toBeGreaterThan(
+        beforeAbsentSnapshot,
+      );
+      const absentRepairRequestId = harness.lastRangeRequestId();
+      const requestsBeforeAbsentRepair = harness.rangeRequests.length;
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: absentRepairRequestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-absent-0")],
+          messages: [
+            assistantWithBlocks("assistant-absent-0", 10, "t-absent-0", [
+              { ...textBlock("b-0", "working"), status: "completed" },
+            ]),
+          ],
+        }),
+      );
+      harness.flushDeltas();
+      const absentMessage = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-absent-0");
+      expect(blockOf(absentMessage, "b-0")).toMatchObject({
+        status: "completed",
+      });
+      expect(harness.rangeRequests).toHaveLength(requestsBeforeAbsentRepair);
+
+      const beforeOldestMessageSnapshot = harness.rangeRequests.length;
+      const oldestColdSnapshot = windowedSnapshot({
+        epoch: 1,
+        indexRevision: null,
+        rowCount: 11,
+        tailFromOrdinal: 10,
+        tailMessages: [
+          assistantWithBlocks("assistant-absent-msg-0", 10, "t-msg-0", [
+            textBlock("b-msg-0", "old"),
+          ]),
+        ],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...oldestColdSnapshot,
+        snapshot: {
+          ...oldestColdSnapshot.snapshot,
+          tail: {
+            ...oldestColdSnapshot.snapshot.tail,
+            rowIds: [assistantRowId("t-msg-0")],
+          },
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      expect(harness.rangeRequests.length).toBeGreaterThan(
+        beforeOldestMessageSnapshot,
+      );
+      const requestsBeforeOldestMessageRepair = harness.rangeRequests.length;
+      const repairedOldestMessage = assistantWithBlocks(
+        "assistant-absent-msg-0",
+        10,
+        "t-msg-0",
+        [textBlock("b-msg-0", "repaired")],
+      );
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: harness.lastRangeRequestId(),
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-msg-0")],
+          messages: [
+            repairedOldestMessage.role === "assistant"
+              ? {
+                  ...repairedOldestMessage,
+                  imageResolutions: [updatedResolution],
+                }
+              : repairedOldestMessage,
+          ],
+        }),
+      );
+      harness.flushDeltas();
+      const oldestMessage = harness.handle.store
+        .getState()
+        .messages.find(
+          (message) => message.messageId === "assistant-absent-msg-0",
+        );
+      expect(oldestMessage).toMatchObject({
+        imageResolutions: [updatedResolution],
+      });
+      expect(harness.rangeRequests).toHaveLength(
+        requestsBeforeOldestMessageRepair,
+      );
+
+      const beforeActiveSnapshot = harness.rangeRequests.length;
+      const activeBody = turnBodyAt("before", 1);
+      const staleWithoutResolution =
+        activeBody.role === "assistant"
+          ? { ...activeBody, imageResolutions: [] }
+          : activeBody;
+      const activeTurnSnapshot = windowedSnapshot({
+        epoch: 1,
+        indexRevision: null,
+        rowCount: 11,
+        tailFromOrdinal: 10,
+        tailMessages: [staleWithoutResolution],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...activeTurnSnapshot,
+        snapshot: {
+          ...activeTurnSnapshot.snapshot,
+          tail: {
+            ...activeTurnSnapshot.snapshot.tail,
+            rowIds: [assistantRowId("t-9")],
+          },
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      expect(harness.rangeRequests.length).toBeGreaterThan(
+        beforeActiveSnapshot,
+      );
+      expect(harness.rangeRequests.at(-1)?.toOrdinal).toBe(10);
+      const requestsBeforeRepair = harness.rangeRequests.length;
+      const repairedTurnBody = turnBodyAt("before", 1);
+      const repairedBodyWithResolution =
+        repairedTurnBody.role === "assistant"
+          ? { ...repairedTurnBody, imageResolutions: [updatedResolution] }
+          : repairedTurnBody;
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId: harness.lastRangeRequestId(),
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [repairedBodyWithResolution],
+        }),
+      );
+      harness.flushDeltas();
+      expect(publishedTurnText(harness)).toBe("before");
+      const activeMessage = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-10");
+      expect(activeMessage).toMatchObject({
+        imageResolutions: [updatedResolution],
+      });
+      expect(harness.rangeRequests).toHaveLength(requestsBeforeRepair);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("retries an overtaken cold image repair after another rebuilding snapshot", () => {
     const harness = createDeferredFlushHarness();
     try {
