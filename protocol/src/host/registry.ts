@@ -1118,7 +1118,10 @@ import {
   artifactSubscribeV15,
   artifactSubscribeV16,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
+import {
+  canvasSubscribeV10,
+  canvasSubscribeV11,
+} from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   epicGetWorkspaceContextV10,
   epicRetryChatMigrationV10,
@@ -16702,10 +16705,15 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
   "canvas.subscribe": {
     1: {
-      latestMinor: 0,
+      // @1.1 numbers the edits and puts Records positions on the open request
+      // and the snapshots, so a client can move a canvas to another server.
+      latestMinor: 1,
       versions: {
         0: {
           contract: canvasSubscribeV10,
+        },
+        1: {
+          contract: canvasSubscribeV11,
         },
       },
     },

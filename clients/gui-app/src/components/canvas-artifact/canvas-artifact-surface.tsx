@@ -1,6 +1,5 @@
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useCallback, useContext, useEffect, useMemo } from "react";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { deriveCollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { Button } from "@/components/ui/button";
@@ -10,13 +9,8 @@ import {
   allowsHostUpdateGuidance,
   describeVersionSkew,
 } from "@/lib/host/version-skew-copy";
-import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
-import {
-  readStreamClientIdentity,
-  readStreamClientViewerGeneration,
-} from "@/lib/host/stream-runtime-context";
-import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
@@ -48,7 +42,6 @@ export interface CanvasErrorAttachment extends CanvasPageError {
   readonly boardPath: string;
 }
 interface CanvasArtifactSurfaceProps {
-  readonly editorId?: string;
   readonly viewOnly?: boolean;
   readonly onAddError?: (error: CanvasErrorAttachment) => void;
   readonly epicId: string;
@@ -119,7 +112,7 @@ function LiveCanvasEditorBody({
   readonly store: CanvasLayoutStorePort | null;
 }) {
   const artifacts = useEpicStore((state) => state.artifacts);
-  const client = useTabHostClient();
+  const client = useEpicSessionHostClient();
   const profile = useAuthStore((state) => state.profile);
   const user = useMemo(
     () => deriveCollabUser(profile ?? { userName: null, email: null }),
@@ -170,19 +163,10 @@ function LiveCanvasEditorBody({
     />
   );
 }
-function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
-  const hostId = useTabHostId();
-  const [attempt, setAttempt] = useState(0);
-  return (
-    <RecordsCanvasSurface
-      key={JSON.stringify([hostId, props.epicId, props.artifactId, attempt])}
-      hostId={hostId}
-      onRetry={() => setAttempt((current) => current + 1)}
-      {...props}
-    />
-  );
-}
-function canvasOpenError(reason: StreamCloseReason | null, hostId: string) {
+function canvasOpenError(
+  reason: StreamCloseReason | null,
+  hostId: string | null,
+) {
   if (reason?.kind === "fatalError") {
     const { code, upgradeGuidance } = reason.details;
     if (code === "INCOMPATIBLE") {
@@ -201,7 +185,8 @@ function canvasOpenError(reason: StreamCloseReason | null, hostId: string) {
         };
       return { message: skew.title, retry: false };
     }
-    if (code === "FORBIDDEN" || code === "UNAUTHORIZED") {
+    const isRefused = code === "FORBIDDEN" || code === "EPIC_ACCESS_DENIED";
+    if (isRefused || code === "UNAUTHORIZED") {
       const door = readDoorReason(reason.details.doorReason);
       if (
         reason.signInVerdict ||
@@ -209,7 +194,7 @@ function canvasOpenError(reason: StreamCloseReason | null, hostId: string) {
         door === "session_revoked"
       )
         return { message: "Sign in again to open this canvas.", retry: false };
-      if (code === "FORBIDDEN" || door === "membership_removed")
+      if (isRefused || door === "membership_removed")
         return {
           message: "You don’t have access to this canvas.",
           retry: false,
@@ -224,52 +209,29 @@ function canvasOpenError(reason: StreamCloseReason | null, hostId: string) {
   return { message: "Couldn’t open this canvas.", retry: true };
 }
 
-function RecordsCanvasSurface({
-  hostId,
-  onRetry,
-  ...props
-}: CanvasArtifactSurfaceProps & {
-  readonly hostId: string;
-  readonly onRetry: () => void;
-}) {
-  const streamBinding = useSurfaceHostStreamBinding(hostId);
-  const client = useTabHostClient();
-  const stream = streamBinding?.wsStreamClient;
-  const owner = () =>
-    remoteAwareOwnerIdentityKey(
-      client?.getActiveHost() ?? null,
-      client?.getRequestContextUserId() ?? null,
-    );
-  const store = useRecordsCanvasLayout(
-    streamBinding?.wsStreamClient ?? null,
-    props.epicId,
-    props.artifactId,
-    {
-      retain: streamBinding?.retain ?? null,
-      editorId: props.editorId ?? null,
-      viewOnly: props.viewOnly === true,
-      hostId: streamBinding?.hostId ?? null,
-      identity: stream ? (readStreamClientIdentity(stream) ?? owner()) : null,
-      generation: stream ? readStreamClientViewerGeneration(stream) : null,
-      owner,
-    },
-  );
-  if (store?.hasOpenFailed()) {
-    const failure = canvasOpenError(store.openFailureReason(), hostId);
+function LiveCanvasSurface(props: CanvasArtifactSurfaceProps) {
+  const hostId = useEpicSessionHostId();
+  const canvas = useRecordsCanvasLayout(props.epicId, props.artifactId);
+  if (canvas !== null && canvas.failure !== null) {
+    const failure = canvasOpenError(canvas.failure.reason, hostId);
     return (
       <div className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 px-4 text-center">
         <p role="alert" className="text-sm text-muted-foreground">
           {failure.message}
         </p>
         {failure.retry ? (
-          <Button variant="outline" size="sm" onClick={onRetry}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => canvas.store.reopenIfClosed()}
+          >
             Retry
           </Button>
         ) : null}
       </div>
     );
   }
-  return <LiveCanvasEditorBody {...props} store={store} />;
+  return <LiveCanvasEditorBody {...props} store={canvas?.store ?? null} />;
 }
 function FixtureCanvasSurface({
   artifactId,

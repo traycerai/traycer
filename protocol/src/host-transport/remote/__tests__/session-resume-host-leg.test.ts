@@ -1577,38 +1577,6 @@ describe("RemoteSession host-leg resume", () => {
       expect(fixture.readinessLost).not.toHaveBeenCalled();
     });
 
-    it("reports both attachment edges on two short resumes without changing stream statuses", async () => {
-      const fixture = await readyFixture(LIVE);
-      const { host, session, stream, statuses } = fixture;
-      const attachment = stream.hostAttachment;
-      if (attachment === undefined) {
-        throw new Error("the remote stream has no host attachment");
-      }
-      const attachmentStates: boolean[] = [];
-      const unsubscribe = attachment.subscribeAttachmentChange(() => {
-        attachmentStates.push(attachment.isHostAttached());
-      });
-
-      const attached = vi.fn<() => void>();
-      const stopAttached = session.subscribeHostAttached(attached);
-      for (let cycle = 0; cycle < 2; cycle += 1) {
-        host.detach();
-        expect(attachmentStates.at(-1)).toBe(false);
-        expect(attached).toHaveBeenCalledTimes(cycle);
-        expect(session.isReady()).toBe(true);
-        host.attach();
-        await until(() => session.isHostAttached());
-      }
-
-      expect(attachmentStates).toEqual([false, true, false, true]);
-      expect(attached).toHaveBeenCalledTimes(2);
-      expect(statuses).toEqual([]);
-      unsubscribe();
-      stopAttached();
-      expect(host.connections).toHaveLength(1);
-      expect(host.handshakes).toBe(1);
-    });
-
     it("reports the host back once on a resume from down, with the availability edge", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;
@@ -1807,7 +1775,7 @@ describe("RemoteSession host-leg resume", () => {
       { label: "refused resume and rebuild", refuse: true },
     ])("delivers a delayed first frame before $label", async ({ refuse }) => {
       const fixture = await openFixture({ ...LIVE, autoTick: false }, false);
-      const { host, session, stream, ticks, statuses } = fixture;
+      const { host, session, ticks, statuses } = fixture;
       await until(
         () => session.isReady() && host.subscribedStreams.length === 1,
       );
@@ -1820,7 +1788,7 @@ describe("RemoteSession host-leg resume", () => {
       host.detach();
       await step(RESUME_MASK_MS);
       expect(statuses).toEqual([HELD]);
-      expect(stream.hostAttachment?.isHostAttached()).toBe(false);
+      expect(session.isHostAttached()).toBe(false);
 
       host.holdOutbound = false;
       host.releaseHeld();
@@ -1828,7 +1796,7 @@ describe("RemoteSession host-leg resume", () => {
 
       expect(ticks).toEqual([0]);
       expect(statuses).toEqual([HELD, { status: "open", continuity: null }]);
-      expect(stream.hostAttachment?.isHostAttached()).toBe(false);
+      expect(session.isHostAttached()).toBe(false);
 
       host.attach();
       if (refuse) {
@@ -1840,7 +1808,7 @@ describe("RemoteSession host-leg resume", () => {
           { status: "open", continuity: null },
           REBUILDING,
         ]);
-        expect(stream.hostAttachment?.isHostAttached()).toBe(true);
+        expect(session.isHostAttached()).toBe(true);
         await host.tick(1);
         await until(() => ticks.length === 2);
         expect(ticks).toEqual([0, 1]);
@@ -1852,7 +1820,7 @@ describe("RemoteSession host-leg resume", () => {
         ]);
       } else {
         await until(() => session.isHostAttached());
-        expect(stream.hostAttachment?.isHostAttached()).toBe(true);
+        expect(session.isHostAttached()).toBe(true);
         expect(statuses).toEqual([HELD, { status: "open", continuity: null }]);
       }
     });

@@ -5,7 +5,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
@@ -35,37 +35,27 @@ import {
   canvasSnapshot,
   createCanvasStreamClient,
 } from "./canvas-records-test-support";
-import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { canvasTask } from "./canvas-task-test-support";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { CanvasLayoutStorePort } from "../canvas-layout-store";
-import type { CanvasStreamClient } from "../records-canvas-layout-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
 
 const mockYjsLeaseCalls = { fragment: 0, awareness: 0 };
-const mockState: {
-  binding: boolean;
-  bindingHostIds: string[];
-  streamClient: CanvasStreamClient | null;
-} = {
-  binding: true,
-  bindingHostIds: [],
-  streamClient: null,
-};
-
-vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
-  useSurfaceHostStreamBinding: (hostId: string | null) => {
-    mockState.bindingHostIds.push(hostId ?? "missing");
-    return !mockState.binding || mockState.streamClient === null
-      ? null
-      : {
-          wsStreamClient: mockState.streamClient,
-          hostId,
-          retain: () => () => undefined,
-        };
-  },
+vi.mock("@/lib/registries/epic-session-registry", async (original) => ({
+  ...(await original<
+    typeof import("@/lib/registries/epic-session-registry")
+  >()),
+  ...(await import("./canvas-task-test-support")).canvasTaskRegistry,
+}));
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => canvasTask.peer?.hostId ?? null,
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -77,10 +67,6 @@ vi.mock("@/lib/epic-selectors", () => ({
     mockYjsLeaseCalls.awareness += 1;
     return null;
   },
-}));
-
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => null,
 }));
 
 vi.mock("@/hooks/use-epic-store", () => ({
@@ -104,7 +90,7 @@ vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
 
 vi.mock("../canvas-artifact-editor", () => ({
   CanvasArtifactEditor: (props: { readonly store: CanvasLayoutStorePort }) => {
-    const { layout } = props.store.getSnapshot();
+    const { layout } = useCanvasLayoutState(props.store);
     return (
       <div data-testid="mock-canvas-editor">
         {[
@@ -119,6 +105,7 @@ vi.mock("../canvas-artifact-editor", () => ({
 }));
 
 import { CanvasArtifactSurface } from "../canvas-artifact-surface";
+import { useCanvasLayoutState } from "../use-canvas-layout";
 
 const ARTIFACT: ArtifactProjection = {
   id: "art-1",
@@ -152,44 +139,45 @@ function fatalClose(
   };
 }
 
-function surfaceTree(hostId: string) {
-  return (
-    <TabHostContext.Provider value={hostId}>
-      <CanvasArtifactSurface
-        epicId="epic-task"
-        artifactId="art-1"
-        artifact={ARTIFACT}
-      />
-    </TabHostContext.Provider>
+function mountSurface() {
+  return render(
+    <CanvasArtifactSurface
+      epicId="epic-task"
+      artifactId="art-1"
+      artifact={ARTIFACT}
+    />,
   );
 }
 
-function mountSurface(hostId: string) {
-  return render(surfaceTree(hostId));
+/** A canvas on a task that `hostId` serves. */
+function mountServedBy(hostId: string) {
+  const stream = createCanvasStreamClient(1);
+  canvasTask.serve({ hostId, client: stream.client });
+  mountSurface();
+  return stream;
 }
 
+beforeEach(() => canvasTask.reset());
 afterEach(() => {
   cleanup();
-  mockState.binding = true;
-  mockState.bindingHostIds = [];
-  mockState.streamClient = null;
   mockYjsLeaseCalls.fragment = 0;
   mockYjsLeaseCalls.awareness = 0;
 });
 
 describe("CanvasArtifactSurface task stream", () => {
-  it("opens the task and artifact on the tab host and renders the first board and note snapshot", () => {
-    const { client, sessions } = createCanvasStreamClient();
-    mockState.streamClient = client;
-
-    mountSurface("host-task");
+  it("opens the task and artifact on the peer serving the task and renders the first board and note snapshot", () => {
+    const { sessions } = mountServedBy("host-task");
 
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).toMatchObject({
       method: "canvas.subscribe",
-      params: { epicId: "epic-task", artifactId: "art-1" },
+      params: {
+        epicId: "epic-task",
+        artifactId: "art-1",
+        seenPosition: 0,
+        restoreEpoch: null,
+      },
     });
-    expect(mockState.bindingHostIds).toContain("host-task");
     expect(screen.getByText("Opening canvas…")).toBeTruthy();
 
     act(() => sessions[0].emit(canvasSnapshot("Project flow", false)));
@@ -200,25 +188,23 @@ describe("CanvasArtifactSurface task stream", () => {
     expect(mockYjsLeaseCalls).toEqual({ fragment: 0, awareness: 0 });
   });
 
-  it("waits when the task host has no stream binding", () => {
-    const { client, sessions } = createCanvasStreamClient();
-    mockState.streamClient = client;
-    mockState.binding = false;
-
-    mountSurface("host-task");
-
-    expect(mockState.bindingHostIds).toContain("host-task");
-    expect(sessions).toHaveLength(0);
+  it("waits while no peer serves the task, then opens on the one that does", () => {
+    mountSurface();
     expect(screen.getByText("Opening canvas…")).toBeTruthy();
+
+    const { client, sessions } = createCanvasStreamClient(1);
+    act(() => canvasTask.serve({ hostId: POOL_HOST_ID, client }));
+    expect(sessions).toHaveLength(1);
+    act(() => sessions[0].emit(canvasSnapshot("From the cloud", false)));
+    expect(screen.getByTestId("mock-canvas-editor").textContent).toContain(
+      "From the cloud",
+    );
   });
 
   it.each([false, true])(
     "offers Retry when the stream closes before its first snapshot (connecting first: %s), then ignores late frames from the old session",
     (connectingFirst) => {
-      const { client, sessions } = createCanvasStreamClient();
-      mockState.streamClient = client;
-
-      mountSurface("host-task");
+      const { sessions } = mountServedBy("host-task");
       expect(sessions).toHaveLength(1);
       if (connectingFirst) {
         act(() => sessions[0].transition("connecting", null, null));
@@ -229,7 +215,7 @@ describe("CanvasArtifactSurface task stream", () => {
 
       expect(sessions).toHaveLength(2);
       expect(sessions[0].closed).toBe(true);
-      expect(sessions[1].params).toEqual({
+      expect(sessions[1].params).toMatchObject({
         epicId: "epic-task",
         artifactId: "art-1",
       });
@@ -247,33 +233,49 @@ describe("CanvasArtifactSurface task stream", () => {
     },
   );
 
-  it("disposes and replaces a subscription when the same stream client binding disappears and returns", () => {
-    const { client, sessions } = createCanvasStreamClient();
-    mockState.streamClient = client;
-
-    const view = mountSurface("host-task");
-    act(() => sessions[0].emit(canvasSnapshot("Before binding loss", false)));
-
-    mockState.binding = false;
-    view.rerender(surfaceTree("host-task"));
-
-    expect(sessions[0].closed).toBe(true);
-    expect(screen.getByRole("status").textContent).toContain("Opening canvas");
-
-    mockState.binding = true;
-    view.rerender(surfaceTree("host-task"));
-
-    expect(sessions).toHaveLength(2);
+  it("keeps showing the canvas while no peer serves the task, and follows the next one", () => {
+    const computer = mountServedBy("host-task");
     act(() =>
-      sessions[0].emit(canvasSnapshot("Late after binding loss", false)),
+      computer.sessions[0].emit(canvasSnapshot("On the computer", false)),
     );
-    expect(screen.queryByText(/Late after binding loss/)).toBeNull();
 
-    act(() => sessions[1].emit(canvasSnapshot("After binding returns", false)));
+    act(() => canvasTask.serve(null));
+    expect(computer.sessions[0].closed).toBe(true);
     expect(screen.getByTestId("mock-canvas-editor").textContent).toContain(
-      "After binding returns|Flow|boards/overview.html|Keep the first step simple",
+      "On the computer",
+    );
+
+    const cloud = createCanvasStreamClient(1);
+    act(() => canvasTask.serve({ hostId: POOL_HOST_ID, client: cloud.client }));
+    expect(cloud.sessions[0].params).toMatchObject({ seenPosition: 10 });
+    act(() => {
+      computer.sessions[0].emit(canvasSnapshot("Late old snapshot", false));
+      cloud.sessions[0].emit(canvasSnapshot("On the cloud", false));
+    });
+    expect(screen.getByTestId("mock-canvas-editor").textContent).toContain(
+      "On the cloud|Flow|boards/overview.html|Keep the first step simple",
     );
     expect(mockYjsLeaseCalls).toEqual({ fragment: 0, awareness: 0 });
+  });
+
+  it("says that the cloud cannot show the canvas yet when the pool is the outdated peer", () => {
+    const { sessions } = mountServedBy(POOL_HOST_ID);
+    act(() =>
+      sessions[0].transition(
+        "closed",
+        null,
+        fatalClose(
+          "INCOMPATIBLE",
+          { hostShouldUpgrade: true, clientShouldUpgrade: false },
+          null,
+          undefined,
+        ),
+      ),
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "This canvas isn’t available in the cloud yet.",
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it.each([
@@ -313,11 +315,11 @@ describe("CanvasArtifactSurface task stream", () => {
   ])(
     "shows the terminal $label reason without Retry, including a close replayed on status registration",
     ({ reason, expected, replay }) => {
-      const { client, sessions, replayStatus } = createCanvasStreamClient();
-      mockState.streamClient = client;
+      const { client, sessions, replayStatus } = createCanvasStreamClient(1);
       if (replay) replayStatus("closed", null, reason);
+      canvasTask.serve({ hostId: "host-task", client });
 
-      mountSurface("host-task");
+      mountSurface();
 
       if (!replay) act(() => sessions[0].transition("closed", null, reason));
       expect(screen.getByRole("alert").textContent).toBe(expected);
@@ -358,13 +360,16 @@ describe("CanvasArtifactSurface task stream", () => {
       expected: "You don’t have access to this canvas.",
       retry: false,
     },
+    {
+      label: "lost access in the pool",
+      reason: fatalClose("EPIC_ACCESS_DENIED", null, null, undefined),
+      expected: "You don’t have access to this canvas.",
+      retry: false,
+    },
   ])(
     "shows $label guidance for a remote stream refusal",
     ({ reason, expected, retry }) => {
-      const { client, sessions } = createCanvasStreamClient();
-      mockState.streamClient = client;
-
-      mountSurface("host-task");
+      const { sessions } = mountServedBy("host-task");
       act(() => sessions[0].transition("closed", null, reason));
 
       expect(screen.getByRole("alert").textContent).toBe(expected);
@@ -466,7 +471,7 @@ describe("CanvasArtifactSurface task stream", () => {
       clientIdentity: TEST_CLIENT_IDENTITY,
       livenessProbe: null,
     });
-    mockState.streamClient = session;
+    canvasTask.serve({ hostId: "host-canvas", client: session });
 
     try {
       useAuthStore.setState({
@@ -478,7 +483,7 @@ describe("CanvasArtifactSurface task stream", () => {
         },
       });
       const closed = new Promise<void>((resolve) => session.onClosed(resolve));
-      mountSurface("host-canvas");
+      mountSurface();
       await act(async () => {
         await closed;
       });
@@ -499,10 +504,7 @@ describe("CanvasArtifactSurface task stream", () => {
   });
 
   it("keeps Retry for a recoverable stream close reason", () => {
-    const { client, sessions } = createCanvasStreamClient();
-    mockState.streamClient = client;
-
-    mountSurface("host-task");
+    const { sessions } = mountServedBy("host-task");
     act(() =>
       sessions[0].transition(
         "closed",
@@ -518,10 +520,7 @@ describe("CanvasArtifactSurface task stream", () => {
   });
 
   it("keeps the current snapshot and subscription through a held reconnect", () => {
-    const { client, sessions } = createCanvasStreamClient();
-    mockState.streamClient = client;
-
-    mountSurface("host-task");
+    const { sessions } = mountServedBy("host-task");
     act(() => sessions[0].emit(canvasSnapshot("Project flow", false)));
 
     act(() => sessions[0].transition("reconnecting", "held", null));

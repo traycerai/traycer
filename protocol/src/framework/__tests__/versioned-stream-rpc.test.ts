@@ -145,6 +145,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // the seed coverage receipt, @1.5 the optional chain position and @1.6
     // the client's minimum published-position request.
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(6);
+    expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
     // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
