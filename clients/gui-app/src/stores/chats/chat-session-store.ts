@@ -22877,12 +22877,15 @@ function reduceContentBlockDelta(
     // non-terminal delta to mutate, and admitting one would re-open a streaming
     // block on a frozen row. (A terminal turn event carries `turnId`; after the
     // narrow it is always present, so match it directly.)
+    //
+    // The one exception is a card that opens under a block a settled message
+    // holds: a background workflow can start its next agent after the turn.
     if (
       event.type !== "turn.completed" &&
       event.type !== "turn.stopped" &&
       event.type !== "turn.interrupted"
     ) {
-      return state;
+      return openCardUnderParent(state, event, witnesses) ?? state;
     }
     const live = state.liveAssistantMessage;
     if (live === null) return state;
@@ -22925,6 +22928,22 @@ function reduceContentBlockDelta(
       timestamp: event.timestamp,
     },
   };
+}
+
+/**
+ * Puts a subagent or workflow card no message holds yet into the message that
+ * holds the block it names as its parent. Null when the event opens no card, or
+ * no message holds that block.
+ */
+function openCardUnderParent(
+  state: ChatSessionState,
+  event: OpenRuntimeEvent,
+  witnesses: ImageWitnessStore | null,
+): Partial<ChatSessionState> | null {
+  if (!isSubagentCardOpeningEvent(event)) return null;
+  const parentBlockId = event.parentBlockId ?? null;
+  if (parentBlockId === null) return null;
+  return applyEventToOwningMessage(state, event, parentBlockId, witnesses);
 }
 
 function findAssistantMessageIndex(

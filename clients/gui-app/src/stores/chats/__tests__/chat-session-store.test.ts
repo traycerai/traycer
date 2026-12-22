@@ -10784,6 +10784,132 @@ describe("createChatSessionStore", () => {
       expect.objectContaining({ type: "text", blockId: "active-text" }),
     ]);
   });
+
+  // A background workflow can start its next agent once no turn runs.
+  describe("a subagent that starts under a settled row's block", () => {
+    const settledRow: Message = {
+      role: "assistant",
+      messageId: "assistant-settled",
+      sender: {
+        type: "agent",
+        harnessId: "antigravity",
+        agentId: "antigravity",
+        displayName: "Antigravity",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [
+        {
+          type: "tool_call",
+          blockId: "workflow-call",
+          status: "streaming",
+          timestamp: 2,
+          toolName: "run_workflow",
+          inputSummary: null,
+          agentMessageSend: null,
+          backgroundTask: true,
+        },
+      ],
+      startedAt: 2,
+      timestamp: 2,
+      turnId: "turn-settled",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+    };
+
+    function openSettledChat(): {
+      readonly harness: Harness;
+      readonly emit: (event: RuntimeEvent) => void;
+    } {
+      const harness = createHarness();
+      const callbacks = harness.callbacks();
+      emitSnapshotFrame({
+        callbacks,
+        access: "owner",
+        messages: [settledRow],
+        queue: { status: "idle", items: [] },
+        pendingFileEditApprovals: [],
+      });
+      return {
+        harness,
+        emit: (event) =>
+          callbacks.onBlockDelta({
+            kind: "blockDelta",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            event,
+          }),
+      };
+    }
+
+    it("shows its card in that row, from its start to its end", () => {
+      const { harness, emit } = openSettledChat();
+      const card = (): unknown => {
+        const [row] = harness.handle.store.getState().messages;
+        return row?.role === "assistant" ? row.blocks.slice(1) : null;
+      };
+
+      emit({
+        type: "subagent.started",
+        blockId: "late-agent",
+        parentBlockId: "workflow-call",
+        timestamp: 30,
+        name: "Agent Two",
+      });
+      expect(card()).toEqual([
+        expect.objectContaining({
+          type: "subagent",
+          blockId: "late-agent",
+          parentBlockId: "workflow-call",
+          status: "streaming",
+        }),
+      ]);
+
+      emit({
+        type: "subagent.completed",
+        blockId: "late-agent",
+        parentBlockId: "workflow-call",
+        timestamp: 40,
+        outcome: "completed",
+        result: "b-ok",
+      });
+      expect(card()).toEqual([
+        expect.objectContaining({
+          blockId: "late-agent",
+          status: "completed",
+          result: "b-ok",
+        }),
+      ]);
+    });
+
+    it.each([
+      { name: "names no parent", parent: {} },
+      {
+        name: "names a parent no row holds",
+        parent: { parentBlockId: "unknown-call" },
+      },
+    ])("changes nothing when it $name", ({ parent }) => {
+      const { harness, emit } = openSettledChat();
+      const before = harness.handle.store.getState();
+
+      emit({
+        type: "subagent.started",
+        blockId: "late-agent",
+        timestamp: 30,
+        name: "Agent Two",
+        ...parent,
+      });
+
+      const after = harness.handle.store.getState();
+      expect(after.messages).toBe(before.messages);
+      expect(after.liveAssistantMessage).toBe(before.liveAssistantMessage);
+    });
+  });
+
   // The live turn's OWN cards, which the detached drop must never eat.
   //
   // "No message owns this block" is the detached test, and it is satisfied by
