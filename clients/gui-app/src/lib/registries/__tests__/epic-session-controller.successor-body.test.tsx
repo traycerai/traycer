@@ -25,6 +25,7 @@ import {
 import {
   bodyDoc,
   COMPUTER_HOST_ID,
+  firstParagraphText,
   OTHER_COMPUTER_HOST_ID,
   openProofScenario,
   replaceWord,
@@ -400,6 +401,54 @@ describe("the successor holds what the old server confirmed", () => {
           `${SEED} vb vc`,
         ]);
         expect(next.received()).toHaveLength(1);
+      });
+
+      it("puts back none of their half-typed lines when another person's words are in the line too", async () => {
+        const written =
+          "Start words here. Written by A while offline. Final words here.";
+        const scenario = await open("two-people", [computer(5), pool(5)], 10);
+        const { first, artifactId } = scenario;
+        // A merge replaces the line, as the computer's own merge does.
+        const merge = async (words: string, seq: number): Promise<void> => {
+          first.refresh(
+            (fragment) => {
+              const text = firstParagraphText(fragment);
+              text.delete(0, text.length);
+              text.insert(0, words);
+            },
+            { publishedSeq: seq },
+          );
+          await scenario.settle();
+        };
+        const insert = async (at: number, words: string): Promise<void> => {
+          scenario.edit((fragment) =>
+            firstParagraphText(fragment).insert(at, words),
+          );
+          await scenario.settle();
+        };
+        const fromA = "Written by A while offline.";
+        await merge(fromA, 11);
+        await insert(fromA.length, " Final words ");
+        expect(scenario.shown()).toEqual([`${fromA} Final words `]);
+        // The merge that kept both people's words replaced the line again.
+        await merge(`${fromA} Final words `, 12);
+        await insert(0, "Start words");
+        await merge(`Start words${fromA} Final words `, 13);
+        await insert("Start words".length, " here. ");
+        expect(scenario.shown()).toEqual([
+          `Start words here. ${fromA} Final words `,
+        ]);
+        nameSaved(first, [0, 1, 2]);
+        await scenario.settle();
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(artifactId, [written], 7107),
+          seedPosition: 14,
+        });
+        await scenario.settle();
+        expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+        expect(scenario.shown()).toEqual([written]);
+        expect(next.received()).toHaveLength(0);
       });
 
       it("counts them again after the connection was lost", async () => {
