@@ -64,6 +64,7 @@ function sameVariableAddress(
 function deduplicateVariableRows(
   rows: readonly ConfigurationItem[],
   kind: "variable" | "env_override",
+  writes: ConfigurationItemWrites,
 ): readonly ConfigurationItem[] {
   if (kind !== "env_override") return rows;
   const groups = new Map<string, ConfigurationItem[]>();
@@ -78,8 +79,12 @@ function deduplicateVariableRows(
   }
   const items: ConfigurationItem[] = [];
   for (const group of groups.values()) {
-    const winner = chooseEnvOverrideRow(group, "projected");
-    if (winner !== null) items.push(winner);
+    // An unsaved edit stays on screen with the row it was typed on.
+    const edited = group.find(
+      (row) => configurationItemDraft(writes, row) !== null,
+    );
+    const shown = edited ?? chooseEnvOverrideRow(group, "projected");
+    if (shown !== null) items.push(shown);
   }
   return items;
 }
@@ -189,7 +194,11 @@ export function ConfigurationVariableEditor(
     )
       inventory.push(original);
   }
-  const items = deduplicateVariableRows(inventory.filter(scope), props.kind);
+  const items = deduplicateVariableRows(
+    inventory.filter(scope),
+    props.kind,
+    props.writes,
+  );
   const [freshAddOpen, setFreshAddOpen] = useState(false);
   const {
     draft: visibleNewDraft,

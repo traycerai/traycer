@@ -292,6 +292,7 @@ function reconciliation(
   return acceptedValueMatches(pending.write, row) ? "confirmed" : "changed";
 }
 
+/** The stored row that stands for this variable instead of the one the write addresses. */
 function conflictingEnvOverrideAlias(
   items: readonly ConfigurationItem[] | undefined,
   write: ConfigurationItemWrite,
@@ -303,20 +304,16 @@ function conflictingEnvOverrideAlias(
   ) {
     return null;
   }
-  const isCreateOrRenameTarget =
-    write.original === null ||
-    !sameConfigurationItemAddress(write, write.original);
-  if (!isCreateOrRenameTarget) return null;
   const canonical = canonicalEnvOverrideKey(write.key);
-  const matches = items.filter(
-    (item) =>
-      item.kind === "env_override" &&
-      canonicalEnvOverrideKey(item.key) === canonical &&
-      sameConfigurationOs(item.os, write.os) &&
-      (write.original === null ||
-        !sameConfigurationItemAddress(item, write.original)),
+  const winner = chooseEnvOverrideRow(
+    items.filter(
+      (item) =>
+        item.kind === "env_override" &&
+        canonicalEnvOverrideKey(item.key) === canonical &&
+        sameConfigurationOs(item.os, write.os),
+    ),
+    "projected",
   );
-  const winner = chooseEnvOverrideRow(matches, "projected");
   return winner !== null && winner.key !== write.key ? winner : null;
 }
 
@@ -475,10 +472,12 @@ export function useConfigurationItemWrites(
       onOutcome(conflict);
       // The row it met may itself be out of date.
       void query.refetch();
-      const draftWrite: ConfigurationItemWrite =
-        write.original === null
-          ? { ...write, key: existingAlias.key, os: existingAlias.os }
-          : write;
+      const draftWrite: ConfigurationItemWrite = {
+        ...write,
+        key: existingAlias.key,
+        os: existingAlias.os,
+        original: write.original === null ? null : existingAlias,
+      };
       setState((current) =>
         current.scope !== scope
           ? current

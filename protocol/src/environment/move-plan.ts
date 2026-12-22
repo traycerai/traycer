@@ -1270,7 +1270,7 @@ function sourceProviderEnvForHarness(
   >,
   harnessId: string,
 ): Readonly<Record<string, string | null>> {
-  const merged: Record<string, string | null> = {};
+  const merged = new Map<string, string | null>();
   for (const [prefix, map] of Object.entries(providerEnvOverrides)) {
     if (
       canonicalEnvOverridePrefix(prefix) !== harnessId ||
@@ -1279,16 +1279,16 @@ function sourceProviderEnvForHarness(
       continue;
     }
     for (const [name, value] of Object.entries(map)) {
-      merged[name] = value;
+      merged.set(name, value);
     }
   }
   const canonical = providerEnvOverrides[harnessId];
   if (canonical !== undefined) {
     for (const [name, value] of Object.entries(canonical)) {
-      merged[name] = value;
+      merged.set(name, value);
     }
   }
-  return merged;
+  return Object.fromEntries(merged);
 }
 
 function collectDeclarativeHarnessKeys(

@@ -1616,6 +1616,95 @@ describe("Variables and shells service variables", () => {
       ).toHaveProperty("value", "https://draft.example");
     });
 
+    it("keeps a failed edit on screen when a later save under the other form takes over, then sends it there once told", async () => {
+      const edited = configurationItem({
+        kind: "env_override",
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://old.example" },
+        revision: 4,
+      });
+      const later = configurationItem({
+        kind: "env_override",
+        key: `claude:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://later.example" },
+        revision: 5,
+      });
+      const alsoLater = configurationItem({
+        kind: "env_override",
+        key: "claude:ALSO_LATER",
+        os: "any",
+        value: { value: "yes" },
+        revision: 5,
+      });
+      let items = [edited];
+      const puts: unknown[] = [];
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const harness = renderProviderEditor(
+        { "environment.configuration.items": () => ({ items }) },
+        onOutcome,
+      );
+      harness.cloudResponses.set(
+        "PUT /api/v3/environments/env-a/items/env_override",
+        (request) => {
+          puts.push(request.body);
+          if (puts.length > 1) {
+            return authnAnswer(200, {
+              item: null,
+              replayed: false,
+              revision: 6,
+            });
+          }
+          items = [edited, later, alsoLater];
+          return authnAnswer(500, { code: "internal" });
+        },
+      );
+      const valueInput = (): HTMLElement =>
+        screen.getByRole("textbox", { name: `Value for ${BASE_URL}` });
+
+      await screen.findByRole("textbox", { name: `Value for ${BASE_URL}` });
+      fireEvent.change(valueInput(), {
+        target: { value: "https://draft.example" },
+      });
+      fireEvent.blur(valueInput());
+      await waitFor(() => expect(puts).toHaveLength(1));
+      await harness.queryClient.refetchQueries();
+      await screen.findByRole("textbox", { name: "Value for ALSO_LATER" });
+
+      expect(valueInput()).toHaveProperty("value", "https://draft.example");
+      expect(
+        screen.getAllByRole("textbox", { name: `Value for ${BASE_URL}` }),
+      ).toHaveLength(1);
+
+      fireEvent.blur(valueInput());
+      await waitFor(() =>
+        expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+          outcome: "conflict",
+          current: {
+            revision: 5,
+            changedBy: null,
+            changedAt: later.updatedAt,
+          },
+          refusedAt: "key",
+        }),
+      );
+      expect(puts).toHaveLength(1);
+      expect(valueInput()).toHaveProperty("value", "https://draft.example");
+
+      fireEvent.blur(valueInput());
+      await waitFor(() => expect(puts).toHaveLength(2));
+      expect(puts).toMatchObject([
+        { key: `claude-code:${BASE_URL}`, revision: 4 },
+        {
+          key: `claude:${BASE_URL}`,
+          revision: 5,
+          value: { value: "https://draft.example" },
+        },
+      ]);
+    });
+
     it("allows adding the same Claude Code variable name at a different OS under claude:", async () => {
       const existingRow = configurationItem({
         kind: "env_override",
