@@ -97,8 +97,38 @@ export interface Range {
 const lengthOf = (hunk: Hunk | undefined): number =>
   hunk === undefined ? 0 : hunk.to - hunk.from;
 
-const removedBy = (hunk: Hunk | undefined): number =>
-  hunk === undefined ? 0 : hunk.baseTo - hunk.baseFrom;
+const adds = ({ from, to }: Hunk): boolean => from < to;
+
+const removes = ({ baseFrom, baseTo }: Hunk): boolean => baseFrom < baseTo;
+
+/**
+ * What a side typed and deleted. One that did both made a single replacement
+ * from its first to its last change: the letters a new word happens to share
+ * with the old one are no place for the other's.
+ */
+function letterChanges(
+  base: readonly string[],
+  side: readonly string[],
+): Hunk[] {
+  const hunks = textChanges(base, side);
+  if (!hunks.some(adds) || !hunks.some(removes)) return hunks;
+  const last = hunks[hunks.length - 1];
+  return [{ ...hunks[0], baseTo: last.baseTo, to: last.to }];
+}
+
+/**
+ * Whether letters cannot settle what both changed: both typed and one also
+ * deleted, so it replaced text the other typed into, or one deleted all the
+ * words the other typed in.
+ */
+const replacedUnderTyping = (
+  replacing: readonly Hunk[],
+  left: readonly string[],
+  typing: readonly Hunk[],
+): boolean =>
+  typing.some(adds) &&
+  replacing.some(removes) &&
+  (replacing.some(adds) || left.every(isSpace));
 
 /** The three texts as characters, and the steps written so far. */
 class Join {
@@ -110,28 +140,31 @@ class Join {
     private readonly saved: readonly string[],
   ) {}
 
-  /** The saved text, with what the writer changed in it where it is the same. */
+  /**
+   * What either deleted is gone and what either typed stays. False where one
+   * replaced or removed the words the other typed in.
+   */
   private letters(base: Range, local: Range, saved: Range): boolean {
     const before = this.base.slice(base.from, base.to);
     const ours = this.local.slice(local.from, local.to);
-    const mine = textChanges(before, ours);
-    const theirs = textChanges(before, this.saved.slice(saved.from, saved.to));
-    const replaces = ({ baseFrom, baseTo, from, to }: Hunk): boolean =>
-      baseFrom < baseTo && from < to;
+    const mine = letterChanges(before, ours);
+    const published = this.saved.slice(saved.from, saved.to);
+    const theirs = letterChanges(before, published);
     if (
-      ours.every(isSpace) ||
-      mine.some(replaces) ||
-      theirs.some(({ baseFrom, baseTo }) => baseFrom < baseTo)
+      replacedUnderTyping(mine, ours, theirs) ||
+      replacedUnderTyping(theirs, published, mine)
     )
       return false;
-    const added = new Map(theirs.map((hunk) => [hunk.baseFrom, hunk]));
-    const edited = new Map(mine.map((hunk) => [hunk.baseFrom, hunk]));
+    const theirsAt = new Map(theirs.map((hunk) => [hunk.baseFrom, hunk]));
+    const mineAt = new Map(mine.map((hunk) => [hunk.baseFrom, hunk]));
     let localAt = local.from;
     let savedAt = saved.from;
-    let removed = 0;
+    // Up to where in `before` each side's last change removed the letters.
+    let localRemoved = 0;
+    let savedRemoved = 0;
     for (let at = 0; at <= before.length; at++) {
-      const peer = lengthOf(added.get(at));
-      const own = lengthOf(edited.get(at));
+      const peer = lengthOf(theirsAt.get(at));
+      const own = lengthOf(mineAt.get(at));
       this.additions(
         { from: savedAt, to: savedAt + peer },
         { from: localAt, to: localAt + own },
@@ -139,21 +172,21 @@ class Join {
       );
       savedAt += peer;
       localAt += own;
-      removed += removedBy(edited.get(at));
+      localRemoved = mineAt.get(at)?.baseTo ?? localRemoved;
+      savedRemoved = theirsAt.get(at)?.baseTo ?? savedRemoved;
       if (at === before.length) break;
-      if (removed > 0) {
-        this.steps.push({ kind: "remove", saved: savedAt });
-        removed--;
-      } else {
+      const inLocal = at >= localRemoved;
+      const inSaved = at >= savedRemoved;
+      if (inLocal && inSaved)
         this.steps.push({
           kind: "keep",
           saved: savedAt,
           base: base.from + at,
           local: localAt,
         });
-        localAt++;
-      }
-      savedAt++;
+      else if (inSaved) this.steps.push({ kind: "remove", saved: savedAt });
+      if (inLocal) localAt++;
+      if (inSaved) savedAt++;
     }
     return true;
   }
@@ -255,7 +288,7 @@ class Join {
     }
   }
 
-  /** Words both changed: each once with both additions, or saved then ours. */
+  /** Words both changed: each once with both changes, or saved then ours. */
   both(base: Range, local: Range, saved: Range, ours: readonly Range[]): void {
     if (this.letters(base, local, saved)) return;
     const theirs = this.saved.slice(saved.from, saved.to);
@@ -302,9 +335,10 @@ function readWords(text: readonly string[]) {
 /**
  * Joins what the writer changed with what the saved text changed since `base`,
  * word by word, by the host's rules (`mergeEditorBodies`): different words
- * both apply, a word both only added letters to stays once with both
- * additions, saved ones first, and a word either replaced stays as saved with
- * the writer's after it. Each text is given as its characters.
+ * both apply, a word both typed or deleted in stays once with both changes,
+ * saved letters first, and where one replaced text the other typed in, it
+ * stays as saved with the writer's after it. Each text is given as its
+ * characters.
  */
 export function joinTypedText(
   base: readonly string[],

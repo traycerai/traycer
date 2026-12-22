@@ -20,7 +20,7 @@ function join(base: string, local: string, saved: string): string {
     .join("");
 }
 
-describe("two people type into one paragraph", () => {
+describe("two people type and delete in one paragraph", () => {
   // The host and the server run the same cases against their own merge, in
   // markdown-body-merge.test.ts: base, local, saved, merged.
   it.each([
@@ -84,6 +84,123 @@ describe("two people type into one paragraph", () => {
     expect(join(base, local, saved)).toBe(merged);
   });
 
+  // Also in markdown-body-merge.test.ts: base, one, other, merged. Whoever
+  // saves first, the text is the same.
+  describe.each([
+    [
+      "both delete a letter of one word",
+      "the harbour wall",
+      "the hrbour wall",
+      "the harbur wall",
+      "the hrbur wall",
+    ],
+    [
+      "one deletes a letter, the other types in the same word",
+      "the harbour wall",
+      "the hrbour wall",
+      "the harboYur wall",
+      "the hrboYur wall",
+    ],
+    [
+      "one deletes the last letter, the other types after it",
+      "x word y",
+      "x wor y",
+      "x words y",
+      "x wors y",
+    ],
+    [
+      "one deletes the last letter, the other types before it",
+      "x word y",
+      "x wor y",
+      "x worXd y",
+      "x worX y",
+    ],
+    [
+      "both delete from the end of one word",
+      "x word y",
+      "x wo y",
+      "x wor y",
+      "x wo y",
+    ],
+    [
+      "both delete the same letter, one of them another one too",
+      "the harbour wall",
+      "the hrbour wall",
+      "the hrbur wall",
+      "the hrbur wall",
+    ],
+    [
+      "both delete letters that partly are the same",
+      "the harbour wall",
+      "the hbour wall",
+      "the haour wall",
+      "the hour wall",
+    ],
+    [
+      "both delete, one across a word boundary",
+      "one two three",
+      "onwo three",
+      "one t three",
+      "on three",
+    ],
+    [
+      "both delete across the same word boundary",
+      "one two three",
+      "onwo three",
+      "ontwo three",
+      "onwo three",
+    ],
+    [
+      "one joins two words, the other types in the second",
+      "one two three",
+      "onetwo three",
+      "one twoX three",
+      "onetwoX three",
+    ],
+    [
+      "one types inside the letters the other deletes",
+      "the harbour wall",
+      "the hr wall",
+      "the harXbour wall",
+      "the hXr wall",
+    ],
+    [
+      "one replaces the letter the other deletes",
+      "the harbour wall",
+      "the hrbour wall",
+      "the hirbour wall",
+      "the hirbour wall",
+    ],
+    [
+      "one replaces the word the other deletes a letter of",
+      "start fox end",
+      "start wolf end",
+      "start ox end",
+      "start wolf end",
+    ],
+    [
+      "one removes the word the other deletes a letter of",
+      "one two three",
+      "one three",
+      "one to three",
+      "one three",
+    ],
+    [
+      "one removes the word the other types on in",
+      "one two three",
+      "one three",
+      "one twox three",
+      "one twox three",
+    ],
+  ])("%s", (...[, base, one, other, merged]) => {
+    it.each([
+      ["one saves first", other, one],
+      ["the other saves first", one, other],
+    ])("%s", (...[, local, saved]) => {
+      expect(join(base, local, saved)).toBe(merged);
+    });
+  });
+
   // Only here: the host takes one letter both typed for its own text coming back.
   it.each([
     [
@@ -141,13 +258,6 @@ describe("two people type into one paragraph", () => {
       "one three",
       "one two three four",
       "one three four",
-    ],
-    [
-      "keeps a word the other typed on in where the writer removed it",
-      "one two three",
-      "one three",
-      "one twox three",
-      "one twox three",
     ],
   ])("%s", (...[, base, local, saved, merged]) => {
     expect(join(base, local, saved)).toBe(merged);
