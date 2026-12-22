@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { IntroDraft } from "@/components/task-bots/intro-drafts";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
@@ -96,6 +104,52 @@ function listingRowFor(
 }
 
 /**
+ * The last listing row of each open task the listing has stopped showing: an
+ * unpinned task goes back past the loaded pages, and a refresh drops the pages
+ * after the first. Its serving host is asked only from then on, so this row
+ * stands until that host answers. Another account's or another computer's
+ * listing leaves nothing behind.
+ */
+function useRowsLeftListing(
+  listing: TaskListing,
+  openEpicIds: readonly string[],
+  servingHostOf: (id: string) => string | null,
+): ReadonlyMap<string, TaskListGroupInput> {
+  const [left, setLeft] = useState(NO_LISTING_ROWS);
+  const previous = useRef(listing);
+  // Before paint, so the row is never drawn without what the listing said.
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = listing;
+    const sameSource =
+      before.viewerId === listing.viewerId &&
+      before.listHostId === listing.listHostId;
+    setLeft((held) => {
+      const next = new Map<string, TaskListGroupInput>();
+      if (sameSource) {
+        for (const id of openEpicIds) {
+          if (listing.listed.has(id)) continue;
+          const row =
+            listingRowFor(before, id, servingHostOf(id)) ?? held.get(id);
+          if (row !== undefined) next.set(id, row);
+        }
+      }
+      return sameRows(held, next) ? held : next;
+    });
+  }, [listing, openEpicIds, servingHostOf]);
+  return left;
+}
+
+function sameRows(
+  a: ReadonlyMap<string, TaskListGroupInput>,
+  b: ReadonlyMap<string, TaskListGroupInput>,
+): boolean {
+  return a.size === b.size && [...a].every(([id, row]) => b.get(id) === row);
+}
+
+const NO_LISTING_ROWS: ReadonlyMap<string, TaskListGroupInput> = new Map();
+
+/**
  * Whether open task `id`, served by `hostId`, is read on that host: when no
  * listing row that may speak for it names its kind.
  */
@@ -110,21 +164,6 @@ function readsOnServingHost(
   );
 }
 
-/**
- * Where an open task stands, from what may speak for it and nothing else: the
- * listing (`listingRowFor`) and the word of `hostId`, the host that serves
- * its tab, never another host's row of the same id.
- *
- * Its row: the listing's, with a kind the host names filling a listed row
- * that has none; else the host's own row. Where it is kept, highest first:
- * in the cloud once anything trusted has said so (`cloudTaskIds`, or the
- * listing now), for good; then the host's last word; then, for the list's
- * own host, its listing's "local". A task another computer serves that
- * nothing has spoken for yet (that computer has not answered, or its read
- * failed) stays on that computer, never under Personal, until a word moves
- * it. Before the listing has loaded, which computer is the list's is not
- * known, and such a task stands under Personal as before.
- */
 function openTaskHostRow(
   read: HostTaskRead | undefined,
 ): TaskListGroupInput | null {
@@ -134,10 +173,28 @@ function openTaskHostRow(
   return read.ownerAnswered ? row : { ...row, ownerUnverified: true };
 }
 
+/**
+ * Where an open task stands, from what may speak for it and nothing else: the
+ * listing (`listingRowFor`) and the word of `hostId`, the host that serves
+ * its tab, never another host's row of the same id.
+ *
+ * Its row: the listing's, with a kind the host names filling a listed row
+ * that has none; else the host's own row; until the host answers, the row the
+ * listing last had (`useRowsLeftListing`). Where it is kept, highest first:
+ * in the cloud once anything trusted has said so (`cloudTaskIds`, or the
+ * listing now), for good; then the host's last word; then, for the list's
+ * own host, its listing's "local". A task another computer serves that
+ * nothing has spoken for yet (that computer has not answered, or its read
+ * failed) stays on that computer, never under Personal, until a word moves
+ * it. Before the listing has loaded, which computer is the list's is not
+ * known, and such a task stands under Personal as before.
+ */
 function placedOpenTask(input: {
   readonly id: string;
   readonly hostId: string | null;
   readonly listing: TaskListing;
+  /** Its row in `useRowsLeftListing`. */
+  readonly leftRow: TaskListGroupInput | undefined;
   readonly read: HostTaskRead | undefined;
   readonly cloudTaskIds: TaskIdSet;
 }): {
@@ -145,7 +202,9 @@ function placedOpenTask(input: {
   readonly localHostId: string | null;
 } {
   const { id, hostId, listing, read } = input;
-  const listedRow = listingRowFor(listing, id, hostId);
+  const listedRow =
+    listingRowFor(listing, id, hostId) ??
+    (read === undefined ? input.leftRow : undefined);
   const hostRow = openTaskHostRow(read);
   const row =
     listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
@@ -251,6 +310,7 @@ export function useOpenTaskFacts(
       servingHostById.get(id) ?? unboundTaskHosts?.get(id) ?? listHostId,
     [listHostId, servingHostById, unboundTaskHosts],
   );
+  const leftRows = useRowsLeftListing(listing, openEpicIds, servingHostOf);
   // Encoded so a new listing that asks the same leaves the probes alone.
   const askKey = JSON.stringify(
     openEpicIds.flatMap((id) => {
@@ -282,6 +342,7 @@ export function useOpenTaskFacts(
         id,
         hostId,
         listing,
+        leftRow: leftRows.get(id),
         read,
         cloudTaskIds,
       });
@@ -304,7 +365,15 @@ export function useOpenTaskFacts(
       syncingTeamById: syncing,
       cloudSaid: cloud,
     };
-  }, [cloudTaskIds, listing, openEpicIds, reads, servingHostOf, syncingTasks]);
+  }, [
+    cloudTaskIds,
+    leftRows,
+    listing,
+    openEpicIds,
+    reads,
+    servingHostOf,
+    syncingTasks,
+  ]);
   useKeptInCloud(viewerId, cloudSaid);
   return {
     openEpicIds,
