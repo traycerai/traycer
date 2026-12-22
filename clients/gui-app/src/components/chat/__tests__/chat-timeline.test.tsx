@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -1874,6 +1875,13 @@ describe("ChatTimeline setup transcript rows", () => {
     // In the later row's own list item, ahead of its message: not the footer.
     expect(virtualItem(switches[0])).toBe(virtualItem(message));
     expect(precedes(switches[0], message)).toBe(true);
+    const toggle = switches[0].closest("button");
+    if (toggle === null) throw new Error("expected Tools updated toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText(/→/)).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(/→/)).toBeTruthy();
   });
 
   it("paints no tools-updated row on a placeholder", async () => {

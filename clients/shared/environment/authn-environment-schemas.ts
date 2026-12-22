@@ -157,6 +157,20 @@ export const authnSecretRowSchema = lazySchema(() =>
 );
 export type AuthnSecretRow = z.infer<typeof authnSecretRowSchema>;
 
+/** Older authn versions ignore the view and return full rows. */
+export const authnConnectorSecretsSchema = lazySchema(() =>
+  z.object({
+    secrets: z.array(
+      authnSecretRowSchema.pick({
+        id: true,
+        name: true,
+        kind: true,
+        hosts: true,
+      }),
+    ),
+  }),
+);
+
 export const authnSecretsListSchema = lazySchema(() =>
   z.object({
     secrets: z.array(authnSecretRowSchema),

@@ -3,6 +3,7 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
   migrateInitialChatHandoffState,
   useInitialChatHandoffStore,
@@ -108,7 +109,9 @@ describe("initial-chat-handoff store: base64 strip at the persist boundary", () 
 
     // (b) What actually lands in localStorage after the store's own
     // subscription-driven write matches the same property.
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(
+      recordMapStorageKey(STORAGE_KEY, keys[0]),
+    );
     expect(raw).not.toBeNull();
     if (raw === null) return;
     const parsed: unknown = JSON.parse(raw);

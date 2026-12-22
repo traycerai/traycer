@@ -113,7 +113,7 @@ export function canManageTeamProviderAccounts(
 }
 
 export function configurationRoleOf(
-  descriptor: EnvironmentDescriptorV11,
+  descriptor: Pick<EnvironmentDescriptorV11, "ownerKind" | "effectiveRole">,
 ): ConfigurationRole | null {
   if (descriptor.ownerKind === "user") return "owner";
   switch (descriptor.effectiveRole) {

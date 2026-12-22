@@ -3088,8 +3088,9 @@ function planBoundComposerReturn(
       : appendPromptQualification(content, `Unsent — ${reason}`);
   const annotations = request.browserAnnotations ?? [];
   const current = selectComposerDraft(drafts.drafts, address);
-  // The composer may have reached disk before the take could retire.
+  // Phone returns use a durable identity, not equality with independently typed text.
   const alreadyRestored =
+    desktopLandingSends() &&
     send.returnRequested?.saveInDrafts === false &&
     current !== undefined &&
     landingDraftContentFingerprint([
@@ -3138,7 +3139,22 @@ async function resumePhoneComposerReturn(
     selectComposerDraft(useComposerDraftStore.getState().drafts, address);
   if (visible()?.draftId !== draftId) {
     const location = receipt();
-    if (occupied || location === "visible" || location === "conflict") {
+    if (location === "consumed") {
+      // A consumed text receipt cannot prove that a private card landed.
+      // Never attach the missing card to a replacement draft.
+      if (
+        active() &&
+        !annotations.some((card) => card.source.kind === "canvas")
+      )
+        endPendingSandboxSend(id);
+      return { kind: "none" };
+    }
+    if (
+      occupied ||
+      location === "visible" ||
+      location === "conflict" ||
+      location === "pending"
+    ) {
       await useComposerDraftStore.persist.rehydrate();
     } else {
       installPhoneDraftReturn(draftId, () =>

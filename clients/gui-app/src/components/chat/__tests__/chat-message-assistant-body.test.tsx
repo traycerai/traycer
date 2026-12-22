@@ -14,6 +14,10 @@ import type { ReactNode } from "react";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
+import {
   OpenSubagentAsChatContext,
   queryOpenAsChatControl,
   type OpenSubagentAsChat,
@@ -1854,4 +1858,43 @@ describe("the next steps a bot's reply offers", () => {
       ).toBe(false);
     },
   );
+});
+
+describe("AssistantRunIndicator retirement hold", () => {
+  afterEach(cleanup);
+
+  it("shows Waiting with the retirement hold tooltip while waiting for the previous run to stop", async () => {
+    const user = userEvent.setup();
+    render(
+      <ChatRetirementHoldContext value>
+        <AssistantMessageBody
+          turnId={null}
+          {...bodyProps({ runState: "running" })}
+        />
+      </ChatRetirementHoldContext>,
+    );
+
+    const indicator = screen.getByTestId("assistant-run-indicator");
+    expect(indicator.textContent).toContain("Waiting");
+    await user.hover(indicator);
+    expect(await screen.findByRole("tooltip")).toHaveProperty(
+      "textContent",
+      RETIREMENT_HOLD_SHORT,
+    );
+  });
+
+  it("keeps Stopping even while a retirement hold is active", () => {
+    render(
+      <ChatRetirementHoldContext value>
+        <AssistantMessageBody
+          turnId={null}
+          {...bodyProps({ runState: "stopping" })}
+        />
+      </ChatRetirementHoldContext>,
+    );
+
+    const indicator = screen.getByTestId("assistant-run-indicator");
+    expect(indicator.textContent).toContain("Stopping");
+    expect(indicator.textContent).not.toContain("Waiting");
+  });
 });

@@ -9,7 +9,10 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import {
+  readHostVariables,
+  type HostVariables,
+} from "@traycer-clients/shared/environment/configuration-hosts";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { SandboxSecretsPanel } from "@/components/hosts/sandbox-card";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
@@ -22,9 +25,9 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   environmentCloudQuery,
   useEnvironmentCloudOperation,
+  useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
-import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
 export function HostOverviewComputerInventory(props: {
@@ -68,7 +71,7 @@ export function HostOverviewSecretsTab(
 }
 
 /**
- * The viewer's host list excludes revoked hosts and supplies this binding's
+ * The selected computer must still be listed to supply its
  * reported variable names. Never read shell settings or variable values.
  */
 function EnvironmentInventory({
@@ -77,8 +80,12 @@ function EnvironmentInventory({
   readonly binding: EnvironmentHostBinding;
 }): ReactNode {
   const { environmentId, ownerKind } = binding.environment;
-  const hosts = useConfigurationHostListQuery({
-    environmentId,
+  const cacheKeyIdentity = ["variables", binding.hostId];
+  const hosts = useEnvironmentCloudOwnRead({
+    method: "environment.host.list",
+    params: { environmentId },
+    cacheKeyIdentity,
+    read: (cloud) => readHostVariables(cloud, environmentId, binding.hostId),
     enabled: true,
     poll: true,
   });
@@ -88,14 +95,12 @@ function EnvironmentInventory({
       "environment.host.list",
       { environmentId },
       viewer,
-      [],
+      cacheKeyIdentity,
     ).queryKey,
     hosts,
     binding.hostId,
   );
-  const host = membership?.data.hosts.find(
-    (row) => row.hostId === binding.hostId,
-  );
+  const host = membership?.data;
   const listed =
     host?.kind === "personal" &&
     !(ownerKind === "user" && host.hasLocalRow === true);
@@ -123,7 +128,7 @@ function InventoryNames({
   readonly environmentId: string;
   readonly current: () => boolean;
   readonly viewer: string;
-  readonly host: EnvironmentHostRecordV12;
+  readonly host: HostVariables;
 }): ReactNode {
   const client = useQueryClient();
   const begin = useEnvironmentCloudOperation();
@@ -158,12 +163,7 @@ function InventoryNames({
       !secret.revoked &&
       !removed.has(secret.secretId),
   );
-  const variables = host.applied
-    .filter(
-      (item) =>
-        item.state === "applied" && item.itemKey.startsWith("variable:"),
-    )
-    .map((item) => item.itemKey.slice("variable:".length));
+  const variables = host.variableNames;
   return (
     <div className="flex min-w-0 flex-col gap-4 text-ui-sm wrap-anywhere">
       <section className="flex flex-col gap-2" aria-label="Secret names">

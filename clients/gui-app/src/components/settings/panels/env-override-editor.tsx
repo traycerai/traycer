@@ -76,6 +76,8 @@ export interface EnvOverrideValue {
 
 export interface EnvOverrideService {
   readonly allowUnset: boolean;
+  /** Names where a phone sheet's Save writes, since the sheet covers the page. */
+  readonly saveLabel: string;
   readonly canEdit: boolean;
   readonly scopeKey: string;
   readonly newDraft: {
@@ -342,6 +344,10 @@ type EnvOverrideEditorProps = {
     }
   | { readonly service: EnvOverrideService }
 );
+
+function sheetSaveLabel(service: EnvOverrideService | undefined): string {
+  return service?.saveLabel ?? "Save";
+}
 
 function variableDetails(
   props: EnvOverrideEditorProps,
@@ -742,6 +748,7 @@ function EnvOverrideRow(props: {
         title={entry.key}
         busy={disabled}
         saveDisabled={false}
+        saveLabel={sheetSaveLabel(props.service)}
         removeLabel={`Remove ${entry.key}`}
         onSave={() => {
           if (!canEdit) return;
@@ -967,6 +974,7 @@ function EnvOverrideAddRow(props: {
       open
       title="Add a variable"
       busy={disabled}
+      saveLabel={sheetSaveLabel(props.service)}
       saveDisabled={
         props.service === undefined
           ? draft.key.trim().length === 0

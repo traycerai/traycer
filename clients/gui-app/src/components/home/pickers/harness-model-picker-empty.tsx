@@ -538,9 +538,9 @@ function ProviderApiKeyCta(props: {
           // Pre-select this provider in the settings panel so the user lands on
           // its API-key field, not the first provider in the rail.
           useProvidersFocusStore.getState().setFocusHarnessId(props.harnessId);
-          // Unchanged destination - this CTA has always landed on the tab the
-          // callback chose. Named here only because the tab is now explicit.
-          props.onOpenProviderSettings("usage");
+          // The key field lives on Account; a page without it falls back to
+          // the provider's first tab.
+          props.onOpenProviderSettings("account");
         }}
       >
         Add API key

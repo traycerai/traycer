@@ -509,6 +509,73 @@ describe("per-account task drafts (desktop main + bridge path)", () => {
     ).toEqual(["A desktop iv survive"]);
   });
 
+  it.each([
+    { name: "an owner host", ownerHostId: "host-1" },
+    { name: "no host", ownerHostId: null },
+  ])(
+    "deletes a saved desktop composer draft with $name across restart",
+    async ({ ownerHostId }) => {
+      const { main } = await createMainWithSession();
+      await launchDesktopDraftWindow(main, "w1", null);
+      const { authMod, composerMod } = await importDesktopStores();
+      const { deleteComposerDraftRow } =
+        await import("@/lib/drafts/draft-inventory-actions");
+      bindVerified(main, authMod.useAuthStore, ACCT_A, EMAIL_A);
+      const content = typed("observed text");
+      composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, content, { from: 1, to: 1 });
+      const { draftId, generation } =
+        composerMod.readComposerDraftSnapshot(ADDRESS);
+      if (draftId === null) throw new Error("the edit minted no draft id");
+      if (ownerHostId !== null)
+        composerMod.composerDraftRememberSynced(
+          draftId,
+          1,
+          generation,
+          ownerHostId,
+        );
+      await main.flush();
+      expect(composerMod.readStoredComposerDraftContent(ADDRESS)).toEqual(
+        content,
+      );
+      expect(composerMod.readComposerDraftSnapshot(ADDRESS)).toMatchObject({
+        draftId,
+        ownerHostId,
+      });
+
+      const outcome = await deleteComposerDraftRow(
+        { ...ADDRESS, draftId, ownerHostId, foreign: false },
+        null,
+      );
+      await main.flush();
+
+      expect(outcome.deleted).toBe(true);
+
+      const expectRemoved = (desktop: typeof composerMod): void => {
+        const snapshot = desktop.readComposerDraftSnapshot(ADDRESS);
+        expect(snapshot.draftId).toBeNull();
+        expect(snapshot.content).toEqual(desktop.EMPTY_COMPOSER_DRAFT.content);
+        expect(
+          Object.values(desktop.useComposerDraftStore.getState().drafts).some(
+            (row) => row?.draftId === draftId,
+          ),
+        ).toBe(false);
+        expect(desktop.pendingSubmittedDraftDelete(draftId)).toEqual(
+          ownerHostId === null ? null : { hostId: ownerHostId, retract: false },
+        );
+      };
+
+      expectRemoved(composerMod);
+      await main.quit();
+      const { main: restarted } = await reopenMainIn(main.directory);
+      await launchDesktopDraftWindow(restarted, "w1", null);
+      const fresh = await importDesktopStores();
+      bindVerified(restarted, fresh.authMod.useAuthStore, ACCT_A, EMAIL_A);
+      expectRemoved(fresh.composerMod);
+    },
+  );
+
   it("claims pre-update unstamped desktop rows durably on first verified sign-in, blocks B, and respects stamped lease & existing stamped rows", async () => {
     const legacyAnn = makeAnnotation("ann-desk-legacy", "Legacy desktop ann");
     const stampedAnn = makeAnnotation("ann-desk-stamped", "Stamped A ann");

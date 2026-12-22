@@ -86,7 +86,7 @@ function views(input: {
     desktopApp: input.desktopApp ?? null,
     globalStreamUnsupported: input.globalStreamUnsupported ?? false,
     hostLabel: "Office Linux",
-  });
+  }).views;
 }
 
 /** A live host-tree sample, as the registry would publish it for one machine. */

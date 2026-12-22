@@ -2,6 +2,11 @@ import {
   SidebarChatSharingContext,
   useChatSharingValue,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
+import { PrivateChatMark } from "@/components/task-bots/bot-privacy";
+import {
+  useBotPrivacy,
+  type BotPrivacy,
+} from "@/components/task-bots/use-bot-privacy-control";
 import {
   createContext,
   use,
@@ -39,7 +44,10 @@ import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row
 import { ContextMenuContent } from "@/components/ui/context-menu";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
+import {
+  OverlayAnchorHoldContext,
+  useOverlayAnchorHold,
+} from "@/components/ui/overlay-anchor-hold";
 import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
@@ -61,6 +69,7 @@ import {
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { openThread } from "@/lib/bots-in-tasks";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   inBotOrder,
   ownBotRankKey,
@@ -169,6 +178,10 @@ import {
 import { TaskBotsSearchingContext } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
+import {
+  RowPressMenuContext,
+  useRowPressOpensMenu,
+} from "./row-press-menu-context";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 import { usePanelSetAside } from "./use-panel-set-aside";
@@ -308,6 +321,7 @@ function TaskBotsList(
   },
 ): ReactNode {
   const { epicId, tabId } = props;
+  const pressOpensMenu = useCoarsePointer();
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
     (state) => state.reportIssueAvailable,
@@ -317,7 +331,7 @@ function TaskBotsList(
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const archived = useArchivedTaskBots(showArchived);
   const teammateBots = use(TeammateTaskBotsContext);
-  const open = useOpenCloudTaskChat(epicId);
+  const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
@@ -490,14 +504,16 @@ function TaskBotsList(
   return (
     <PendingRestoresContext value={pendingRestores}>
       <BotOrderListContext value={listValue}>
-        <TaskPanelVirtualList
-          rows={rows}
-          testId="task-panel-bots"
-          revealActive={props.revealActive}
-          canFocusRow={canFocusRow}
-          arrange={null}
-          regionRef={target.setRegion}
-        />
+        <RowPressMenuContext value={pressOpensMenu}>
+          <TaskPanelVirtualList
+            rows={rows}
+            testId="task-panel-bots"
+            revealActive={props.revealActive}
+            canFocusRow={canFocusRow}
+            arrange={null}
+            regionRef={target.setRegion}
+          />
+        </RowPressMenuContext>
       </BotOrderListContext>
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
@@ -1311,10 +1327,11 @@ function threadLevelsIndent(levels: number): string {
 /**
  * The bot's own row: its mascot, name and state, with its "…" at the end, and
  * the same menu on a right-click or a long press (`BotRowMenuContent`), as a
- * thread row has its own. The name is the row's one open control, and its
- * overlay covers the whole row, so a press anywhere that is not another
- * control opens the bot. Every other control comes after the name and is
- * positioned, so it paints above that overlay and keeps its own press.
+ * thread row has its own. A touch device draws no "…" (`useRowPressOpensMenu`).
+ * The name is the row's one open control, and its overlay covers the whole row,
+ * so a press anywhere that is not another control opens the bot. Every other
+ * control comes after the name and is positioned, so it paints above that
+ * overlay and keeps its own press.
  *
  * The row drags to a message box to mention the bot, and onto the canvas to
  * open it there as an artifact row does. The "…" keeps its press from
@@ -1339,21 +1356,17 @@ function TaskBotRow(props: {
   const { epicId, bot, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
+  const mobileTarget = use(MobileTileOpenTargetContext);
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   const setAside = powers === "set-aside";
   // Opened by a press, and moved by a drag in the list.
   const movable = !setAside && !bot.chat.pendingMove;
-  // As a thread row's "…": always shown to a finger and in the phone's drawer.
-  const touch = useCoarsePointer() || revealed;
-  // The row is two lines tall, so in the phone layout its "…" is a
-  // finger-sized control of its own, as the panel's other icon controls are.
-  const phone = useIsMobileViewport();
-  // A set-aside row offers Report and nothing else, so it is always shown.
-  const controlsShown = touch || setAside;
+  const pressOpensMenu = useRowPressOpensMenu();
   const menuRow = useRef<HTMLDivElement | null>(null);
   const bindMenuRow = useCallback((element: HTMLDivElement | null) => {
     menuRow.current = element;
   }, []);
+  const privacy = useTaskBotRowPrivacy(epicId, bot.chat, setAside);
   const menuTarget: BotRowMenuTarget = {
     epicId,
     sessionHostId: props.sessionHostId,
@@ -1367,6 +1380,7 @@ function TaskBotRow(props: {
       menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
       null,
     holdAnchor,
+    privacy: privacy.control,
   };
   const {
     setNodeRef: dragRef,
@@ -1385,117 +1399,202 @@ function TaskBotRow(props: {
   });
   useBotOrderCancelClaim(isDragging, movable);
   return (
-    <SidebarRowMenuHost
-      containerRef={bindMenuRow}
-      testId={`task-panel-bot-menu-host-${bot.chat.id}`}
-      contextMenu={
-        setAside ? null : (
-          <BotRowMenuContent
-            target={menuTarget}
-            render={(entries) => (
-              <ContextMenuContent>
-                <SidebarContextMenuItems entries={entries} />
-              </ContextMenuContent>
-            )}
-          />
-        )
-      }
-      className="min-w-0 [-webkit-touch-callout:none]"
-    >
-      <div
-        ref={dragRef}
-        onPointerDown={onPointerDown}
-        data-testid="task-panel-bot-row"
-        data-chat-id={bot.chat.id}
-        data-chat-powers={powers}
-        data-sidebar-node-id={bot.chat.id}
-        className={cn(
-          "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
-          SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-          props.filled && "bg-foreground/6",
-          cursorClass,
-          isDragging && "opacity-60",
-        )}
-      >
-        <BotMascot
-          chatId={bot.chat.id}
-          appearance={bot.chat.appearance ?? null}
-          size="sm"
-        />
-        <div
-          className={cn(
-            "flex min-w-0 flex-1 flex-col gap-px",
-            botControlsInset(controlsShown, revealed),
-          )}
-        >
-          <div className="flex min-w-0 items-center gap-1.5">
-            {powers === "set-aside" ? (
-              <span
-                className={cn(
-                  "min-w-0 truncate text-ui-sm text-foreground",
-                  props.unread && UNREAD_NAME_CLASS,
-                )}
-              >
-                {title}
-                {props.unread ? <UnreadWord /> : null}
-              </span>
-            ) : (
-              <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
-                <button
-                  type="button"
-                  className={cn(
-                    "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-                    props.unread && UNREAD_NAME_CLASS,
-                    cursorClass,
-                  )}
-                  onClick={() => {
-                    openBotTab(epicId, bot.chat, props.sessionHostId);
-                  }}
-                >
-                  {title}
-                  {props.unread ? <UnreadWord /> : null}
-                </button>
-              </NeedsYouRowTooltip>
-            )}
-          </div>
-          <TaskBotRowLine epicId={epicId} bot={bot} powers={powers} />
-        </div>
-        {/* Shown by opacity, never by display: a dialog its menu opens gives
-            focus back to the "…" on close, which a hidden "…" cannot take. */}
-        <span
-          className="absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center"
-          onPointerDown={stopRowDrag}
-        >
-          {setAside ? (
-            <ReportIssueAction
-              context={setAsideReportContext("bot")}
-              presentation="icon"
-              variant="muted"
-              className={undefined}
-            />
-          ) : (
+    <>
+      <SidebarRowMenuHost
+        containerRef={bindMenuRow}
+        testId={`task-panel-bot-menu-host-${bot.chat.id}`}
+        contextMenu={
+          setAside ? null : (
             <BotRowMenuContent
               target={menuTarget}
               render={(entries) => (
-                <SidebarRowMoreMenu
-                  nodeId={bot.chat.id}
-                  label={`Bot actions for ${title}`}
-                  size={phone ? "icon-sm-touch" : rowControlSize(touch)}
-                  entries={entries}
-                  className={cn(
-                    "transition-opacity",
-                    touch
-                      ? "opacity-100"
-                      : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
-                  )}
-                />
+                <ContextMenuContent>
+                  <SidebarContextMenuItems entries={entries} />
+                </ContextMenuContent>
               )}
             />
+          )
+        }
+        pressOpensMenu={pressOpensMenu}
+        className={cn(
+          "min-w-0 [-webkit-touch-callout:none]",
+          pressOpensMenu && "rounded-lg",
+        )}
+      >
+        <div
+          ref={dragRef}
+          onPointerDown={onPointerDown}
+          data-testid="task-panel-bot-row"
+          data-chat-id={bot.chat.id}
+          data-chat-powers={powers}
+          data-sidebar-node-id={bot.chat.id}
+          className={cn(
+            "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
+            SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+            props.filled && "bg-foreground/6",
+            cursorClass,
+            isDragging && "opacity-60",
           )}
-        </span>
-      </div>
-    </SidebarRowMenuHost>
+        >
+          <BotMascot
+            chatId={bot.chat.id}
+            appearance={bot.chat.appearance ?? null}
+            size="sm"
+          />
+          <div
+            className={cn(
+              "flex min-w-0 flex-1 flex-col gap-px",
+              // Report, all a set-aside row offers, is always shown.
+              (setAside || !pressOpensMenu) &&
+                botControlsInset(setAside, revealed),
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              {powers === "set-aside" ? (
+                <span
+                  className={cn(
+                    "min-w-0 truncate text-ui-sm text-foreground",
+                    props.unread && UNREAD_NAME_CLASS,
+                  )}
+                >
+                  {title}
+                  {props.unread ? <UnreadWord /> : null}
+                </span>
+              ) : (
+                <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
+                  <button
+                    type="button"
+                    // Its own slot, not the tooltip's: the phone's touch CSS
+                    // positions every `tooltip-trigger` button, which would
+                    // shrink the row-wide `::before` to the name.
+                    data-slot="task-panel-bot-open"
+                    className={cn(
+                      "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                      props.unread && UNREAD_NAME_CLASS,
+                      cursorClass,
+                    )}
+                    onClick={() => {
+                      openBotTab(
+                        epicId,
+                        bot.chat,
+                        props.sessionHostId,
+                        mobileTarget,
+                      );
+                    }}
+                  >
+                    {title}
+                    {props.unread ? <UnreadWord /> : null}
+                  </button>
+                </NeedsYouRowTooltip>
+              )}
+              <PrivateChatMark chatId={bot.chat.id} rowKind="bot" />
+            </div>
+            <TaskBotRowLine epicId={epicId} bot={bot} powers={powers} />
+          </div>
+          <BotRowControl
+            target={menuTarget}
+            title={title}
+            setAside={setAside}
+            pressOpensMenu={pressOpensMenu}
+            revealed={revealed}
+          />
+        </div>
+      </SidebarRowMenuHost>
+      {privacy.confirm}
+    </>
   );
+}
+
+/**
+ * What stands at a bot row's end: its "…", or Report on a row set aside. Shown
+ * by opacity, never by display: a dialog its menu opens gives focus back to the
+ * "…" on close, which a hidden "…" cannot take. On touch the "…" is not drawn
+ * and takes no room.
+ */
+function BotRowControl(props: {
+  readonly target: BotRowMenuTarget;
+  readonly title: string;
+  readonly setAside: boolean;
+  readonly pressOpensMenu: boolean;
+  readonly revealed: boolean;
+}): ReactNode {
+  const { target, title, setAside, revealed } = props;
+  // The row is two lines tall, so in the phone layout its "…" is a
+  // finger-sized control of its own, as the panel's other icon controls are.
+  const phone = useIsMobileViewport();
+  const drawn = props.pressOpensMenu
+    ? null
+    : {
+        size: phone ? ("icon-sm-touch" as const) : rowControlSize(revealed),
+        className: cn(
+          "transition-opacity",
+          revealed
+            ? "opacity-100"
+            : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
+        ),
+      };
+  return (
+    <span
+      className={
+        setAside || drawn !== null
+          ? "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center"
+          : "contents"
+      }
+      onPointerDown={stopRowDrag}
+    >
+      {setAside ? (
+        <ReportIssueAction
+          context={setAsideReportContext("bot")}
+          presentation="icon"
+          variant="muted"
+          className={undefined}
+        />
+      ) : (
+        <BotRowMenuContent
+          target={target}
+          render={(entries) => (
+            <SidebarRowMoreMenu
+              nodeId={target.bot.id}
+              label={`Bot actions for ${title}`}
+              entries={entries}
+              drawn={drawn}
+            />
+          )}
+        />
+      )}
+    </span>
+  );
+}
+
+/**
+ * A bot row's Make private or Share with task, for its owner on a task they
+ * can edit, and its confirm, which keeps the row in the list until focus is
+ * back on the row's "…".
+ */
+function useTaskBotRowPrivacy(
+  epicId: string,
+  bot: TaskChatRow,
+  setAside: boolean,
+): BotPrivacy {
+  const holdAnchor = use(OverlayAnchorHoldContext);
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  const hold = useRef<(() => void) | null>(null);
+  const privacy = useBotPrivacy({
+    epicId,
+    sharing: use(SidebarChatSharingContext),
+    botId: bot.id,
+    botTitle: bot.title,
+    mayManage: bot.ownedByViewer && canEditTask && !setAside,
+    onConfirmPresent: () => {
+      if (hold.current === null) hold.current = holdAnchor?.() ?? null;
+    },
+    onConfirmFocusReturned: () => {
+      hold.current?.();
+      hold.current = null;
+    },
+  });
+  useOverlayAnchorHold(privacy.confirmOpen);
+  return privacy;
 }
 
 /**
@@ -1585,6 +1684,7 @@ function TaskThreadRow(props: {
   /** Whether another row of its bot is the selected one, so it is not lit. */
   readonly outranked: boolean;
 }): ReactNode {
+  const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
   const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
@@ -1592,6 +1692,7 @@ function TaskThreadRow(props: {
   ]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const menuRoom = useThreadRowMenuRoom(inDrawer);
   const external = useEpicStore((state) =>
     thread.chat.hostId !== null &&
     Object.hasOwn(state.chats.byId, thread.chat.id) &&
@@ -1668,8 +1769,7 @@ function TaskThreadRow(props: {
         data-sidebar-node-id={thread.chat.id}
         className={cn(
           THREAD_ROW_BODY_CLASS,
-          THREAD_ROW_MENU_ROOM_CLASS,
-          inDrawer && "pe-10",
+          menuRoom,
           "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
           threadToneClass(props.unread),
@@ -1678,7 +1778,7 @@ function TaskThreadRow(props: {
           isDragging && "opacity-60",
         )}
         onClick={() => {
-          openThread(props.epicId, thread.chat.id);
+          openThread(props.epicId, thread.chat.id, mobileTarget);
         }}
       >
         <ThreadMark className="size-3.5" />
@@ -1687,6 +1787,7 @@ function TaskThreadRow(props: {
         )}
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+        <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
         {props.unread ? <UnreadWord /> : null}
         {powers === "full" ? (
           <ThreadRowStateMarks thread={thread} unread={props.unread} />
@@ -1857,6 +1958,7 @@ function ArchivedThreadRow(props: {
   const { thread } = props;
   const title = useThreadDisplayTitle(thread);
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const menuRoom = useThreadRowMenuRoom(inDrawer);
   const powers = useChatRowPowers(thread.id, thread.hostId);
   // Set aside: Report is all it offers, archived or not, as a live row.
   if (powers === "set-aside") {
@@ -1895,12 +1997,7 @@ function ArchivedThreadRow(props: {
       <div
         data-testid="task-panel-archived-thread-row"
         data-chat-id={thread.id}
-        className={cn(
-          THREAD_ROW_BODY_CLASS,
-          THREAD_ROW_MENU_ROOM_CLASS,
-          inDrawer && "pe-10",
-          "text-muted-foreground",
-        )}
+        className={cn(THREAD_ROW_BODY_CLASS, menuRoom, "text-muted-foreground")}
       >
         <ThreadMark className="size-3.5" />
         <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
@@ -1981,9 +2078,17 @@ const THREAD_RAIL_CLASS =
 const THREAD_ROW_BODY_CLASS =
   "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-[44px] items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
 
-/** Room at the row's end for its "…", while the "…" shows. */
-const THREAD_ROW_MENU_ROOM_CLASS =
-  "pointer-coarse:pe-10 group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8";
+/**
+ * Room at a thread row's end for its "…", while the "…" shows: always in the
+ * phone's drawer with a mouse, never on touch, which draws none.
+ */
+function useThreadRowMenuRoom(inDrawer: boolean): string | null {
+  if (useRowPressOpensMenu()) return null;
+  return cn(
+    "group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8",
+    inDrawer && "pe-10",
+  );
+}
 
 const subscribeToNothing = () => () => undefined;
 

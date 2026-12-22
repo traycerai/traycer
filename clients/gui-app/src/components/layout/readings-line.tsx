@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -24,26 +30,39 @@ export function ReadingsLine(props: {
   readonly lead: ReactNode;
   readonly fallback: ReactNode;
   readonly children: ReactNode;
+  /** The printed text and the set of wrappers that can replace measured spans. */
+  readonly layout?: { readonly text: string; readonly wrappers: string };
 }): ReactNode {
   const { align, tone, lead, fallback, children } = props;
   const lineRef = useRef<HTMLSpanElement | null>(null);
   const [fits, setFits] = useState(true);
-  // Every commit, because the readings are the caller's children and any of
-  // them can change width; the observer covers the line resizing between.
+  const measure = useCallback(() => {
+    const line = lineRef.current;
+    if (line !== null) setFits(anyReadingFits(line));
+  }, []);
+  // Once after React has written every changed value. Changing the fallback
+  // does not change the geometry of the hidden line.
+  useLayoutEffect(measure, [
+    measure,
+    children,
+    lead,
+    align,
+    tone,
+    props.layout?.text,
+    props.layout?.wrappers,
+  ]);
+
+  const hasLead = lead !== null;
+  // A tooltip becoming a plain Slot replaces the observed span. Text-only
+  // updates leave these targets in place, including on a fit crossing.
   useLayoutEffect(() => {
     const line = lineRef.current;
-    if (line === null) return undefined;
-    const measure = (): void => {
-      setFits(anyReadingFits(line));
-    };
-    measure();
+    if (line === null) return;
     const observer = new ResizeObserver(measure);
     observer.observe(line);
     for (const child of line.children) observer.observe(child);
-    return () => {
-      observer.disconnect();
-    };
-  });
+    return () => observer.disconnect();
+  }, [measure, children, hasLead, props.layout?.wrappers]);
   const justify = align === "center" ? "justify-center" : "justify-start";
   return (
     <span aria-hidden className="relative flex min-w-0 flex-1">

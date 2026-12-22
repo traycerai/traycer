@@ -88,6 +88,7 @@ import {
   usePointerDragCommit,
 } from "@/components/epic-canvas/canvas/use-pointer-drag-commit";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
+import { NotificationWatchDialog } from "@/components/notifications/notification-watch-dialog";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   DEFAULT_SIDEBAR_WIDTH_PX,
@@ -364,6 +365,7 @@ function PanelTaskHeaderRow(props: {
           tile={tile}
           tint={appearance?.colors.at(0) ?? tabAutoTint(props.epicId)}
           tinted={tile.kind !== "generating"}
+          unread={false}
         />
       }
       title={displayName}
@@ -382,19 +384,22 @@ function PanelTaskHeaderRow(props: {
         ) : null
       }
       titleAction={
-        rename.canEdit || handoff !== null ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Rename task"
-            data-testid="epic-sidebar-task-header-rename"
-            disabled={!rename.canEdit || rename.titleBusy}
-            onClick={rename.startEditing}
-          >
-            <Pencil />
-          </Button>
-        ) : null
+        <>
+          <NotificationWatchDialog epicId={props.epicId} />
+          {rename.canEdit || handoff !== null ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Rename task"
+              data-testid="epic-sidebar-task-header-rename"
+              disabled={!rename.canEdit || rename.titleBusy}
+              onClick={rename.startEditing}
+            >
+              <Pencil />
+            </Button>
+          ) : null}
+        </>
       }
     />
   );

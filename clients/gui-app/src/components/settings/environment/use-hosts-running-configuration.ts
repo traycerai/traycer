@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
@@ -151,7 +151,7 @@ export function useHostsRunningConfigurationRead(
   });
   const runningByStatus = computers.participants.map(firsthandHost);
   const firsthand = scope.hosts.map(firsthandHost);
-  const modelForRows = (rows: EnvironmentHostListResponseV12["hosts"]) =>
+  const modelForRows = (rows: EnvironmentHostSummaries["hosts"]) =>
     hostsRunningConfiguration({
       rows,
       personal: personalTarget,
@@ -192,8 +192,7 @@ export function useHostsRunningConfigurationRead(
         ? undefined
         : queryClient
             .getQueryCache()
-            .get<EnvironmentHostListResponseV12, HostRpcError>(listEntryHash)
-            ?.state;
+            .get<EnvironmentHostSummaries, HostRpcError>(listEntryHash)?.state;
     if (
       latest !== undefined &&
       environmentReadData({ data: true, error: latest.error }) === undefined
@@ -227,7 +226,7 @@ export function useHostsRunningConfigurationRead(
 /** Personal lists this computer while its first status still gates membership. */
 function unreadPersonalListedHostId(input: {
   readonly personal: boolean;
-  readonly data: EnvironmentHostListResponseV12 | undefined;
+  readonly data: EnvironmentHostSummaries | undefined;
   readonly unreadHostIds: ReadonlySet<string>;
   readonly localHostIds: ReadonlySet<string>;
 }): string | null {

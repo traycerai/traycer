@@ -32,6 +32,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostBinding: () => hostBindingMock.current };
 });
 
+// `use-host-scope` and `use-hosts-running-configuration` import each other.
+// Loaded first, the latter binds the mocked `useHostScopeFor` above.
+import "@/components/settings/environment/use-hosts-running-configuration";
 import { cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";

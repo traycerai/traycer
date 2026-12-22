@@ -1,7 +1,5 @@
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
-import { useState } from "react";
-import { MoreHorizontal } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { useState, type Ref } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,9 +12,30 @@ import {
   type EpicTerminalRowAuthority,
 } from "@/components/epic-canvas/sidebar/use-epic-terminals-panel";
 import { SwitcherRenameDialog } from "@/components/epic-canvas/mobile/switcher-rename-dialog";
+import {
+  SwitcherRowMenuGate,
+  type SwitcherRowMenu,
+} from "@/components/epic-canvas/mobile/switcher-row-menu-gate";
+import type { SwitcherRowMenuHandle } from "@/components/epic-canvas/mobile/switcher-row-menu-press";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { isEditableRole } from "@/lib/epic-permissions";
 import type { ListedTerminalSidebarSession } from "@/lib/terminals/reconcile-terminal-sidebar-sessions";
+
+interface SwitcherTerminalRowActionsProps {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly hostId: string;
+  readonly session: ListedTerminalSidebarSession;
+  /** The row's own title. */
+  readonly label: string;
+  readonly durable: boolean;
+  readonly authority: EpicTerminalRowAuthority;
+  /**
+   * Set where the row's own long press opens the menu (`SwitcherRowMenuPress`):
+   * the row opens it through this, and no "…" is drawn. `null` draws the "…".
+   */
+  readonly pressHandle: Ref<SwitcherRowMenuHandle> | null;
+}
 
 /**
  * The per-row "…" actions for a raw terminal in the mobile switcher: the same
@@ -29,14 +48,23 @@ import type { ListedTerminalSidebarSession } from "@/lib/terminals/reconcile-ter
  *
  * Mutations require editor access; copying the session ID is always available.
  */
-export function SwitcherTerminalRowActions(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly hostId: string;
-  readonly session: ListedTerminalSidebarSession;
-  readonly durable: boolean;
-  readonly authority: EpicTerminalRowAuthority;
-}) {
+export function SwitcherTerminalRowActions(
+  props: SwitcherTerminalRowActionsProps,
+) {
+  return (
+    <SwitcherRowMenuGate
+      nodeId={props.session.sessionId}
+      name={props.label}
+      pressHandle={props.pressHandle}
+    >
+      {(menu) => <SwitcherTerminalRowActionsBody {...props} {...menu} />}
+    </SwitcherRowMenuGate>
+  );
+}
+
+function SwitcherTerminalRowActionsBody(
+  props: SwitcherTerminalRowActionsProps & SwitcherRowMenu,
+) {
   const { authority, durable, epicId, hostId, session, tabId } = props;
   const canMutate = isEditableRole(useEpicPermissionRole());
   const [renameOpen, setRenameOpen] = useState(false);
@@ -71,19 +99,8 @@ export function SwitcherTerminalRowActions(props: {
 
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="muted"
-            size="icon-sm"
-            aria-label={`Actions for ${actions.label}`}
-            data-testid={`switcher-more-${session.sessionId}`}
-            className="shrink-0"
-          >
-            <MoreHorizontal className="size-4" />
-          </Button>
-        </DropdownMenuTrigger>
+      <DropdownMenu open={props.open} onOpenChange={props.onOpenChange}>
+        <DropdownMenuTrigger asChild>{props.trigger}</DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-max">
           <SidebarDropdownMenuItems entries={entries} />
         </DropdownMenuContent>

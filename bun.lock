@@ -382,6 +382,7 @@
     "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
     "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",
     "@xterm/addon-unicode-graphemes@0.5.0-beta.292": "patches/@xterm%2Faddon-unicode-graphemes@0.5.0-beta.292.patch",
+    "motion-dom@12.43.0": "patches/motion-dom@12.43.0.patch",
     "@pierre/diffs@1.3.1": "patches/@pierre%2Fdiffs@1.3.1.patch",
   },
   "overrides": {

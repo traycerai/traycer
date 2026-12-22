@@ -4,6 +4,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   retireNewTaskOpening,
   selectInitialChatHandoff,
+  taskFollowUpBlocks,
   useInitialChatHandoffStore,
   withdrawInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -20,7 +21,6 @@ import {
 } from "@/stores/epics/canvas/store";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { draftWithBoxBelow } from "@/components/chat/composer/draft-with-box-below";
-import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import type { ReservedTask, TaskReservationStores } from "./pending-task";
 
@@ -87,8 +87,23 @@ export const pendingTaskStores: TaskReservationStores = {
     return claim.tab;
   },
   takeBack: (task, taskMayExist, held) => {
+    if (taskMayExist) {
+      const row = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        scopeOf(task),
+      );
+      if (
+        row?.opening !== undefined &&
+        row.clientActionId === task.ids.clientActionId &&
+        row.status !== "failed"
+      ) {
+        // A lost answer leaves the queue with this opening, including across restart.
+        if (held !== null) pendingTaskStores.keepTyped(task, held, null);
+        return [];
+      }
+    }
     const queued = queuedFollowUps(task);
-    const paragraphs = queued.flatMap((item) => plainTextParagraphs(item.text));
+    const paragraphs = taskFollowUpBlocks(queued);
     try {
       // A task that may exist keeps its record, minus the queue.
       if (taskMayExist && queued.length > 0)

@@ -397,26 +397,29 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
     )
     .toBe(1);
 
-  // The target scrolls under the pointer: keep aiming at it until the drag
-  // names it as the row it would reparent onto.
+  // The outer fifth of the viewport keeps auto-scrolling. A highlight there
+  // can move to the next row between pointer move and release. Wait for the
+  // target to reach the interior before aiming, and check the release point.
   await expect
     .poll(
       async () => {
         const view = await boxOf(region(page));
         const rowBox = await target.boundingBox();
         if (
-          rowBox !== null &&
-          rowBox.y >= view.y &&
-          rowBox.y + rowBox.height <= view.y + view.height
+          rowBox === null ||
+          rowBox.y + rowBox.height > view.y + view.height * 0.75
         ) {
-          await page.mouse.move(rowBox.x + 60, rowBox.y + rowBox.height / 2);
-        } else {
-          // Mounted below the window, not yet in view: keep scrolling to it.
           await nudge();
+          return null;
         }
-        return page.evaluate(() =>
-          window.__artifactTreeProbe?.reparentTarget(),
-        );
+        const x = rowBox.x + 60;
+        const y = rowBox.y + rowBox.height / 2;
+        await page.mouse.move(x, y);
+        return target.evaluate((element, pointerY) => {
+          const bounds = element.getBoundingClientRect();
+          if (pointerY < bounds.top || pointerY >= bounds.bottom) return null;
+          return window.__artifactTreeProbe?.reparentTarget();
+        }, y);
       },
       { timeout: 15_000, intervals: [50] },
     )

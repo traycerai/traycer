@@ -64,7 +64,7 @@ vi.mock(
 );
 
 import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
-import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
+import { useSandboxPresences } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { sandboxQueryKeys } from "@/lib/query-keys";
@@ -386,9 +386,12 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
 
         now.mockReturnValue(300);
         const cards = ids.map((sandboxId) =>
-          renderHook(() => useSandboxPresence({ sandboxId, hostId: HOST }), {
-            wrapper: live.wrapper,
-          }),
+          renderHook(
+            () => useSandboxPresences([{ sandboxId, hostId: HOST }])[0],
+            {
+              wrapper: live.wrapper,
+            },
+          ),
         );
         expect(cards.map(({ result }) => result.current.kind)).toEqual(
           ids.map(() => "unknown"),

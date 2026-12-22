@@ -140,7 +140,13 @@ function deleteDatabaseAwaitable(
 // optional chain as unnecessary — but a non-Chromium / node runtime really can
 // lack it.
 function indexedDBFactory(): IDBFactory | undefined {
-  return globalThis.indexedDB;
+  try {
+    return globalThis.indexedDB;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SecurityError")
+      return undefined;
+    throw error;
+  }
 }
 
 // Renderer db partition names (landing-image, file-edit-recovery) are
@@ -277,7 +283,7 @@ async function clearSharedStores(args: {
   }
 
   const { localStorageCount, sessionStorageCount } =
-    await requireAccountStorageLock(async () => {
+    await requireAccountStorageLock(async (turn) => {
       applyDesktopClear(cleared);
 
       await resetTabRecoveryHistory();
@@ -289,16 +295,22 @@ async function clearSharedStores(args: {
       await fileEditRuntimeRegistry.teardown();
 
       // 4. Sweep before writers under the new clear revision take the lock.
-      const token = uuid();
-      if (cleared === null)
-        window.localStorage.setItem(phoneDraftLifetimeKey, "clearing:" + token);
-      const counts = {
-        localStorageCount: sweepStorage(window.localStorage),
-        sessionStorageCount: sweepStorage(window.sessionStorage),
+      const sweep = () => {
+        const token = uuid();
+        if (cleared === null)
+          window.localStorage.setItem(
+            phoneDraftLifetimeKey,
+            "clearing:" + token,
+          );
+        const counts = {
+          localStorageCount: sweepStorage(window.localStorage),
+          sessionStorageCount: sweepStorage(window.sessionStorage),
+        };
+        if (cleared === null)
+          window.localStorage.setItem(phoneDraftLifetimeKey, token);
+        return counts;
       };
-      if (cleared === null)
-        window.localStorage.setItem(phoneDraftLifetimeKey, token);
-      return counts;
+      return cleared === null ? turn("clear", sweep) : sweep();
     });
   appLogger.info("[persist] browser storage sweep complete", {
     localStorageCount,

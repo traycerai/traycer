@@ -50,12 +50,11 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     expect(secondStore.getState().drafts[CHAT_KEY]?.draftId).toBe(minted);
     const { deleteComposerDraftRow } =
       await import("@/lib/drafts/draft-inventory-actions");
-    expect(
-      deleteComposerDraftRow(
-        { ...ADDRESS, draftId: minted, ownerHostId: null, foreign: false },
-        null,
-      ).deleted,
-    ).toBe(true);
+    const outcome = await deleteComposerDraftRow(
+      { ...ADDRESS, draftId: minted, ownerHostId: null, foreign: false },
+      null,
+    );
+    expect(outcome.deleted).toBe(true);
     await settled();
     expect(secondStore.getState().drafts[CHAT_KEY]?.draftId).toBeNull();
 
@@ -131,12 +130,11 @@ describe("per-account task drafts (phone / localStorage path)", () => {
     enterSession(secondSession);
     const { deleteComposerDraftRow } =
       await import("@/lib/drafts/draft-inventory-actions");
-    expect(
-      deleteComposerDraftRow(
-        { ...ADDRESS, draftId: returned, ownerHostId: null, foreign: false },
-        null,
-      ).deleted,
-    ).toBe(true);
+    const outcome = await deleteComposerDraftRow(
+      { ...ADDRESS, draftId: returned, ownerHostId: null, foreign: false },
+      null,
+    );
+    expect(outcome.deleted).toBe(true);
     await settled();
     expect(secondStore.getState().drafts[CHAT_KEY]?.draftId).toBeNull();
 
@@ -236,12 +234,11 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       // Nor does a reload after the draft is deleted from the inventory.
       const { deleteComposerDraftRow } =
         await import("@/lib/drafts/draft-inventory-actions");
-      expect(
-        deleteComposerDraftRow(
-          { ...ADDRESS, draftId: minted, ownerHostId: null, foreign: false },
-          null,
-        ).deleted,
-      ).toBe(true);
+      const outcome = await deleteComposerDraftRow(
+        { ...ADDRESS, draftId: minted, ownerHostId: null, foreign: false },
+        null,
+      );
+      expect(outcome.deleted).toBe(true);
       await settled();
       const after = await loadPhoneModules();
       signInVerified(after.useAuthStore, ACCT_A, EMAIL_A);

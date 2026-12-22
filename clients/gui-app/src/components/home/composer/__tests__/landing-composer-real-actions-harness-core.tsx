@@ -198,6 +198,8 @@ const PLACEMENT_CLIENT = vi.hoisted(() => {
       if (existing !== undefined) return existing;
       const client = {
         getActiveHostId: () => hostId,
+        getRequestContextUserId: () =>
+          useAuthStore.getState().contextMetadata?.userId ?? null,
         // Returning undefined skips the dialable check; null models a host still starting.
         getActiveHost: () => activeHost,
       };

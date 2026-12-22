@@ -5,9 +5,9 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  EnvironmentHostListResponseV12,
-  EnvironmentHostRecordV11,
-} from "@traycer/protocol/host/environment/contracts";
+  EnvironmentHostSummaries,
+  EnvironmentHostSummary,
+} from "@traycer-clients/shared/environment/configuration-hosts";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -56,12 +56,12 @@ const useViewingHosts = create<ViewingHostState>((set) => ({
     }),
 }));
 
-const NO_HOSTS: readonly EnvironmentHostRecordV11[] = [];
+const NO_HOSTS: readonly EnvironmentHostSummary[] = [];
 const NO_RECENT: readonly string[] = [];
 
 export interface TeamViewingHost {
-  readonly hosts: UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>;
-  readonly viewingHost: EnvironmentHostRecordV11 | null;
+  readonly hosts: UseQueryResult<EnvironmentHostSummaries, HostRpcError>;
+  readonly viewingHost: EnvironmentHostSummary | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly selectHost: (hostId: string) => boolean;
   readonly canSelectHost: (hostId: string) => boolean;
@@ -160,7 +160,7 @@ export function canSwitchViewingHost(scope: TeamViewingHost): boolean {
  * for a desktop host that is not relay-attached, minutes after its last report.
  */
 function isEligible(
-  host: EnvironmentHostRecordV11,
+  host: EnvironmentHostSummary,
   activeHostId: string | null,
 ): boolean {
   return host.reachable || host.hostId === activeHostId;

@@ -1,4 +1,5 @@
 import { StrictMode, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -75,6 +76,15 @@ vi.mock("../use-github-mention-sections", () => ({
 }));
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ tasks: [] }),
+}));
+vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
+  useEpicCollaboratorsQuery: () => ({
+    data: undefined,
+    error: null,
+    isError: false,
+    isFetching: false,
+    isLoading: false,
+  }),
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useWorktreeListBindingsForEpicForClient: () => ({ rows: [] }),
@@ -191,10 +201,13 @@ describe("mounted Bots page order", () => {
       currentEpicId: EPIC_ID,
       currentChatId: null,
     };
+    const queryClient = new QueryClient();
     const mounted = renderHook(() => useMentionItems(params), {
       wrapper: ({ children }) => (
         <StrictMode>
-          <Wrapper>{children}</Wrapper>
+          <QueryClientProvider client={queryClient}>
+            <Wrapper>{children}</Wrapper>
+          </QueryClientProvider>
         </StrictMode>
       ),
     });

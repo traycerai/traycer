@@ -200,6 +200,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
   runtimeState: HostRuntimeState<Registry>,
   credentialRenewalProbe: CredentialRenewalProbe<Registry> | null,
+  onRuntimeStarted: ((hostClient: HostClient<Registry>) => void) | null,
 ): TypedHostRuntime<Registry> {
   const {
     context,
@@ -641,6 +642,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             client: runnerHost.selectionAuthority,
             kernel: selectionKernel,
           });
+          // Dial the pool immediately once auth, directory, runtime and the
+          // selection bridge are wired, rather than waiting for the rest of
+          // the React tree to mount `<PoolSessionMount />`.
+          onRuntimeStarted?.(activeRuntime.hostClient);
           const nextBinding = {
             runtime: activeRuntime,
             hostClient: activeRuntime.hostClient,

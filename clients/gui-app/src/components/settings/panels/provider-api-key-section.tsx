@@ -136,12 +136,12 @@ export function ProviderApiKeySection({
           <ExternalLink className="size-3" />
         </button>
       )}
-      <div className="flex items-center gap-2">
+      <div className="flex w-full flex-wrap items-center gap-2">
         <Input
           id={inputId}
           type="password"
           autoComplete="off"
-          className="w-full"
+          className="w-full min-w-0 flex-1 basis-48"
           placeholder={
             state.apiKey.source === "stored"
               ? "Replace stored key…"
@@ -160,28 +160,30 @@ export function ProviderApiKeySection({
           font="mono"
           size="sm"
         />
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={onSave}
-          disabled={saveDisabled}
-        >
-          {setApiKey.isPending ? <MutedAgentSpinner /> : null}
-          Save
-        </Button>
-        {state.apiKey.source === "stored" ? (
+        <div className="ml-auto flex items-center gap-2">
           <Button
             size="sm"
-            variant="ghost"
-            onClick={() => {
-              if (!clearApiKey.isPending) clearApiKey.mutate({ providerId });
-            }}
-            disabled={clearApiKey.isPending}
+            variant="secondary"
+            onClick={onSave}
+            disabled={saveDisabled}
           >
-            {clearApiKey.isPending ? <MutedAgentSpinner /> : null}
-            Clear
+            {setApiKey.isPending ? <MutedAgentSpinner /> : null}
+            Save
           </Button>
-        ) : null}
+          {state.apiKey.source === "stored" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                if (!clearApiKey.isPending) clearApiKey.mutate({ providerId });
+              }}
+              disabled={clearApiKey.isPending}
+            >
+              {clearApiKey.isPending ? <MutedAgentSpinner /> : null}
+              Clear
+            </Button>
+          ) : null}
+        </div>
       </div>
       <p
         id={`${inputId}-refusal`}

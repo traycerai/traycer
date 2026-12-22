@@ -53,6 +53,7 @@ import {
   categoryForNotificationSource,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
+import { NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import {
   classifyNotificationLifecycle,
   compareAttentionTiers,
@@ -157,8 +158,7 @@ export interface MergedNotificationRow {
    * payload. Absent or `null` on every other row, and on a request row whose
    * payload this build cannot read. */
   readonly requestKind?:
-    | HostNotificationAgentRequestPayload["requestKind"]
-    | null;
+    HostNotificationAgentRequestPayload["requestKind"] | null;
   /** A team's review queue and how many messages wait in it, from an
    * `a2a.review.pending` row's typed payload, so the row can name the team.
    * Absent or `null` on every other row. */
@@ -656,16 +656,27 @@ interface AttentionOrderEntry {
 }
 
 /** Attention, blocking-first, then failures, answers and invitations, newest
- * first within each tier.
- * Never filtered - Attention is complete and filter-invariant by design. */
+ * first within each tier, filtered by the selected notification kinds and
+ * categories. */
 export function useAttentionNotificationIds(): ReadonlyArray<string> {
-  return useMergedNotificationSelector(attentionIds);
+  const severities = useNotificationsPopoverStore((state) => state.severities);
+  const categories = useNotificationsPopoverStore((state) => state.categories);
+  return useMergedNotificationSelector((rows) =>
+    attentionIds(rows, severities, categories),
+  );
 }
 
 const attentionIds = weakMapMemoize(
-  (rows: readonly MergedNotificationRow[]) => {
+  (
+    rows: readonly MergedNotificationRow[],
+    severities: ReadonlySet<HostNotificationSeverity>,
+    categories: ReadonlySet<NotificationCategory>,
+  ) => {
     const attentionRows: AttentionOrderEntry[] = [];
     for (const row of rows) {
+      if (!severities.has(row.severity) || !categories.has(row.category)) {
+        continue;
+      }
       const classification = classifyNotificationLifecycle(row);
       if (classification.section === "attention")
         attentionRows.push({ row, tier: classification.tier });
@@ -675,6 +686,25 @@ const attentionIds = weakMapMemoize(
       .map((entry) => entry.row.feedId);
   },
   { resultEqualityCheck: sameOrderedItems },
+);
+
+/** Unfiltered loaded host Attention rows (`host:<id>`): Mark all acts on the
+ * whole feed whatever the current filter hides. */
+export function useLoadedHostAttentionCount(): number {
+  return useMergedNotificationSelector(loadedHostAttentionCount);
+}
+
+const loadedHostAttentionCount = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) => {
+    let count = 0;
+    for (const row of rows) {
+      if (!row.feedId.startsWith("host:")) continue;
+      if (classifyNotificationLifecycle(row).section === "attention") {
+        count += 1;
+      }
+    }
+    return count;
+  },
 );
 
 /**
@@ -726,20 +756,22 @@ function notificationPlaneOrder(row: MergedNotificationRow): number {
   return HOST_NOTIFICATIONS_HOME_ORDER.indexOf(home);
 }
 
-/** Every non-attention row, chronological, filtered by the open-session
- * Unread-only/category selections. Attention rows are always excluded
- * regardless of filter state. */
+/** Every non-attention row, chronological, filtered by Unread-only and the
+ * selected notification kinds and categories. Attention rows are always
+ * excluded regardless of filter state. */
 export function useRecentNotificationIds(): ReadonlyArray<string> {
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
+  const severities = useNotificationsPopoverStore((state) => state.severities);
   const categories = useNotificationsPopoverStore((state) => state.categories);
   return useMergedNotificationSelector((rows) =>
-    recentIds(rows, categories, unreadOnly),
+    recentIds(rows, severities, categories, unreadOnly),
   );
 }
 
 const recentIds = weakMapMemoize(
   (
     rows: readonly MergedNotificationRow[],
+    severities: ReadonlySet<HostNotificationSeverity>,
     categories: ReadonlySet<NotificationCategory>,
     unreadOnly: boolean,
   ) =>
@@ -747,6 +779,7 @@ const recentIds = weakMapMemoize(
       .filter(
         (row) =>
           classifyNotificationLifecycle(row).section === "recent" &&
+          severities.has(row.severity) &&
           categories.has(row.category) &&
           (!unreadOnly || row.readAt === null),
       )
@@ -1025,16 +1058,9 @@ function uncountedHostSummaryContribution(
   );
 }
 
-const HOST_NOTIFICATION_SEVERITIES: ReadonlyArray<HostNotificationSeverity> = [
-  "needs_action",
-  "failure",
-  "done",
-  "info",
-];
-
 /** Whether a kind of notification is switched off on this device. */
 function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
-  return HOST_NOTIFICATION_SEVERITIES.some((severity) => !counted[severity]);
+  return NOTIFICATION_SEVERITIES.some((severity) => !counted[severity]);
 }
 
 /** A successful non-human turn advances terminal glyph chronology but is not
@@ -1154,7 +1180,7 @@ const shownHostSummary = weakMapMemoize(
     }
     let unread = 0;
     let attention = 0;
-    for (const severity of HOST_NOTIFICATION_SEVERITIES) {
+    for (const severity of NOTIFICATION_SEVERITIES) {
       if (!counted[severity]) continue;
       unread += bySeverity[severity].unread;
       attention += bySeverity[severity].attention;

@@ -35,28 +35,33 @@ vi.mock("@/stores/resources/resources-registry", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useGlobalResourceProjection: () => registry.projection,
+    resourcesRegistry: {
+      subscribeGlobal: () => () => {},
+      getGlobalScopeSupport: () => "supported",
+      getResourceHeader: () => registry.projection,
+    },
   };
 });
 
 vi.mock("@/hooks/resources/use-global-resources-unsupported", () => ({
-  useGlobalResourcesUnsupported: () => registry.unsupported,
+  useGlobalResourcesPreCheckUnsupported: () => registry.unsupported,
 }));
 
 /**
- * The shell sampler, as the segment asks for it: `enabled` is what starts a
- * once-a-second IPC poll, so the test records it rather than only answering.
+ * The first subscription starts a real IPC poll, so even a subscription
+ * released on the next render counts.
  */
 const desktopSampler: {
   usage: DesktopAppResourceUsage | null;
-  enabledCalls: boolean[];
-} = { usage: null, enabledCalls: [] };
+  subscribed: boolean;
+} = { usage: null, subscribed: false };
 
 vi.mock("@/hooks/resources/use-desktop-app-resource-usage", () => ({
-  useDesktopAppResourceUsage: (enabled: boolean) => {
-    desktopSampler.enabledCalls.push(enabled);
-    return enabled ? desktopSampler.usage : null;
+  subscribeDesktopAppResourceUsage: () => {
+    desktopSampler.subscribed = true;
+    return () => {};
   },
+  getDesktopAppResourceSnapshot: () => desktopSampler.usage,
 }));
 
 import { StatusBarResourceSegment } from "@/components/layout/status-bar/status-bar-resource-segment";
@@ -126,7 +131,7 @@ describe("<StatusBarResourceSegment />", () => {
     registry.projection = EMPTY_GLOBAL_RESOURCE_PROJECTION;
     registry.unsupported = false;
     desktopSampler.usage = DESKTOP_APP;
-    desktopSampler.enabledCalls = [];
+    desktopSampler.subscribed = false;
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   });
 
@@ -176,7 +181,7 @@ describe("<StatusBarResourceSegment />", () => {
       renderSegment({ hasExplicitPick: true, watchesThisMachine: false });
 
       expect(metricText("memory")).toBe("mem1.0 GB");
-      expect(desktopSampler.enabledCalls).not.toContain(true);
+      expect(desktopSampler.subscribed).toBe(false);
     });
 
     it("is not sampled while every metric is switched off", () => {
@@ -189,7 +194,7 @@ describe("<StatusBarResourceSegment />", () => {
 
       renderSegment({ hasExplicitPick: false, watchesThisMachine: true });
 
-      expect(desktopSampler.enabledCalls).not.toContain(true);
+      expect(desktopSampler.subscribed).toBe(false);
     });
   });
 

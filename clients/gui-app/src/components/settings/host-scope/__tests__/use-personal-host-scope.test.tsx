@@ -85,7 +85,13 @@ vi.mock(
       ["host-b", status],
       ["host-c", status],
     ]);
-    return { ...actual, useRegisteredHostEnvironmentStatuses: () => statuses };
+    return {
+      ...actual,
+      useRegisteredHostEnvironmentStatuses: () => ({
+        statuses: statuses,
+        failedHostIds: new Set(),
+      }),
+    };
   },
 );
 vi.mock("@/hooks/environment/use-reread-host-reads-on-focus", () => ({

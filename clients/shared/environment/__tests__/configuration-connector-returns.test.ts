@@ -838,12 +838,11 @@ describe("connector return recovery requests", () => {
     const { cloud, requests } = fakeCloud((request) => {
       const pathname = new URL(request.url).pathname;
       if (pathname.endsWith("/mcp-servers")) return { servers: [listedServer] };
-      if (pathname.endsWith("/secrets")) return { secrets: [] };
       return { items: [] };
     });
     const answer = await listConfigurationMcpServers(cloud, ENVIRONMENT_ID);
     expect(answer.servers[0]?.updatedAt).toBe(1_800_000_000_000);
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(2);
     expect(requests.map((request) => new URL(request.url).pathname)).toContain(
       "/api/v3/environments/team%20%2F%20one/mcp-servers",
     );

@@ -12,7 +12,7 @@ import {
   hostCpuSharePercent,
   hostCpuCoresLabel,
 } from "@/lib/resources/headline-resource-summary";
-import type { GlobalResourceProjection } from "@/stores/resources/resources-registry";
+import type { ResourceHeader } from "@/stores/resources/resources-registry";
 
 /**
  * The status bar's resource numbers: the watched host's process tree, plus the
@@ -53,7 +53,7 @@ const EMPTY_READING: StatusBarResourceReading = {
 };
 
 /** Short column headings, sized for a 24px strip rather than the panel. */
-const METRIC_LABELS: Record<ResourceMetric, string> = {
+export const METRIC_LABELS: Record<ResourceMetric, string> = {
   cpu: "cpu",
   memory: "mem",
   processes: "procs",
@@ -67,6 +67,12 @@ export interface StatusBarResourceMetricView {
   readonly value: string | null;
   readonly unavailableReason: string | null;
   readonly cpuCoresLabel: string | null;
+}
+
+export function metricTooltipLabel(
+  view: StatusBarResourceMetricView,
+): string | null {
+  return view.unavailableReason ?? view.cpuCoresLabel;
 }
 
 /**
@@ -91,7 +97,7 @@ export interface StatusBarResourceMetricView {
  * `rssBytes` is, which is why the two add (`selectResourceMemoryMetric`).
  */
 export function statusBarResourceReading(
-  projection: GlobalResourceProjection,
+  projection: ResourceHeader,
   desktopApp: DesktopAppResourceUsage | null,
 ): StatusBarResourceReading {
   const base = projection.hostTree ?? projection.app;
@@ -133,7 +139,7 @@ export function statusBarResourceReading(
 export function statusBarResourceMetricViews(input: {
   readonly metrics: ReadonlyArray<ResourceMetric>;
   /** Straight from the registry — attributed here, before a number is read. */
-  readonly projection: GlobalResourceProjection;
+  readonly projection: ResourceHeader;
   /** The host the strip is WATCHING, and `hasExplicitPick` beside it. */
   readonly watchedHostId: string | null;
   readonly hasExplicitPick: boolean;
@@ -145,7 +151,10 @@ export function statusBarResourceMetricViews(input: {
   /** The watched host cannot serve a global `resources.subscribe` at all. */
   readonly globalStreamUnsupported: boolean;
   readonly hostLabel: string;
-}): ReadonlyArray<StatusBarResourceMetricView> {
+}): {
+  readonly views: readonly StatusBarResourceMetricView[];
+  readonly cpuPercent: number | null;
+} {
   // The strip prints numbers ABOUT a watched host with nothing on screen naming
   // it, so attribution is the only thing between the reader and another
   // machine's figures — it owes the same proof the resource panel does, and
@@ -163,7 +172,7 @@ export function statusBarResourceMetricViews(input: {
     streamed: input.projection,
   });
   const reading = statusBarResourceReading(projection, input.desktopApp);
-  return input.metrics.map((metric) => {
+  const views = input.metrics.map((metric) => {
     const value = formatStatusBarMetric(metric, reading);
     return {
       metric,
@@ -191,6 +200,7 @@ export function statusBarResourceMetricViews(input: {
           : null,
     };
   });
+  return { views, cpuPercent: reading.cpuPercent };
 }
 
 function formatStatusBarMetric(

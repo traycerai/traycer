@@ -13,7 +13,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
-  isViewersThreadAt,
+  viewerThreadsAt,
   threadPreviewLine,
   threadPreviewTitle,
 } from "@/lib/bots-in-tasks/start-thread";
@@ -55,15 +55,7 @@ export function CourierThreadChip(props: {
 }): ReactNode {
   const { scope, anchorId } = props;
   const threads = useEpicStore(
-    useShallow((s) => {
-      const bot = Object.hasOwn(s.chats.byId, scope.botChatId)
-        ? s.chats.byId[scope.botChatId]
-        : null;
-      if (bot === null) return [];
-      return Object.values(s.chats.byId).filter((chat) =>
-        isViewersThreadAt(chat, bot, anchorId),
-      );
-    }),
+    useShallow((s) => viewerThreadsAt(s.chats.byId, scope.botChatId, anchorId)),
   );
   return threads.map((thread) => (
     <ThreadChip
@@ -105,7 +97,7 @@ function ThreadChip(props: {
         data-testid="courier-thread-chip"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {
-          openThread(scope.taskId, thread.id);
+          openThread(scope.taskId, thread.id, null);
         }}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-1">

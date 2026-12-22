@@ -4,6 +4,7 @@ import type { EnvironmentCloud } from "@traycer-clients/shared/environment/envir
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { useEnvironmentCloudMutation } from "@/hooks/environment/use-environment-cloud";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
 /** Every save addresses the row revision the editor read, including creates. */
 export function useConfigurationItemMutations() {
@@ -12,10 +13,15 @@ export function useConfigurationItemMutations() {
   // and no other configuration. A conflict rereads the current value just as a
   // successful save does; a `forbidden` answer rereads the reader's role,
   // which `environment.list` carries and this invalidation includes.
+  // The override summary names the environment row each override sits over
+  // (`effectiveEnvOs`), so a per-OS row added or removed rereads it too.
   const reread = (environmentId: string): void => {
     invalidateConfigurationReads(queries, environmentId, [
       "environment.configuration.items",
     ]);
+    void queries.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.summaries(environmentId),
+    });
   };
   // An unmount's write is armed with the sign-in its text was typed on; the next put or delete takes it.
   const origin = useRef<EnvironmentCloud | null>(null);

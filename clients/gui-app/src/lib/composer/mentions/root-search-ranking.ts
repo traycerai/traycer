@@ -49,6 +49,7 @@ const PROVIDER_SCORE_BOOSTS: Readonly<
   // A bot's or thread's name is the same deliberate chat title a Workers row
   // ranks on.
   bots: 0.9,
+  members: 0.9,
   threads: 0.9,
   workers: 0.9,
   "browser-tab": 0.9,

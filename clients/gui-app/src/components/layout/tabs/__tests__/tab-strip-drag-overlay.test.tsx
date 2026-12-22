@@ -61,6 +61,7 @@ function ghostWith(overrides: Partial<HeaderTabDragGhost>): HeaderTabDragGhost {
   return {
     appearance: null,
     indicatorState: idleIndicatorState(),
+    tileCounts: null,
     ...overrides,
   };
 }

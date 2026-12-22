@@ -15,6 +15,7 @@ import { EnvironmentProviderSource } from "@/components/settings/environment/env
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -453,6 +454,24 @@ describe("EnvironmentProviderSource profiles", () => {
     );
     registerBorrowableRemoteSession(DESKTOP_HOST.hostId);
     registerBorrowableRemoteSession(STUDIO_HOST.hostId);
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: DESKTOP_HOST.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+        {
+          hostId: STUDIO_HOST.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [DESKTOP_HOST.hostId],
+    });
+    expect(authority.snapshot().effectiveHostId).toBe(DESKTOP_HOST.hostId);
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <PersonalPageFrame section="providers">
@@ -461,7 +480,7 @@ describe("EnvironmentProviderSource profiles", () => {
       { wrapper: harness.Wrapper },
     );
 
-    await screen.findByText("as reported by Desktop");
+    await screen.findByRole("button", { name: "Add a profile" });
     await signInFromAddProfile();
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
@@ -470,14 +489,12 @@ describe("EnvironmentProviderSource profiles", () => {
     });
 
     await userEvent.keyboard("{Escape}");
-    await userEvent.click(
-      await screen.findByRole("combobox", { name: "Use another host" }),
-    );
-    const choice = await screen.findByRole("dialog", {
-      name: "Use another host",
+    act(() => {
+      authority.goCold(DESKTOP_HOST.hostId);
+      authority.connectComputer(STUDIO_HOST.hostId);
+      authority.finishReturnDamping();
     });
-    await userEvent.click(within(choice).getByText("Studio"));
-    await screen.findByText("as reported by Studio");
+    expect(authority.snapshot().effectiveHostId).toBe(STUDIO_HOST.hostId);
     await signInFromAddProfile();
     await waitFor(() => {
       expect(hostIdsOf(harness, "providers.startLogin")).toEqual([

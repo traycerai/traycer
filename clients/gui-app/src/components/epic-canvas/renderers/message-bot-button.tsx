@@ -120,7 +120,7 @@ export function MessageBotButton(props: {
         return;
       }
       requestComposerMention({ epicId, chatId: bot.id }, mention);
-      openBotTab(epicId, bot, sessionHostId);
+      openBotTab(epicId, bot, sessionHostId, null);
     },
     [chatId, epicId, handle, refresh, sessionHostId],
   );

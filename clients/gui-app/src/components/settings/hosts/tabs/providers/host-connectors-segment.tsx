@@ -47,6 +47,10 @@ import {
   useHostFormScope,
   writeLocksScope,
 } from "./use-host-form-scope";
+import {
+  HostValueSource,
+  UseDefaultButton,
+} from "@/components/settings/environment/host-value-source";
 
 const EMPTY_SERVERS: readonly McpServerName[] = [];
 
@@ -509,48 +513,53 @@ export function HostConnectorsSegment(props: {
                   overrideRow !== null && "pl-4",
                 )}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="truncate text-ui-sm font-medium text-foreground">
                       {server.name}
                     </span>
-                    <span className="text-ui-xs text-muted-foreground">
+                    <span className="shrink-0 text-ui-xs text-muted-foreground">
                       {effectiveEnabled ? "Connected" : "Disabled"}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    {overrideRow !== null ? (
-                      <>
-                        <span data-host-override-only-tag="">
-                          {providerName} on {hostDisplayName} only
-                        </span>
-                        {canEdit && environmentId !== null ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={pending}
-                            onClick={() => {
-                              deleteRow({
-                                environmentId,
-                                hostId,
-                                kind: "mcp_server_toggle",
-                                key: `${prefix}${server.id}`,
-                                revision: overrideRow.revision,
-                              });
-                            }}
-                          >
-                            Use {environmentName}&apos;s value
-                          </Button>
-                        ) : null}
-                      </>
-                    ) : null}
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <ConnectorToggleSource
+                      serverName={server.name}
+                      hostDisplayName={hostDisplayName}
+                      environmentName={environmentName}
+                      enabled={effectiveEnabled}
+                      environmentEnabled={envEnabled}
+                      overrideRevision={overrideRow?.revision ?? null}
+                      canReset={canEdit ? environmentId !== null : false}
+                      pending={pending}
+                      onReset={(revision) => {
+                        if (environmentId === null) return;
+                        deleteRow({
+                          environmentId,
+                          hostId,
+                          kind: "mcp_server_toggle",
+                          key: `${prefix}${server.id}`,
+                          revision,
+                        });
+                      }}
+                    />
                     <Switch
                       checked={effectiveEnabled}
                       disabled={!canEdit || pending || environmentId === null}
                       aria-label={`${server.name} for ${providerName} on ${hostDisplayName}`}
                       onCheckedChange={(checked) => {
                         if (environmentId === null) return;
+                        // Back at the environment's value, the host follows it again.
+                        if (overrideRow !== null && checked === envEnabled) {
+                          deleteRow({
+                            environmentId,
+                            hostId,
+                            kind: "mcp_server_toggle",
+                            key: `${prefix}${server.id}`,
+                            revision: overrideRow.revision,
+                          });
+                          return;
+                        }
                         putRow({
                           environmentId,
                           hostId,
@@ -588,13 +597,13 @@ export function HostConnectorsSegment(props: {
                 data-host-override-row=""
                 className="flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-col">
-                    <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-ui-sm font-medium text-foreground">
                         {name}
                       </span>
-                      <span className="text-ui-xs text-muted-foreground">
+                      <span className="shrink-0 text-ui-xs text-muted-foreground">
                         {enabled ? "Connected" : "Disabled"}
                       </span>
                     </div>
@@ -604,10 +613,12 @@ export function HostConnectorsSegment(props: {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span data-host-override-only-tag="">
-                      {providerName} on {hostDisplayName} only
-                    </span>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <HostValueSource
+                      kind="host-only"
+                      environmentName={environmentName}
+                      className={undefined}
+                    />
                     {canEdit && environmentId !== null ? (
                       <Button
                         type="button"
@@ -661,5 +672,41 @@ export function HostConnectorsSegment(props: {
         </ul>
       ) : null}
     </div>
+  );
+}
+
+function ConnectorToggleSource(props: {
+  readonly serverName: string;
+  readonly hostDisplayName: string;
+  readonly environmentName: string;
+  readonly enabled: boolean;
+  readonly environmentEnabled: boolean;
+  readonly overrideRevision: string | null;
+  readonly canReset: boolean;
+  readonly pending: boolean;
+  readonly onReset: (revision: string) => void;
+}): ReactNode {
+  const { overrideRevision } = props;
+  const fallback = props.environmentEnabled ? "On" : "Off";
+  return (
+    <>
+      <HostValueSource
+        kind={overrideRevision === null ? "inherited" : "overridden"}
+        environmentName={props.environmentName}
+        className={undefined}
+      />
+      {overrideRevision !== null && props.canReset ? (
+        <UseDefaultButton
+          hostName={props.hostDisplayName}
+          environmentName={props.environmentName}
+          settingName={props.serverName}
+          current={{ text: props.enabled ? "On" : "Off", mono: false }}
+          fallback={{ text: fallback, mono: false }}
+          confirmLabel={`Turn ${fallback.toLowerCase()} for ${props.hostDisplayName}`}
+          disabled={props.pending}
+          onConfirm={() => props.onReset(overrideRevision)}
+        />
+      ) : null}
+    </>
   );
 }

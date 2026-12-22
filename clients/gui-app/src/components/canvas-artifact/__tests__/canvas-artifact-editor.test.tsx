@@ -508,6 +508,50 @@ it("commits a sticky note on Escape without closing the expanded canvas", async 
   expect(store.getSnapshot().layout.notes["note-1"].text).toBe("Saved note");
 });
 
+describe("CanvasArtifactEditor opening a board in full view", () => {
+  it("names the button for the board and shows Open board with the Focus icon rather than Expand's", async () => {
+    mountEditor();
+    const open = screen.getByRole("button", { name: "Play Home fullscreen" });
+
+    expect(open.querySelector(".lucide-focus")).not.toBeNull();
+    expect(open.querySelector(".lucide-expand")).toBeNull();
+    await userEvent.setup().hover(open);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Open board");
+  });
+
+  it("raises the canvas without leaving board full view, and Close returns to it with Expand holding focus", async () => {
+    const user = userEvent.setup();
+    mountEditor();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Play Home fullscreen" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Expand" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Canvas" });
+    expect(
+      within(dialog).getByRole("button", { name: "Back to canvas" }),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: "Choose board" }).textContent,
+    ).toBe("Home");
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Fit" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(within(dialog).queryByRole("button", { name: "Expand" })).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back to canvas" })).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Expand" }),
+    );
+  });
+});
+
 describe("CanvasArtifactEditor pages and boards", () => {
   it("names the current page on the menu button and marks it in the list", () => {
     mountEditor();

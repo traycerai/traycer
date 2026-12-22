@@ -1,4 +1,4 @@
-import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostOsOfPlatform,
   type HostOs,
@@ -28,11 +28,7 @@ import {
 } from "@/hooks/auth/use-host-policy-write-route";
 import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
-import type {
-  HostPageTab,
-  HostProviderSegment,
-  HostsListSegment,
-} from "@/stores/settings/hosts-page-store";
+import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
 
 export type HostSandboxBucket = "awake" | "suspended" | "offline" | "excluded";
 
@@ -127,7 +123,6 @@ export interface HostListRowItem {
    * `null` when the environment host list carries no record for this host.
    */
   readonly versionFacts: HostRowVersionFacts | null;
-  readonly overrideEntries: readonly HostOverrideSummaryEntry[];
   readonly hasDifferences: boolean;
 }
 
@@ -295,7 +290,7 @@ export function summaryByHostIdFromAnswer<TEntry>(
 
 export interface BuildHostsPageRowsInput {
   readonly isTeamEnvironment: boolean;
-  readonly envRecords: readonly EnvironmentHostRecordV13[];
+  readonly envRecords: readonly EnvironmentHostSummary[];
   readonly fallbackMembers: ReadonlyArray<{
     readonly hostId: string;
     readonly name: string;
@@ -305,6 +300,7 @@ export interface BuildHostsPageRowsInput {
   readonly stillLocalRows: ReadonlyArray<{
     readonly hostId: string;
     readonly name: string;
+    readonly statusUnavailable?: boolean;
   }>;
   readonly scopeHosts: readonly HostScopeOption[];
   readonly listedSandboxes: readonly SandboxSummary[] | null;
@@ -388,7 +384,7 @@ function collectFallbackMemberLookup(
 }
 
 function findHighestLatestVersion(
-  records: readonly EnvironmentHostRecordV13[],
+  records: readonly EnvironmentHostSummary[],
 ): string | null {
   let highestLatest: string | null = null;
   for (const record of records) {
@@ -409,7 +405,7 @@ function resolveHostName(input: {
   readonly explicitLocalName: string | null;
   readonly scopeHost: HostScopeOption | undefined;
   readonly sbSummary: SandboxSummary | null;
-  readonly record: EnvironmentHostRecordV13 | undefined;
+  readonly record: EnvironmentHostSummary | undefined;
   readonly fallbackNameById: ReadonlyMap<string, string>;
 }): string {
   if (input.explicitLocalName !== null) return input.explicitLocalName;
@@ -430,7 +426,7 @@ function buildPageShortIds(ctx: {
   readonly scopeHosts: readonly HostScopeOption[];
   readonly scopeById: ReadonlyMap<string, HostScopeOption>;
   readonly sandboxByHostId: ReadonlyMap<string, SandboxSummary>;
-  readonly recordById: ReadonlyMap<string, EnvironmentHostRecordV13>;
+  readonly recordById: ReadonlyMap<string, EnvironmentHostSummary>;
   readonly fallbackNameById: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, ShortHostIdEntry> {
   const nameEntries: Array<{ readonly hostId: string; readonly name: string }> =
@@ -471,7 +467,7 @@ function buildPageShortIds(ctx: {
 function preferredAnsweredDestroy(
   scopeHost: HostScopeOption | undefined,
   sbSummary: SandboxSummary | null,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): HostSandboxState | null {
   const hostId =
     scopeHost?.hostId ?? sbSummary?.hostId ?? record?.hostId ?? null;
@@ -485,7 +481,7 @@ function preferredAnsweredDestroy(
 function resolveSandboxStateAndBucket(
   scopeHost: HostScopeOption | undefined,
   sbSummary: SandboxSummary | null,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): {
   readonly sandboxState: HostSandboxState;
   readonly sandboxBucket: HostSandboxBucket;
@@ -549,7 +545,7 @@ function resolveSandboxDisplayStatus(
 
 function resolveComputerDisplayStatus(
   scopeHost: HostScopeOption | undefined,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
   isThisMac: boolean,
 ): {
   readonly dotTone: "online" | "offline";
@@ -574,22 +570,13 @@ function resolveHostDifferences(input: {
   readonly isStillLocal: boolean;
   readonly hostId: string;
   readonly summaryByHostId: BuildHostsPageRowsInput["summaryByHostId"];
-  readonly record: EnvironmentHostRecordV13 | undefined;
-}): {
-  readonly overrideEntries: readonly HostOverrideSummaryEntry[];
-  readonly hasDifferences: boolean;
-} {
-  if (input.isStillLocal) {
-    return { overrideEntries: [], hasDifferences: false };
-  }
+  readonly record: EnvironmentHostSummary | undefined;
+}): boolean {
+  if (input.isStillLocal) return false;
   if (input.summaryByHostId !== null) {
-    const overrideEntries = input.summaryByHostId.get(input.hostId) ?? [];
-    return { overrideEntries, hasDifferences: overrideEntries.length > 0 };
+    return (input.summaryByHostId.get(input.hostId) ?? []).length > 0;
   }
-  return {
-    overrideEntries: [],
-    hasDifferences: (input.record?.overrideCount ?? 0) > 0,
-  };
+  return (input.record?.overrideCount ?? 0) > 0;
 }
 
 interface ShortHostIdEntry {
@@ -601,7 +588,7 @@ interface RowBuildContext {
   readonly input: BuildHostsPageRowsInput;
   readonly scopeById: ReadonlyMap<string, HostScopeOption>;
   readonly sandboxByHostId: ReadonlyMap<string, SandboxSummary>;
-  readonly recordById: ReadonlyMap<string, EnvironmentHostRecordV13>;
+  readonly recordById: ReadonlyMap<string, EnvironmentHostSummary>;
   readonly fallbackNameById: ReadonlyMap<string, string>;
   readonly fallbackThisMacIds: ReadonlySet<string>;
   readonly fallbackSandboxIds: ReadonlySet<string>;
@@ -631,7 +618,7 @@ function resolveRowIdentity(input: {
   readonly explicitLocalName: string | null;
   readonly scopeHost: HostScopeOption | undefined;
   readonly sbSummary: SandboxSummary | null;
-  readonly record: EnvironmentHostRecordV13 | undefined;
+  readonly record: EnvironmentHostSummary | undefined;
 }): {
   readonly name: string;
   readonly shortId: string;
@@ -669,7 +656,7 @@ function resolveRowIdentity(input: {
 
 function resolveRowVersions(
   scopeHost: HostScopeOption | undefined,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): {
   readonly currentVersion: string | null;
   readonly desiredVersion: string | null;
@@ -747,7 +734,7 @@ function resolveRowDisplayStatus(input: {
   } | null;
   readonly isAutomationSandbox: boolean;
   readonly scopeHost: HostScopeOption | undefined;
-  readonly record: EnvironmentHostRecordV13 | undefined;
+  readonly record: EnvironmentHostSummary | undefined;
   readonly isThisMac: boolean;
 }): {
   readonly dotTone: "online" | "idle" | "offline";
@@ -778,7 +765,7 @@ function resolveSandboxSummaryForRow(
 
 function resolveRowPlatformLabel(
   scopeHost: HostScopeOption | undefined,
-  record: EnvironmentHostRecordV13 | undefined,
+  record: EnvironmentHostSummary | undefined,
 ): string | null {
   return formatPlatform(scopeHost?.platform ?? record?.hostPlatform ?? null);
 }
@@ -870,7 +857,7 @@ function buildSingleHostRow(
           ),
         };
 
-  const { overrideEntries, hasDifferences } = resolveHostDifferences({
+  const hasDifferences = resolveHostDifferences({
     isStillLocal,
     hostId,
     summaryByHostId: ctx.input.summaryByHostId,
@@ -895,7 +882,6 @@ function buildSingleHostRow(
     canUpdate,
     isQueuedForUpdate,
     versionFacts,
-    overrideEntries,
     hasDifferences,
   };
 }
@@ -956,7 +942,19 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
       true,
       scopeHost?.name ?? localRow.name,
     );
-    if (row !== null) stillLocalHosts.push(row);
+    if (row === null) continue;
+    // The directory can still show a live relay while this client cannot
+    // reach the computer. Keep it in view and show the failed read.
+    stillLocalHosts.push(
+      localRow.statusUnavailable && row.isOnline
+        ? {
+            ...row,
+            dotTone: "idle",
+            statusWord: "Can't reach",
+            canUpdate: false,
+          }
+        : row,
+    );
   }
   stillLocalHosts.sort(
     (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
@@ -1492,81 +1490,4 @@ export function formatHostsPageSubtitle(input: {
     what = formatHostsCountWord(input.envHosts.length);
   }
   return `in ${input.envName} · ${what}${input.canEdit ? "" : " · View only"}`;
-}
-
-const PROVIDER_SEGMENT_ORDER: readonly HostProviderSegment[] = [
-  "cli",
-  "env",
-  "permissions",
-  "model-providers",
-  "connectors",
-  "plugins",
-  "skills",
-];
-
-const SEGMENT_LABELS: Readonly<Record<HostProviderSegment, string>> = {
-  cli: "CLI & Args",
-  env: "Env",
-  permissions: "Permissions",
-  "model-providers": "Model Providers",
-  connectors: "Connectors",
-  plugins: "Plugins",
-  skills: "Skills",
-};
-
-export function formatOverrideSummaryBreadcrumb(
-  entry: HostOverrideSummaryEntry,
-): string {
-  if (entry.tab === "variables") return "Variables & shell";
-  if (entry.tab === "providers") {
-    if (entry.segment !== null) {
-      return `Providers · ${SEGMENT_LABELS[entry.segment]}`;
-    }
-    return "Providers";
-  }
-  return entry.tab;
-}
-
-function tabSortRank(tab: HostPageTab): number {
-  if (tab === "providers") return 0;
-  if (tab === "variables") return 1;
-  return 2;
-}
-
-function segmentSortRank(segment: HostProviderSegment | null): number {
-  if (segment === null) return 99;
-  const idx = PROVIDER_SEGMENT_ORDER.indexOf(segment);
-  return idx === -1 ? 99 : idx;
-}
-
-export function sortHostOverrideSummaryEntries(
-  entries: readonly HostOverrideSummaryEntry[],
-): readonly HostOverrideSummaryEntry[] {
-  return [...entries].sort((left, right) => {
-    const tabDiff = tabSortRank(left.tab) - tabSortRank(right.tab);
-    if (tabDiff !== 0) return tabDiff;
-    const harnessA = left.harnessId ?? "";
-    const harnessB = right.harnessId ?? "";
-    if (harnessA !== harnessB) return harnessA.localeCompare(harnessB);
-    const segDiff =
-      segmentSortRank(left.segment) - segmentSortRank(right.segment);
-    if (segDiff !== 0) return segDiff;
-    return left.label.localeCompare(right.label);
-  });
-}
-
-/**
- * Counts per-tab override badges for `Providers` and `Variables & shell` from
- * `useHostOverridesSummaryQuery` entries.
- */
-export function countOverridesByHostTab(
-  entries: readonly HostOverrideSummaryEntry[],
-): { readonly providers: number; readonly variables: number } {
-  let providers = 0;
-  let variables = 0;
-  for (const entry of entries) {
-    if (entry.tab === "providers") providers += 1;
-    else if (entry.tab === "variables") variables += 1;
-  }
-  return { providers, variables };
 }

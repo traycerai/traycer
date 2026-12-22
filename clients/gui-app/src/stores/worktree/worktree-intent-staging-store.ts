@@ -9,6 +9,7 @@ import {
 } from "@traycer/protocol/host/worktree-schemas";
 import {
   accountPreferenceStorage,
+  accountPreferencesServedByMainProcess,
   applyAccountWrite,
   withPreferenceOperation,
   withPreferenceOperationOutcome,
@@ -16,7 +17,10 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
-import { persistRouted } from "@/lib/persist/routed-persist";
+import {
+  persistRouted,
+  projectRoutedStore,
+} from "@/lib/persist/routed-persist";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { createWorktreeRetryIdentity } from "@/lib/worktree/worktree-retry-identity";
 import {
@@ -286,6 +290,22 @@ export function queueEditStagingIsOpen(key: WorktreeStagingKey): boolean {
   return liveQueueEditSlots.has(worktreeStagingKeyString(key));
 }
 
+// Window metadata has no persistent effect. Writing its partialized state
+// would overwrite a sibling's staging changes with this window's older copy.
+function projectWindowStaging(write: () => void): void {
+  const name = boundStagingName();
+  if (!name || accountPreferencesServedByMainProcess()) write();
+  else projectRoutedStore(name, write);
+}
+
+function setWindowStaging(
+  update: (
+    state: WorktreeIntentStagingStore,
+  ) => Partial<WorktreeIntentStagingStore>,
+): void {
+  projectWindowStaging(() => useWorktreeIntentStagingStore.setState(update));
+}
+
 /**
  * End one edit session: its picks are dropped, and any pick that arrives for
  * it afterwards is refused. A pick can trail the edit - an autosave flushed
@@ -295,7 +315,7 @@ export function queueEditStagingIsOpen(key: WorktreeStagingKey): boolean {
 export function closeQueueEditStaging(key: WorktreeStagingKey): void {
   const id = worktreeStagingKeyString(key);
   liveQueueEditSlots.delete(id);
-  useWorktreeIntentStagingStore.setState((state) => ({
+  setWindowStaging((state) => ({
     intentByKey: withoutKey(state.intentByKey, id),
     consumeIdBySlot: withoutKey(state.consumeIdBySlot, id),
     suspendedWorkspacePathsByKey: withoutKey(
@@ -333,6 +353,7 @@ function refusesQueueEditWrite(key: WorktreeStagingKey): boolean {
 }
 
 interface WorktreeIntentStagingStore {
+  readonly openingActionBySlot: StagingConsumeIds;
   // Values are possibly-undefined: most keys have nothing staged, and indexing
   // a missing key must narrow to `undefined` at the call sites.
   readonly intentByKey: Readonly<Record<string, WorktreeIntent | undefined>>;
@@ -1142,6 +1163,33 @@ function applyToCopy(
   };
 }
 
+function persistedStaging(state: WorktreeIntentStagingStore): StagingContents {
+  return {
+    ...splitStaging(stagingContentsOf(state)).persisted,
+    ...(Object.keys(state.openingActionBySlot).length > 0
+      ? { openingActionBySlot: state.openingActionBySlot }
+      : {}),
+  };
+}
+
+/**
+ * A window with an older staging map may know neither a sibling's Send nor
+ * its subsequent reselection. Apply the edit to the saved picks, retaining
+ * the current window's transient slots. Desktop already does this in main.
+ */
+function stagingForEdit(): WorktreeIntentStagingStore {
+  const store = useWorktreeIntentStagingStore;
+  const local = store.getState();
+  if (accountPreferencesServedByMainProcess()) return local;
+  const { storage, name } = store.persist.getOptions();
+  if (!storage || !name) return local;
+  const saved = storage.getItem(name);
+  if (saved !== null && "then" in saved)
+    throw new Error("Expected synchronous staging storage");
+  if (jsonValuesEqual(saved?.state, persistedStaging(local))) return local;
+  return mergeServedStaging(saved?.state, local);
+}
+
 /**
  * Apply `operation` to the window's copy and, for the account record, send
  * it. `metadata` adds the unpersisted fields that move with the edit. Answers
@@ -1156,17 +1204,46 @@ function stageOperation(
   onOutcome: StagingOutcome | null,
 ): boolean {
   const store = useWorktreeIntentStagingStore;
-  const state = store.getState();
+  const state = stagingForEdit();
   const applied = applyToCopy(stagingContentsOf(state), operation);
-  if (applied === null) return false;
+  // An explicit choice supersedes an opening even if its value is identical.
+  // Automatic seeding that found the entry already present leaves it alone.
+  const actions = state.openingActionBySlot;
+  const selected =
+    operation.kind === "staging-set" ||
+    (operation.kind === "staging-merge" && !operation.onlyMissing)
+      ? operation.slot
+      : null;
+  if (applied === null) {
+    if (selected === null || actions[selected] === undefined) return false;
+    store.setState({
+      ...state,
+      openingActionBySlot: withoutKey(actions, selected),
+      revisionByKey: incrementStagingRevision(state.revisionByKey, selected),
+    });
+    return true;
+  }
+  const openingActionBySlot = Object.fromEntries(
+    Object.entries(actions).filter(
+      ([slot]) =>
+        slot !== selected &&
+        applied.contents.intentByKey[slot] !== undefined &&
+        jsonValuesEqual(
+          applied.contents.intentByKey[slot],
+          state.intentByKey[slot],
+        ),
+    ),
+  );
   const write = (): void => {
     store.setState({
+      ...state,
       ...applied.contents,
+      openingActionBySlot,
       ...metadata(state, applied.contents),
     });
   };
   if (applied.send) writeStagingOperation(operation, write, onOutcome);
-  else write();
+  else projectWindowStaging(write);
   return true;
 }
 
@@ -1232,7 +1309,7 @@ function moveAcrossPersistence(from: string, to: string): void {
       null,
     );
     if (!changed) {
-      store.setState((state) => moved(state, stagingContentsOf(state)));
+      setWindowStaging((state) => moved(state, stagingContentsOf(state)));
     }
   }
 }
@@ -1477,6 +1554,7 @@ function mergeServedStaging(
   return {
     ...base,
     ...joinStaging({ persisted: served, transient: before.transient }),
+    openingActionBySlot: served.openingActionBySlot ?? {},
     revisionByKey,
   };
 }
@@ -1495,6 +1573,7 @@ export const useWorktreeIntentStagingStore =
         return {
           intentByKey: {},
           consumeIdBySlot: {},
+          openingActionBySlot: {},
           suspendedWorkspacePathsByKey: {},
           revisionByKey: {},
           consumedForDispatchByKey: {},
@@ -1672,7 +1751,7 @@ export const useWorktreeIntentStagingStore =
             );
           },
           setSuspendedWorkspacePaths: (key, workspacePaths) =>
-            set((state) => {
+            setWindowStaging((state) => {
               const id = worktreeStagingKeyString(key);
               const nextPaths = [...new Set(workspacePaths)].sort();
               const current = state.suspendedWorkspacePathsByKey[id] ?? [];
@@ -1700,7 +1779,8 @@ export const useWorktreeIntentStagingStore =
               null,
             );
             // The revision moves even for an empty slot: the clear records the consume.
-            if (!changed) set((state) => clearStagingSlots(state, [slot]));
+            if (!changed)
+              setWindowStaging((state) => clearStagingSlots(state, [slot]));
           },
           releaseRepointedLandingDraft: (key, onCleared) => {
             const slot = worktreeStagingKeyString(key);
@@ -1746,7 +1826,7 @@ export const useWorktreeIntentStagingStore =
                 null,
               )
             )
-              set(metadata);
+              setWindowStaging(metadata);
           },
           rollBackDispatch: (key, restore) => {
             if (refusesQueueEditWrite(key)) return;
@@ -1796,7 +1876,7 @@ export const useWorktreeIntentStagingStore =
                 null,
               )
             )
-              set((state) => clearStagingSlots(state, ids(state)));
+              setWindowStaging((state) => clearStagingSlots(state, ids(state)));
           },
           purgeRemovedWorktreeIntents: (hostId, removed) => {
             stageOperation(
@@ -1827,7 +1907,7 @@ export const useWorktreeIntentStagingStore =
               },
               null,
             );
-            set((state) => {
+            setWindowStaging((state) => {
               // Slots CONSUMED by an in-flight dispatch hold no intent to filter:
               // the dispatch took it. Record WHAT was removed against each such
               // slot, so the hand-back tests its own intent against it.
@@ -1859,6 +1939,7 @@ export const useWorktreeIntentStagingStore =
             set({
               intentByKey: {},
               consumeIdBySlot: {},
+              openingActionBySlot: {},
               suspendedWorkspacePathsByKey: {},
               revisionByKey: {},
               consumedForDispatchByKey: {},
@@ -1872,7 +1953,7 @@ export const useWorktreeIntentStagingStore =
         ...basePersistOptions(worktreeIntentStagingKey(null)),
         version: WORKTREE_INTENT_STAGING_VERSION,
         storage: createJSONStorage(() => accountPreferenceStorage),
-        partialize: (state) => splitStaging(stagingContentsOf(state)).persisted,
+        partialize: persistedStaging,
         merge: mergeServedStaging,
         // v1 -> v2 added the host segment to every serialized key. A v1 key
         // cannot be attributed to a host, and keeping one would leave a slot
@@ -1898,6 +1979,69 @@ export function applyWorktreeStagingWrite(
   return applyAccountWrite(lifetime, () => {
     write(useWorktreeIntentStagingStore.getState());
   });
+}
+
+/**
+ * Browser staging is synchronous. Read the account bucket again so a reply in
+ * a stale window cannot release a pick another window restaged. The action ID
+ * follows the selection through reload, unlike this window's revision counter.
+ */
+export function updateOpeningPick(
+  lifetime: AccountWriteLifetime,
+  key: WorktreeStagingKey,
+  intent: WorktreeIntent,
+  operation:
+    | {
+        readonly kind: "bind";
+        readonly revision: number;
+        readonly actionId: string;
+      }
+    | { readonly kind: "release"; readonly actionId: string },
+): boolean {
+  const { actionId } = operation;
+  const slot = worktreeStagingKeyString(key);
+  const store = useWorktreeIntentStagingStore;
+  let completed = false;
+  try {
+    applyWorktreeStagingWrite(lifetime, (before) => {
+      if (!jsonValuesEqual(before.intentByKey[slot], intent)) return;
+      if (
+        operation.kind === "bind" &&
+        stagedWorktreeIntentRevision(key) !== operation.revision
+      )
+        return;
+      if (
+        operation.kind === "release" &&
+        before.openingActionBySlot[slot] !== actionId
+      )
+        return;
+      const current = stagingForEdit();
+      if (!jsonValuesEqual(current.intentByKey[slot], intent)) return;
+      const revision = current.revisionByKey[slot] ?? 0;
+      if (operation.kind === "bind") {
+        if (revision !== operation.revision) return;
+        store.setState({
+          ...current,
+          openingActionBySlot: {
+            ...current.openingActionBySlot,
+            [slot]: actionId,
+          },
+        });
+      } else {
+        if (current.openingActionBySlot[slot] !== actionId) return;
+        current.releaseIntentForDispatch(key, revision);
+      }
+      const saved = stagingForEdit();
+      completed =
+        operation.kind === "bind"
+          ? saved.openingActionBySlot[slot] === actionId
+          : saved.intentByKey[slot] === undefined;
+    });
+  } catch {
+    // An unreadable or full bucket must leave the landing draft in place.
+    return false;
+  }
+  return completed;
 }
 
 /** Non-hook read of the staged intent for a surface (for getState callers). */

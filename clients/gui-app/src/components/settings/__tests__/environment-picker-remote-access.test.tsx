@@ -68,7 +68,10 @@ vi.mock(
   },
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => app.statuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: app.statuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersions: (hostIds: readonly string[]) =>

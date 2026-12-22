@@ -54,14 +54,14 @@ test("opening the task panel drawer in portrait scrolls a selected More-appended
   expect(pageErrors).toEqual([]);
 });
 
-test.describe("landscape tab switcher sheet", () => {
+test.describe("landscape", () => {
   test.use({
     viewport: { width: 844, height: 390 },
     hasTouch: true,
     isMobile: true,
   });
 
-  test("opening the tab switcher sheet in landscape scrolls a selected More-appended tab into view", async ({
+  test("opening the task panel drawer from Switch tab in landscape scrolls a selected More-appended tab into view", async ({
     page,
   }, testInfo) => {
     const pageErrors: Array<string> = [];
@@ -78,11 +78,17 @@ test.describe("landscape tab switcher sheet", () => {
       .first()
       .click();
 
-    const sheet = page.getByTestId("mobile-tab-switcher-sheet");
-    await expect(sheet).toBeVisible();
+    const drawer = page.getByTestId("mobile-task-panel-drawer");
+    await expect(drawer).toBeVisible();
+    const row = drawer.getByRole("tablist", { name: "Tab categories" });
     await expectSelectedTabInRow(
-      sheet.getByRole("tablist", { name: "Tab categories" }),
-      sheet.getByTestId("mobile-switcher-tab-git-diff"),
+      row,
+      drawer.getByTestId("mobile-switcher-tab-git-diff"),
+    );
+    // The drawer is wide here: the row must still be too long for it, or the
+    // tab would be in view with no scroll.
+    expect(await row.evaluate((element) => element.scrollLeft)).toBeGreaterThan(
+      0,
     );
 
     await page.screenshot({

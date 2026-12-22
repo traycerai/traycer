@@ -794,7 +794,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     });
     expect(
       screen
-        .getByTestId("host-overview-tab-panel-overview")
+        .getByTestId("host-overview-tab-panel-updates")
         .getAttribute("data-state"),
     ).toBe("active");
   });
@@ -1048,7 +1048,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     // version list used to add the same sentence as its own fallback directly
     // under it, which read as the same notice twice.
     const updatesPane = within(
-      screen.getByTestId("host-overview-tab-panel-overview"),
+      screen.getByTestId("host-overview-tab-panel-updates"),
     );
     await waitFor(() => {
       expect(
@@ -1099,7 +1099,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     await selectHostOverviewTab("updates");
 
     const updatesPane = within(
-      screen.getByTestId("host-overview-tab-panel-overview"),
+      screen.getByTestId("host-overview-tab-panel-updates"),
     );
     await updatesPane.findByTestId("host-scope-connecting");
     // The unreachable fallback ("replaces the version list with the
@@ -1152,7 +1152,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     await selectHostOverviewTab("updates");
 
     const updatesPane = within(
-      screen.getByTestId("host-overview-tab-panel-overview"),
+      screen.getByTestId("host-overview-tab-panel-updates"),
     );
     await updatesPane.findByTestId("host-scope-connecting");
     expect(

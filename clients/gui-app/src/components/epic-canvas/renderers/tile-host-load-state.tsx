@@ -48,6 +48,7 @@ export interface TileHostLoadStateProps {
    */
   readonly load: Exclude<BoundedHostLoad, { kind: "ready" }>;
   readonly subject: TileLoadSubject;
+  readonly pendingMessage?: string;
   /**
    * Retry affordance for the terminal states. `null` where the surface has no
    * retry to offer - deliberately explicit rather than optional, so a caller
@@ -82,7 +83,10 @@ export function TileHostLoadState(props: TileHostLoadStateProps): ReactNode {
           variant={undefined}
         />
       ) : null}
-      <p className="max-w-md">{tileHostLoadMessage(props.load, noun)}</p>
+      <p className="max-w-md">
+        {(pending ? props.pendingMessage : undefined) ??
+          tileHostLoadMessage(props.load, noun)}
+      </p>
       {props.load.kind === "timed-out" || props.load.kind === "dead" ? (
         <div className="flex flex-wrap justify-center gap-2">
           {props.onRetry === null ? null : (

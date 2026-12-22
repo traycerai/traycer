@@ -50,6 +50,7 @@ import {
   deferred,
   resolvePendingCreate,
   installImmediateExclusiveLocks,
+  installLocksAndHydrateComposer,
   expectSendRecovered,
   CREDITS_REFUSED,
   flattenKeys,
@@ -3802,7 +3803,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
   ] as const)(
     "returns the message to the chat's composer when a %s sandbox rests past handoff: no wake, no dispatch, no new chat",
     async (state, target) => {
-      const restoreLocks = installImmediateExclusiveLocks();
+      const restoreLocks = await installLocksAndHydrateComposer();
       try {
         seed({
           ...SEEDED,
@@ -3934,7 +3935,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
   }
 
   it("returns an annotated bound send's editor document and cards to its chat", async () => {
-    const restoreLocks = installImmediateExclusiveLocks();
+    const restoreLocks = await installLocksAndHydrateComposer();
     try {
       const {
         originalHash,
@@ -4645,7 +4646,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     ] as const)(
       "offers the bound chat's remedies in order, and no shape change, for %s",
       async (_label, answers, failure) => {
-        const restoreLocks = installImmediateExclusiveLocks();
+        const restoreLocks = await installLocksAndHydrateComposer();
         try {
           seedRefused(answers);
           mountInChat();
@@ -4671,7 +4672,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     );
 
     it("Choose another host hands the message back to the chat's composer, then opens the chat's clone flow", async () => {
-      const restoreLocks = installImmediateExclusiveLocks();
+      const restoreLocks = await installLocksAndHydrateComposer();
       const openClone = vi.fn<() => void>();
       const unregister = registerChatCloneOpener("existing-chat", openClone);
       try {
@@ -4702,7 +4703,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("Choose a model hands the message back to the chat's composer and opens its picker on Traycer", async () => {
-      const restoreLocks = installImmediateExclusiveLocks();
+      const restoreLocks = await installLocksAndHydrateComposer();
       const openForHarness = vi.fn<(harnessId: string) => void>();
       const unregister = registerActiveModelPicker({
         toggle: () => undefined,
@@ -4769,7 +4770,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("returns the message to the chat's composer on its own when the sandbox rests, and never sends", async () => {
-      const restoreLocks = installImmediateExclusiveLocks();
+      const restoreLocks = await installLocksAndHydrateComposer();
       try {
         seedWaking();
         mountInChat();
@@ -4790,7 +4791,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("shows a busy, disabled Cancel with 'Returning your message…' while the saved-draft import is held, then the saved-drafts receipt with Open draft", async () => {
-      const restoreLocks = installImmediateExclusiveLocks();
+      const restoreLocks = await installLocksAndHydrateComposer();
       try {
         useComposerDraftStore
           .getState()
@@ -4842,7 +4843,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
 
     it("resumes a return that was requested before a reload: saves the draft, never wakes or sends it", async () => {
-      const restoreLocks = installImmediateExclusiveLocks();
+      const restoreLocks = await installLocksAndHydrateComposer();
       try {
         seedWaking();
         usePendingSandboxSendStore.setState((state) => ({
@@ -4887,7 +4888,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     ] as const)(
       "resumes a return requested before a reload with %s on its saved draft",
       async (_label, destination) => {
-        const restoreLocks = installImmediateExclusiveLocks();
+        const restoreLocks = await installLocksAndHydrateComposer();
         try {
           seedWaking();
           useComposerDraftStore

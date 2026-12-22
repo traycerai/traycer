@@ -1,6 +1,9 @@
 import { useMemo } from "react";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListQueryOptions,
+  useSandboxRowSelect,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -322,12 +325,15 @@ export function useChatSandboxTarget(
   visible: boolean,
 ): SandboxSetupTarget | null {
   const { auth, userId, reads } = useSandboxSetupIdentity();
-  const list = useQuery(
-    sandboxListQueryOptions(auth, userId, reads && visible),
+  const select = useSandboxRowSelect(
+    { auth, userId, active: reads && visible },
+    "hostId",
+    visible ? hostId : null,
   );
-  const sandbox = visible
-    ? list.data?.sandboxes.find((row) => row.hostId === hostId)
-    : undefined;
+  const { data: sandbox } = useQuery({
+    ...sandboxListQueryOptions(auth, userId, reads && visible),
+    select,
+  });
   const environmentId = sandbox?.environmentId ?? null;
   const os = sandbox?.os ?? null;
   // The tile re-renders on every streamed delta; the target keeps its

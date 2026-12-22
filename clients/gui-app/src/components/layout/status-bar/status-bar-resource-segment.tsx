@@ -1,6 +1,7 @@
 import {
   Fragment,
   useCallback,
+  type ComponentProps,
   type ComponentPropsWithoutRef,
   type ReactNode,
   type Ref,
@@ -10,12 +11,14 @@ import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { UNAVAILABLE_DASH } from "@/lib/resources/memory-metric";
 import {
-  statusBarResourceSegmentLabel,
+  METRIC_LABELS,
+  metricTooltipLabel,
   type StatusBarResourceMetricView,
 } from "@/lib/resources/status-bar-resource-reading";
 import { cn } from "@/lib/utils";
 import {
-  isCpuWarning,
+  useResourceOutput,
+  type ResourceReadings,
   useStatusBarResourceMetrics,
 } from "@/components/layout/status-bar/use-status-bar-resource-views";
 import { useRegionDensity } from "@/lib/layout-overrides";
@@ -76,15 +79,15 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   const compact =
     resolveReadingDensity(useRegionDensity("resourceMonitor"), "status-bar") ===
     "compact";
-  const { views, cpuPercent } = useStatusBarResourceMetrics({
+  const readings = useStatusBarResourceMetrics({
+    active: true,
     hostId,
     hostLabel,
     hasExplicitPick,
     watchesThisMachine,
     compact,
   });
-  const cpuWarning = isCpuWarning(cpuPercent);
-  const noMetrics = views.length === 0;
+  const { metrics } = readings;
   const { ref: regionRef } = useLayoutRegion({
     regionId: "resourceMonitor",
     instanceId: null,
@@ -103,72 +106,31 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   );
 
   const readout = (): ReactNode => {
-    if (noMetrics) {
-      // Every metric switched off is reachable from Settings, so it gets an
-      // answer rather than a bare glyph: an icon alone is exactly what a
-      // broken readout looks like, and the remedy - turn one back on - is not
-      // guessable from it. The tooltip is the sighted half of that sentence;
-      // the button's own name above is the other. The segment stays mounted
-      // because it is also the resource panel's trigger, and the panel is
-      // where the numbers still are.
+    if (compact || metrics.length === 0) {
+      // Both forms share the tooltip anchor. Keep it mounted when a change
+      // of density reveals an empty selection behind the compact CPU icon.
       return (
         <TooltipWrapper
-          label="No metrics selected"
+          label={<CompactTooltip readings={readings} />}
           side="top"
           sideOffset={6}
           align={undefined}
         >
-          <span
-            className="inline-flex items-center"
-            data-testid="status-bar-resource-no-metrics"
-          >
-            {icon}
-          </span>
-        </TooltipWrapper>
-      );
-    }
-    if (compact) {
-      // Compact is the CPU icon alone, as in the top strip: the number is one
-      // hover away, and the icon takes the warning color when CPU runs hot.
-      const { value, unavailableReason, cpuCoresLabel } = views[0];
-      return (
-        <TooltipWrapper
-          label={
-            unavailableReason ??
-            (value === null
-              ? null
-              : `CPU ${value}${cpuCoresLabel === null ? "" : ` (${cpuCoresLabel})`}`)
-          }
-          side="top"
-          sideOffset={6}
-          align={undefined}
-        >
-          <span
-            className={cn(
-              "inline-flex items-center",
-              cpuWarning && RUNNING_LOW_TEXT_CLASS_NAME,
-            )}
-            data-testid="status-bar-resource-cpu-icon"
-          >
-            {icon}
-          </span>
+          <CompactResourceIcon readings={readings}>{icon}</CompactResourceIcon>
         </TooltipWrapper>
       );
     }
     return (
       <>
         {icon}
-        {views.map((view, index) => (
-          <Fragment key={view.metric}>
+        {metrics.map((metric, index) => (
+          <Fragment key={metric}>
             {index === 0 ? null : (
               <span aria-hidden className="text-muted-foreground/60">
                 ·
               </span>
             )}
-            <StatusBarMetric
-              view={view}
-              warning={view.metric === "cpu" && cpuWarning}
-            />
+            <LiveStatusBarMetric readings={readings} index={index} />
           </Fragment>
         ))}
       </>
@@ -176,20 +138,10 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   };
 
   return (
-    <button
+    <ResourceButton
+      readings={readings}
       ref={interactive ? setMergedRef : ref}
       type="button"
-      // An `aria-label` REPLACES the flattened contents in the accessible-name
-      // computation, so a hidden sentence inside the button would never be
-      // announced. In the empty state the readout is the only thing that could
-      // have explained the glyph, and there is none — so the explanation has to
-      // be the name itself.
-      //
-      // For the same reason the readings have to be IN the name rather than
-      // beside it: the numbers are the segment's whole content, and a bare
-      // "Resources" replaced every one of them — including `StatusBarMetric`'s
-      // own `sr-only` unavailable sentence.
-      aria-label={statusBarResourceSegmentLabel(views)}
       data-testid="status-bar-resource-segment"
       {...buttonProps}
       className={cn(
@@ -199,77 +151,178 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
       )}
     >
       {readout()}
-    </button>
+    </ResourceButton>
   );
 }
 
-/**
- * CPU carries its cores figure on hover; an unavailable metric always
- * carries its sentence — the dash alone cannot distinguish "no data
- * yet" from "not on this build" from "this host is too old".
- *
- * The dash is `aria-hidden` with a visually-hidden sentence beside it, the
- * repo's idiom (`MetricBlock`): an em dash is decoration, and a screen reader
- * left with it hears punctuation where a value should be.
- */
+// The name replaces the button contents for assistive technology. Receiving
+// children from the parent keeps their anchors stable when only the name moves.
+export function ResourceButton({
+  readings,
+  ...props
+}: ComponentProps<"button"> & {
+  readonly readings: ResourceReadings;
+}) {
+  const name = useResourceOutput(readings, (display) =>
+    "aria-label" in props ? props["aria-label"] : display.name,
+  );
+  return <button aria-label={name} {...props} />;
+}
+
+interface ReadingProps {
+  readonly readings: ResourceReadings;
+}
+
+function CompactTooltip({ readings }: ReadingProps) {
+  return useResourceOutput(readings, ({ views }) => {
+    if (views.length === 0) return "No metrics selected";
+    const { unavailableReason, value, cpuCoresLabel } = views[0];
+    return (
+      unavailableReason ??
+      (value === null
+        ? null
+        : `CPU ${value}${cpuCoresLabel === null ? "" : ` (${cpuCoresLabel})`}`)
+    );
+  });
+}
+
+function CompactResourceIcon({
+  readings,
+  ...props
+}: ReadingProps & ComponentProps<"span">) {
+  const empty = readings.metrics.length === 0;
+  const warning = useResourceOutput(
+    readings,
+    (display) => !empty && display.warning,
+  );
+  return (
+    <span
+      {...props}
+      className={cn(
+        "inline-flex items-center",
+        warning && RUNNING_LOW_TEXT_CLASS_NAME,
+        props.className,
+      )}
+      data-testid={
+        empty
+          ? "status-bar-resource-no-metrics"
+          : "status-bar-resource-cpu-icon"
+      }
+    />
+  );
+}
+
+interface MetricProps extends ReadingProps {
+  readonly index: number;
+}
+
+function MetricTooltip({ readings, index }: MetricProps) {
+  return useResourceOutput(readings, ({ views }) =>
+    metricTooltipLabel(views[index]),
+  );
+}
+
+function MetricValue({ readings, index }: MetricProps) {
+  const value = useResourceOutput(readings, ({ views }) => views[index].value);
+  const metric = readings.metrics[index];
+  const warning = useResourceOutput(
+    readings,
+    (display) => metric === "cpu" && display.warning,
+  );
+  return metricValue(METRIC_LABELS[metric], value, warning);
+}
+
+export function LiveStatusBarMetric(props: MetricProps) {
+  const { readings, index } = props;
+  // An absent label must stay null so the wrapper uses its plain Slot.
+  const hasTooltip = useResourceOutput(
+    readings,
+    ({ views }) => metricTooltipLabel(views[index]) !== null,
+  );
+  return (
+    <MetricFrame
+      metric={readings.metrics[index]}
+      label={METRIC_LABELS[readings.metrics[index]]}
+      tooltip={hasTooltip ? <MetricTooltip {...props} /> : null}
+    >
+      <MetricValue {...props} />
+    </MetricFrame>
+  );
+}
+
+/** Static pictures do not acquire a stream or a desktop sampler. */
 export function StatusBarMetric(props: {
   readonly view: StatusBarResourceMetricView;
-  /** The value reads in the warning color (CPU at the shared threshold). */
   readonly warning: boolean;
 }) {
   const { view, warning } = props;
   return (
+    <MetricFrame
+      metric={view.metric}
+      label={view.label}
+      tooltip={metricTooltipLabel(view)}
+    >
+      {metricValue(view.label, view.value, warning)}
+    </MetricFrame>
+  );
+}
+
+function MetricFrame(props: {
+  readonly metric: StatusBarResourceMetricView["metric"];
+  readonly label: string;
+  readonly tooltip: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
     <TooltipWrapper
-      label={view.unavailableReason ?? view.cpuCoresLabel}
+      label={props.tooltip}
       side="top"
       sideOffset={6}
       align={undefined}
     >
       <span
         className="inline-flex min-w-0 items-center gap-1"
-        data-testid={`status-bar-resource-metric-${view.metric}`}
+        data-testid={`status-bar-resource-metric-${props.metric}`}
       >
-        <span className="text-muted-foreground/80">{view.label}</span>
-        {view.value === null ? (
-          <>
-            <span aria-hidden="true">{UNAVAILABLE_DASH}</span>
-            <span className="sr-only">{view.label}: unavailable</span>
-          </>
-        ) : (
-          <span
-            className={cn("truncate", warning && RUNNING_LOW_TEXT_CLASS_NAME)}
-          >
-            {view.value}
-          </span>
-        )}
+        <span className="text-muted-foreground/80">{props.label}</span>
+        {props.children}
       </span>
     </TooltipWrapper>
   );
 }
 
-/**
- * The expanded side strip's Compact tile: the CPU icon and "cpu N%", in the
- * warning color from the shared threshold. The percent holds a fixed minimum
- * width, so the tile does not change width as the value moves.
- */
-export function CpuReading(props: {
-  readonly view: StatusBarResourceMetricView;
-  readonly cpuPercent: number | null;
-}): ReactNode {
-  const { view } = props;
-  const value = view.value ?? UNAVAILABLE_DASH;
+function metricValue(label: string, value: string | null, warning: boolean) {
+  return value === null ? (
+    <>
+      <span aria-hidden="true">{UNAVAILABLE_DASH}</span>
+      <span className="sr-only">{label}: unavailable</span>
+    </>
+  ) : (
+    <span className={cn("truncate", warning && RUNNING_LOW_TEXT_CLASS_NAME)}>
+      {value}
+    </span>
+  );
+}
+
+export function CpuReading({ readings }: ReadingProps) {
+  const warning = useResourceOutput(readings, (display) => display.warning);
   return (
     <span
       data-testid="resource-cpu-reading"
       className={cn(
         "inline-flex items-center gap-1.5",
-        isCpuWarning(props.cpuPercent) && RUNNING_LOW_TEXT_CLASS_NAME,
+        warning && RUNNING_LOW_TEXT_CLASS_NAME,
       )}
     >
       <Cpu className="size-3.5" aria-hidden />
-      <span className="min-w-6 text-end tabular-nums">
-        {`${view.label} ${value}`}
-      </span>
+      <CpuReadingText readings={readings} />
     </span>
+  );
+}
+
+function CpuReadingText({ readings }: ReadingProps) {
+  const value = useResourceOutput(readings, ({ views }) => views[0].value);
+  return (
+    <span className="min-w-6 text-end tabular-nums">{`cpu ${value ?? UNAVAILABLE_DASH}`}</span>
   );
 }
