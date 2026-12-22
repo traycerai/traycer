@@ -1,3 +1,4 @@
+import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -107,12 +108,8 @@ export function itemPageName(kind: string): string | null {
 export function envOverrideProviderName(key: string): string | null {
   const separator = key.indexOf(":");
   if (separator === -1) return null;
-  const providerId = key.slice(0, separator);
-  return (
-    Object.entries(PROVIDER_DISPLAY_NAMES).find(
-      ([id]) => id === providerId,
-    )?.[1] ?? null
-  );
+  const providerId = providerIdOfHarness(key.slice(0, separator));
+  return providerId === null ? null : PROVIDER_DISPLAY_NAMES[providerId];
 }
 
 /**
