@@ -1238,7 +1238,7 @@ describe("the bot settings dialog's Triggers section", () => {
       ).toBeNull();
       expect(within(dialog).queryByText("Couldn't load Triggers.")).toBeNull();
       expect(
-        within(dialog).queryByRole("textbox", { name: "branch" }),
+        within(dialog).queryByRole("textbox", { name: "Branch" }),
       ).toBeNull();
       await user.click(saveButton());
 
@@ -1263,7 +1263,7 @@ describe("the bot settings dialog's Triggers section", () => {
     const dialog = await screen.findByRole("dialog");
     await editTriggerService(user, dialog, "linear");
     const branch = await within(dialog).findByRole("textbox", {
-      name: "branch",
+      name: "Branch",
     });
     fireEvent.change(branch, { target: { value: "release" } });
     await waitFor(() => {
@@ -1317,7 +1317,7 @@ describe("the bot settings dialog's Triggers section", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
-      within(linear).queryByRole("textbox", { name: "branch" }),
+      within(linear).queryByRole("textbox", { name: "Branch" }),
     ).toBeNull();
     expect(
       within(dialog).getByTestId("bot-trigger-connectors-linear"),
@@ -1380,7 +1380,7 @@ describe("the bot settings dialog's Triggers section", () => {
       await within(dialog).findByText("Couldn't load Triggers."),
     ).toBeTruthy();
     expect(
-      within(dialog).queryByRole("textbox", { name: "branch" }),
+      within(dialog).queryByRole("textbox", { name: "Branch" }),
     ).toBeNull();
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
@@ -1621,7 +1621,7 @@ async function saveWithHeldAnswer(
   const dialog = await screen.findByRole("dialog");
   await editTriggerService(user, dialog, "linear");
   const branch = await within(dialog).findByRole("textbox", {
-    name: "branch",
+    name: "Branch",
   });
   fireEvent.change(branch, { target: { value: "old" } });
   await waitFor(() => {

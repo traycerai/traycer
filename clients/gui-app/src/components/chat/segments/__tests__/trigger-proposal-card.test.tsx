@@ -122,4 +122,38 @@ describe("TriggerProposalCard", () => {
     expect(screen.getByText("Issue created")).toBeTruthy();
     expect(screen.getByText("checkout-web")).toBeTruthy();
   });
+
+  it("formats Atlassian filter keys and unknown camelCase keys as words", () => {
+    const proposal: TriggerProposalStamp = {
+      catalogueId: "atlassian",
+      scopeKey: "project:ENG",
+      scopeLabel: "Engineering",
+      eventKind: "issue_updated",
+      filters: {
+        toStatuses: ["In Review"],
+        assigneeAccountIds: ["acc-1", "acc-2"],
+        issuePriority: "High",
+      },
+      reason: "Watch ENG review updates.",
+      installSnapshot: { state: "connected", installKeys: ["jira-install-a"] },
+      dismissed: false,
+    };
+
+    render(
+      <TriggerProposalCard
+        proposal={proposal}
+        eventLabel="Issue updated"
+        status={null}
+        disconnected={false}
+        actions={null}
+      />,
+    );
+
+    expect(screen.getByText("Atlassian (Jira, Confluence)")).toBeTruthy();
+    expect(screen.getByText("New status · In Review")).toBeTruthy();
+    expect(
+      screen.getByText("Assignee account IDs · acc-1, acc-2"),
+    ).toBeTruthy();
+    expect(screen.getByText("Issue priority · High")).toBeTruthy();
+  });
 });
