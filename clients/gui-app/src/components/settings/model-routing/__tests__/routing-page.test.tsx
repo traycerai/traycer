@@ -282,6 +282,21 @@ describe("saving", () => {
     expect(writes[1].policy.ladder).not.toContain("wait");
   });
 
+  it("saves a rename when the name box is left", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    mount(store, NO_COMPUTER);
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+
+    await user.clear(name);
+    await user.type(name, "Daily");
+    await user.tab();
+
+    expect(writes.map((write) => ids(write.policy))).toEqual([
+      ["Daily", "light"],
+    ]);
+  });
+
   it("saves a rename once, on Enter, moving the default tier with it", async () => {
     const user = userEvent.setup();
     const { store, writes } = editable(policyWith({}));
@@ -312,6 +327,32 @@ describe("saving", () => {
     expect(writes.map((write) => ids(write.policy))).toEqual([
       ["Daily", "light"],
     ]);
+  });
+
+  it("still sends the change that was waiting when the page closed", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<RoutingWriteResult>();
+    const { store, writes } = fakeStore({
+      saved: { policy: policyWith({}), revision: 1 },
+      canEdit: true,
+      answer: (policy, revision) =>
+        revision === 1 ? first.promise : accept(policy, revision),
+      reread: () => Promise.resolve(null),
+    });
+    const view = mount(store, NO_COMPUTER);
+    await user.click(master());
+    await user.click(master());
+    view.unmount();
+
+    await act(async () => {
+      first.resolve({
+        kind: "saved",
+        saved: { policy: writes[0].policy, revision: 2 },
+      });
+      await first.promise;
+    });
+
+    expect(writes.map((write) => write.policy.enabled)).toEqual([false, true]);
   });
 
   it("refuses a name another tier has, without saving it", async () => {

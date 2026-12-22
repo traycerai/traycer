@@ -10,6 +10,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   createDefaultFallbackPolicy,
   type FallbackPolicy,
@@ -64,7 +65,7 @@ vi.mock("@/hooks/providers/use-fallback-policy-query", () => ({
   useFallbackPolicyQuery: () => ({
     isError: false,
     data: computer.data,
-    refetch: vi.fn(),
+    refetch: () => Promise.resolve({ isSuccess: true, data: computer.data }),
   }),
 }));
 vi.mock("@/hooks/providers/use-fallback-in-flight-count-query", () => ({
@@ -128,6 +129,31 @@ describe("a computer's own model routing", () => {
     expect(computer.set).toHaveBeenCalledExactlyOnceWith({
       policy: { ...seededRoutingPolicy(), enabled: false },
     });
+  });
+
+  it("reads the computer back before saying a lost write wasn't saved", async () => {
+    computer.data = response({});
+    computer.set = vi.fn(() =>
+      Promise.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "WebSocket closed before next frame",
+          requestId: "req-set",
+          method: "providers.fallbackPolicy.set",
+          fatalDetails: null,
+        }),
+      ),
+    );
+    mount();
+
+    await userEvent.click(master());
+
+    expect(
+      await screen.findByText(
+        "That change wasn't saved, so the saved settings are back.",
+      ),
+    ).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("true");
   });
 
   it("reads out a team computer's routing and changes nothing", () => {
