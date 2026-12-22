@@ -177,6 +177,16 @@ export function useGithubConnect(
     };
   }, [identity]);
 
+  // Connect and Link outlive a token refresh, which moves `identity`.
+  const view = JSON.stringify([services.viewKey, scope, canEdit]);
+  const shown = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    shown.current = view;
+    return () => {
+      shown.current = null;
+    };
+  }, [view]);
+
   function send(action: Action) {
     if (
       waiting ||
@@ -201,7 +211,9 @@ export function useGithubConnect(
       authorized: true,
     });
     if (!lifetime) return;
-    const live = () => mounted.current === identity && lifetime.current();
+    const live = strict
+      ? () => mounted.current === identity && lifetime.current()
+      : () => shown.current === view && services.isViewAllowed();
     const ownsView = () => held.current === action && live();
     const current = () =>
       ownsView() && (strict ? read.current() : read.accessCurrent());

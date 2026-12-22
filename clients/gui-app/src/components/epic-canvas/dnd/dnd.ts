@@ -34,6 +34,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import type { RailDragCarry } from "@/lib/layout/layout-arrangement";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { NodeFamily } from "@/lib/reparent-rules";
 
 /**
@@ -118,9 +119,10 @@ export interface EpicCanvasSidebarNodeDragData {
    */
   readonly ownerUserId: string | null;
   /**
-   * A bot or thread row of the task panel: on a message box it becomes the
-   * chip the box's @-menu gives for that chat, and on the canvas it opens the
-   * tile a click on the row opens. `false` for an artifact row.
+   * A chat of the task, dragged from its task panel row or from its name
+   * anywhere else: on a message box it becomes the chip the box's @-menu gives
+   * for that chat, and on the canvas it opens the tile a click on it opens.
+   * `false` for an artifact row.
    */
   readonly chatRow: boolean;
   /**
@@ -137,7 +139,15 @@ export interface EpicCanvasSidebarNodeDragData {
   readonly rowKind: TaskPanelDragRowKind | null;
   /** The row's title, for the chip of a row this window holds no chat for. */
   readonly title: string | null;
+  /** Where in the chat a click on the dragged name goes. */
+  readonly jump?: ChatNameJump;
 }
+
+/** The message a Sent or Received card is about, in the other chat. */
+export type ChatNameJump = Extract<
+  ChatTranscriptJumpTarget,
+  { readonly kind: "message" | "receipt" }
+>;
 
 export const TASK_PANEL_DRAG_ROW_KINDS = [
   "bot",
@@ -212,6 +222,11 @@ export interface EpicCanvasWorkspaceFileDragData {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly ref: WorkspaceFileRef;
+  /** The line a link to the file names, which a drop scrolls to. */
+  readonly reveal?: {
+    readonly line: number;
+    readonly col: number | null;
+  };
 }
 
 /**
@@ -326,12 +341,13 @@ export interface ComposerAttachmentDropTargetData {
 /**
  * Where a bot row dropped on its Bots list lands: before the bot whose rank
  * key is `before`, or at the end (`null`). The insertion line is drawn on the
- * `lineEdge` of the row `lineRowKey`.
+ * `lineEdge` of the row `lineRowKey`. For a thread, "inside" highlights
+ * the parent row itself and never changes the bot order.
  */
 export interface TaskBotOrderDrop {
   readonly before: string | null;
   readonly lineRowKey: string;
-  readonly lineEdge: "top" | "bottom";
+  readonly lineEdge: "top" | "bottom" | "inside";
 }
 
 /**
@@ -783,7 +799,15 @@ function readSidebarNodeSource(
     mentionOnly: value.mentionOnly === true,
     rowKind: readTaskPanelDragRowKind(value.rowKind),
     title: typeof value.title === "string" ? value.title : null,
+    jump: readChatNameJump(value.jump),
   };
+}
+
+function readChatNameJump(value: unknown): ChatNameJump | undefined {
+  if (!isRecord(value)) return undefined;
+  const { kind, messageId } = value;
+  if (kind !== "message" && kind !== "receipt") return undefined;
+  return isNonEmptyString(messageId) ? { kind, messageId } : undefined;
 }
 
 function readTaskPanelDragRowKind(value: unknown): TaskPanelDragRowKind | null {
@@ -846,7 +870,22 @@ function readWorkspaceFileSource(
   const scope = readCanvasSourceScope(value);
   const ref = parseTileRef(value.ref);
   if (scope === null || ref === null || !isWorkspaceFileRef(ref)) return null;
-  return { kind: WORKSPACE_FILE_DND_TYPE, ...scope, ref };
+  return {
+    kind: WORKSPACE_FILE_DND_TYPE,
+    ...scope,
+    ref,
+    reveal: readFileReveal(value.reveal),
+  };
+}
+
+function readFileReveal(
+  value: unknown,
+): EpicCanvasWorkspaceFileDragData["reveal"] {
+  if (!isRecord(value) || typeof value.line !== "number") return undefined;
+  return {
+    line: value.line,
+    col: typeof value.col === "number" ? value.col : null,
+  };
 }
 
 function readWorkspaceFolderSource(

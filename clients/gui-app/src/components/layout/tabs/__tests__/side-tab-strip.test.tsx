@@ -6812,6 +6812,10 @@ describe("<SideTabStrip />", () => {
         listedCloudTask("e-alpha", LISTING_VIEWER, null),
         listedCloudTask("e-beta", LISTING_OTHER, LISTING_OTHER),
       ];
+      const betaPersonal = [
+        listedCloudTask("e-alpha", LISTING_VIEWER, null),
+        listedCloudTask("e-beta", LISTING_VIEWER, null),
+      ];
 
       it.each([
         {
@@ -6832,12 +6836,7 @@ describe("<SideTabStrip />", () => {
             useSideTabStripStore.setState({ groupBy: "environment" });
           }
           listing.viewerId = LISTING_VIEWER;
-          listing.tasks = multiple
-            ? betaShared
-            : [
-                listedCloudTask("e-alpha", LISTING_VIEWER, null),
-                listedCloudTask("e-beta", LISTING_VIEWER, null),
-              ];
+          listing.tasks = multiple ? betaShared : betaPersonal;
           openEpicTabs(["Alpha", "Beta"]);
           await renderStrip("/elsewhere", LEFT_STRIP);
           expect(
@@ -6861,7 +6860,7 @@ describe("<SideTabStrip />", () => {
           ).toBe(heading);
           expect(document.activeElement).toBe(heading);
 
-          setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+          setListing(betaPersonal);
           await waitFor(() => {
             expect(
               document.querySelectorAll("[data-task-list-section]"),
@@ -7051,7 +7050,7 @@ describe("<SideTabStrip />", () => {
             expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
             expect(document.activeElement).toBe(alpha);
 
-            setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+            setListing(betaPersonal);
             await waitFor(() => {
               if (groupBy === "environment") {
                 expect(extraSection()).toBeNull();
@@ -7086,7 +7085,7 @@ describe("<SideTabStrip />", () => {
             expect(document.activeElement).toBe(input);
             expect((input as HTMLInputElement).value).toBe("Alpha renamed");
 
-            setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+            setListing(betaPersonal);
             await waitFor(() => {
               if (groupBy === "environment") {
                 expect(extraSection()).toBeNull();

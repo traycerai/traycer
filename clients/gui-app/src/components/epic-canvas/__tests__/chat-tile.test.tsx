@@ -20990,10 +20990,7 @@ describe("<ChatTile />", () => {
       return handle;
     }
 
-    it("pressing a reply quote parks a tile-scoped glide jump request", async () => {
-      renderChatTile();
-      await waitForChatTileLoaded();
-
+    function loadReplyRows(): void {
       act(() => {
         liveHandle().store.setState((session) => ({
           transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
@@ -21046,6 +21043,12 @@ describe("<ChatTile />", () => {
           ],
         }));
       });
+    }
+
+    it("pressing a reply quote parks a tile-scoped glide jump request", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      loadReplyRows();
       await settleLegendList();
 
       const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
@@ -21066,8 +21069,83 @@ describe("<ChatTile />", () => {
       expect(parked[0]).toMatchObject({
         target: { kind: "message", messageId: "msg-early" },
         tileInstanceId: CHAT_ARTIFACT.instanceId,
-        glide: true,
+        glide: "conversation",
       });
+    });
+
+    it("pressing a reply quote in Detailed view lands the detailed glide", async () => {
+      onTestFinished(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const surface = vi.spyOn(chatMessagesModule, "ChatMessages");
+      onTestFinished(() => surface.mockRestore());
+      renderChatTile();
+      await waitForChatTileLoaded();
+      loadReplyRows();
+      await settleLegendList();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Early question.*go to message/i,
+        }),
+      );
+      await waitFor(() => {
+        expect(
+          useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        ).toBeUndefined();
+        const request = surface.mock.calls
+          .map(([props]) => props.scrollRequest)
+          .find(
+            (candidate) =>
+              candidate?.kind === "message" &&
+              candidate.messageId === "msg-early",
+          );
+        expect(request).toBeDefined();
+        if (request?.kind !== "message")
+          throw new Error("expected a message scroll request");
+        expect(request.glide).toBe("detailed");
+      });
+    });
+
+    it("keeps an unloaded Detailed glide parked until the tile switches to the conversation", async () => {
+      onTestFinished(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestTileGlideJump(
+            HOST_ID,
+            CHAT_ARTIFACT.id,
+            CHAT_ARTIFACT.instanceId,
+            {
+              target: { kind: "message", messageId: "msg-not-loaded-yet" },
+              view: "detailed",
+            },
+          );
+      });
+      await settleLegendList();
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toMatchObject({
+        target: { kind: "message", messageId: "msg-not-loaded-yet" },
+        glide: "detailed",
+      });
+
+      act(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      await settleLegendList();
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toBeUndefined();
     });
 
     it("an open-request jump from the same tile parks a request without glide", async () => {
@@ -21121,7 +21199,10 @@ describe("<ChatTile />", () => {
             HOST_ID,
             CHAT_ARTIFACT.id,
             CHAT_ARTIFACT.instanceId,
-            { kind: "message", messageId: "msg-not-loaded-yet" },
+            {
+              target: { kind: "message", messageId: "msg-not-loaded-yet" },
+              view: "conversation",
+            },
           );
       });
       await settleLegendList();
@@ -21131,7 +21212,7 @@ describe("<ChatTile />", () => {
       ).toMatchObject({
         target: { kind: "message", messageId: "msg-not-loaded-yet" },
         tileInstanceId: CHAT_ARTIFACT.instanceId,
-        glide: true,
+        glide: "conversation",
       });
 
       act(() => {
@@ -21159,7 +21240,10 @@ describe("<ChatTile />", () => {
             HOST_ID,
             CHAT_ARTIFACT.id,
             CHAT_ARTIFACT.instanceId,
-            { kind: "message", messageId: targetMessageId },
+            {
+              target: { kind: "message", messageId: targetMessageId },
+              view: "conversation",
+            },
           );
       });
       await waitFor(() => {
@@ -21167,7 +21251,7 @@ describe("<ChatTile />", () => {
           useChatTranscriptJumpStore.getState().requestsByChatId[key],
         ).toMatchObject({
           target: { kind: "message", messageId: targetMessageId },
-          glide: true,
+          glide: "conversation",
         });
       });
 

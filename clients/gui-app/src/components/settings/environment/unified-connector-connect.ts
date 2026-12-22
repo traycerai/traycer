@@ -5,8 +5,6 @@ import {
   type ConnectorRuntime,
 } from "./connector-return-broker";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
-import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
-import { CONNECT_FAILED } from "./connector-refusal";
 
 let readRuntime: (() => ConnectorRuntime | null) | null = null;
 export function bindUnifiedConnectorConnectRuntime(
@@ -34,8 +32,15 @@ export async function connectUnifiedConnectorService(
 ): Promise<void> {
   const runtime = readRuntime?.();
   const name = connectorCatalogueName(input.catalogueId);
-  if (!runtime || !name || !input.current() || !input.lifetime())
-    throw new EnvironmentCloudError("no_response", CONNECT_FAILED);
+  if (!input.lifetime()) return;
+  if (!runtime || !name || !runtime.stillCurrent(input.captured.cloud)) {
+    input.refused("connector_return_unavailable", null);
+    return;
+  }
+  if (!input.current()) {
+    input.refused("revision_conflict", null);
+    return;
+  }
   await beginConnector(
     {
       environmentId: input.environmentId,
@@ -53,7 +58,7 @@ export async function connectUnifiedConnectorService(
       name,
       current: input.current,
       lifetime: input.lifetime,
-      refused: () => {},
+      refused: (code, _serverId, failed) => input.refused(code, failed),
     },
     runtime,
   );

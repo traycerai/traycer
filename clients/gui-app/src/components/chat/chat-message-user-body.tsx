@@ -30,8 +30,20 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import {
   useChatQuoteJump,
+  useReplyQuoteAnsweredBy,
   useReplyQuotePersonAuthor,
 } from "@/components/chat/chat-quote-jump";
+import {
+  NO_QUOTED_ANSWERER,
+  quotedAnswererOf,
+  useQuotedAnswerPeople,
+  userMessageDisplayContent,
+  type QuotedAnswerer,
+} from "@/components/chat/drawn-reply-quote";
+import {
+  useInDetailedView,
+  useReplyQuoteBot,
+} from "@/components/courier/detailed-bot-context";
 import {
   use,
   useCallback,
@@ -71,7 +83,6 @@ import {
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import {
   composerClipboardPlainText,
   copyComposerContentToClipboard,
@@ -81,10 +92,9 @@ import {
   containsImageAtoms,
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
-  omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
@@ -122,6 +132,7 @@ import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow
 import {
   chatFindA2AReceivedBodyUnitId,
   chatFindMessageContentUnitId,
+  chatFindReplyQuoteUnitId,
 } from "@/components/chat/chat-find";
 import type {
   ChatMessage as ChatMessageModel,
@@ -167,7 +178,7 @@ import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
-import { AgentHeaderLink } from "./segments/agent-header-link";
+import { A2APeerLink } from "./segments/a2a-peer-link";
 import { AgentMessageBody } from "./segments/agent-message-body";
 import {
   ReplyExpectedIcon,
@@ -219,18 +230,6 @@ function visibleUserSteerBadge(
   if (message.steerBadge === null) return null;
   if (message.steerBadge.status === "steered") return null;
   return message.steerBadge;
-}
-
-function userMessageDisplayContent(
-  message: ChatMessageModel,
-): JsonContent | null {
-  if (message.structuredContent === null) return null;
-  const hashes = new Set(
-    (message.browserAnnotations ?? []).flatMap((annotation) =>
-      annotation.imageHash === null ? [] : [annotation.imageHash],
-    ),
-  );
-  return omitImageAtomsByHash(message.structuredContent, hashes);
 }
 
 // Keep long prompts compact: ~3-4 lines (leading-7 ≈ 28px/line) stay visible
@@ -751,7 +750,6 @@ function AgentMessageDisplayView({
     [collapsibleKey, messageId, setFindForcedOpen, setOpen],
   );
 
-  const openPeer = useOpenA2AMessagePeer();
   const sender = useA2AMessagePeer(agentSenderInfo.agentId, {
     direction: "received",
     messageId,
@@ -768,22 +766,13 @@ function AgentMessageDisplayView({
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
-  const openSenderTab = useCallback(() => {
-    if (sender === null) return;
-    openPeer(sender, senderName);
-    // Mirror of the sent card's receiver link: park a jump for the sender's
-    // tile, which picks it up whether it is already mounted or is being
-    // opened by the call above. This row's own id IS the receipt the sender's
-    // harness stamped on its send block, so the landing is the exact "Sent
-    // message" card. A sender reported as a terminal has no transcript, and a send
-    // persisted before receipts existed just leaves the tile open at rest.
-    if (sender.surface !== "gui") return;
-    requestJump(sender.hostId, sender.agentId, {
-      kind: "receipt",
-      messageId,
-    });
-  }, [messageId, sender, openPeer, requestJump, senderName]);
+  // Mirror of the sent card's receiver link. This row's own id IS the receipt
+  // the sender's harness stamped on its send block, so the landing is the
+  // exact "Sent message" card. A sender reported as a terminal has no
+  // transcript, and a send persisted before receipts existed just leaves the
+  // tile open at rest.
+  const senderJump: ChatNameJump | null =
+    sender?.surface === "gui" ? { kind: "receipt", messageId } : null;
 
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
@@ -800,11 +789,7 @@ function AgentMessageDisplayView({
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
         <A2APeerPicture peer={sender} glyphClassName="text-primary" />
-        <AgentHeaderLink
-          name={senderName}
-          // A bot's session belongs to no task, so it has nothing to open.
-          onOpen={sender !== null && sender.bot === null ? openSenderTab : null}
-        />
+        <A2APeerLink peer={sender} name={senderName} jump={senderJump} />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>
       <ReceivedHeaderStamp
@@ -953,6 +938,7 @@ function UserMessageReplyQuote(props: {
   const answerer = useQuotedAnswerer(quotedId);
   if (quote === null) return null;
   const strip: ReplyQuoteStripInput = {
+    findUnitId: chatFindReplyQuoteUnitId(message.id),
     quote,
     target,
     repliedByViewer: message.senderUserId === undefined,
@@ -969,6 +955,7 @@ function UserMessageReplyQuote(props: {
 }
 
 interface ReplyQuoteStripInput {
+  readonly findUnitId: string;
   readonly quote: CourierReplyQuote;
   readonly target: ReplyQuoteTarget | null;
   /** Whether the viewer sent the reply. */
@@ -994,6 +981,7 @@ function ReplyQuoteStrip(props: {
       )}
       text={courierReplyQuoteFirstBlock(quote)}
       target={target}
+      findUnitId={props.strip.findUnitId}
     />
   );
 }
@@ -1012,20 +1000,15 @@ function MemberReplyQuoteStrip(props: {
 
 /**
  * Who answered the request a reply's quote leads to, as the answer's row
- * shows it to this reader (the conversation's marks): the reader
- * (`author: null`), a member by id, or someone the row names no one for
- * (`author: ""`). `none` for a quote of any other message, or of an answer
- * the rows do not hold, whose quote keeps the author it was sent with.
+ * shows it to this reader: the conversation's marks, or, in the Detailed view,
+ * which has none, the same reading of the rows.
  */
-type QuotedAnswerer =
-  | { readonly kind: "none" }
-  | { readonly kind: "author"; readonly author: string | null }
-  | { readonly kind: "member"; readonly memberId: string };
-
-const NO_QUOTED_ANSWERER: QuotedAnswerer = { kind: "none" };
-
 function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
   const marks = useCourierThreadMarks();
+  const detailed = useInDetailedView();
+  const people = useQuotedAnswerPeople();
+  const answeredBy = useReplyQuoteAnsweredBy(useChatQuoteJump(), messageId);
+  if (detailed) return quotedAnswererOf(answeredBy, people);
   if (
     messageId === null ||
     marks === null ||
@@ -1044,21 +1027,20 @@ function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
 }
 
 /**
- * In a bot's conversation, the quote a reply leads with, drawn as its own
- * strip, a way to the message it answers, while the body below it is what the
- * person wrote. Copying the message still copies both, as it was sent.
- * Anywhere else, the Detailed view included, a quote is the message's own
- * content, drawn whole.
+ * In either view of a bot's chat or thread, the quote a reply leads with,
+ * drawn as its own strip, a way to the message it answers, while the body
+ * below it is what the person wrote. Copying the message still copies both, as
+ * it was sent. In any other chat a quote is the message's own content, drawn
+ * whole.
  */
 function useCourierReplyQuote(
   displayContent: JsonContent | null,
 ): CourierReplyQuote | null {
-  const inConversation = useChatQuoteJump() !== null;
-  const botName = useCourierChatScope()?.botName ?? null;
+  const inBotChat = useChatQuoteJump() !== null;
+  const botName = useReplyQuoteBot()?.botName ?? null;
   return useMemo(
-    () =>
-      inConversation ? courierReplyQuoteOf(displayContent, botName) : null,
-    [botName, displayContent, inConversation],
+    () => (inBotChat ? courierReplyQuoteOf(displayContent, botName) : null),
+    [botName, displayContent, inBotChat],
   );
 }
 
