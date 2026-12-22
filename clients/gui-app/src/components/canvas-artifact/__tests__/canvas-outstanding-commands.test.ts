@@ -506,6 +506,20 @@ describe("RecordsCanvasLayoutStore", () => {
     },
   );
 
+  it("keeps them while a peer cannot read the canvas, and sends them once it can", () => {
+    const peer = new FakePeer(1, "computer");
+    const store = openOn(peer);
+    store.setNoteText("n", "mine");
+    peer.last.recordsUnavailable();
+    expect(store.hasUnsavedEdits()).toBe(true);
+    expect(store.getSnapshot().readOnly).toBe(false);
+    peer.last.status("open", null, null, null);
+    peer.last.snapshot(layout(NOTE, BOARD), 11, 0);
+    expect(peer.last.edits()).toHaveLength(2);
+    peer.last.snapshot(layout(NOTE, BOARD), 12, 1);
+    expect(store.hasUnsentEdits()).toBe(false);
+  });
+
   it("is read-only without a connection on a computer that speaks 1.0", () => {
     const peer = new FakePeer(0, "computer");
     const store = openOn(peer);

@@ -86,6 +86,7 @@ import { focusForPress, wheelOrigin } from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import { CanvasNoteProperties } from "./canvas-note-toolbar";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import { finishCanvasTyping } from "./finish-canvas-typing";
 import "@xyflow/react/dist/style.css";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -734,21 +735,11 @@ function CanvasEditorSurface({
   >({});
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   // Finish the focused inline edit before the read-only render removes it.
-  // Removing a textarea by itself does not reliably fire blur.
   useLayoutEffect(
     () =>
       store.subscribe(() => {
         if (!store.getSnapshot().readOnly) return;
-        const surface = surfaceRef.current;
-        const input = surface?.ownerDocument.activeElement;
-        if (
-          input instanceof HTMLElement &&
-          surface?.contains(input) &&
-          input.matches(
-            "[data-canvas-note-text], [data-canvas-board-handle] input",
-          )
-        )
-          input.blur();
+        if (surfaceRef.current !== null) finishCanvasTyping(surfaceRef.current);
       }),
     [store],
   );

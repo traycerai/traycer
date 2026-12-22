@@ -17,6 +17,7 @@ const opened = new Set<CanvasEditsOwner>();
 export const canvasTask = {
   peer: null as CanvasTaskPeer | null,
   artifacts: {} as Record<string, object>,
+  deletedArtifacts: {} as Record<string, object>,
   /** Where canvases hold their unsent edits. Null for a test that does not ask. */
   registry: null as OpenEpicSessionRegistry | null,
   /** Unsent edits outlive a closed canvas, so a test also has to lose them. */
@@ -24,12 +25,17 @@ export const canvasTask = {
     for (const canvas of opened) canvas.discardUnsentEdits();
     opened.clear();
     canvasTask.artifacts = { canvas: {}, "art-1": {} };
+    canvasTask.deletedArtifacts = {};
     canvasTask.registry = null;
     canvasTask.serve(null);
   },
   /** Someone deletes the canvas, and the task's list of artifacts says so. */
   deleteCanvas(): void {
     delete canvasTask.artifacts.canvas;
+    canvasTask.deletedArtifacts = { canvas: {} };
+    canvasTask.changeTask();
+  },
+  changeTask(): void {
     for (const listener of [...taskListeners]) listener();
   },
   serve(peer: CanvasTaskPeer | null): void {
@@ -45,8 +51,8 @@ const handle = {
       return () => taskListeners.delete(listener);
     },
     getState: () => ({
-      snapshotLoaded: canvasTask.peer !== null,
       artifacts: { byId: canvasTask.artifacts },
+      deletedArtifacts: { byId: canvasTask.deletedArtifacts },
     }),
   },
 };

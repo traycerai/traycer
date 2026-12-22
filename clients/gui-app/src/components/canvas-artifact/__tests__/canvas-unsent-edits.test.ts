@@ -142,7 +142,7 @@ describe("a canvas with edits its peer has not answered", () => {
   it("drops them, and stops asking, when the canvas is deleted", () => {
     const { computer, release } = openWithUnansweredEdit("deleted");
     computer.last.status("reconnecting", null, null, null);
-    delete canvasTask.artifacts.canvas;
+    canvasTask.deleteCanvas();
     release();
     expect(registry.hasUnsyncedEdits("deleted")).toBe(false);
     expect(computer.last.closed).toBe(true);
@@ -158,11 +158,22 @@ describe("a canvas with edits its peer has not answered", () => {
     expect(computer.last.closed).toBe(true);
   });
 
-  it("keeps them while it is not known which canvases the task has", () => {
-    const { release } = openWithUnansweredEdit("loading");
-    canvasTask.artifacts = {};
-    canvasTask.serve(null);
+  it("keeps them for a canvas the next peer does not know yet", () => {
+    const { computer, release } = openWithUnansweredEdit("unknown");
+    computer.last.status("reconnecting", null, null, null);
     release();
-    expect(registry.hasUnsyncedEdits("loading")).toBe(true);
+    const pool = new FakePeer(1, "pool");
+    canvasTask.artifacts = {};
+    canvasTask.serve(pool);
+    canvasTask.changeTask();
+    pool.last.recordsUnavailable();
+    expect(registry.hasUnsyncedEdits("unknown")).toBe(true);
+
+    canvasTask.artifacts = { canvas: {} };
+    canvasTask.changeTask();
+    pool.last.snapshot(layout(NOTE, BOARD), 10, 0);
+    expect(pool.last.edits()).toMatchObject([{ patch: { text: "mine" } }]);
+    pool.last.snapshot(layout(NOTE, BOARD), 11, 1);
+    expect(registry.hasUnsyncedEdits("unknown")).toBe(false);
   });
 });

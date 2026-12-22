@@ -102,14 +102,18 @@ function endWhenDone(session: CanvasRecordsSession): void {
   if (!session.store.hasUnsentEdits()) session.end();
 }
 
-/** Edits of a deleted canvas have no target left. */
+/**
+ * Edits of a deleted canvas have no target left. A canvas the task's list only
+ * lacks may be one its current peer does not know yet.
+ */
 function isCanvasDeleted({
   epicId,
   artifactId,
 }: CanvasRecordsSession): boolean {
   const task = getOpenEpicRegistry().peek(epicId)?.store.getState();
   return (
-    task?.snapshotLoaded === true &&
-    !Object.hasOwn(task.artifacts.byId, artifactId)
+    task !== undefined &&
+    !Object.hasOwn(task.artifacts.byId, artifactId) &&
+    Object.hasOwn(task.deletedArtifacts.byId, artifactId)
   );
 }

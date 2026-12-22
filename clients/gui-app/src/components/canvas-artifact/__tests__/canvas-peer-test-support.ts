@@ -49,6 +49,22 @@ export class FakeOpen {
     this.onStatus(...change);
   }
 
+  /** The peer ends the stream as retryable, and the transport dials it again. */
+  recordsUnavailable(): void {
+    this.onStatus(
+      "reconnecting",
+      null,
+      {
+        code: "CANVAS_RECORDS_UNAVAILABLE",
+        reason: "The canvas cannot be read now",
+        retryable: true,
+        incompatibleMethods: [],
+        upgradeGuidance: null,
+      },
+      null,
+    );
+  }
+
   snapshot(
     layout: CanvasLayoutSnapshot,
     position: number,
