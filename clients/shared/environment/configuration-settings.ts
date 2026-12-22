@@ -542,6 +542,7 @@ export type ConfigurationConnectorServer =
     managedGithub?: AuthnMcpServer["managedGithub"];
     oauthConnected: boolean;
     oauthPresent: boolean;
+    ownCredential: boolean;
   };
 
 async function readMcpServers(
@@ -588,6 +589,9 @@ export async function listConfigurationMcpServers(
           server.credentials.oauth.present &&
           server.credentials.pat.present &&
           !server.credentials.customHeaders.present,
+        ownCredential:
+          server.credentials.customHeaders.present ||
+          (server.credentials.pat.present && !server.credentials.oauth.present),
         credential: listedCredential(server),
         item:
           item === undefined
