@@ -44,6 +44,10 @@ vi.mock("@/components/epic-canvas/renderers/use-browser-sessions", () => ({
 }));
 
 import { BrowserSessionRow } from "@/components/chat/segments/browser-session-row";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 
 function tab(
   overrides: Partial<BrowserTabInfo> & { tabId: string },
@@ -307,5 +311,86 @@ describe("<BrowserSessionRow />", () => {
     expect(
       isDisabled(screen.getByRole("button", { name: /open browser/i })),
     ).toBe(true);
+  });
+});
+
+describe("dragging Open browser", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  /** The row in a chat tab of the task, under the root's drag sensors. */
+  function renderInTab() {
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    render(
+      <DragSurface onDrag={onDrag}>
+        <EpicViewTabContext value="view-tab">
+          <BrowserSessionRow session={reference({})} findUnitId="find-1" />
+        </EpicViewTabContext>
+      </DragSurface>,
+    );
+    return {
+      onDrag,
+      button: screen.getByRole("button", { name: /open browser/i }),
+    };
+  }
+
+  it.each([
+    { tabShown: "the original tab", tabId: "tab-original" },
+    {
+      tabShown: "the tab a click falls back to once the original closed",
+      tabId: "tab-survivor",
+    },
+  ])("carries $tabShown, as the click opens it", ({ tabId }) => {
+    mocks.sessionsState = sessionsState({
+      items: [sessionInfo({ sessionId: "sess-a", tabs: [tab({ tabId })] })],
+    });
+    mocks.reachability = reachability({});
+    const { onDrag, button } = renderInTab();
+
+    dragWithMouse(button, document.body);
+
+    const carried = { hostId: HOST_ID, sessionId: "sess-a", tabId };
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: "browser-tile",
+          epicId: EPIC_ID,
+          viewTabId: "view-tab",
+          tile: carried,
+        },
+      ],
+    ]);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(firstOpenIntent().node).toMatchObject(carried);
+  });
+
+  it.each([
+    {
+      row: "every tab of the session is gone",
+      items: [sessionInfo({ sessionId: "sess-a", tabs: [] })],
+      status: "reachable" as const,
+    },
+    {
+      row: "its computer is unreachable",
+      items: [
+        sessionInfo({
+          sessionId: "sess-a",
+          tabs: [tab({ tabId: "tab-original" })],
+        }),
+      ],
+      status: "unreachable" as const,
+    },
+  ])("offers no drag once $row", ({ items, status }) => {
+    mocks.sessionsState = sessionsState({ items });
+    mocks.reachability = reachability({ status });
+    const { onDrag, button } = renderInTab();
+
+    dragWithMouse(button, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(button.classList).not.toContain("cursor-grab");
   });
 });

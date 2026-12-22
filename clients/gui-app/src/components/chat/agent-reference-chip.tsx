@@ -44,11 +44,9 @@ import {
 } from "@/lib/chats/address-open-notices";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
-import {
-  useTaskChatNameDrag,
-  type TaskPanelChatDrag,
-} from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
@@ -364,7 +362,7 @@ function AgentReferenceButton(props: {
   readonly harnessId: GuiHarnessId | null;
   readonly label: string;
   readonly tooltip: string;
-  readonly drag: TaskPanelChatDrag;
+  readonly drag: PointerDragSource;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { harnessId } = props;
