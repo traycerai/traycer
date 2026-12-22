@@ -102,7 +102,10 @@ export function HostAutoUpdateRow(props: {
         aria-label={isAuto ? "Turn off auto-update" : "Turn on auto-update"}
         data-testid={`host-auto-update-${item.hostId}`}
       />
-      <div className="min-w-0 flex-1">
+      {/* The basis is the least room the text takes beside the badge; with
+          less, the badge wraps under it. The percentage keeps the text beside
+          the switch in a very narrow row. */}
+      <div className="min-w-0 grow basis-[min(12rem,70%)]">
         <p className="text-ui-sm font-medium text-foreground">
           {facts === null ? "Auto-update" : "Update automatically"}
         </p>
