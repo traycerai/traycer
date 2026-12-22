@@ -1,4 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
+import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import { notificationEntityFromHostEntry } from "@/lib/notifications/notification-entity";
 import { create } from "zustand";
 import {
@@ -531,12 +532,17 @@ function keptCloudFeed(
     if (!dropped) {
       // A fresh snapshot re-decodes the whole page. Retain equal entries
       // (including payloads under new read markers) across that boundary.
-      const chatId = notificationEntityFromHostEntry(row.entry)?.chatId;
-      const incoming =
-        chatId === undefined || chatId === row.entry.chatId
-          ? row
-          : { ...row, entry: { ...row.entry, chatId } };
-      rows.push(replaceEqualDeep(previous[rowKey(row)], incoming));
+      const kept = replaceEqualDeep(previous[rowKey(row)], row);
+      knownFeedPayload(kept.entry);
+      const chatId = notificationEntityFromHostEntry(kept.entry)?.chatId;
+      rows.push(
+        chatId === undefined || chatId === kept.entry.chatId
+          ? kept
+          : replaceEqualDeep(previous[rowKey(row)], {
+              ...kept,
+              entry: { ...kept.entry, chatId },
+            }),
+      );
     }
     if (!dropped && !isBotNotification(row.entry)) continue;
     const counted = notificationSummaryContribution(
