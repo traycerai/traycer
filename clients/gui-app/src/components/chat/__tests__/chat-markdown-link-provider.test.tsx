@@ -7,7 +7,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { use, type ReactNode } from "react";
 import { ChatMarkdownLinkProvider } from "@/components/chat/chat-markdown-link-provider";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
@@ -26,12 +34,34 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, type TilePane } from "@/stores/epics/canvas/tile-tree";
 import { useWorkspaceFileRevealStore } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { documentArtifact } from "@/components/courier/__tests__/courier-documents-list-test-data";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import {
+  createFileReadHostClient,
+  readsOfFiles,
+} from "@/components/chat/__tests__/file-read-host-client";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  WORKSPACE_FILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const HOST_ID = "host-1";
 const OPEN_EPIC_ID = "epic-open";
 const EPIC_HANDLE = { store: { getState: vi.fn(), subscribe: vi.fn() } };
 
 const mocks = vi.hoisted(() => ({
+  /** The task a chat's links read their documents from; most cases need none. */
+  openTask: null as OpenEpicStoreHandle | null,
+  /** A client that can be asked about files; most cases only record requests. */
+  fileClient: null as HostClient<HostRpcRegistry> | null,
   request: vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
   workspaceRequest:
     vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
@@ -77,7 +107,8 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => HOST_ID,
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => ({ request: mocks.workspaceRequest }),
+  useTabHostClient: () =>
+    mocks.fileClient ?? { request: mocks.workspaceRequest },
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -86,6 +117,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => EPIC_HANDLE,
+  useMaybeOpenEpicHandle: () => mocks.openTask,
 }));
 
 vi.mock("@/lib/host/resolve-artifact-by-path", () => ({
@@ -93,7 +125,10 @@ vi.mock("@/lib/host/resolve-artifact-by-path", () => ({
     mocks.resolveArtifactByPath(args),
 }));
 
-vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
+vi.mock("@/lib/host/probe-workspace-file-exists", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/probe-workspace-file-exists")
+  >()),
   fetchWorkspaceFileExists: (args: FetchWorkspaceFileExistsArgs) =>
     mocks.workspaceFileExists(args),
 }));
@@ -173,6 +208,8 @@ beforeEach(() => {
   mocks.openOrFocusEpicIntent.mockClear();
   mocks.workspaceFileExists.mockReset();
   mocks.workspaceFileExists.mockResolvedValue(true);
+  mocks.openTask = null;
+  mocks.fileClient = null;
 });
 
 afterEach(() => {
@@ -851,5 +888,85 @@ describe("ChatMarkdownLinkProvider", () => {
     });
     // Same content id -> single tab; the channel re-fires with a bumped nonce.
     expect(requireOnlyPane(tabId).tabInstanceIds).toHaveLength(1);
+  });
+});
+
+describe("ChatMarkdownLinkProvider file link drags", () => {
+  it("lets its links drag on the chat's task, computer and folder", async () => {
+    const task = openStoreForTest({
+      epicId: OPEN_EPIC_ID,
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => task.dispose());
+    task.store.setState({
+      artifacts: {
+        allIds: ["some-spec"],
+        byId: {
+          "some-spec": documentArtifact("some-spec", "spec", "Some spec"),
+        },
+      },
+    });
+    mocks.openTask = task;
+    mocks.fileClient = createFileReadHostClient(
+      HOST_ID,
+      readsOfFiles(["/repo/src/app.ts"]),
+    );
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    renderProvider(
+      tabId,
+      <DragSurface onDrag={onDrag}>
+        <EpicViewTabContext value={tabId}>
+          <AgentReferenceMarkdown
+            isStreaming={false}
+            markdown={`[the app](src/app.ts) [the spec](${SAME_EPIC_ARTIFACT_PATH})`}
+            proseSize="compact"
+            quotable={false}
+            components={null}
+          />
+        </EpicViewTabContext>
+      </DragSurface>,
+    );
+
+    const link = screen.getByRole("link", { name: "the app" });
+    // The pointer arriving is what asks the computer about the file.
+    fireEvent.pointerEnter(link);
+    await waitFor(() => expect(link.classList).toContain("cursor-grab"));
+    dragWithMouse(link, document.body);
+    dragWithMouse(
+      screen.getByRole("button", { name: "the spec" }),
+      document.body,
+    );
+
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: WORKSPACE_FILE_DND_TYPE,
+          epicId: OPEN_EPIC_ID,
+          viewTabId: tabId,
+          ref: {
+            hostId: HOST_ID,
+            workspacePath: "/repo",
+            filePath: "src/app.ts",
+          },
+          reveal: null,
+        },
+      ],
+      [
+        {
+          kind: CHAT_ARTIFACT_DND_TYPE,
+          epicId: OPEN_EPIC_ID,
+          viewTabId: tabId,
+          artifact: {
+            id: "some-spec",
+            type: "spec",
+            name: "Some spec",
+            hostId: HOST_ID,
+          },
+        },
+      ],
+    ]);
   });
 });

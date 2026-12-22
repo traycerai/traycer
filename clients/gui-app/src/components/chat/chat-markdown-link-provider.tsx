@@ -11,6 +11,8 @@ import {
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { buildChatLinkPolicy } from "@/components/chat/build-chat-link-policy";
+import type { ChatFileLinkScope } from "@/components/chat/chat-file-link-targets";
+import { ChatFileLinkScopeContext } from "@/components/chat/use-file-link-drag-source";
 import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { toast } from "sonner";
 
@@ -137,9 +139,21 @@ export function ChatMarkdownLinkProvider({
     [computerOutOfReach, runChatLink, supersedePendingFileLink],
   );
 
+  const fileLinkScope = useMemo<ChatFileLinkScope>(
+    () => ({
+      epicId: openEpicId,
+      hostId: tabHostId,
+      client: tabHostClient,
+      workspaceRoots,
+    }),
+    [openEpicId, tabHostClient, tabHostId, workspaceRoots],
+  );
+
   return (
     <MarkdownLinkContext.Provider value={linkPolicy}>
-      {children}
+      <ChatFileLinkScopeContext.Provider value={fileLinkScope}>
+        {children}
+      </ChatFileLinkScopeContext.Provider>
     </MarkdownLinkContext.Provider>
   );
 }

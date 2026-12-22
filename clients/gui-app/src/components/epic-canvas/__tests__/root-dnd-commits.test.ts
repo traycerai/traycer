@@ -27,6 +27,7 @@ import {
   resetSimulatorConnectRequestsForTests,
 } from "@/lib/simulator-view/simulator-connect-requests";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { useWorkspaceFileRevealStore } from "@/stores/epics/canvas/workspace-file-reveal-store";
 
 const TILE_SOURCE = {
   kind: "artifact-tab",
@@ -1310,6 +1311,93 @@ describe("root dnd commits - simulator tile connect request", () => {
     });
     expect(pendingSimulatorConnectRequest(SIMULATOR_TILE.id)).not.toBeNull();
   });
+});
+
+describe("root dnd commits - a dropped file's line", () => {
+  const FILE_REF = {
+    id: "workspace-file:test-host:/repo:src/app.ts",
+    instanceId: "inst-file",
+    type: "workspace-file",
+    name: "app.ts",
+    hostId: TEST_HOST_ID,
+    workspacePath: "/repo",
+    filePath: "src/app.ts",
+  } as const;
+  const LINE = { line: 12, col: 3 };
+
+  function fileSource(reveal: typeof LINE | null) {
+    return {
+      kind: "workspace-file",
+      epicId: EPIC_ID,
+      viewTabId: VIEW_TAB_ID,
+      ref: FILE_REF,
+      reveal,
+    } as const;
+  }
+
+  /** The one request for the file's line, filed for the view `viewTabId`. */
+  function requestIn(viewTabId: string) {
+    return { [`${viewTabId}\u0000${FILE_REF.id}`]: { ...LINE, nonce: 1 } };
+  }
+
+  function resetRevealRequests(): void {
+    resetStores();
+    useWorkspaceFileRevealStore.setState({ targetsByKey: {} }, true);
+  }
+
+  beforeEach(resetRevealRequests);
+  afterEach(resetRevealRequests);
+
+  it.each([
+    {
+      file: "a line",
+      reveal: LINE,
+      requested: requestIn(VIEW_TAB_ID),
+    },
+    { file: "no line", reveal: null, requested: {} },
+  ])(
+    "asks the view a canvas drop lands in, for a file naming $file",
+    ({ reveal, requested }) => {
+      const placed = commitResolvedCanvasDrop(
+        {
+          source: fileSource(reveal),
+          target: {
+            kind: "artifact-tab-group-body",
+            viewTabId: VIEW_TAB_ID,
+            groupId: "group-a",
+            tabCount: 0,
+          },
+          preview: {
+            kind: "artifact-tab-group-body",
+            groupId: "group-a",
+            position: "center",
+          },
+        },
+        rawNestedFocus,
+      );
+
+      expect(placed).toBe(true);
+      expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual(
+        requested,
+      );
+    },
+  );
+
+  it.each([
+    { file: "a line", reveal: LINE, requested: requestIn("new-tab") },
+    { file: "no line", reveal: null, requested: {} },
+  ])(
+    "asks the view a header strip drop opens, for a file naming $file",
+    ({ reveal, requested }) => {
+      testState.canvasStore.openTileInNewTab = vi.fn(() => "new-tab");
+
+      expect(commitHeaderStripDrop(fileSource(reveal), 0)).not.toBeNull();
+
+      expect(useWorkspaceFileRevealStore.getState().targetsByKey).toEqual(
+        requested,
+      );
+    },
+  );
 });
 
 describe("root dnd commits - header strip", () => {

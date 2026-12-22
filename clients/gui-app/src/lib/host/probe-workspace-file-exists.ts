@@ -8,7 +8,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { hostQueryKeys } from "@/lib/query-keys";
 
 /** Cheapest possible read that still distinguishes "exists" from "missing". */
-const EXISTENCE_PROBE_MAX_BYTES = 1;
+export const EXISTENCE_PROBE_MAX_BYTES = 1;
 
 export interface FetchWorkspaceFileExistsArgs {
   readonly queryClient: QueryClient;

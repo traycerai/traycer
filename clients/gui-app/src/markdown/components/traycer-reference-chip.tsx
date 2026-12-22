@@ -21,6 +21,8 @@ interface TraycerReferenceChipProps {
   readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
   readonly sameEpicNodeRef: EpicNodeRef | null;
   readonly epicId: string | undefined;
+  /** The caller's own drag source, for a reference it resolved itself. */
+  readonly drag?: ReferenceChipDragWiring | null;
 }
 
 /**
@@ -36,9 +38,9 @@ interface TraycerReferenceChipProps {
  * canvas (mirroring the sidebar): the whole pill is the drag surface. Only that
  * case mounts `DraggableReferenceChip`, which owns the canvas-store subscription
  * and the `useDraggable` registration. Every other openable chip (chat, epic,
- * cross-epic `navigate`) renders the plain, presentational button and pays no
- * drag cost - so the generic chip never couples to the canvas for references
- * that can never be dragged.
+ * cross-epic `navigate`) renders the plain, presentational button, a drag source
+ * only through the wiring its caller hands in - so the generic chip never couples
+ * to the canvas for references that can never be dragged.
  */
 export function TraycerReferenceChip(props: TraycerReferenceChipProps) {
   // Inert reference: plain label text, no button, no canvas/DnD coupling.
@@ -54,7 +56,7 @@ export function TraycerReferenceChip(props: TraycerReferenceChipProps) {
       icon={props.icon}
       refKind={props.refKind}
       onOpen={props.onOpen}
-      drag={null}
+      drag={props.drag ?? null}
     >
       {props.children}
     </ReferenceChipButton>
@@ -132,7 +134,7 @@ function DraggableReferenceChip(
 }
 
 /** dnd-kit wiring the button spreads when it is an active drag surface. */
-interface ReferenceChipDragWiring {
+export interface ReferenceChipDragWiring {
   readonly ref: (element: HTMLElement | null) => void;
   readonly attributes: DraggableAttributes;
   readonly listeners: DraggableSyntheticListeners;
@@ -168,6 +170,9 @@ function ReferenceChipButton(props: {
         ref={drag === null ? undefined : drag.ref}
         {...(drag === null ? undefined : drag.attributes)}
         {...(drag === null ? undefined : drag.listeners)}
+        // Enter and Space open the reference. The root KeyboardSensor's
+        // listener would make them start a drag instead.
+        onKeyDown={undefined}
         type="button"
         onClick={props.onOpen}
         data-traycer-ref={props.refKind}
