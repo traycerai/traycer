@@ -4494,6 +4494,7 @@ describe("<ChatTile />", () => {
       act(() => useEpicCanvasStore.getState().setActiveTab(second.id));
       expect(body).not.toHaveBeenCalled();
       act(() => arrive({ first: 25, second: 20 }));
+      expect(body).toHaveBeenCalledWith(first.id, true);
       expect(reads()).toEqual({ [first.id]: { lastSeenAt: 10 } });
       const firstHandle = __getChatSessionRegistryForTests().peek(
         EPIC_ID,
@@ -4510,19 +4511,21 @@ describe("<ChatTile />", () => {
       const firstAttention = vi.spyOn(firstHandle, "setSurfaceAttending");
       const visibility = vi.spyOn(secondHandle, "setSurfaceVisibility");
       const attention = vi.spyOn(secondHandle, "setSurfaceAttending");
-      const seen = vi.fn();
-      onTestFinished(useThreadReadStore.subscribe(seen));
+      body.mockClear();
       mounted.rerender(tree(second.id));
+      expect(body).toHaveBeenCalledWith(first.id, true);
+      expect(body).toHaveBeenCalledWith(second.id, true);
+      body.mockRestore();
+      await settleLegendList();
       expect(reads()).toEqual({
         [first.id]: { lastSeenAt: 10 },
         [second.id]: { lastSeenAt: 20 },
       });
+      expect(document.querySelector("[data-unread-divider]")).toBeNull();
       expect(firstVisibility).toHaveBeenCalledWith(first.id, false);
       expect(firstAttention).toHaveBeenCalledWith(first.id, false);
       expect(visibility).toHaveBeenCalledWith(second.id, true);
       expect(attention).toHaveBeenCalledWith(second.id, true);
-      expect(seen).toHaveBeenCalledBefore(visibility);
-      expect(visibility).toHaveBeenCalledBefore(attention);
       // A live receipt uses projection updatedAt with no per-message cap.
       act(() => publish({ first: 25, second: 30 }));
       expect(reads()).toEqual({
@@ -4534,9 +4537,24 @@ describe("<ChatTile />", () => {
       act(() => useEpicCanvasStore.getState().setActiveTab(first.id));
       mounted.rerender(tree(first.id));
       await settleLegendList();
-      expect(document.querySelector("[data-unread-divider]")?.textContent).toBe(
-        "New",
+      const dividers = document.querySelectorAll<HTMLElement>(
+        "[data-unread-divider]",
       );
+      expect(Array.from(dividers, (node) => node.textContent)).toEqual(["New"]);
+      const divider = dividers[0];
+      const seenReply = screen.getByText(`Reply ${first.id} at 10`);
+      const unseenReply = screen.getByText(`Reply ${first.id} at 25`);
+      expect(unseenReply.closest("[data-row-key]")?.contains(divider)).toBe(
+        true,
+      );
+      expect(
+        seenReply.compareDocumentPosition(divider) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(
+        divider.compareDocumentPosition(unseenReply) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
       expect(reads()).toEqual({
         [first.id]: { lastSeenAt: 25 },
         [second.id]: { lastSeenAt: 30 },
