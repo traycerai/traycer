@@ -2166,7 +2166,7 @@ describe("an opening whose create answer was lost", () => {
         label: "this message still pending",
         delivery: openingDelivery(1, { phase: "pending" }),
       },
-    ])("keeps both follow-ups held with $label", ({ delivery }) => {
+    ])("keeps both follow-ups held with $label", async ({ delivery }) => {
       registerLostAnswerHandoff(true);
       attachTwoFollowUps();
       const handle = buildHandle(false, CHAT_ID);
@@ -2174,6 +2174,7 @@ describe("an opening whose create answer was lost", () => {
       markSnapshotLoadedAndActable(handle, false);
       handle.store.setState({ messageDelivery: delivery });
       mountReceiptDrivers(handle, USER_ID);
+      await act(() => locks.idle());
 
       expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
       expect(selectFollowUps().map((item) => item.messageId)).toEqual([
@@ -2201,6 +2202,114 @@ describe("an opening whose create answer was lost", () => {
       }
     });
 
+    it.each([
+      { phase: "started", delivered: 2 },
+      { phase: "started", delivered: 1 },
+      { phase: "withdrawn", delivered: 1 },
+      { phase: "withdrawn", delivered: 2 },
+    ])(
+      "reconciles the surviving tab on $phase after a sibling removed $delivered delivered follow-ups",
+      async ({ phase, delivered }) => {
+        registerLostAnswerHandoff(true);
+        attachTwoFollowUps();
+        const store = useInitialChatHandoffStore.getState();
+        const held = selectInitialChatHandoff(store, SCOPE);
+        if (!held?.followUps) throw new Error("Missing queued opening");
+        const key = recordMapStorageKey(
+          persistKey(STORE_KEYS.initialChatHandoff),
+          held.key,
+        );
+        const remaining = held.followUps.slice(delivered);
+        store.markFollowUpsSettled(
+          held,
+          held.followUps.slice(0, delivered).map((item) => item.clientActionId),
+        );
+        expect(store.attachFollowUps(SCOPE, CHAT_ID, "msg-1", remaining)).toBe(
+          true,
+        );
+        const saved = localStorage.getItem(key);
+        if (!saved) throw new Error("Missing compacted queue");
+        // The surviving tab still has the longer queue and no in-memory send history.
+        useInitialChatHandoffStore.setState({
+          handoffs: store.handoffs,
+          settledFollowUpIds: store.settledFollowUpIds,
+        });
+        localStorage.setItem(key, saved);
+        const handle = buildHandle(false, CHAT_ID);
+        handles.push(handle);
+        markSnapshotLoadedAndActable(handle, false);
+        handle.store.setState({
+          messageDelivery: openingDelivery(1, { phase: "preparing" }),
+        });
+        mountReceiptDrivers(handle, USER_ID);
+        const withdrawn = phase === "withdrawn";
+        act(() =>
+          handle.store.setState({
+            messageDelivery: openingDelivery(
+              2,
+              withdrawn
+                ? {
+                    phase: "withdrawn",
+                    code: "MESSAGE_START_INTERRUPTED",
+                    reason: "Not started",
+                    missingHashes: [],
+                    restore: { content: textDoc("first message") },
+                    restoreClaimed: false,
+                  }
+                : STARTED,
+            ),
+          }),
+        );
+        await act(() => locks.idle());
+        expect(
+          handle.store
+            .getState()
+            .pendingUserMessages.map((item) => item.messageId),
+        ).toEqual(withdrawn ? [] : remaining.map((item) => item.messageId));
+        if (withdrawn) {
+          expect(draftText()).toContain("first message");
+          expect(draftText()).not.toContain("first queued");
+          expect(draftText().includes("second queued")).toBe(delivered === 1);
+          expect(
+            handle.store.getState().peekMessageDeliveryRestoration(),
+          ).toBeNull();
+        } else expect(draftText()).toBe("");
+        expect(
+          selectInitialChatHandoff(
+            useInitialChatHandoffStore.getState(),
+            SCOPE,
+          ),
+        ).toBeNull();
+        expect(localStorage.getItem(key)).toBe("null");
+      },
+    );
+
+    it("refuses a shortened queue without evidence that the missing follow-up was sent", async () => {
+      registerLostAnswerHandoff(true);
+      attachTwoFollowUps();
+      const row = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        SCOPE,
+      );
+      if (!row?.followUps) throw new Error("Missing queued opening");
+      const key = recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        row.key,
+      );
+      localStorage.setItem(
+        key,
+        JSON.stringify({ ...row, followUps: row.followUps.slice(1) }),
+      );
+      const handle = buildHandle(false, CHAT_ID);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({ messageDelivery: openingDelivery(2, STARTED) });
+      mountReceiptDrivers(handle, USER_ID);
+      await act(() => locks.idle());
+      expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+      expect(selectFollowUps()).toEqual(row.followUps);
+    });
+
     it("resolves the first unsettled image after a refused queue compaction and reconnect", async ({
       onTestFinished,
     }) => {
@@ -2223,8 +2332,7 @@ describe("an opening whose create answer was lost", () => {
           if (
             this === localStorage &&
             target === key &&
-            value.includes(queued[1].clientActionId) &&
-            !value.includes(queued[0].clientActionId)
+            value.includes(`"followUps":${JSON.stringify(queued.slice(1))}`)
           ) {
             spy.mockRestore();
             refused.resolve();

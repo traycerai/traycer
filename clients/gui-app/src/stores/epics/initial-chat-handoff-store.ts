@@ -85,6 +85,11 @@ export interface TaskOpening {
     readonly revision: number;
     readonly kind: EpicCreateIntentStep["kind"];
   } | null;
+  /** In send order, so a sibling can verify a shorter queue after a crash. */
+  readonly sentFollowUps?: readonly Pick<
+    TaskFollowUp,
+    "clientActionId" | "messageId"
+  >[];
   /** The delivery claim covers exactly this queue, even after a restart. */
   readonly withdrawn?: true;
   readonly committed: boolean;
@@ -449,6 +454,38 @@ function withoutSettledEntry(
   return next;
 }
 
+// Persist the identities of a dispatched prefix in the very write that
+// removes it. Local settlement is otherwise forgotten on a window change.
+function queuedHandoff(
+  state: InitialChatHandoffStore,
+  previous: InitialChatHandoff,
+  followUps: readonly TaskFollowUp[],
+): InitialChatHandoff | null {
+  const { opening } = previous;
+  if (!opening || desktopUndeliveredSends()) return { ...previous, followUps };
+  const settled = selectSettledFollowUpIds(state, previous);
+  const queue = previous.followUps ?? [];
+  let count = 0;
+  for (const item of queue) {
+    if (!settled?.has(item.clientActionId)) break;
+    count++;
+  }
+  if (
+    !queue
+      .slice(count)
+      .every((item, index) => jsonValuesEqual(item, followUps[index]))
+  )
+    return null;
+  if (count === 0) return { ...previous, followUps };
+  const sentFollowUps = [
+    ...(opening.sentFollowUps ?? []),
+    ...queue
+      .slice(0, count)
+      .map(({ clientActionId, messageId }) => ({ clientActionId, messageId })),
+  ];
+  return { ...previous, followUps, opening: { ...opening, sentFollowUps } };
+}
+
 function pruneSettledEntry(
   settled: ReadonlyMap<string, ReadonlySet<string>>,
   handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId">,
@@ -619,13 +656,19 @@ const handoffState: StateCreator<
           (previous.status === "failed" && followUps.length > 0)
         )
           return false;
+        const next = queuedHandoff(get(), previous, followUps);
+        if (!next) return false;
         const persistCommitted = (): boolean => {
-          updateHandoff(set, scope, (row) => ({ ...row, followUps }));
+          updateHandoff(set, scope, (row) => (row === previous ? next : null));
           if (previous.unsent === true) return true;
           const stored = readStoredHandoff(scope);
           return (
             stored?.chatId === chatId &&
             stored.messageId === messageId &&
+            jsonValuesEqual(
+              stored.opening?.sentFollowUps,
+              next.opening?.sentFollowUps,
+            ) &&
             JSON.stringify(stored.followUps) === JSON.stringify(followUps)
           );
         };
@@ -1131,6 +1174,52 @@ export function restoreTaskFollowUps(
     );
 }
 
+function validSentFollowUps(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  return value.every(
+    (item: unknown) =>
+      isRecord(item) &&
+      typeof item.clientActionId === "string" &&
+      typeof item.messageId === "string",
+  );
+}
+
+function queueContinues(
+  held: InitialChatHandoff,
+  saved: InitialChatHandoff,
+): boolean {
+  const before = held.opening?.sentFollowUps ?? [];
+  const sent = saved.opening?.sentFollowUps ?? [];
+  if (
+    !validSentFollowUps(sent) ||
+    !before.every((item, index) => jsonValuesEqual(item, sent[index]))
+  )
+    return false;
+  const removed = sent.length - before.length;
+  const remaining = saved.followUps ?? [];
+  const sentActions = new Set(sent.map((item) => item.clientActionId));
+  const sentMessages = new Set(sent.map((item) => item.messageId));
+  if (
+    sentActions.size !== sent.length ||
+    sentMessages.size !== sent.length ||
+    remaining.some(
+      (item) =>
+        sentActions.has(item.clientActionId) ||
+        sentMessages.has(item.messageId),
+    )
+  )
+    return false;
+  return (held.followUps ?? []).every((item, index) => {
+    if (index >= removed)
+      return jsonValuesEqual(item, remaining[index - removed]);
+    const proof = sent[before.length + index];
+    return (
+      proof.clientActionId === item.clientActionId &&
+      proof.messageId === item.messageId
+    );
+  });
+}
+
 function canRefreshOpening(
   held: InitialChatHandoff,
   saved: InitialChatHandoff | null,
@@ -1143,14 +1232,15 @@ function canRefreshOpening(
     saved.chatId === held.chatId &&
     saved.messageId === held.messageId &&
     (!held.opening?.withdrawn || saved.opening?.withdrawn === true) &&
-    (held.followUps ?? []).every((item, index) =>
-      jsonValuesEqual(item, saved.followUps?.[index]),
-    )
+    saved.userId === held.userId &&
+    saved.epicId === held.epicId &&
+    saved.opening !== undefined &&
+    queueContinues(held, saved)
   );
 }
 
-/** A stale tab may adopt a longer queue but cannot forget a known entry.
- * Refuse before hydration so a second attempt sees the same conflict. */
+/** A tab may adopt an append or a confirmed delivery. Refuse any other
+ * queue change before hydration so retries still see the conflict. */
 export function refreshInitialHandoff(
   scope: InitialChatHandoffScope,
   acceptRetirement: boolean,

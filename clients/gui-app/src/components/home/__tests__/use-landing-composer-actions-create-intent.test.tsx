@@ -273,7 +273,7 @@ function submitDraft(
 /** A real Send of the draft: resolves, when its attempt ends, with whether the create was dispatched. */
 function submitUntilSettled(
   actions: LandingComposerActions,
-  draftId: string,
+  draftId: string | null,
 ): Promise<boolean> {
   const settled = Promise.withResolvers<boolean>();
   act(() => {
@@ -889,10 +889,15 @@ describe("useLandingComposerActions durable create intent", () => {
 
       const savedAtDispatch = loseFirstAnswer();
       pressTask(first.result.current.actions, draftId, SUBMITTED_PROMPT);
-      submitDraft(first.result.current.actions, draftId, SUBMITTED_PROMPT);
-      await waitFor(() => {
-        expect(first.result.current.actions.isPending).toBe(false);
+      const completed = submitUntilSettled(
+        first.result.current.actions,
+        draftId,
+      );
+      await act(async () => {
+        await completed;
+        await locks.idle();
       });
+      expect(first.result.current.actions.isPending).toBe(false);
 
       const firstCall = epicCreateCalls()[0];
       const firstIds = sentIdsAt(0);
@@ -959,9 +964,8 @@ describe("useLandingComposerActions durable create intent", () => {
       await act(async () => {
         await cold.result.current.actions.retryOpening(row);
       });
-      await waitFor(() => {
-        expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
-      });
+      await act(() => locks.idle());
+      expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
       expect(epicCreateCalls()).toHaveLength(2);
       expect(sentIdsAt(1)).toEqual(firstIds);
       expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
@@ -1073,10 +1077,15 @@ describe("useLandingComposerActions durable create intent", () => {
 
       loseFirstAnswer();
       pressTask(first.result.current.actions, draftId, SUBMITTED_PROMPT);
-      submitDraft(first.result.current.actions, draftId, SUBMITTED_PROMPT);
-      await waitFor(() => {
-        expect(first.result.current.actions.isPending).toBe(false);
+      const completed = submitUntilSettled(
+        first.result.current.actions,
+        draftId,
+      );
+      await act(async () => {
+        await completed;
+        await locks.idle();
       });
+      expect(first.result.current.actions.isPending).toBe(false);
       const firstIds = sentIdsAt(0);
       const sentRow = handoffOf(firstIds.epicId);
       expect(sentRow?.opening?.source?.stagedRevision).toBe(sentRevision);
@@ -1130,9 +1139,8 @@ describe("useLandingComposerActions durable create intent", () => {
       await act(async () => {
         await cold.result.current.actions.retryOpening(row);
       });
-      await waitFor(() => {
-        expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
-      });
+      await act(() => locks.idle());
+      expect(handoffOf(firstIds.epicId)?.status).toBe("sending");
       if (bound !== null && laterWrite) {
         // That window still holds the pick A released, and now sets another slot.
         act(() => {
@@ -1280,11 +1288,13 @@ describe("useLandingComposerActions durable create intent", () => {
       { wrapper: queryClientWrapper(queryClient) },
     );
 
-    submitDraft(result.current, null, SUBMITTED_PROMPT);
-    await waitFor(() => {
-      expect(epicCreateCalls()).toHaveLength(1);
-      expect(result.current.isPending).toBe(false);
+    const completed = submitUntilSettled(result.current, null);
+    await act(async () => {
+      await completed;
+      await locks.idle();
     });
+    expect(epicCreateCalls()).toHaveLength(1);
+    expect(result.current.isPending).toBe(false);
     const minted = useLandingDraftStore.getState().drafts.at(0);
     if (minted === undefined) throw new Error("expected the minted draft");
     const runtime = draftRuntimeRegistry.getOrHydrate(minted.id);
@@ -1302,9 +1312,8 @@ describe("useLandingComposerActions durable create intent", () => {
     await act(async () => {
       await result.current.retryOpening(row);
     });
-    await waitFor(() => {
-      expect(handoffOf(row.epicId)?.status).toBe("sending");
-    });
+    await act(() => locks.idle());
+    expect(handoffOf(row.epicId)?.status).toBe("sending");
 
     // The pick this Send consumed is released; the person's typing stays.
     expect(readStagedWorktreeIntent(global)).toBeNull();
@@ -1418,10 +1427,12 @@ describe("useLandingComposerActions durable create intent", () => {
       });
 
       pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
-      submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
-      await waitFor(() => {
-        expect(result.current.actions.isPending).toBe(false);
+      const completed = submitUntilSettled(result.current.actions, draftId);
+      await act(async () => {
+        await completed;
+        await locks.idle();
       });
+      expect(result.current.actions.isPending).toBe(false);
 
       const ids = sentIdsAt(0);
       const held = handoffOf(ids.epicId)?.opening;
@@ -1917,11 +1928,12 @@ describe("useLandingComposerActions durable create intent", () => {
     onTestFinished(() => refuse.mockRestore());
 
     pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
-    submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
-
-    await waitFor(() => {
-      expect(result.current.actions.isPending).toBe(false);
+    const completed = submitUntilSettled(result.current.actions, draftId);
+    await act(async () => {
+      await completed;
+      await locks.idle();
     });
+    expect(result.current.actions.isPending).toBe(false);
     expect(epicCreateCalls()).toHaveLength(0);
     expect(runtime.store.getState().isSubmitting).toBe(false);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
