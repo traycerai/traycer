@@ -704,8 +704,8 @@ function createDirtyEpicHandle(
       });
       chatRecordListAnswerSequence.setState(answerSequence);
     },
-    applyChatRecordDelta: () => undefined,
-    applyChatRecordRefDelta: () => undefined,
+    applyChatRecordDeltas: () => undefined,
+    applyChatRecordRefDeltas: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,

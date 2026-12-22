@@ -952,8 +952,9 @@ export interface OpenEpicState {
    */
   applyChatRecordSnapshot: (snapshot: ChatRecordSnapshotWrite) => void;
   /**
-   * Applies ONE `host.chatRecords.subscribe` delta - the push half of the same
-   * record table {@link OpenEpicState.applyChatRecords} fills from the poll.
+   * Applies `host.chatRecords.subscribe` deltas, in order and as one change -
+   * the push half of the same record table
+   * {@link OpenEpicState.applyChatRecords} fills from the poll.
    *
    * Push is the trigger and the poll is the backup, so both write the same
    * slice and neither owns it: a host without the stream loses latency and
@@ -972,19 +973,19 @@ export interface OpenEpicState {
    * Callers must route by `delta.epicId` before calling: the subscription is
    * host-scoped and covers every open epic, and this store is one of them.
    */
-  applyChatRecordDelta: (delta: ChatRecordDelta) => void;
+  applyChatRecordDeltas: (deltas: readonly ChatRecordDelta[]) => void;
   /**
-   * Folds ONE `host.chatRecords.subscribe` chat delta into
+   * Folds `host.chatRecords.subscribe` chat deltas into
    * {@link OpenEpicState.chatRecordRefs}, beside
-   * {@link OpenEpicState.applyChatRecordDelta}. Ordered by the stream, not by
+   * {@link OpenEpicState.applyChatRecordDeltas}. Ordered by the stream, not by
    * revision: an upsert restates its own row, its public id stated when the
    * frame's minor carries the key, and a removal drops every owner's row
    * under the chat id. `answeredForViewer` is the user the stream instance
    * that answered was built for; a frame from an unknown viewer (`null`) or
    * any but the signed-in one changes nothing.
    */
-  applyChatRecordRefDelta: (
-    delta: ChatRecordDelta,
+  applyChatRecordRefDeltas: (
+    deltas: readonly ChatRecordDelta[],
     answeredForViewer: string | null,
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
@@ -6654,29 +6655,43 @@ export function createOpenEpicStore(
               },
             });
           },
-          applyChatRecordRefDelta: (delta, answeredForViewer) => {
+          applyChatRecordRefDeltas: (deltas, answeredForViewer) => {
             const viewer =
               useAuthStore.getState().contextMetadata?.userId ?? null;
             if (answeredForViewer === null || answeredForViewer !== viewer) {
               return;
             }
             const heldRefs = get().chatRecordRefs;
-            const nextRefs =
-              delta.kind === "upsert"
-                ? applyChatRecordRefUpsert(
-                    heldRefs,
-                    delta.record,
-                    Object.hasOwn(delta.record, "publicId"),
-                  )
-                : applyChatRecordRefRemoval(heldRefs, delta);
+            const nextRefs = deltas.reduce(
+              (refs, delta) =>
+                delta.kind === "upsert"
+                  ? applyChatRecordRefUpsert(
+                      refs,
+                      delta.record,
+                      Object.hasOwn(delta.record, "publicId"),
+                    )
+                  : applyChatRecordRefRemoval(refs, delta),
+              heldRefs,
+            );
             if (nextRefs !== heldRefs) set({ chatRecordRefs: nextRefs });
           },
-          applyChatRecordDelta: (delta) => {
+          applyChatRecordDeltas: (deltas) => {
             // The main-thread caches' push half, scoped by `ChatRef` and
             // ordered by transfer watermark before each plane's own rule.
-            if (delta.kind === "upsert") {
-              writeStatePatch(mainThreadRowsPatch(get(), [delta.record], null));
-            } else {
+            // Rows between two removals land as one patch.
+            const rows: Extract<
+              ChatRecordDelta,
+              { kind: "upsert" }
+            >["record"][] = [];
+            const landRows = (): void => {
+              writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
+            };
+            for (const delta of deltas) {
+              if (delta.kind === "upsert") {
+                rows.push(delta.record);
+                continue;
+              }
+              landRows();
               const removedKey = admitMainThreadRemoval(delta);
               if (removedKey !== null) {
                 const held = get().chatRecordHeads;
@@ -6694,10 +6709,11 @@ export function createOpenEpicStore(
                 }
               }
             }
+            landRows();
             chatCreationInputSeq += 1;
             runtime.command({
-              kind: "apply-chat-record-delta",
-              payload: { delta },
+              kind: "apply-chat-record-deltas",
+              payload: { deltas },
             });
           },
           republishChatRecordsForCurrentUser: () => {

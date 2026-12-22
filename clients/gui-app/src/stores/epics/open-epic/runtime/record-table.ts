@@ -573,6 +573,12 @@ export interface RecordTable<TRow, TSlice> {
    */
   republish(): RecordTablePublication<TSlice> | null;
   /**
+   * Runs several writes, in order, as one change: every rule above still
+   * judges each write, but the slice is rebuilt and compared once, at the
+   * end. A write inside answers `null`.
+   */
+  applyTogether(writes: () => void): RecordTablePublication<TSlice> | null;
+  /**
    * Forget every absorbed retraction.
    *
    * The ONE escape from rule 3, and it exists because that rule's justification
@@ -773,13 +779,21 @@ export function createRecordTable<TRow, TSlice>(
     return Math.max(recency.revisionOf(held), recencyRevision.get(key) ?? 0);
   }
 
+  /** What the writes of a running {@link RecordTable.applyTogether} left owed. */
+  let together: { recompute: boolean; withRetractions: boolean } | null = null;
+
   function recompute(
     withRetractions: boolean,
   ): RecordTablePublication<TSlice> | null {
-    const currentUserId = hooks.getCurrentUserId();
     // Record provenance for any pending mutation this table now backs, BEFORE
     // the change gate below can early-return.
     hooks.onBeforePublish();
+    if (together !== null) {
+      together.recompute = true;
+      together.withRetractions ||= withRetractions;
+      return null;
+    }
+    const currentUserId = hooks.getCurrentUserId();
     const visible: TRow[] = [];
     for (const row of rows.values()) {
       if (!plane.isVisibleToUser(row, currentUserId)) continue;
@@ -1040,6 +1054,17 @@ export function createRecordTable<TRow, TSlice>(
     },
 
     republish: () => recompute(false),
+
+    applyTogether(writes) {
+      const owed = { recompute: false, withRetractions: false };
+      together = owed;
+      try {
+        writes();
+      } finally {
+        together = null;
+      }
+      return owed.recompute ? recompute(owed.withRetractions) : null;
+    },
 
     servesNodeToViewer(nodeId, currentUserId) {
       for (const row of rows.values()) {

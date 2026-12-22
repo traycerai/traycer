@@ -43,7 +43,7 @@ function createSource(
     isLatestRenameStamp: () => false,
     applyChatRecords: () => {},
     applyChatRecordTouches: () => {},
-    applyChatRecordDelta: () => {},
+    applyChatRecordDeltas: () => {},
     applyConfirmedChatMutation: () => {},
     markChatRecordListAuthoritative: () => {},
     markChatRecordListNotAuthoritative: () => {},
@@ -314,7 +314,7 @@ describe("commands.apply", () => {
       createSource({
         applyChatRecords: record("applyChatRecords"),
         detachTransport: record("detachTransport"),
-        applyChatRecordDelta: record("applyChatRecordDelta"),
+        applyChatRecordDeltas: record("applyChatRecordDeltas"),
         applyConfirmedChatMutation: record("applyConfirmedChatMutation"),
         markChatRecordListAuthoritative: record("markAuthoritative"),
         markChatRecordListNotAuthoritative: record("markNotAuthoritative"),
