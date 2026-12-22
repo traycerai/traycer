@@ -9,6 +9,7 @@ import {
   armRequests,
   mountController,
   pointerFrames,
+  textFocusFrame,
   typeText,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
@@ -58,6 +59,28 @@ function fingerWithId(
   });
 }
 
+function sample(
+  type: "pointerdown" | "pointermove" | "pointerup",
+  at: number,
+  clientY: number,
+  history: PointerEvent[] | undefined,
+): PointerEvent {
+  const event = new PointerEvent(type, {
+    bubbles: true,
+    pointerId: 9,
+    pointerType: "touch",
+    isPrimary: true,
+    clientX: 200,
+    clientY,
+    buttons: type === "pointerup" ? 0 : 1,
+  });
+  Object.defineProperties(event, {
+    timeStamp: { value: at },
+    getCoalescedEvents: { value: history && (() => history) },
+  });
+  return event;
+}
+
 /** What reached the socket, in order: the request and the contact's frames. */
 function wire(sent: readonly BrowserScreencastClientFrame[]): string[] {
   return sent.flatMap((frame) => {
@@ -71,6 +94,437 @@ function wire(sent: readonly BrowserScreencastClientFrame[]): string[] {
     return [];
   });
 }
+
+describe("single-finger native move history", () => {
+  it("queues the real intermediate positions and their clocks once behind a held press", () => {
+    const mounted = phone(true, false);
+    const { overlay, sent, controller } = mounted;
+    typeText(mounted, "held");
+    const other = sample("pointermove", 155, 390, []);
+    Object.defineProperty(other, "pointerId", { value: 10 });
+    fireEvent(overlay, sample("pointerdown", 100, 540, []));
+    fireEvent(
+      overlay,
+      sample("pointermove", 131, 480, [
+        sample("pointermove", 114, 510, []),
+        sample("pointermove", 131, 480, []),
+      ]),
+    );
+    fireEvent(
+      overlay,
+      sample("pointermove", 194, 300, [
+        sample("pointermove", 131, 480, []),
+        sample("pointermove", 144, 420, []),
+        sample("pointermove", 140, 450, []),
+        other,
+        sample("pointermove", 166.5, 360, []),
+        sample("pointermove", 202, 250, []),
+      ]),
+    );
+    fireEvent(overlay, sample("pointerup", 212, 305, []));
+    expect(wire(sent)).toEqual(["arm 1"]);
+    controller.noteArmed(1);
+    expect(
+      pointerFrames(sent).map((f) => [
+        f.type,
+        f.seq,
+        f.touchId,
+        f.clientTimeMs,
+        f.normalizedY,
+        f.castSequence,
+      ]),
+    ).toEqual([
+      ["touchStart", 1, 0, 100, 0.9, 7],
+      ["touchMove", 2, 0, 114, 0.85, 7],
+      ["touchMove", 3, 0, 131, 0.8, 7],
+      ["touchMove", 4, 0, 144, 0.7, 7],
+      ["touchMove", 5, 0, 166.5, 0.6, 7],
+      ["touchMove", 6, 0, 194, 0.5, 7],
+      ["touchEnd", 7, 0, 212, 305 / 600, 7],
+    ]);
+  });
+
+  it("keeps only outer motion when keyboard panning scrolls the image", () => {
+    const { overlay, sent, keyboardPanRef, image } = phone(true, false);
+    let room = 40;
+    image.getBoundingClientRect = () => new DOMRect(0, room - 40, 800, 600);
+    keyboardPanRef.current = (delta) => {
+      const taken = Math.min(room, delta);
+      room -= taken;
+      return delta - taken;
+    };
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    fireEvent(
+      overlay,
+      sample("pointermove", 180, 220, [
+        sample("pointermove", 120, 280, []),
+        sample("pointermove", 140, 260, []),
+        sample("pointermove", 160, 240, []),
+      ]),
+    );
+    fireEvent(overlay, sample("pointerup", 190, 220, []));
+    expect(pointerFrames(sent).map((f) => [f.type, f.normalizedY])).toEqual([
+      ["touchStart", 0.5],
+      ["touchMove", 260 / 600],
+      ["touchEnd", 260 / 600],
+    ]);
+  });
+
+  it("disables history when a keyboard band absorbs a move and then disappears", () => {
+    const { overlay, sent, keyboardPanRef } = phone(true, false);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    keyboardPanRef.current = () => 0;
+    fireEvent(overlay, sample("pointermove", 130, 280, []));
+    keyboardPanRef.current = null;
+    fireEvent(
+      overlay,
+      sample("pointermove", 180, 220, [sample("pointermove", 150, 260, [])]),
+    );
+    fireEvent(overlay, sample("pointerup", 190, 220, []));
+    expect(pointerFrames(sent).map((f) => [f.type, f.clientTimeMs])).toEqual([
+      ["touchStart", 100],
+      ["touchMove", 180],
+      ["touchEnd", 190],
+    ]);
+  });
+
+  it("cancels an unmappable outer move without replaying any history", () => {
+    const { overlay, sent, image } = phone(true, false);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    image.getBoundingClientRect = () => new DOMRect();
+    fireEvent(
+      overlay,
+      sample("pointermove", 160, 220, [
+        sample("pointermove", 120, 270, []),
+        sample("pointermove", 140, 240, []),
+      ]),
+    );
+    fireEvent(overlay, sample("pointerup", 170, 220, []));
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchCancel 1/1"]);
+    expect(pointerFrames(sent).at(-1)?.clientTimeMs).toBe(160);
+  });
+
+  it("keeps just the delivered positions without a history API", () => {
+    const { overlay, sent } = phone(true, false);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    fireEvent(overlay, sample("pointermove", 194, 210, undefined));
+    fireEvent(overlay, sample("pointerup", 212, 215, []));
+    expect(pointerFrames(sent).map((f) => [f.type, f.clientTimeMs])).toEqual([
+      ["touchStart", 100],
+      ["touchMove", 194],
+      ["touchEnd", 212],
+    ]);
+  });
+
+  it("judges motion delivered while gated without forwarding it", () => {
+    const { controller, overlay, sent } = phone(true, false);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    controller.noteArmed(1);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(105);
+    controller.setInputAccess("navigation");
+    clock.mockReturnValue(130);
+    fireEvent(
+      overlay,
+      sample("pointermove", 130, 300, [sample("pointermove", 120, 250, [])]),
+    );
+    controller.setInputAccess("all");
+    fireEvent(overlay, sample("pointerup", 150, 300, []));
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0", "touchCancel 1/1"]);
+  });
+
+  it.each([
+    { start: 105, historyY: 250, outerY: 300, terminal: "touchCancel" },
+    { start: 105, historyY: 300, outerY: 300, terminal: "touchEnd" },
+    { start: 105, historyY: 250, outerY: 220, terminal: "touchEnd" },
+    { start: 1, historyY: 250, outerY: 300, terminal: "touchCancel" },
+  ])(
+    "judges history at $historyY on resume at $outerY (hold clock $start)",
+    ({ start, historyY, outerY, terminal }) => {
+      const { controller, overlay, sent } = phone(true, false);
+      fireEvent(overlay, sample("pointerdown", 100, 300, []));
+      controller.noteArmed(1);
+      const clock = vi.spyOn(performance, "now").mockReturnValue(start);
+      controller.setInputAccess("navigation");
+      const held = sample("pointermove", 120, historyY, []);
+      clock.mockReturnValue(start + 25);
+      controller.setInputAccess("all");
+      fireEvent(overlay, sample("pointermove", 140, outerY, [held]));
+      fireEvent(overlay, sample("pointerup", 150, outerY, []));
+      expect(
+        pointerFrames(sent).map((f) => [f.type, f.clientTimeMs, f.normalizedY]),
+      ).toEqual([
+        ["touchStart", 100, 0.5],
+        ["touchMove", 140, outerY / 600],
+        [terminal, 150, outerY / 600],
+      ]);
+    },
+  );
+
+  it.each([
+    { historyAt: 125, terminal: "touchCancel" },
+    { historyAt: 135, terminal: "touchCancel" },
+    { historyAt: 137, terminal: "touchEnd" },
+  ])(
+    "checks sample $historyAt after a delayed move covering only part of a hold",
+    ({ historyAt, terminal }) => {
+      const { controller, overlay, sent } = phone(true, false);
+      fireEvent(overlay, sample("pointerdown", 100, 300, []));
+      controller.noteArmed(1);
+      const clock = vi.spyOn(performance, "now").mockReturnValue(105);
+      controller.setInputAccess("navigation");
+      clock.mockReturnValue(135);
+      controller.setInputAccess("all");
+      clock.mockReturnValue(136);
+      fireEvent(overlay, sample("pointermove", 110, 300, []));
+      clock.mockReturnValue(142);
+      fireEvent(
+        overlay,
+        sample("pointermove", 140, 300, [
+          sample("pointermove", historyAt, 250, []),
+        ]),
+      );
+      clock.mockReturnValue(150);
+      fireEvent(overlay, sample("pointerup", 150, 300, []));
+      expect(
+        pointerFrames(sent).map((f) => [f.type, f.clientTimeMs, f.normalizedY]),
+      ).toEqual([
+        ["touchStart", 100, 0.5],
+        ["touchMove", 110, 0.5],
+        ["touchMove", 140, 0.5],
+        [terminal, 150, 0.5],
+      ]);
+    },
+  );
+
+  it.each([
+    { historyAt: 107, terminal: "touchCancel" },
+    { historyAt: 183, terminal: "touchCancel" },
+    { historyAt: 197, terminal: "touchCancel" },
+    { historyAt: 201, terminal: "touchEnd" },
+  ])(
+    "preserves coverage at $historyAt when excess holds merge into the last slot",
+    ({ historyAt, terminal }) => {
+      const { controller, overlay, sent } = phone(true, false);
+      fireEvent(overlay, sample("pointerdown", 100, 300, []));
+      controller.noteArmed(1);
+      const clock = vi.spyOn(performance, "now");
+      // The eighth hold starts at 175. Further holds cover the gap at 183
+      // conservatively, but the final reopen at 199 still ends the hold.
+      for (let at = 105; at <= 195; at += 10) {
+        clock.mockReturnValue(at);
+        controller.setInputAccess("navigation");
+        clock.mockReturnValue(at + 4);
+        controller.setInputAccess("all");
+      }
+      clock.mockReturnValue(210);
+      fireEvent(
+        overlay,
+        sample("pointermove", 210, 300, [
+          sample("pointermove", historyAt, 250, []),
+        ]),
+      );
+      clock.mockReturnValue(220);
+      fireEvent(overlay, sample("pointerup", 220, 300, []));
+      expect(wire(sent)).toEqual([
+        "arm 1",
+        "touchStart 1/0",
+        "touchMove 1/1",
+        `${terminal} 1/2`,
+      ]);
+    },
+  );
+
+  it("expires a hold after the delivered samples cover its end", () => {
+    const { controller, overlay, sent } = phone(true, false);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    controller.noteArmed(1);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(105);
+    controller.setInputAccess("navigation");
+    clock.mockReturnValue(135);
+    controller.setInputAccess("all");
+    clock.mockReturnValue(140);
+    fireEvent(overlay, sample("pointermove", 140, 300, []));
+    clock.mockReturnValue(170);
+    fireEvent(
+      overlay,
+      sample("pointermove", 170, 300, [sample("pointermove", 155, 290, [])]),
+    );
+    fireEvent(overlay, sample("pointerup", 180, 300, []));
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "touchStart 1/0",
+      "touchMove 1/1",
+      "touchMove 1/2",
+      "touchEnd 1/3",
+    ]);
+  });
+
+  it.each([
+    { phase: "without a hold", holds: [] },
+    { phase: "after reopening", holds: [[105, 110]] },
+    { phase: "before a hold", holds: [[134, 137]] },
+    {
+      phase: "between holds",
+      holds: [
+        [105, 110],
+        [134, 137],
+      ],
+    },
+  ] as const)(
+    "keeps tap focus and typing for jitter sampled $phase",
+    ({ holds }) => {
+      const media = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+        ...media(query),
+        matches: query === "(pointer: coarse)",
+      }));
+      const mounted = phone(true, false);
+      const { controller, overlay, imeInput, sent } = mounted;
+      fireEvent.focus(imeInput);
+      controller.noteArmed(1);
+      controller.noteTextFocusReady(true);
+      const field = { armEpoch: 1, documentRevision: 1, editable: true };
+      controller.noteTextFocus(
+        textFocusFrame({ ...field, settledTapId: null }),
+      );
+      fireEvent(overlay, sample("pointerdown", 100, 300, []));
+      const clock = vi.spyOn(performance, "now");
+      for (const [from, until] of holds) {
+        clock.mockReturnValue(from);
+        controller.setInputAccess("navigation");
+        clock.mockReturnValue(until);
+        controller.setInputAccess("all");
+      }
+      clock.mockReturnValue(140);
+      fireEvent(
+        overlay,
+        sample("pointermove", 140, 300, [sample("pointermove", 130, 290, [])]),
+      );
+      clock.mockReturnValue(150);
+      fireEvent(overlay, sample("pointerup", 150, 300, []));
+      const frames = pointerFrames(sent);
+      expect(frames).toMatchObject([
+        { type: "touchStart" },
+        { type: "touchMove", normalizedY: 0.5 },
+        { type: "touchEnd" },
+      ]);
+      const settledTapId = frames.at(-1)?.focusTapId;
+      if (typeof settledTapId !== "number") throw new Error("missing tap id");
+      controller.noteTextFocus(textFocusFrame({ ...field, settledTapId }));
+      expect(document.activeElement).toBe(imeInput);
+      typeText(mounted, "bay");
+      expect(wire(sent).at(-1)).toBe("insertText bay");
+    },
+  );
+
+  it("keeps the crossing and ordinary lift ahead of queued typing after a return drag", () => {
+    const mounted = phone(true, false);
+    const { overlay, sent, controller } = mounted;
+    typeText(mounted, "before");
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    fireEvent(overlay, sample("pointermove", 110, 260, []));
+    for (let i = 0; i < 16; i++) {
+      const at = 120 + 10 * i;
+      fireEvent(
+        overlay,
+        sample("pointermove", at, 299 + (i % 2), [
+          sample("pointermove", at - 5, 300 - (i % 2), []),
+        ]),
+      );
+    }
+    fireEvent(overlay, sample("pointerup", 280, 300, []));
+    typeText(mounted, "after");
+    controller.noteArmed(1);
+    const frames = pointerFrames(sent);
+    expect(frames).toHaveLength(19);
+    expect(frames[1]).toMatchObject({
+      type: "touchMove",
+      normalizedY: 260 / 600,
+    });
+    expect(wire(sent).slice(-2)).toEqual(["touchEnd 1/19", "insertText after"]);
+  });
+
+  it("bounds extras across envelopes while keeping every delivered endpoint", () => {
+    const { overlay, sent } = phone(true, false);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    for (let i = 1; i <= 12; i++) {
+      const at = 100 + 10 * i;
+      fireEvent(
+        overlay,
+        sample("pointermove", at, 300 - 20 * i, [
+          sample("pointermove", at - 5, 310 - 20 * i, []),
+        ]),
+      );
+    }
+    fireEvent(overlay, sample("pointerup", 230, 60, []));
+    expect(pointerFrames(sent).map((f) => f.clientTimeMs)).toEqual([
+      100, 105, 110, 115, 120, 125, 130, 135, 140, 145, 150, 155, 160, 165, 170,
+      175, 180, 190, 200, 210, 220, 230,
+    ]);
+  });
+
+  it.each([
+    ["translation", new DOMRect(40, 0, 800, 600), 240, 300],
+    ["resize", new DOMRect(0, 0, 400, 300), 100, 150],
+  ] as const)(
+    "does not re-aim a historical point after %s on the same JPEG",
+    (_, rect, x, y) => {
+      const { overlay, sent, image } = phone(true, false);
+      fireEvent(overlay, sample("pointerdown", 100, 300, []));
+      image.getBoundingClientRect = () => rect;
+      const history = sample("pointermove", 110, 300, []);
+      Object.defineProperty(history, "clientX", { value: 210 });
+      const move = sample("pointermove", 120, y, [history]);
+      const up = sample("pointerup", 130, y, []);
+      Object.defineProperty(move, "clientX", { value: x });
+      Object.defineProperty(up, "clientX", { value: x });
+      fireEvent(overlay, move);
+      fireEvent(overlay, up);
+      expect(pointerFrames(sent)).toMatchObject([
+        { type: "touchStart", normalizedX: 0.25, normalizedY: 0.5 },
+        { type: "touchMove", normalizedX: 0.25, normalizedY: 0.5 },
+        { type: "touchCancel" },
+      ]);
+    },
+  );
+
+  it("checks geometry even if the outer move still clears slop", () => {
+    const { overlay, sent, image, controller } = phone(true, false);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    image.getBoundingClientRect = () => new DOMRect(0, -40, 800, 600);
+    fireEvent(
+      overlay,
+      sample("pointermove", 140, 200, [sample("pointermove", 120, 280, [])]),
+    );
+    controller.setFrameSize({ width: 1600, height: 1200 });
+    fireEvent(
+      overlay,
+      sample("pointermove", 180, 150, [sample("pointermove", 160, 180, [])]),
+    );
+    fireEvent(overlay, sample("pointerup", 200, 150, []));
+    expect(pointerFrames(sent).map((f) => f.clientTimeMs)).toEqual([
+      100, 140, 180, 200,
+    ]);
+  });
+
+  it("maps genuine positions using the painted bounds on a double-density image", () => {
+    const { image, overlay, sent } = phone(true, false);
+    Object.defineProperties(image, {
+      naturalWidth: { value: 1600 },
+      naturalHeight: { value: 1200 },
+    });
+    image.getBoundingClientRect = () => new DOMRect(0, 50, 400, 300);
+    fireEvent(overlay, sample("pointerdown", 100, 320, []));
+    fireEvent(
+      overlay,
+      sample("pointermove", 150, 200, [sample("pointermove", 120, 260, [])]),
+    );
+    fireEvent(overlay, sample("pointerup", 170, 200, []));
+    expect(pointerFrames(sent).map((f) => f.normalizedY)).toEqual([
+      0.9, 0.7, 0.5, 0.5,
+    ]);
+  });
+});
 
 describe("a native touch made before the arm is granted", () => {
   it("goes out behind its arm request at once, under the requested epoch", () => {
@@ -448,6 +902,49 @@ describe("the input channel after an early press", () => {
     mounted.controller.setInputTransport(transport);
     return { ...mounted, sends };
   }
+
+  it("never expands across an epoch or during and after a pinch", () => {
+    const { overlay, controller, sent, sends, imeInput } = onChannels(
+      true,
+      "video",
+    );
+    fireEvent.focus(imeInput);
+    controller.noteArmed(1);
+    fireEvent(overlay, sample("pointerdown", 100, 300, []));
+    controller.noteViewportEpoch(5);
+    fireEvent(
+      overlay,
+      sample("pointermove", 140, 260, [sample("pointermove", 120, 280, [])]),
+    );
+    fireEvent(
+      overlay,
+      sample("pointermove", 180, 220, [sample("pointermove", 160, 240, [])]),
+    );
+    fingerWithId(overlay, "pointerDown", 350, 10);
+    fireEvent(
+      overlay,
+      sample("pointermove", 220, 180, [sample("pointermove", 200, 200, [])]),
+    );
+    fingerWithId(overlay, "pointerUp", 350, 10);
+    fireEvent(
+      overlay,
+      sample("pointermove", 260, 140, [sample("pointermove", 240, 160, [])]),
+    );
+    fireEvent(overlay, sample("pointerup", 270, 140, []));
+    const frames = pointerFrames(sent);
+    expect(
+      frames
+        .filter((f) => f.type === "touchMove")
+        .map((f) => [f.clientTimeMs, f.viewportEpoch]),
+    ).toEqual([
+      [140, 5],
+      [160, 5],
+      [180, 5],
+      [220, 5],
+      [260, 5],
+    ]);
+    expect(sends.map(({ frame }) => frame)).toEqual(frames);
+  });
 
   function staleOverlay({
     overlay,

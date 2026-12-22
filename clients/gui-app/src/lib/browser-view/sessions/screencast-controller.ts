@@ -112,6 +112,56 @@ const MOUSE_BUTTON_BITS = {
 const TOUCH_SCROLL_SLOP_PX = 8;
 /** Chromium caps CDP touch point ids at MAX_POINTER_ID = 31 (0..31). */
 const NATIVE_TOUCH_ID_SLOTS = 32;
+/** Reserve most of the host's 32-move run for the delivered events. */
+const EXTRA_MOVES_PER_CONTACT = 8;
+/** Repeated access changes can outpace delivery of a single move. */
+const MAX_PENDING_TOUCH_HOLDS = 8;
+
+interface TouchHold {
+  from: number;
+  until: number | null;
+}
+
+function sameTouchMapping(
+  a: MappedPointerFrame,
+  b: MappedPointerFrame,
+): boolean {
+  return (
+    a.frame.castSequence === b.frame.castSequence &&
+    a.frame.viewportEpoch === b.frame.viewportEpoch &&
+    a.logical.width === b.logical.width &&
+    a.logical.height === b.logical.height &&
+    a.painted.left === b.painted.left &&
+    a.painted.top === b.painted.top &&
+    a.painted.width === b.painted.width &&
+    a.painted.height === b.painted.height
+  );
+}
+
+/** The delivered event owns the endpoint, even when history includes it. */
+function* touchHistory(
+  event: ReactPointerEvent<HTMLButtonElement>,
+  after: number | undefined,
+): Iterable<PointerEvent> {
+  if (
+    after === undefined ||
+    typeof event.nativeEvent.getCoalescedEvents !== "function"
+  )
+    return;
+  let last = after;
+  for (const point of event.nativeEvent.getCoalescedEvents()) {
+    if (
+      point.pointerId !== event.pointerId ||
+      point.pointerType !== "touch" ||
+      !(point.timeStamp > last && point.timeStamp < event.timeStamp) ||
+      !Number.isFinite(point.clientX) ||
+      !Number.isFinite(point.clientY)
+    )
+      continue;
+    last = point.timeStamp;
+    yield point;
+  }
+}
 
 /**
  * A lifted swipe keeps moving the page as a phone's own scroller does. Its
@@ -1038,6 +1088,23 @@ type FocusWindow =
   | { readonly kind: "owed" }
   | { readonly kind: "probing"; readonly seq: number };
 
+interface NativeFinger {
+  readonly capture: CapturedPointer | null;
+  readonly touchId: number;
+  readonly contact: NativeContact;
+  readonly downSurface: PressSurface;
+  readonly startX: number;
+  readonly startY: number;
+  readonly localFocus: LocalTouchFocus;
+  readonly imeFocus: PressImeFocus;
+  lastX: number;
+  lastY: number;
+  readonly startFrame: ScreencastPointerInput;
+  last: MappedPointerFrame;
+  extraMovesLeft: number;
+  readonly holds: TouchHold[];
+}
+
 /** The one finger a touch gesture is being translated from. */
 interface ActiveTouch {
   readonly pointerId: number;
@@ -1483,23 +1550,7 @@ export function createScreencastController(options: {
   let activeTouch: ActiveTouch | null = null;
   let fling: Fling | null = null;
   let nextNativeTouchId = 0;
-  const nativeTouches = new Map<
-    number,
-    {
-      readonly capture: CapturedPointer | null;
-      readonly touchId: number;
-      readonly contact: NativeContact;
-      readonly downSurface: PressSurface;
-      readonly startX: number;
-      readonly startY: number;
-      readonly localFocus: LocalTouchFocus;
-      readonly imeFocus: PressImeFocus;
-      lastX: number;
-      lastY: number;
-      readonly startFrame: ScreencastPointerInput;
-      lastFrame: ScreencastPointerInput;
-    }
-  >();
+  const nativeTouches = new Map<number, NativeFinger>();
   /**
    * Kept across a lost arm and a reset of input in flight: whatever happens
    * meanwhile, only the finger's lift says whether the page lost a tap.
@@ -6299,7 +6350,7 @@ export function createScreencastController(options: {
     if (first === undefined) return;
     first.contact.cancelled = true;
     sendNativeTouch(first.contact, {
-      ...first.lastFrame,
+      ...first.last.frame,
       type: "touchCancel",
       clientTimeMs: at,
     });
@@ -6376,6 +6427,47 @@ export function createScreencastController(options: {
     });
   };
 
+  // A late event can cover only part of a hold, or precede it altogether.
+  // A hold starting before our consumed boundary indicates incompatible
+  // clocks. In that case err against a tap. Never forward held positions.
+  const travelledWhileHeld = (
+    touch: NativeFinger,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean => {
+    const after = touch.last.frame.clientTimeMs;
+    if (after === undefined || touch.contact.secondFinger) return false;
+    for (const point of touchHistory(event, after)) {
+      if (!travelExceedsSlop(touch, point.clientX, point.clientY)) continue;
+      if (
+        touch.holds.some(
+          ({ from, until }) =>
+            after > from ||
+            (until !== null && until < from) ||
+            (point.timeStamp >= from &&
+              (until === null || point.timeStamp <= until)),
+        )
+      )
+        return true;
+    }
+    return false;
+  };
+
+  const consumeTouchHolds = (
+    touch: NativeFinger,
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    if (touch.holds.length === 0) return;
+    touch.contact.travelled ||= travelledWhileHeld(touch, event);
+    // Expire in sample time. The next event can still contain points
+    // sampled before reopening even if this handler ran after reopening.
+    for (let i = touch.holds.length - 1; i >= 0; i--) {
+      const hold = touch.holds[i];
+      if (hold.until !== null && hold.until <= event.timeStamp)
+        touch.holds.splice(i, 1);
+      else hold.from = Math.max(hold.from, event.timeStamp);
+    }
+  };
+
   /**
    * A finger's move that is not sent, a refused finger's or a live one's the
    * gate holds back, still says whether its gesture can tap, so the
@@ -6384,17 +6476,18 @@ export function createScreencastController(options: {
   const noteUnsentTravel = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
+    const native = nativeTouches.get(event.pointerId);
     const touch =
       refusedTouches.get(event.pointerId) ??
-      (activeTouch?.pointerId === event.pointerId
-        ? activeTouch
-        : nativeTouches.get(event.pointerId));
+      (activeTouch?.pointerId === event.pointerId ? activeTouch : native);
     if (touch === undefined) return;
     touch.contact.travelled ||= travelExceedsSlop(
       touch,
       event.clientX,
       event.clientY,
     );
+    if (native !== undefined && native === touch)
+      consumeTouchHolds(native, event);
   };
 
   /**
@@ -6456,7 +6549,7 @@ export function createScreencastController(options: {
   };
 
   const nativeTouchFrame = (
-    event: ReactPointerEvent<HTMLButtonElement>,
+    event: PointerLike & { readonly timeStamp: number },
     type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
     touchId: number,
   ): MappedPointerFrame | null => {
@@ -6543,8 +6636,8 @@ export function createScreencastController(options: {
     )
       return;
     const touchId = allocateNativeTouchId();
-    const frame = nativeTouchFrame(event, "touchStart", touchId)?.frame ?? null;
-    if (frame === null) {
+    const start = nativeTouchFrame(event, "touchStart", touchId);
+    if (start === null) {
       // A first finger off the painted frame is a gesture the page never
       // gets, lost if it lifts as a tap.
       if (first === undefined) refuseTouch(event);
@@ -6568,11 +6661,47 @@ export function createScreencastController(options: {
         version: localFocusVersion,
       },
       imeFocus: composing ? commitCompositionForPress() : null,
-      startFrame: frame,
-      lastFrame: frame,
+      startFrame: start.frame,
+      last: start,
+      extraMovesLeft: refs.keyboardPanRef.current ? 0 : EXTRA_MOVES_PER_CONTACT,
+      holds: [],
     });
     armForGesture();
-    sendNativeTouch(contact, frame);
+    sendNativeTouch(contact, start.frame);
+  };
+
+  // Only refine an independently established drag. A pinch shares a
+  // timeline across fingers and a keyboard pan can move the image locally.
+  const forwardNativeHistory = (
+    touch: NativeFinger,
+    event: ReactPointerEvent<HTMLButtonElement>,
+    mapped: MappedPointerFrame,
+  ): boolean => {
+    if (
+      touch.extraMovesLeft === 0 ||
+      touch.contact.secondFinger ||
+      !sameTouchMapping(touch.last, mapped)
+    )
+      return true;
+    const points: PointerEvent[] = [];
+    for (const point of touchHistory(event, touch.last.frame.clientTimeMs)) {
+      if (points.length === touch.extraMovesLeft) points.shift();
+      points.push(point);
+    }
+    for (const point of points) {
+      const earlier = nativeTouchFrame(point, "touchMove", touch.touchId);
+      if (earlier === null || !sameTouchMapping(earlier, mapped)) break;
+      touch.extraMovesLeft -= 1;
+      touch.last = earlier;
+      sendNativeTouch(touch.contact, earlier.frame);
+      if (
+        nativeTouches.get(event.pointerId) !== touch ||
+        !inputEnabled ||
+        inputAccess !== "all"
+      )
+        return false;
+    }
+    return true;
   };
 
   const onNativeTouchMove = (
@@ -6585,7 +6714,9 @@ export function createScreencastController(options: {
       event.clientX,
       event.clientY,
     );
+    consumeTouchHolds(touch, event);
     const motion = panNativeKeyboardBand(touch, event);
+    if (refs.keyboardPanRef.current !== null) touch.extraMovesLeft = 0;
     touch.lastX = event.clientX;
     touch.lastY = event.clientY;
     if (motion.absorbed) return;
@@ -6595,15 +6726,16 @@ export function createScreencastController(options: {
       settlePressWaiters();
       return;
     }
-    touch.lastFrame = mapped.frame;
-    touch.contact.movedOnPage ||=
-      motion.beyondSlop && movedBeyondSlop(touch.startFrame, mapped);
+    const drag = motion.beyondSlop && movedBeyondSlop(touch.startFrame, mapped);
+    if (drag && !forwardNativeHistory(touch, event, mapped)) return;
+    touch.last = mapped;
+    touch.contact.movedOnPage ||= drag;
     sendNativeTouch(touch.contact, mapped.frame);
   };
 
   const needsLiftMove = (
     touch: {
-      readonly lastFrame: ScreencastPointerInput;
+      readonly last: MappedPointerFrame;
       readonly lastX: number;
       readonly lastY: number;
     },
@@ -6615,7 +6747,7 @@ export function createScreencastController(options: {
     return (
       inputAccess === "all" &&
       !absorbed &&
-      touch.lastFrame.type === "touchStart" &&
+      touch.last.frame.type === "touchStart" &&
       (event.clientX !== touch.lastX || event.clientY !== touch.lastY)
     );
   };
@@ -6666,8 +6798,8 @@ export function createScreencastController(options: {
       sendNativeTouch(touch.contact, {
         ...frame,
         type: "touchMove",
-        button: touch.lastFrame.button,
-        buttons: touch.lastFrame.buttons,
+        button: touch.last.frame.button,
+        buttons: touch.last.frame.buttons,
       });
     }
     const focus = nativeContactIsPress(touch.contact)
@@ -7430,12 +7562,31 @@ export function createScreencastController(options: {
   // Keep that veto independent of the latest presentation and transport.
   let geometryBlocked = false;
   let requestedAccess: ScreencastInputAccess = "all";
+  const noteTouchAccess = (access: ScreencastInputAccess): void => {
+    if (nativeTouches.size === 0) return;
+    const now = performance.now();
+    for (const touch of nativeTouches.values()) {
+      const hold = touch.holds.at(-1);
+      if (access === "all") {
+        if (hold !== undefined) hold.until = now;
+      } else if (inputAccess === "all") {
+        touch.extraMovesLeft = 0;
+        // At capacity, extend the newest hold through the gap. This can
+        // veto a tap but can never expose motion from a discarded hold.
+        if (hold && touch.holds.length >= MAX_PENDING_TOUCH_HOLDS)
+          hold.until = null;
+        else touch.holds.push({ from: now, until: null });
+      }
+    }
+  };
+
   const syncAccess = (): void => {
     const access =
       geometryBlocked && requestedAccess === "all"
         ? "navigation"
         : requestedAccess;
     if (inputAccess === access) return;
+    noteTouchAccess(access);
     inputAccess = access;
     if (access !== "all") endMomentum();
     if (
@@ -7854,6 +8005,7 @@ export function createScreencastController(options: {
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
         navigationGeneration += 1;
+        for (const touch of nativeTouches.values()) touch.extraMovesLeft = 0;
         endMomentum();
         invalidateLegacyTextTarget("navigated");
         if (

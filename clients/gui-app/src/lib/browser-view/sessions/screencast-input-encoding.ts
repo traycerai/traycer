@@ -204,12 +204,17 @@ interface ScreencastPointerFrameRequest {
   readonly frameSize: ScreencastFrameSize | null;
 }
 
+interface PaintedFrame extends ScreencastFrameSize {
+  readonly left: number;
+  readonly top: number;
+}
+
 export interface MappedPointerFrame {
   readonly frame: ScreencastPointerInput;
   /** Host viewport in DIP for native touch, independent of capture density. */
   readonly logical: ScreencastFrameSize;
-  /** Contain-fit dimensions in viewer CSS pixels, from the same layout read. */
-  readonly painted: ScreencastFrameSize;
+  /** Contain-fit rectangle in viewer CSS pixels, from the same layout read. */
+  readonly painted: PaintedFrame;
 }
 
 export function buildScreencastPointerFrame(
@@ -454,7 +459,7 @@ export function normalizedPointerPosition(request: {
   readonly clampToEdge: boolean;
 }): {
   readonly aim: { readonly normalizedX: number; readonly normalizedY: number };
-  readonly painted: ScreencastFrameSize;
+  readonly painted: PaintedFrame;
 } | null {
   if (request.surface === null || request.frameSize === null) return null;
   const rect = request.surface.getBoundingClientRect();
@@ -468,5 +473,13 @@ export function normalizedPointerPosition(request: {
   if (!request.clampToEdge && (x < 0 || x > width || y < 0 || y > height)) {
     return null;
   }
-  return { painted, aim: { normalizedX: x / width, normalizedY: y / height } };
+  return {
+    painted: {
+      width,
+      height,
+      left: rect.left + (rect.width - width) / 2,
+      top: rect.top + (rect.height - height) / 2,
+    },
+    aim: { normalizedX: x / width, normalizedY: y / height },
+  };
 }
