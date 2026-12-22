@@ -1,4 +1,4 @@
-import { TouchThreadMove } from "./touch-thread-move";
+import { InlineThreadMove } from "./inline-thread-move";
 import { Bot, FolderInput } from "lucide-react";
 import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
 import { ThreadPlacementDialog } from "./thread-placement-dialog";
@@ -51,6 +51,7 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
  * renamed, an input stands in its place.
  */
 export function ManagedThreadRow(props: {
+  readonly archived: boolean;
   readonly epicId: string;
   /** The panel's view tab, whose saved tab titles a landed rename updates. */
   readonly tabId: string;
@@ -88,6 +89,7 @@ export function ManagedThreadRow(props: {
     holdArchive: hold,
   });
   const pressOpensMenu = useRowPressOpensMenu();
+  const inlineMove = props.archived || pressOpensMenu;
   // The phone's drawer with a mouse: shown without a hover.
   const revealed = useTaskPanelDrawerClose() !== null;
   const { deletion } = manage;
@@ -100,14 +102,13 @@ export function ManagedThreadRow(props: {
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
   const [action, setAction] = useState<"move" | "promote" | null>(null);
-  if (action && (!canMutate || (action === "move" && !pressOpensMenu)))
-    setAction(null);
+  if (action && !canMutate) setAction(null);
   useOverlayAnchorHold(
     action !== null || isRenaming || deletion.open || deletion.pending,
   );
   if (action === "move")
     return (
-      <TouchThreadMove
+      <InlineThreadMove
         epicId={epicId}
         chatId={chatId}
         close={() => setAction(null)}
@@ -122,6 +123,7 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
+              inlineMove={inlineMove}
               onPlacement={setAction}
               epicId={epicId}
               chatId={chatId}
@@ -165,6 +167,7 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
+            inlineMove={inlineMove}
             onPlacement={setAction}
             epicId={epicId}
             chatId={chatId}
@@ -247,6 +250,7 @@ export function ManagedThreadRow(props: {
  * offers no archive entry at all.
  */
 function ThreadRowMenuContent(props: {
+  readonly inlineMove: boolean;
   readonly onPlacement: (action: "move" | "promote") => void;
   readonly epicId: string;
   readonly chatId: string;
@@ -255,7 +259,6 @@ function ThreadRowMenuContent(props: {
   readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
-  const touch = useRowPressOpensMenu();
   const supported = useThreadPlacementSupported(manage.ownerHostId);
   const movable = useEpicStore((state) => {
     const chat = state.chats.byId[chatId];
@@ -307,7 +310,7 @@ function ThreadRowMenuContent(props: {
         beforeDelete:
           movable && supported
             ? [
-                ...(touch
+                ...(props.inlineMove
                   ? [
                       {
                         kind: "item",

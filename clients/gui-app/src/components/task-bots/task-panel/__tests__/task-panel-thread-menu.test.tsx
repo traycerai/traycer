@@ -587,11 +587,10 @@ it("on touch, excludes descendants and moves to a thread of another bot", async 
   );
 });
 
-it("offers live destinations for an archived thread on touch", async () => {
-  pointer.coarse = true;
+it("moves an archived desktop row inline because it cannot drag", async () => {
   showArchived(true);
-  renderTab("bots", true);
-  openContext("t-old");
+  renderTab("bots", false);
+  await openMore("t-old");
   await userEvent.click(
     await screen.findByRole("menuitem", { name: "Move thread…" }),
   );
@@ -1060,6 +1059,7 @@ describe("Show archived in the Bots tab", () => {
       "Rename",
       "Unarchive",
       "Share with task",
+      "Move thread…",
       "Make bot…",
       "Delete",
     ]);
@@ -1488,6 +1488,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
         "Rename",
         "Unarchive",
         "Share with task",
+        "Move thread…",
         "Make bot…",
         "Delete",
       ]);
@@ -1533,6 +1534,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       "Rename",
       "Unarchive",
       "Share with task",
+      "Move thread…",
       "Make bot…",
       "Delete",
     ]);

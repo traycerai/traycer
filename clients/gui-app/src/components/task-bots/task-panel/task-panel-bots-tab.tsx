@@ -1,4 +1,4 @@
-import { ThreadMovePending } from "./touch-thread-move";
+import { ThreadMovePending } from "./inline-thread-move";
 import { useThreadDrop } from "./use-thread-drop";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
@@ -1901,6 +1901,7 @@ function TaskThreadRow(props: {
   }
   return (
     <ManagedThreadRow
+      archived={false}
       epicId={props.epicId}
       tabId={props.tabId}
       chatId={thread.chat.id}
@@ -2136,6 +2137,7 @@ function ArchivedThreadRow(props: {
   }
   return (
     <ManagedThreadRow
+      archived
       epicId={props.epicId}
       tabId={props.tabId}
       chatId={thread.id}

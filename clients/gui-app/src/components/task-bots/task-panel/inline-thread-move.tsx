@@ -21,7 +21,7 @@ export function ThreadMovePending() {
   );
 }
 
-export function TouchThreadMove({
+export function InlineThreadMove({
   epicId,
   chatId,
   close,
