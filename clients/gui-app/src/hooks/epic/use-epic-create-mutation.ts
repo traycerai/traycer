@@ -59,6 +59,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query/query";
 import { toast } from "sonner";
 import {
+  classifySendRefusal,
   toastFromHostError,
   toastHostRefusalWithGuidance,
   toastUnknownOutcomeAfterRefusedRetry,
@@ -69,7 +70,6 @@ import {
   createOutcomeIsDecidable,
 } from "@/lib/epics/epic-existence-poll";
 import type { LandingSendDeadline } from "@/lib/epics/held-landing-sends";
-import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
   isEpicCreatePendingIntentStep,
   isEpicCreateTerminalPreChatStep,
@@ -528,11 +528,11 @@ function callerReportsUnansweredCreate(
   if (variables.deadlineOwnsOutcome === true && createLeftNoAnswer(error))
     return true;
   // Without the host's answer a Retry learned nothing about the task, and
-  // says so. A host to update still gets its own notice.
+  // says so. A refusal the person can act on still gets its own notice.
   return (
     variables.openingRetry === true &&
     !isTargetAnswer(error) &&
-    !(error instanceof HostBelowMinimumError)
+    classifySendRefusal(error).kind !== "actionable"
   );
 }
 

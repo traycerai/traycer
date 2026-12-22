@@ -15,6 +15,8 @@ import {
   type LandingComposerActions,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import {
   __resetTabNavigationHydrationForTesting,
   tabNavigationController,
@@ -338,6 +340,19 @@ function loseFirstAnswer() {
     );
   });
   return () => savedAtDispatch;
+}
+
+function retryFailure(
+  message: string,
+  fatalDetails: HostRpcError["fatalDetails"],
+): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message,
+    requestId: "req-retry",
+    method: "epic.create",
+    fatalDetails,
+  });
 }
 
 function pick(path: string): WorktreeIntent {
@@ -1345,14 +1360,46 @@ describe("useLandingComposerActions durable create intent", () => {
   it.each([
     {
       reply: "no computer to ask",
-      answered: false,
-      message: `Host '${TEST_HOST_ID}' does not expose a WebSocket endpoint`,
+      failure: () =>
+        retryFailure(
+          `Host '${TEST_HOST_ID}' does not expose a WebSocket endpoint`,
+          null,
+        ),
       shown: ["Couldn’t confirm task creation. Retry to check."],
     },
     {
+      reply: "a computer that ended this person's access",
+      failure: () =>
+        retryFailure("Host access was revoked", {
+          code: "UNAUTHORIZED",
+          reason: "Host access was revoked",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        }),
+      shown: [
+        "Host access was revoked",
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+    {
+      reply: "a computer that needs an update",
+      failure: () =>
+        new HostBelowMinimumError({
+          requestId: "req-retry",
+          method: "epic.create",
+        }),
+      shown: [
+        HOST_UPDATE_SKEW_COPY.title,
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+    {
       reply: "the computer's own refusal",
-      answered: true,
-      message: "The task could not be created",
+      failure: () => {
+        const refusal = retryFailure("The task could not be created", null);
+        markTargetAnswer(refusal);
+        return refusal;
+      },
       shown: [
         "Couldn't create task.",
         "Couldn’t confirm task creation. Retry to check.",
@@ -1360,7 +1407,7 @@ describe("useLandingComposerActions durable create intent", () => {
     },
   ])(
     "says the task was not created only when the computer answered Retry: $reply",
-    async ({ answered, message, shown }) => {
+    async ({ failure, shown }) => {
       recordNegotiatedHostManifest(TEST_HOST_ID, {
         "epic.create": { major: 1, minor: 7 },
       });
@@ -1376,25 +1423,21 @@ describe("useLandingComposerActions durable create intent", () => {
       });
       const row = handoffOf(sentIdsAt(0).epicId);
       if (row === null) throw new Error("expected the saved opening");
+      vi.mocked(toast).mockClear();
       vi.mocked(toast.error).mockClear();
-      const failure = new HostRpcError({
-        code: "RPC_ERROR",
-        message,
-        requestId: "req-retry",
-        method: "epic.create",
-        fatalDetails: null,
-      });
-      if (answered) markTargetAnswer(failure);
-      landingMocks.request.mockRejectedValue(failure);
+      landingMocks.request.mockRejectedValue(failure());
 
       await act(async () => {
         await result.current.actions.retryOpening(row);
       });
 
       expect(epicCreateCalls()).toHaveLength(2);
-      expect(vi.mocked(toast.error).mock.calls.map(([title]) => title)).toEqual(
-        shown,
-      );
+      expect(
+        [
+          ...vi.mocked(toast).mock.calls,
+          ...vi.mocked(toast.error).mock.calls,
+        ].map(([title]) => title),
+      ).toEqual(shown);
       expect(handoffOf(row.epicId)?.opening).toEqual(row.opening);
       expect(result.current.actions.isPending).toBe(false);
     },
