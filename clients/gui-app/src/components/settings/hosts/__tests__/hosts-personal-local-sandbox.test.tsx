@@ -65,12 +65,10 @@ vi.mock(
           readonly hostId: string;
           readonly connectable: boolean;
         }>,
-      ) => {
-        const live = actual.useRegisteredHostEnvironmentStatuses(
+      ) =>
+        actual.useRegisteredHostEnvironmentStatuses(
           sandboxState.liveRegisteredStatuses ? hosts : [],
-        );
-        return sandboxState.liveRegisteredStatuses ? live : new Map();
-      },
+        ),
     };
   },
 );
