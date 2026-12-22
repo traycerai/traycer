@@ -7,6 +7,8 @@ import type {
   HostSandboxResourcesResponse,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
+import { HistoricalSandboxDetails } from "@/components/usage-analytics/historical-sandbox-details";
+import { historicalSelection } from "@/components/usage-analytics/historical-sandbox-target";
 import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
 import {
   Select,
@@ -471,6 +473,7 @@ export function SandboxResourcesSummary(props: {
   const active = validSelection ? selected : "all";
   const query = validSelection ? one : all;
   if (resourceNotOffered(all.data, query.data)) return null;
+  const historical = historicalSelection(active, roster);
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -494,6 +497,20 @@ export function SandboxResourcesSummary(props: {
           </Select>
         </div>
       </div>
+      {historical ? (
+        <HistoricalSandboxDetails
+          key={JSON.stringify([
+            active,
+            props.owner,
+            props.windowDays,
+            props.timezone,
+          ])}
+          roster={all}
+          sandboxId={historical.sandboxId}
+          label={historical.label}
+          owner={props.owner}
+        />
+      ) : null}
       <ResourceCharts
         data={query.data ?? null}
         loading={query.isPending}

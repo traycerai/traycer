@@ -46,6 +46,7 @@ import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-type
 import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
+import { registeredHostList } from "../host/registered-host-list";
 import { appliedLocalHostCapability } from "../host/local-host-capability";
 import type {
   IpcDesktopAuthSession,
@@ -802,7 +803,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
         isAuthorized,
         null,
         null,
-        null,
       );
       return this.fleetOutcome(
         generation,
@@ -862,7 +862,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
       true,
       isAuthorized,
       authSnapshot,
-      result.response,
       verificationSink,
     );
     return this.fleetOutcome(
@@ -893,7 +892,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
     bearer: boolean,
     isAuthorized: () => boolean,
     authSnapshot: VerifiedDesktopAuthSessionSnapshot | null,
-    rawResponse: HostListResponse | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
   ): Promise<void> {
     if (
@@ -1046,9 +1044,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
         bearer,
         heldKeys,
       );
-      if (verificationSink !== null && rawResponse !== null) {
+      if (verificationSink !== null && authSnapshot !== null) {
         const adoptedInFleet =
-          authSnapshot !== null &&
           this.completeRegistry !== null &&
           this.completeRegistry.session === authSnapshot &&
           this.registryPublishRevision === fleetRevision;
@@ -1056,13 +1053,22 @@ export class DesktopHostFleetSource implements HostFleetSource {
           kind: "result",
           result: {
             kind: "ok",
-            response: {
-              ...rawResponse,
+            response: registeredHostList({
               hosts: [
                 ...(admitted.personal ?? this.rows.personal),
                 ...(admitted.team ?? this.rows.team),
               ],
-            },
+              // Never describe a row from a superseded scope as blocked.
+              offered: [
+                ...(admitted.personal === null ? [] : (scoped.personal ?? [])),
+                ...(admitted.team === null ? [] : (scoped.team ?? [])),
+              ],
+              changedStaticKeys: new Set([
+                ...(personal?.changedStaticKeys ?? []),
+                ...(team?.changedStaticKeys ?? []),
+              ]),
+              userId: authSnapshot.profile?.userId,
+            }),
           },
           adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,
         });

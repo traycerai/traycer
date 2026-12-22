@@ -25,6 +25,7 @@ import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate"
 import {
   useHostScope,
   useHostScopeFor,
+  useStillLocalHostScope,
   WINDOW_HOST_SELECTION,
   type HostScopeSelection,
   type SettingsHostScope,
@@ -42,6 +43,7 @@ import {
   HostsBatchUpdateStatusSummary,
 } from "@/components/settings/hosts/hosts-batch-update-dialog";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
   HostsListNavigationContext,
@@ -673,7 +675,14 @@ function useHostsSelectionAndDetailScope(input: {
   });
   const selectedRow =
     selectedHostId === null ? null : (rowById.get(selectedHostId) ?? null);
-  const activeStillLocalRow = selectedRow?.isStillLocal ? selectedRow : null;
+  // A saved Personal computer with unreadable status also appears under Still
+  // local. Keep its offline details and Retry action. A live preview would
+  // remount the failed status read every time the fallback row appears.
+  const activeStillLocalRow =
+    selectedRow?.isStillLocal &&
+    !(scope.shownFromRow && selectedRow.hostId === scope.hostId)
+      ? selectedRow
+      : null;
 
   const stillLocalSelection = useMemo<HostScopeSelection>(
     () => ({
@@ -685,27 +694,20 @@ function useHostsSelectionAndDetailScope(input: {
     }),
     [activeStillLocalRow?.hostId, setStillLocalSelectedId],
   );
-  const rawStillLocalScope = useHostScopeFor(stillLocalSelection);
-
-  const detailScope: SettingsHostScope = useMemo(
-    () =>
-      activeStillLocalRow === null
-        ? scope
-        : {
-            ...rawStillLocalScope,
-            shownFromRow: false,
-            waitingPersonalHost: false,
-            accountListsAnswered: scope.accountListsAnswered,
-          },
-    [activeStillLocalRow, rawStillLocalScope, scope],
-  );
+  const stillLocalScope = useStillLocalHostScope(stillLocalSelection);
+  const detailScope = activeStillLocalRow === null ? scope : stillLocalScope;
 
   useEffect(() => {
     if (inventory.isLocalPick || activeStillLocalRow !== null) return;
     if (candidateRows.length === 0) return;
-    // A saved computer that left this configuration or still awaits its own
-    // status keeps its choice until the person forgets it or picks another.
-    if (scope.vanishedSelection !== null || scope.waitingPersonalHost) return;
+    // An explicit open can still be waiting on an account row even when
+    // Personal has no saved choice. Auto-selecting would cancel that request.
+    if (
+      scope.shownFromRow ||
+      scope.vanishedSelection !== null ||
+      scope.waitingPersonalHost
+    )
+      return;
     const currentInCandidates =
       scope.hostId !== null &&
       candidateRows.some((row) => row.hostId === scope.hostId);
@@ -1683,6 +1685,7 @@ function HostsPageBody(props: {
   return (
     <>
       <HostsPageLayout
+        notices={<HostKeyAlerts team={inventory.isTeamPick} />}
         showListPane={showListPane}
         isLocalPick={inventory.isLocalPick}
         isMobile={isMobile}

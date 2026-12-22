@@ -15,10 +15,7 @@ import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
@@ -28,7 +25,6 @@ const answers = vi.hoisted(() => ({
   catalogue: undefined as SandboxCatalogue | undefined,
   catalogueFetching: false,
   refetchCatalogue: vi.fn(),
-  sandboxes: [] as ReadonlyArray<SandboxSummary>,
   /** Whether the tab host answers its model lists; a resting sandbox doesn't. */
   tabHostAnswersModels: true,
   /** The cloud catalog's Traycer models, `undefined` while unread. */
@@ -121,11 +117,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: answers.refetchCatalogue,
   }),
 }));
-// The cloud's sandbox list, which names an awake sandbox host's sandbox.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: { sandboxes: answers.sandboxes },
-  }),
+  useSandboxRow: () => undefined,
   // The chat's own sandboxes row: none of these chats has one.
   useSandboxListSelection: () => ({ data: undefined }),
 }));
@@ -472,7 +465,6 @@ export function installChatTileStartupHandoffHooks(): void {
     answers.harnesses = [harnessRow("traycer", {})];
     answers.providers = [];
     answers.catalogue = undefined;
-    answers.sandboxes = [];
     answers.cloudTraycerModels = undefined;
     answers.authoredEdits = [];
     answers.submitDraft.mockClear();

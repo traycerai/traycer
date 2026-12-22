@@ -75,7 +75,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
 // The secrets section's live parts talk to the sandbox host itself; the card's
 // own suite has no host runtime, and they have their own tests.
 vi.mock("@/hooks/sandboxes/use-sandbox-egress-events", () => ({
-  useSandboxEgressEvents: () => [],
+  useSandboxEgressEvents: () => ({ events: [], applied: null }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-grants-query", () => ({
   useSandboxGrants: () => ({

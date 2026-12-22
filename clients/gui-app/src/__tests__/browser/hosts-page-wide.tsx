@@ -9,6 +9,7 @@ import {
   SIDE_STRIP_MAX_WIDTH_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { HostKeyAlert } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
   buildHostsListPresentation,
@@ -221,6 +222,19 @@ export function HostsContent(): ReactNode {
       mobileDetailOpen={mobileDetailOpen}
       unresolved={false}
       title="Hosts"
+      notices={
+        params.has("blocked") ? (
+          <HostKeyAlert
+            host={{
+              hostId: "linux-vm",
+              displayName: "Linux VM",
+              canVerify: true,
+              staging: true,
+            }}
+            verify={() => Promise.resolve(false)}
+          />
+        ) : null
+      }
       description="in Personal · Studio-MacBook-Pro.local, build-box and 1 offline"
       headerAction={undefined}
       mobileListNotice={null}

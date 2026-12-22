@@ -300,6 +300,7 @@ export interface BuildHostsPageRowsInput {
   readonly stillLocalRows: ReadonlyArray<{
     readonly hostId: string;
     readonly name: string;
+    readonly statusUnavailable?: boolean;
   }>;
   readonly scopeHosts: readonly HostScopeOption[];
   readonly listedSandboxes: readonly SandboxSummary[] | null;
@@ -941,7 +942,19 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
       true,
       scopeHost?.name ?? localRow.name,
     );
-    if (row !== null) stillLocalHosts.push(row);
+    if (row === null) continue;
+    // The directory can still show a live relay while this client cannot
+    // reach the computer. Keep it in view and show the failed read.
+    stillLocalHosts.push(
+      localRow.statusUnavailable && row.isOnline
+        ? {
+            ...row,
+            dotTone: "idle",
+            statusWord: "Can't reach",
+            canUpdate: false,
+          }
+        : row,
+    );
   }
   stillLocalHosts.sort(
     (left, right) => Number(right.isThisMac) - Number(left.isThisMac),

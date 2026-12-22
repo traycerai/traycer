@@ -82,22 +82,32 @@ describe("<MobileTabSwitcherMount />", () => {
       expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
     });
 
-    it("answers no edge swipe outside the bar form, where each tile's own header opens its sheet, and answers it again after a flip to bar", () => {
+    it("registers the edge swipe in every form and opens the task drawer", () => {
       render(<MobileTabSwitcherMount tabId="tab-1" />);
-      expect(swipeOpenFor("tab-1")).toBeUndefined();
-      shell.set({ width: SHELL_WIDTH_MENU, portrait: false });
-      expect(swipeOpenFor("tab-1")).toBeUndefined();
-      shell.set({ width: SHELL_WIDTH_MENU, portrait: true });
-      expect(swipeOpenFor("tab-1")).toBeDefined();
-    });
+      expect(mountedFor("tab-1")).toBe(true);
 
-    it("stays registered in every form", () => {
-      render(<MobileTabSwitcherMount tabId="tab-1" />);
-      expect(mountedFor("tab-1")).toBe(true);
+      act(() => swipeOpenFor("tab-1")?.());
+
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe("tab-1");
+      expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
+
+      act(() => useMobileTaskPanelStore.getState().setOpen("tab-1", false));
       shell.set({ width: SHELL_WIDTH_MENU, portrait: false });
       expect(mountedFor("tab-1")).toBe(true);
+
+      act(() => swipeOpenFor("tab-1")?.());
+
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe("tab-1");
+      expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
+
+      act(() => useMobileTaskPanelStore.getState().setOpen("tab-1", false));
       shell.set({ width: SHELL_WIDTH_MENU, portrait: true });
       expect(mountedFor("tab-1")).toBe(true);
+
+      act(() => swipeOpenFor("tab-1")?.());
+
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe("tab-1");
+      expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
     });
   });
 });

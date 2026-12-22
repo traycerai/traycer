@@ -184,7 +184,10 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => mocks.registeredStatuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: mocks.registeredStatuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),

@@ -785,6 +785,7 @@ export interface DesktopPlatformBridge {
     onPqSignal(handler: (entry: HostPqKeySignal) => void): {
       dispose: () => void;
     };
+    verify(hostId: string, code: string): Promise<boolean>;
     snapshotPqSignals(): Promise<readonly HostPqKeySignal[]>;
   };
   display: {
@@ -1349,6 +1350,10 @@ export class DesktopRunnerHost implements IRunnerHost {
     token: string,
   ): Promise<AuthIdentityValidationResult> {
     return this.bridge.validateAuthTokenIdentity(token);
+  }
+
+  verifyHostKey(hostId: string, code: string): Promise<boolean> {
+    return this.platform.hostKeyPin.verify(hostId, code);
   }
 
   async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
