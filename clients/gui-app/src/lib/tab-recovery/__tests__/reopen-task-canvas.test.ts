@@ -4,13 +4,18 @@
  * host projection that says whether a tile's record is still live is faked;
  * `reopen.test.ts` covers the surrounding decisions with everything mocked.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import { queryClient } from "@/lib/query-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import {
   CHAT_A,
   SPEC_A,
+  group,
   pane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -70,13 +75,18 @@ function canvasHolding(tiles: ReadonlyArray<EpicNodeRef>): EpicCanvasState {
   };
 }
 
+const EPIC_ID = "epic-reopen-canvas";
+
 /** Opens a task holding `tiles` in one pane, then closes it the way the strip does. */
 function closeTaskHolding(tiles: ReadonlyArray<EpicNodeRef>): string {
-  const tabId = useEpicCanvasStore
-    .getState()
-    .openEpicTab("epic-reopen-canvas", "Task");
+  return closeTaskShowing(canvasHolding(tiles));
+}
+
+/** Opens a task showing `held`, then closes it the way the strip does. */
+function closeTaskShowing(held: EpicCanvasState): string {
+  const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useEpicCanvasStore.setState((state) => ({
-    canvasByTabId: { ...state.canvasByTabId, [tabId]: canvasHolding(tiles) },
+    canvasByTabId: { ...state.canvasByTabId, [tabId]: held },
   }));
   seedActiveEpicTabInTabsStore(tabId);
   expect(
@@ -152,6 +162,97 @@ describe("reopening a closed task", () => {
     expect(canvas.root).toMatchObject({
       kind: "pane",
       tabInstanceIds: [CHAT_A.instanceId],
+    });
+  });
+});
+
+describe("reopening a closed task whose bot moved computers", () => {
+  const VIEWER_ID = "viewer-1";
+
+  beforeEach(() => {
+    useAuthStore.setState({
+      contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+    });
+    queryClient.clear();
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId: CHAT_A.hostId,
+        viewerUserId: VIEWER_ID,
+        taskId: EPIC_ID,
+      }),
+      {
+        chats: [
+          cloudRowOwnedBy({
+            taskId: EPIC_ID,
+            chatId: CHAT_A.id,
+            ownerUserId: VIEWER_ID,
+            isOwnedByViewer: true,
+            ownerHostId: "host-new",
+          }),
+        ],
+      },
+    );
+  });
+
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+    queryClient.clear();
+  });
+
+  it("brings the chat back on its new computer under a fresh instance", async () => {
+    const tabId = closeTaskHolding([CHAT_A, SPEC_A]);
+
+    await reopenClosedTab(router);
+
+    const canvas = restoredCanvas(tabId);
+    const restored = canvas.root?.kind === "pane" ? canvas.root : null;
+    const movedId = restored?.tabInstanceIds[0] ?? "";
+    expect(movedId).not.toBe(CHAT_A.instanceId);
+    expect(restored).toMatchObject({
+      tabInstanceIds: [movedId, SPEC_A.instanceId],
+      activeTabId: movedId,
+    });
+    expect(canvas.tilesByInstanceId).toEqual({
+      [movedId]: { ...CHAT_A, instanceId: movedId, hostId: "host-new" },
+      [SPEC_A.instanceId]: SPEC_A,
+    });
+  });
+
+  it("keeps one tab for the bot when another pane already holds it on the new computer", async () => {
+    const current = {
+      ...CHAT_A,
+      instanceId: "inst-chat-current",
+      hostId: "host-new",
+    };
+    const tabId = closeTaskShowing({
+      root: group("group-1", "horizontal", [
+        pane("pane-stale", [CHAT_A.instanceId, SPEC_A.instanceId]),
+        pane("pane-current", [current.instanceId]),
+      ]),
+      activePaneId: "pane-current",
+      tilesByInstanceId: {
+        [CHAT_A.instanceId]: CHAT_A,
+        [SPEC_A.instanceId]: SPEC_A,
+        [current.instanceId]: current,
+      },
+      sizesByGroupId: {},
+    });
+
+    await reopenClosedTab(router);
+
+    const canvas = restoredCanvas(tabId);
+    expect(canvas.tilesByInstanceId).toEqual({
+      [SPEC_A.instanceId]: SPEC_A,
+      [current.instanceId]: current,
+    });
+    expect(canvas.root).toMatchObject({
+      children: [
+        {
+          tabInstanceIds: [SPEC_A.instanceId],
+          activeTabId: SPEC_A.instanceId,
+        },
+        { tabInstanceIds: [current.instanceId] },
+      ],
     });
   });
 });

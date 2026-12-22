@@ -1,0 +1,242 @@
+import { useCallback, useSyncExternalStore } from "react";
+import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+
+/**
+ * In-flight state of a live bot move between hosts (`chat.continueHere`).
+ *
+ * Keeps the conversation mounted in place and locks only the composer while
+ * the destination host finishes hydrating (~0.5-1.3s), rather than tearing
+ * down the live tile for a read-only published copy with a Clone button.
+ *
+ * Also holds the destination host on its own route (`holdChatOnItsHost`) so
+ * the serving witness's transitional `catching-up` state does not bounce the
+ * tab to the pool while `awaitPendingTransfer` is already pausing the live
+ * `chat.subscribe` stream on the destination host.
+ */
+export interface ChatLiveMoveState {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly targetHostId: string;
+  readonly targetLabel: string | null;
+  readonly phase: "moving" | "failed";
+  readonly errorMessage: string | null;
+  /**
+   * Snapshot of the outgoing session's rendered transcript captured right
+   * before the move swapped the tab, keeping the conversation visible while
+   * the destination host delivers its first snapshot.
+   */
+  readonly carriedMessages: ReadonlyArray<OpenMessage> | null;
+  readonly carriedTranscriptWindow: TranscriptWindow | null;
+  readonly retry: (() => void) | null;
+}
+
+interface StoredLiveMoveEntry {
+  readonly state: ChatLiveMoveState;
+  readonly releaseHostHold: (() => void) | null;
+}
+
+const entries = new Map<string, StoredLiveMoveEntry>();
+const listeners = new Set<() => void>();
+
+function keyOf(epicId: string, chatId: string): string {
+  return JSON.stringify([epicId, chatId]);
+}
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function subscribeChatLiveMoves(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
+/**
+ * Starts tracking a live move for `(epicId, chatId)` and holds the target
+ * host on its own route until the live stream arrives or the move clears.
+ */
+export function beginChatLiveMove(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly targetHostId: string;
+  readonly targetLabel: string | null;
+  readonly carriedMessages: ReadonlyArray<OpenMessage> | null;
+  readonly carriedTranscriptWindow: TranscriptWindow | null;
+  readonly retry: (() => void) | null;
+}): void {
+  const key = keyOf(input.epicId, input.chatId);
+  const prior = entries.get(key);
+  prior?.releaseHostHold?.();
+  const releaseHostHold = holdChatOnItsHost({
+    hostId: input.targetHostId,
+    epicId: input.epicId,
+    chatId: input.chatId,
+  });
+  entries.set(key, {
+    state: {
+      epicId: input.epicId,
+      chatId: input.chatId,
+      sourceHostId: input.sourceHostId,
+      targetHostId: input.targetHostId,
+      targetLabel: input.targetLabel,
+      phase: "moving",
+      errorMessage: null,
+      carriedMessages: input.carriedMessages,
+      carriedTranscriptWindow: input.carriedTranscriptWindow,
+      retry: input.retry,
+    },
+    releaseHostHold,
+  });
+  notify();
+}
+
+function acquireOrReuseHostHold(
+  existing: StoredLiveMoveEntry | undefined,
+  chat: ChatServingKey,
+): () => void {
+  if (
+    existing !== undefined &&
+    existing.releaseHostHold !== null &&
+    existing.state.targetHostId === chat.hostId
+  ) {
+    return existing.releaseHostHold;
+  }
+  existing?.releaseHostHold?.();
+  return holdChatOnItsHost(chat);
+}
+
+/**
+ * Updates an in-flight live move once `chat.continueHere` names the
+ * authoritative destination `ownerHostId`. Holds `ownerHostId` on its own
+ * route if the server resolved a different host (e.g. `already-moved`).
+ */
+export function completeChatLiveMoveRequest(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly ownerHostId: string;
+  readonly targetLabel: string | null;
+}): void {
+  const key = keyOf(input.epicId, input.chatId);
+  const existing = entries.get(key);
+  if (input.ownerHostId === input.sourceHostId) {
+    clearChatLiveMove(input.epicId, input.chatId);
+    return;
+  }
+  const releaseHostHold = acquireOrReuseHostHold(existing, {
+    hostId: input.ownerHostId,
+    epicId: input.epicId,
+    chatId: input.chatId,
+  });
+  const prior = existing?.state;
+  entries.set(key, {
+    state: {
+      epicId: input.epicId,
+      chatId: input.chatId,
+      sourceHostId: input.sourceHostId,
+      targetHostId: input.ownerHostId,
+      targetLabel: input.targetLabel ?? prior?.targetLabel ?? null,
+      phase: "moving",
+      errorMessage: null,
+      carriedMessages: prior?.carriedMessages ?? null,
+      carriedTranscriptWindow: prior?.carriedTranscriptWindow ?? null,
+      retry: prior?.retry ?? null,
+    },
+    releaseHostHold,
+  });
+  notify();
+}
+
+/**
+ * Releases the destination host hold and records a clean inline failure state
+ * with retry/change-host actions when a live move fails.
+ */
+export function failChatLiveMove(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly targetHostId: string;
+  readonly targetLabel: string | null;
+  readonly errorMessage: string;
+  readonly retry: (() => void) | null;
+}): void {
+  const key = keyOf(input.epicId, input.chatId);
+  const existing = entries.get(key);
+  existing?.releaseHostHold?.();
+  entries.set(key, {
+    state: {
+      epicId: input.epicId,
+      chatId: input.chatId,
+      sourceHostId: existing?.state.sourceHostId ?? input.sourceHostId,
+      targetHostId: existing?.state.targetHostId ?? input.targetHostId,
+      targetLabel: existing?.state.targetLabel ?? input.targetLabel,
+      phase: "failed",
+      errorMessage: input.errorMessage,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: input.retry ?? existing?.state.retry ?? null,
+    },
+    releaseHostHold: null,
+  });
+  notify();
+}
+
+/** Releases any host hold and removes the live-move entry for `(epicId, chatId)`. */
+export function clearChatLiveMove(epicId: string, chatId: string): void {
+  const key = keyOf(epicId, chatId);
+  const existing = entries.get(key);
+  if (existing === undefined) return;
+  existing.releaseHostHold?.();
+  entries.delete(key);
+  notify();
+}
+
+export function getChatLiveMove(
+  epicId: string,
+  chatId: string,
+): ChatLiveMoveState | null {
+  return entries.get(keyOf(epicId, chatId))?.state ?? null;
+}
+
+export function isChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
+  const state = entries.get(keyOf(chat.epicId, chat.chatId))?.state;
+  return state?.phase === "moving" && state.targetHostId === chat.hostId;
+}
+
+export function useChatLiveMove(
+  epicId: string,
+  chatId: string,
+): ChatLiveMoveState | null {
+  const key = keyOf(epicId, chatId);
+  const read = useCallback(() => entries.get(key)?.state ?? null, [key]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
+  const key = keyOf(chat.epicId, chat.chatId);
+  const hostId = chat.hostId;
+  const read = useCallback(() => {
+    const state = entries.get(key)?.state;
+    return state?.phase === "moving" && state.targetHostId === hostId;
+  }, [hostId, key]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+export function resetChatLiveMovesForTests(): void {
+  for (const entry of entries.values()) {
+    entry.releaseHostHold?.();
+  }
+  entries.clear();
+  notify();
+}

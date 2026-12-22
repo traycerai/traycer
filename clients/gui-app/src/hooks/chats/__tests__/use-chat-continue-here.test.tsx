@@ -42,6 +42,12 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  getChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
+import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 
 /**
  * The continue press, end to end through the real mutation. The target is a
@@ -236,6 +242,7 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   resetNegotiatedManifests();
+  resetChatLiveMovesForTests();
 });
 
 describe("continuing a live chat", () => {
@@ -418,7 +425,113 @@ describe("continuing a live chat", () => {
       "This chat can't move to that computer right now.",
     );
     expect(harness.openTile).not.toHaveBeenCalled();
+    expect(getChatLiveMove(args.epicId, args.chatId)).toBeNull();
   });
+
+  const destination = {
+    hostId: PERSONAL_HOST_ID,
+    epicId: args.epicId,
+    chatId: args.chatId,
+  };
+
+  it("holds the destination from the press, and once accepted names it in the cached chat list", async () => {
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    harness.client.mockReturnValue(
+      Object.assign({} as HostClient<HostRpcRegistry>, {
+        request: () => reply.promise,
+      }),
+    );
+    const listKey = cloudChatListQueryKey({
+      hostId: SOURCE_HOST_ID,
+      viewerUserId: VIEWER_ID,
+      taskId: args.epicId,
+    });
+    queryClient.setQueryData(listKey, {
+      chats: [
+        {
+          identity: {
+            taskId: args.epicId,
+            chatId: args.chatId,
+            ownerUserId: VIEWER_ID,
+          },
+          ownerHostId: SOURCE_HOST_ID,
+        },
+      ],
+    });
+    const { result } = renderHook(() => useLiveChatContinueHere(args), {
+      wrapper,
+    });
+
+    act(() => result.current.continueHere());
+
+    expect(getChatLiveMove(args.epicId, args.chatId)).toMatchObject({
+      phase: "moving",
+      sourceHostId: SOURCE_HOST_ID,
+      targetHostId: PERSONAL_HOST_ID,
+      targetLabel: "This Mac",
+    });
+    expect(isChatContinuingOnItsHost(destination)).toBe(true);
+
+    reply.resolve({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: PERSONAL_HOST_ID,
+    });
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+
+    // Still moving: the destination tile ends it once its session is live.
+    expect(getChatLiveMove(args.epicId, args.chatId)?.phase).toBe("moving");
+    expect(queryClient.getQueryData(listKey)).toMatchObject({
+      chats: [{ ownerHostId: PERSONAL_HOST_ID }],
+    });
+  });
+
+  it.each([
+    { code: "RPC_ERROR", shown: "Couldn't continue this agent here." },
+    { code: "TASK_UPDATING", shown: TASK_UPDATING_MESSAGE },
+  ] as const)(
+    "releases the destination on $code, keeping a failure whose retry presses again",
+    async ({ code, shown }) => {
+      const request = vi
+        .fn<() => Promise<ChatContinueHereResponse>>()
+        .mockRejectedValueOnce(
+          new HostRpcError({
+            code,
+            message: "refused",
+            requestId: "req-1",
+            method: "chat.continueHere",
+            fatalDetails: null,
+          }),
+        )
+        .mockResolvedValue({
+          kind: "accepted",
+          operationId: OPERATION_ID,
+          ownerHostId: PERSONAL_HOST_ID,
+        });
+      harness.client.mockReturnValue(
+        Object.assign({} as HostClient<HostRpcRegistry>, { request }),
+      );
+      const { result } = renderHook(() => useLiveChatContinueHere(args), {
+        wrapper,
+      });
+
+      act(() => result.current.continueHere());
+      await waitFor(() => {
+        expect(getChatLiveMove(args.epicId, args.chatId)?.phase).toBe("failed");
+      });
+      expect(getChatLiveMove(args.epicId, args.chatId)?.errorMessage).toBe(
+        shown,
+      );
+      expect(isChatContinuingOnItsHost(destination)).toBe(false);
+
+      act(() => getChatLiveMove(args.epicId, args.chatId)?.retry?.());
+
+      await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(getChatLiveMove(args.epicId, args.chatId)?.phase).toBe("moving");
+      expect(isChatContinuingOnItsHost(destination)).toBe(true);
+    },
+  );
 
   it("waits for the registry to identify the local computer's owner", () => {
     harness.directory = [source, { ...target, owner: null }];
