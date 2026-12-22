@@ -1228,7 +1228,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     view.rerender(pickerElement("old"));
 
     expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
-    expect(trigger.textContent).toBe("PersonalCloud · 1 host");
+    expect(trigger.textContent).toBe("PersonalCloud");
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 
