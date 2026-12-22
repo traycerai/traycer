@@ -104,18 +104,18 @@ function listingRowFor(
 }
 
 /**
- * The last listing row of each open task the listing has stopped showing: an
- * unpinned task goes back past the loaded pages, and a refresh drops the pages
- * after the first. Its serving host is asked only from then on, so this row
- * stands until that host answers. Another account's or another computer's
- * listing leaves nothing behind.
+ * What the listing last said of each open task it has stopped showing, as a
+ * listing of its own (`listingRowFor`): an unpinned task goes back past the
+ * loaded pages, and a refresh drops the pages after the first. The task's
+ * serving host is asked only from then on, so this stands until that host
+ * answers. Another account's or another computer's listing leaves nothing
+ * behind.
  */
-function useRowsLeftListing(
+function useLeftListing(
   listing: TaskListing,
   openEpicIds: readonly string[],
-  servingHostOf: (id: string) => string | null,
-): ReadonlyMap<string, TaskListGroupInput> {
-  const [left, setLeft] = useState(NO_LISTING_ROWS);
+): TaskListing {
+  const [left, setLeft] = useState(EMPTY_LISTING);
   const previous = useRef(listing);
   // Before paint, so the row is never drawn without what the listing said.
   useLayoutEffect(() => {
@@ -125,20 +125,31 @@ function useRowsLeftListing(
       before.viewerId === listing.viewerId &&
       before.listHostId === listing.listHostId;
     setLeft((held) => {
-      const next = new Map<string, TaskListGroupInput>();
-      if (sameSource) {
-        for (const id of openEpicIds) {
-          if (listing.listed.has(id)) continue;
-          const row =
-            listingRowFor(before, id, servingHostOf(id)) ?? held.get(id);
-          if (row !== undefined) next.set(id, row);
-        }
+      if (!sameSource) return EMPTY_LISTING;
+      const listed = new Map<string, TaskListGroupInput>();
+      const cloudHomedIds = new Set<string>();
+      for (const id of openEpicIds) {
+        if (listing.listed.has(id)) continue;
+        const source = before.listed.has(id) ? before : held;
+        const row = source.listed.get(id);
+        if (row === undefined) continue;
+        listed.set(id, row);
+        if (source.cloudHomedIds.has(id)) cloudHomedIds.add(id);
       }
-      return sameRows(held, next) ? held : next;
+      return sameRows(held.listed, listed)
+        ? held
+        : { ...listing, listed, cloudHomedIds };
     });
-  }, [listing, openEpicIds, servingHostOf]);
+  }, [listing, openEpicIds]);
   return left;
 }
+
+const EMPTY_LISTING: TaskListing = {
+  listed: new Map(),
+  cloudHomedIds: new Set(),
+  listHostId: null,
+  viewerId: null,
+};
 
 function sameRows(
   a: ReadonlyMap<string, TaskListGroupInput>,
@@ -146,8 +157,6 @@ function sameRows(
 ): boolean {
   return a.size === b.size && [...a].every(([id, row]) => b.get(id) === row);
 }
-
-const NO_LISTING_ROWS: ReadonlyMap<string, TaskListGroupInput> = new Map();
 
 /**
  * Whether open task `id`, served by `hostId`, is read on that host: when no
@@ -180,7 +189,7 @@ function openTaskHostRow(
  *
  * Its row: the listing's, with a kind the host names filling a listed row
  * that has none; else the host's own row; until the host answers, the row the
- * listing last had (`useRowsLeftListing`). Where it is kept, highest first:
+ * listing last had (`useLeftListing`). Where it is kept, highest first:
  * in the cloud once anything trusted has said so (`cloudTaskIds`, or the
  * listing now), for good; then the host's last word; then, for the list's
  * own host, its listing's "local". A task another computer serves that
@@ -193,8 +202,8 @@ function placedOpenTask(input: {
   readonly id: string;
   readonly hostId: string | null;
   readonly listing: TaskListing;
-  /** Its row in `useRowsLeftListing`. */
-  readonly leftRow: TaskListGroupInput | undefined;
+  /** What the listing said before it stopped showing it (`useLeftListing`). */
+  readonly leftListing: TaskListing;
   readonly read: HostTaskRead | undefined;
   readonly cloudTaskIds: TaskIdSet;
 }): {
@@ -204,7 +213,9 @@ function placedOpenTask(input: {
   const { id, hostId, listing, read } = input;
   const listedRow =
     listingRowFor(listing, id, hostId) ??
-    (read === undefined ? input.leftRow : undefined);
+    (read === undefined
+      ? listingRowFor(input.leftListing, id, hostId)
+      : undefined);
   const hostRow = openTaskHostRow(read);
   const row =
     listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
@@ -310,7 +321,7 @@ export function useOpenTaskFacts(
       servingHostById.get(id) ?? unboundTaskHosts?.get(id) ?? listHostId,
     [listHostId, servingHostById, unboundTaskHosts],
   );
-  const leftRows = useRowsLeftListing(listing, openEpicIds, servingHostOf);
+  const leftListing = useLeftListing(listing, openEpicIds);
   // Encoded so a new listing that asks the same leaves the probes alone.
   const askKey = JSON.stringify(
     openEpicIds.flatMap((id) => {
@@ -342,7 +353,7 @@ export function useOpenTaskFacts(
         id,
         hostId,
         listing,
-        leftRow: leftRows.get(id),
+        leftListing,
         read,
         cloudTaskIds,
       });
@@ -367,7 +378,7 @@ export function useOpenTaskFacts(
     };
   }, [
     cloudTaskIds,
-    leftRows,
+    leftListing,
     listing,
     openEpicIds,
     reads,
