@@ -57,8 +57,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
- *   (`chat.serving.subscribe`), the server's published fact. Always the pool
- *   in a build with one.
+ *   (`chat.serving.subscribe`), the server's published fact. Also a team's
+ *   agent guide (`environment.configuration.guide.*`), so it works with no
+ *   computer of the team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -727,10 +728,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   // Built-in skill reads go to the computer the caller targets.
   "environment.builtInSkills.list": "target-host",
   "environment.builtInSkills.read": "target-host",
-  // The selected computer checks that it still serves this environment.
-  "environment.configuration.guide.get": "target-host",
-  "environment.configuration.guide.reset": "target-host",
-  "environment.configuration.guide.set": "target-host",
+  // The team's guide from its record: read and written with no computer of
+  // the team running.
+  "environment.configuration.guide.get": "pool-only",
+  "environment.configuration.guide.reset": "pool-only",
+  "environment.configuration.guide.set": "pool-only",
   // A configuration's cloud state, from the cloud: its records, secrets,
   // members, host list, history and plans. A configuration's pages read and
   // edit it with no host running that configuration. What is about one host

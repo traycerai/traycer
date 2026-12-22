@@ -102,7 +102,7 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
     await viewReplicaStore.evict({ kind: "identity-retired" });
   });
 
-  it("keeps a Guide read pinned to its selected computer as the serving peer changes", async () => {
+  it("keeps a Guide read on the pool as the serving peer changes", async () => {
     const plan = settleProcessHostRpcTierPlan(poolEntry);
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -315,7 +315,7 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
             (call) => call.method === "environment.configuration.guide.get",
           )
           .map((call) => call.authority.endpoint.hostId),
-      ).toEqual(["team-computer"]);
+      ).toEqual(["pool"]);
 
       const teamPeer = hostById.get("team-computer");
       if (teamPeer === undefined) throw new Error("team fixture must exist");
