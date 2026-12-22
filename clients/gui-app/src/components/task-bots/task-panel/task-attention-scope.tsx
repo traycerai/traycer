@@ -1,3 +1,5 @@
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { notificationEntityFromPayload } from "@/lib/notifications/notification-entity";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useRouter } from "@tanstack/react-router";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
@@ -16,6 +18,7 @@ import { v4 as uuidv4 } from "uuid";
 import { useActivePaneEffect } from "@/components/epic-tabs/pane-visibility-context";
 import {
   useChatFailures,
+  useNotificationIndicatorsSnapshot,
   useChatUnreadReplies,
 } from "@/components/notifications/notification-indicator-context";
 import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
@@ -52,23 +55,46 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 function useTaskAttention(epicId: string) {
   const rows = useOpenTaskChatRows();
   const prompts = useTaskNeedsYou(epicId, rows);
-  // The host rolls up every chat, including archived records and workers.
+  const byId = useEpicStore((state) => state.chats.byId);
+  const indicators = useNotificationIndicatorsSnapshot();
+  const local = useAppLocalNotificationsStore((state) => state.byId);
+  // Start with notifications so reopening a task never scans its archive.
+  // The per-host readers below resolve same-id chats across computers.
+  const candidates = useMemo(() => {
+    const ids = new Set(prompts.keys());
+    for (const scope of [
+      indicators,
+      ...Object.values(indicators.byOriginHostId ?? {}),
+    ]) {
+      for (const [id, signal] of Object.entries(scope.chats)) {
+        if (signal.unreadDone || signal.unreadFailure) ids.add(id);
+      }
+    }
+    for (const entry of Object.values(local)) {
+      if (entry.readAt !== null) continue;
+      const entity = notificationEntityFromPayload(entry.payload);
+      if (entity?.epicId === epicId && entity.chatId !== undefined)
+        ids.add(entity.chatId);
+    }
+    return Array.from(ids).flatMap((id) =>
+      Object.hasOwn(byId, id) ? [byId[id]] : [],
+    );
+  }, [byId, epicId, indicators, local, prompts]);
   const entities = useMemo(
     () =>
-      rows.flatMap((chat) =>
+      candidates.flatMap((chat) =>
         chat.hostId === null
           ? []
           : [{ epicId, chatId: chat.id, originHostId: chat.hostId }],
       ),
-    [epicId, rows],
+    [epicId, candidates],
   );
   const failures = useChatFailures(entities);
   const unread = useChatUnreadReplies(entities);
   const artifacts = useUnreadArtifactReadTargets(epicId);
-  const local = useAppLocalNotificationsStore((state) => state.byId);
   return useMemo(() => {
     const items = taskAttention({
-      chats: rows,
+      chats: candidates,
       needsYou: prompts,
       failures,
       unread,
@@ -104,7 +130,16 @@ function useTaskAttention(epicId: string) {
     return terminals.size === 0
       ? items
       : orderAttention([...items, ...terminals.values()]);
-  }, [entities, epicId, local, rows, prompts, failures, unread, artifacts]);
+  }, [
+    entities,
+    epicId,
+    local,
+    candidates,
+    prompts,
+    failures,
+    unread,
+    artifacts,
+  ]);
 }
 
 interface Props {
