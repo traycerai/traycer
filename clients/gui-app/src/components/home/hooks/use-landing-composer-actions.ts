@@ -4252,13 +4252,14 @@ function placeCreatedDraftEpic(input: {
 }): void {
   const ownsIntentFocus = placementOwnedFocusedRoute(input.placement);
   const stillFocusedOwner = draftOwnsFocusedRoute(input.draftId);
+  // Marked before the tab exists: a hidden tab gets a session only for it.
+  markUntitledEpicTitlePending(input.epicId, input.epicTitle);
   const replaced = tabCommandCoordinator.replaceDraftWithEpic({
     draftId: input.draftId,
     epicId: input.epicId,
     epicTabId: input.tabId,
     epicName: input.epicTitle,
   });
-  markUntitledEpicTitlePending(input.epicId, input.epicTitle);
   scheduleLandingImageReconcile();
 
   if (replaced === null) {
