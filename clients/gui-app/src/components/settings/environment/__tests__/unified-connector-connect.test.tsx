@@ -120,6 +120,11 @@ class MemoryStore implements ConnectorReturnStore {
 
 interface HarnessOptions {
   readonly row: EnvironmentConnectorSummary;
+  /** The rows the start's own service read finds, when they are not the offered one. */
+  readonly admittedRows: readonly EnvironmentConnectorSummary[];
+  /** Holds the reread a "Try again" refusal waits for. */
+  readonly rereadGate: Promise<void>;
+  readonly relaunchAnswer: { readonly status: number; readonly body: unknown };
   readonly readbackRow: EnvironmentConnectorSummary;
   readonly capabilityStatus: number;
   readonly capabilityBody: unknown;
@@ -258,7 +263,9 @@ const routeCapabilities: WireRoute = ({ path }, { options }) =>
 const routeServices: WireRoute = ({ path }, state) => {
   if (!path.endsWith("/connector-services")) return null;
   state.serviceReads += 1;
-  const { readbackRow } = state.options;
+  const { admittedRows, readbackRow } = state.options;
+  if (state.serviceReads === 1 && admittedRows)
+    return answer({ connectors: admittedRows });
   return answer({
     connectors: [
       state.serviceReads > 1 ? (readbackRow ?? state.offered) : state.offered,
@@ -448,6 +455,12 @@ const routeRelaunch: WireRoute = ({ path }, state) => {
   if (!path.endsWith(`/${state.attemptId}/relaunch`)) return null;
   state.phaseNumber += 1;
   state.phaseId = `44444444-4444-4444-8444-${String(state.phaseNumber).padStart(12, "0")}`;
+  const { relaunchAnswer } = state.options;
+  if (relaunchAnswer)
+    return {
+      status: relaunchAnswer.status,
+      text: JSON.stringify(relaunchAnswer.body),
+    };
   return envelope(state, authorizeFor("slack"), state.phaseId);
 };
 
@@ -560,10 +573,10 @@ function harness(options: Partial<HarnessOptions>): Harness {
       if (value !== null) writes.push(`copy:${value}`);
     },
     stillCurrent: () => live.value,
-    refresh: (_environmentId, isConnected, githubChanged) => {
+    refresh: async (_environmentId, isConnected, githubChanged, fresh) => {
       writes.push(`refresh:${isConnected}`);
       if (githubChanged) writes.push("grants");
-      return Promise.resolve();
+      if (fresh) await options.rereadGate;
     },
     handOver: () => {
       writes.push("hand-over");
@@ -747,6 +760,44 @@ describe("unified connector return broker", () => {
       ).toHaveLength(1);
     });
 
+    it("gives the later attempt the row while the earlier one only rereads for its refusal", async () => {
+      const gate = Promise.withResolvers<void>();
+      const test = harness({
+        statusResults: new Map([
+          [
+            ATTEMPT_ID,
+            { kind: "refused", code: "revision_conflict", reason: null },
+          ],
+        ]),
+        otherAttemptIds: [SECOND_ATTEMPT_ID],
+        rereadGate: gate.promise,
+      });
+      storeBoth(test);
+
+      await restoreConnectorReturns(test.runtime, test.press.cloud);
+
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+      const waiting = returnView(key);
+      expect(waiting?.state.kind).toBe("waiting");
+
+      gate.resolve();
+      // A status read of the later attempt outlasts what follows the earlier one's reread.
+      refreshConnectorReturns();
+      await vi.waitFor(() =>
+        expect(statusAttempts(test)).toEqual([
+          ATTEMPT_ID,
+          SECOND_ATTEMPT_ID,
+          SECOND_ATTEMPT_ID,
+        ]),
+      );
+      await vi.waitFor(() => expect(test.runtime.client.isMutating()).toBe(0));
+      expect(returnView(key)).toMatchObject({
+        state: { kind: "waiting" },
+        line: null,
+      });
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+    });
+
     it("keeps an active earlier attempt as the one owner and never reads the later one", async () => {
       const test = harness({ otherAttemptIds: [SECOND_ATTEMPT_ID] });
       storeBoth(test);
@@ -889,7 +940,7 @@ describe("unified connector return broker", () => {
       expect.anything(),
     );
     expect(returnView(connectorKey(ENVIRONMENT_ID, null, serverId))?.line).toBe(
-      "This connector changed. Refresh Connectors and try again.",
+      "This connector changed. Try again.",
     );
     expect(
       test.requests.filter(({ path }) =>
@@ -1408,9 +1459,7 @@ describe("unified connector return broker", () => {
     await beginConnector(test.press, test.runtime);
 
     expect(returnView(key)?.state.kind).toBe("failed");
-    expect(returnView(key)?.line).toBe(
-      "This connector changed. Refresh Connectors and try again.",
-    );
+    expect(returnView(key)?.line).toBe("This connector changed. Try again.");
     expect(test.writes).not.toContain("refresh:true");
     expect(test.writes).toContain("refresh:false");
   });
@@ -2308,4 +2357,257 @@ describe("GitHub through the unified return broker", () => {
       );
     },
   );
+});
+
+describe("a service that changed before its start", () => {
+  interface Offer {
+    readonly toolsStatus: "connected" | "disconnected";
+    readonly serverId: string;
+    readonly updatedAt: string;
+    readonly eventsStatus: "awaiting_approval" | "disconnected";
+    readonly installId: string;
+    readonly generation: string;
+    readonly revision: number;
+  }
+
+  const OFFERED: Offer = {
+    toolsStatus: "disconnected",
+    serverId: SERVER_ID,
+    updatedAt: "2026-12-19T00:00:00.000Z",
+    eventsStatus: "disconnected",
+    installId: "77777777-7777-4777-8777-777777777777",
+    generation: "88888888-8888-4888-8888-888888888888",
+    revision: 3,
+  };
+  const OTHER_ID = "99999999-9999-4999-8999-999999999999";
+  const target = connectorKey(ENVIRONMENT_ID, "atlassian", null);
+
+  function offerRow(offer: Offer): EnvironmentConnectorSummary {
+    const { serverId, installId } = offer;
+    return {
+      catalogueId: "atlassian",
+      tools: { status: offer.toolsStatus, serverId },
+      events: {
+        status: offer.eventsStatus,
+        installs: [
+          {
+            id: installId,
+            environmentId: ENVIRONMENT_ID,
+            provider: "jira",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: offer.eventsStatus,
+            statusReason: null,
+          },
+        ],
+      },
+      actionSnapshot: {
+        tools: { serverId, updatedAt: offer.updatedAt },
+        install: {
+          installKey: installId,
+          ownershipGeneration: offer.generation,
+          credentialRevision: offer.revision,
+        },
+      },
+    };
+  }
+
+  const offered = offerRow(OFFERED);
+  const moved = (change: Partial<Offer>) => [
+    offerRow({ ...OFFERED, ...change }),
+  ];
+
+  /** Presses Connect on the offered row while the start's own read finds `admittedRows`. */
+  async function pressOver(
+    admittedRows: readonly EnvironmentConnectorSummary[],
+  ) {
+    const test = harness({ row: offered, admittedRows });
+    await beginConnector({ ...test.press, name: "Atlassian" }, test.runtime);
+    return test;
+  }
+
+  it("starts when its own read finds it unchanged", async () => {
+    const test = await pressOver([offered]);
+
+    expect(returnView(target)?.state.kind).toBe("waiting");
+    expect(test.writes).toContain(`open:${LAUNCH_NONCE}`);
+  });
+
+  it.each([
+    { change: "the service was removed", admittedRows: [] },
+    {
+      change: "tools are no longer offered",
+      admittedRows: [{ ...offered, tools: null }],
+    },
+    {
+      change: "events are no longer offered",
+      admittedRows: [
+        {
+          ...offered,
+          events: null,
+        },
+      ],
+    },
+    {
+      change: "the tools status moved",
+      admittedRows: moved({ toolsStatus: "connected" }),
+    },
+    {
+      change: "the events status moved",
+      admittedRows: moved({ eventsStatus: "awaiting_approval" }),
+    },
+    {
+      change: "the tools server moved",
+      admittedRows: moved({ serverId: OTHER_ID }),
+    },
+    {
+      change: "the tools revision moved",
+      admittedRows: moved({ updatedAt: "2026-12-19T00:05:00.000Z" }),
+    },
+    {
+      change: "the install moved",
+      admittedRows: moved({ installId: OTHER_ID }),
+    },
+    {
+      change: "the install's ownership moved",
+      admittedRows: moved({ generation: OTHER_ID }),
+    },
+    {
+      change: "the install's revision moved",
+      admittedRows: moved({ revision: 4 }),
+    },
+  ])(
+    "refuses with the changed line and sends nothing when $change",
+    async ({ admittedRows }) => {
+      const test = await pressOver(admittedRows);
+
+      await vi.waitFor(() =>
+        expect(returnView(target)?.line).toBe(
+          "This connector changed. Try again.",
+        ),
+      );
+      expect(test.requests.map(({ path }) => path.split("/").at(-1))).toEqual([
+        "connector-services",
+      ]);
+      expect(test.writes).toEqual(["refresh:false"]);
+    },
+  );
+});
+
+describe("the reread before a Try again line", () => {
+  const refusedWith = (code: string) => ({
+    status: 409,
+    body: { statusCode: 409, error: "refused", code },
+  });
+
+  it.each([
+    { code: "revision_conflict", line: "This connector changed. Try again." },
+    {
+      code: "connector_not_ready",
+      line: "This connector isn’t ready to connect. Try again.",
+    },
+  ])(
+    "ignores a Cancel, a late return and a second press for $code, then shows its line",
+    async ({ code, line }) => {
+      const gate = Promise.withResolvers<void>();
+      const test = harness({
+        prepareAnswer: refusedWith(code),
+        rereadGate: gate.promise,
+      });
+      const refused = vi.fn<ConnectorPress["refused"]>();
+      const press = { ...test.press, refused };
+      await beginConnector(press, test.runtime);
+      const sent = test.requests.length;
+
+      const rereading = returnView(key);
+      if (rereading === null) throw new Error("The attempt is gone.");
+      expect(rereading.state.kind).toBe("rereading");
+      expect(rereading.line).toBeNull();
+      returnActions(rereading).cancel();
+      const attemptId = test.requests
+        .map(({ body }) => bodyField(body, "attemptId"))
+        .find((id) => id !== null);
+      expect(
+        deliverConnectorReturn({
+          attemptId: attemptId ?? "",
+          receipt: "R".repeat(43),
+        }),
+      ).toBe(false);
+      await beginConnector(press, test.runtime);
+      expect(returnView(key)).toBe(rereading);
+      expect(refused).not.toHaveBeenCalled();
+
+      gate.resolve();
+      await vi.waitFor(() =>
+        expect(returnView(key)?.state.kind).toBe("failed"),
+      );
+      expect(returnView(key)?.line).toBe(line);
+      expect(refused).toHaveBeenCalledExactlyOnceWith(
+        code,
+        null,
+        returnView(key),
+      );
+      expect(test.requests).toHaveLength(sent);
+    },
+  );
+
+  it("shows the line when the reread itself fails", async () => {
+    const test = harness({
+      prepareAnswer: refusedWith("revision_conflict"),
+      rereadGate: Promise.reject(new Error("The reread failed.")),
+    });
+    await beginConnector(test.press, test.runtime);
+
+    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    expect(returnView(key)?.line).toBe("This connector changed. Try again.");
+  });
+
+  it("hands Copy link back while the reread is still held", async () => {
+    const gate = Promise.withResolvers<void>();
+    const test = harness({
+      relaunchAnswer: refusedWith("connector_state_expired"),
+      statusResult: {
+        kind: "refused",
+        code: "revision_conflict",
+        reason: null,
+      },
+      rereadGate: gate.promise,
+    });
+    const copied = vi.fn<(nonce: string | null) => void>();
+    await beginConnector(test.press, {
+      ...test.runtime,
+      copyLaunch: async (nonce) => copied(await nonce),
+    });
+    const waiting = returnView(key);
+    if (waiting === null) throw new Error("The attempt is gone.");
+
+    returnActions(waiting).submit({ kind: "copy" });
+
+    await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(null));
+    expect(returnView(key)?.state.kind).toBe("rereading");
+    gate.resolve();
+    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+  });
+
+  it("still reports a start refused after its press went stale", async () => {
+    let current = true;
+    const test = harness({
+      onStart: () => {
+        current = false;
+      },
+      startAnswer: refusedWith("revision_conflict"),
+    });
+    await beginConnector(
+      { ...test.press, current: () => current },
+      test.runtime,
+    );
+
+    await vi.waitFor(() =>
+      expect(returnView(key)?.line).toBe("This connector changed. Try again."),
+    );
+    expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
+      [],
+    );
+  });
 });

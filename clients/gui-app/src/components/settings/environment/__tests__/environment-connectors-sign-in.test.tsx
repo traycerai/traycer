@@ -60,8 +60,7 @@ import {
 const BASE = "/api/v3/environments/env-a";
 const BROWSER_SIGN_IN_UNAVAILABLE =
   "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
-const REVISION_CONFLICT_LINE =
-  "This connector changed. Refresh Connectors and try again.";
+const REVISION_CONFLICT_LINE = "This connector changed. Try again.";
 const CREATED_ACTION_SNAPSHOT = {
   tools: {
     serverId: SELECTED_TOOLS_SERVER_ID,

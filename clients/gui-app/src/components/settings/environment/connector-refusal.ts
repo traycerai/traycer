@@ -68,14 +68,8 @@ const connectRefusals = new Map([
     "connector_install_exists",
     "This connector is already set up here. Open it in Connectors to use the existing connection.",
   ],
-  [
-    "mcp_server_not_found",
-    "This connector was removed. Refresh Connectors and choose a connector.",
-  ],
-  [
-    "connector_not_ready",
-    "This connector isn’t ready to connect. Refresh Connectors and try again.",
-  ],
+  ["mcp_server_not_found", "This connector was removed. Choose another one."],
+  ["connector_not_ready", "This connector isn’t ready to connect. Try again."],
   [
     "connector_credential_conflict",
     "Remove the existing credential before connecting.",
@@ -85,13 +79,10 @@ const connectRefusals = new Map([
   ["broker_unavailable", CONNECT_UNAVAILABLE],
   ["oauth_client_unconfigured", BROWSER_SIGN_IN_UNAVAILABLE],
   ["oauth_not_enabled", BROWSER_SIGN_IN_UNAVAILABLE],
-  [
-    "revision_conflict",
-    "This connector changed. Refresh Connectors and try again.",
-  ],
+  ["revision_conflict", "This connector changed. Try again."],
   [
     "name_taken",
-    "A connector already uses this name. Refresh Connectors and check the existing connection.",
+    "A connector already uses this name. Check the existing connection.",
   ],
 ]);
 

@@ -327,7 +327,9 @@ export interface ConnectorServicesFencedRead {
 
 /** The rendered list a press checked, including its cache row. */
 export interface ConnectorServicesRenderedContinuation
-  extends ConnectorServicesContinuation, ConnectorServicesFencedRead {}
+  extends ConnectorServicesContinuation, ConnectorServicesFencedRead {
+  readonly accessCurrent: () => boolean;
+}
 
 function renderedAnswerMatchesLive(
   answer: ConnectorServicesAnswerScope,
@@ -398,6 +400,52 @@ function publishConnectorServicesRefusal(query: Query): void {
   });
 }
 
+function buildRenderedConnectorServices(
+  input: {
+    readonly answer: ConnectorServicesAnswerScope | null;
+    readonly auth: ConnectorServicesAuth | null;
+    readonly cloud: EnvironmentCloud | null;
+    readonly authorized: boolean;
+    readonly client: QueryClient;
+  },
+  requireCached: boolean,
+): ConnectorServicesRenderedContinuation | null {
+  const answer = input.answer;
+  const auth = input.auth;
+  const cloud = input.cloud;
+  if (answer === null || auth === null || cloud === null) return null;
+  if (!renderedAnswerMatchesLive(answer, auth, input.authorized)) return null;
+  if (requireCached && !renderedAnswerCached(input.client, answer)) return null;
+  const query = servicesQuery(input.client, answer);
+  if (query === undefined || isAccessRefusal(query.state.error)) return null;
+  const era: ConnectorServicesEra = {
+    authorized: true,
+    cloud,
+    auth,
+    viewerId: answer.viewerId,
+    generation: answer.generation,
+    authzEpoch: answer.authzEpoch,
+  };
+  const accessCurrent = () =>
+    connectorServicesEraCurrent(era) &&
+    renderedAnswerMatchesLive(answer, auth, input.authorized) &&
+    !environmentDenied(auth, answer.environmentId, answer.viewerId) &&
+    !isAccessRefusal(query.state.error);
+  if (!accessCurrent()) return null;
+  return {
+    environmentId: answer.environmentId,
+    viewerId: answer.viewerId,
+    client: input.client,
+    auth,
+    cloud,
+    answer,
+    query,
+    accessCurrent,
+    current: () =>
+      accessCurrent() && renderedAnswerCached(input.client, answer),
+  };
+}
+
 /**
  * Binds a click to the answer on screen. A newer sign-in sampled at press
  * time is not that answer, so the click does not continue.
@@ -409,42 +457,7 @@ export function captureRenderedConnectorServices(input: {
   readonly authorized: boolean;
   readonly client: QueryClient;
 }): ConnectorServicesRenderedContinuation | null {
-  const answer = input.answer;
-  const auth = input.auth;
-  const cloud = input.cloud;
-  if (answer === null || auth === null || cloud === null) return null;
-  if (!renderedAnswerMatchesLive(answer, auth, input.authorized)) return null;
-  if (!renderedAnswerCached(input.client, answer)) return null;
-  const query = servicesQuery(input.client, answer);
-  if (query === undefined) return null;
-  const era: ConnectorServicesEra = {
-    authorized: true,
-    cloud,
-    auth,
-    viewerId: answer.viewerId,
-    generation: answer.generation,
-    authzEpoch: answer.authzEpoch,
-  };
-  if (
-    !connectorServicesEraCurrent(era) ||
-    environmentDenied(auth, answer.environmentId, answer.viewerId)
-  ) {
-    return null;
-  }
-  return {
-    environmentId: answer.environmentId,
-    viewerId: answer.viewerId,
-    client: input.client,
-    auth,
-    cloud,
-    answer,
-    query,
-    current: () =>
-      connectorServicesEraCurrent(era) &&
-      renderedAnswerMatchesLive(answer, auth, input.authorized) &&
-      renderedAnswerCached(input.client, answer) &&
-      !environmentDenied(auth, answer.environmentId, answer.viewerId),
-  };
+  return buildRenderedConnectorServices(input, true);
 }
 
 function matchedActionRefusal(input: {
@@ -588,13 +601,16 @@ export function useRenderedConnectorServicesRead(
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  return captureRenderedConnectorServices({
-    answer,
-    auth,
-    cloud: source?.() ?? null,
-    authorized,
-    client,
-  });
+  return buildRenderedConnectorServices(
+    {
+      answer,
+      auth,
+      cloud: source?.() ?? null,
+      authorized,
+      client,
+    },
+    false,
+  );
 }
 
 /** A response may only enter the cache for the sign-in and environment that sent it. */
