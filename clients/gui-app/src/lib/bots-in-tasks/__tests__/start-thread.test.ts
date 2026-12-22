@@ -866,7 +866,6 @@ describe("the viewer's threads from one message of a bot", () => {
   it.each([
     ["is not the viewer's", { ownedByViewer: false }],
     ["is archived", { archivedAt: 5 }],
-    ["is on another computer", { hostId: OTHER_HOST_ID }],
     ["states no computer", { hostId: null }],
     ["has another owner", { userId: "env_team" }],
   ] as const)("leaves out a thread that %s", async (_why, change) => {
@@ -885,6 +884,16 @@ describe("the viewer's threads from one message of a bot", () => {
         BOT_ID,
       ),
     ).toEqual(["kept"]);
+  });
+
+  it("keeps a thread that moved to another computer than its bot", async () => {
+    const chats = await chatsOf(
+      [(hostId) => chatRow(BOT_ID, {}, hostId), threadRow("moved", 5, {})],
+      [BOT_ID, "moved"],
+    );
+    const moved = { ...chats["moved"], hostId: OTHER_HOST_ID };
+
+    expect(viewersThreadAt({ ...chats, moved }, BOT_ID, ANCHOR)).toBe(moved);
   });
 
   it("gives each bot only its own threads where two bots have threads from the same message id, and none for a missing bot", async () => {
