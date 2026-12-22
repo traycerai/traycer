@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
+import { CourierDocumentOpenButton } from "@/components/courier/courier-document-open-button";
 import {
   courierDocumentDisplayInput,
   type CourierDocumentChange,
@@ -21,8 +22,6 @@ import {
   type ArtifactRowDisplay,
 } from "@/components/chat/segments/use-artifact-row-display";
 import { useCourierDocumentDisplay } from "@/components/courier/use-courier-document-display";
-import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
@@ -102,9 +101,6 @@ function DocumentListRowView(props: {
   const [diffChosen, setDiffOpen] = useCourierDisclosure(
     `courier-documents:${props.lineId}:${document.artifactId}`,
   );
-  const press = useClickNotDrag(() => {
-    display.openArtifact();
-  });
   // A diff shows only while every change of the run was captured whole; a
   // row whose diff lapses closes it, viewers and all.
   const diff =
@@ -144,17 +140,14 @@ function DocumentListRowView(props: {
     <li className="flex flex-col">
       <div className="flex min-h-8 items-center gap-2 rounded-md py-0.5 pr-1 pl-2 text-ui-sm hover:bg-foreground/5 pointer-coarse:min-h-11">
         {display.canOpen ? (
-          <Button
-            type="button"
-            variant="plain-link"
-            size="inline"
-            {...press}
-            aria-label={`Open ${display.title}`}
+          <CourierDocumentOpenButton
+            display={display}
+            ownHitArea={false}
             className="min-w-0 flex-1 justify-start font-normal"
           >
             {mark}
             {title}
-          </Button>
+          </CourierDocumentOpenButton>
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-2">
             {mark}

@@ -1,0 +1,35 @@
+import { useDraggable, type DraggableSyntheticListeners } from "@dnd-kit/core";
+import { useId } from "react";
+import {
+  getDiffTileDragId,
+  type EpicCanvasDiffTileDragData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
+
+/**
+ * Drag-source wiring for a control that opens a diff tile on a click, so a
+ * drop opens the same tile where it lands. `null` for a control with nothing
+ * to open, which then does not drag.
+ *
+ * The drag id is per mounted control, not per tile: one file can have a row in
+ * several places of a chat at once, and dnd-kit's registry collides on
+ * duplicate ids.
+ */
+export function useDiffTileDragSource(
+  dragData: EpicCanvasDiffTileDragData | null,
+): {
+  readonly isDraggable: boolean;
+  readonly setNodeRef: (element: HTMLElement | null) => void;
+  readonly listeners: DraggableSyntheticListeners;
+  readonly isDragging: boolean;
+} {
+  const occurrenceId = useId();
+  const dragDisabled = useDragSourceDisabled();
+  const isDraggable = dragData !== null && !dragDisabled;
+  const { listeners, setNodeRef, isDragging } = useDraggable({
+    id: getDiffTileDragId(occurrenceId),
+    data: dragData ?? undefined,
+    disabled: !isDraggable,
+  });
+  return { isDraggable, setNodeRef, listeners, isDragging };
+}

@@ -60,7 +60,7 @@ export function A2aReviewQueueDesk(props: {
   /** The decision being sent, or `null`. */
   readonly pendingDecision: A2aReviewDecideRequest["decision"] | null;
   /** This viewer may edit the team's message review in Settings. */
-  readonly rulesHint: boolean;
+  readonly settingsHint: boolean;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
   readonly onLoadMore: () => void;
@@ -102,7 +102,7 @@ export function A2aReviewQueueDesk(props: {
           waitingCount={waitingCount}
           narrow={narrow}
           selectionDisabled={props.pendingDecision !== null}
-          rulesHint={props.rulesHint}
+          settingsHint={props.settingsHint}
           refreshing={props.refreshing}
           onRefresh={props.onRefresh}
           onLoadMore={props.onLoadMore}

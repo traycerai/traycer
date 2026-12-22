@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -153,6 +159,32 @@ describe("RequestSecretCard", () => {
       { name: "Save", checked: false },
       { name: "Skipped", checked: true },
     ]);
+  });
+
+  it("stays saved when the request closes before its settled row is read", () => {
+    seatRequests(session, OWNER_ACCESS, [REQUEST]);
+    render(card(stamp(null)));
+    act(() => {
+      session.callbacks().onRequestFrame({
+        kind: "requestChanged",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        request: {
+          ...REQUEST,
+          settlement: settlement({ outcome: "provided" }),
+        },
+      });
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: REQUEST.id,
+      });
+    });
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.getByRole("button", { expanded: false, name: /Saved/ }),
+    ).toBeDefined();
   });
 
   it("gives two cards for the same request each their own form", () => {

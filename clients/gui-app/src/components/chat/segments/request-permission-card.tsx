@@ -148,7 +148,7 @@ export function RequestPermissionCard(props: {
     approval,
     session.worktreeBinding,
   );
-  const settlement = live?.settlement ?? stamp.settlement;
+  const settlement = stamp.settlement ?? session.settlement;
   if (settlement === null) {
     return (
       <OpenPermissionCard

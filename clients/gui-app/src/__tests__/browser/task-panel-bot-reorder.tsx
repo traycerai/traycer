@@ -580,6 +580,7 @@ function MessageBox(): ReactNode {
         viewTabId={VIEW_TAB_ID}
         hostId={HOST_ID}
         chatId={null}
+        mentionRoots={[]}
         editorRef={editorRef}
       >
         <div
