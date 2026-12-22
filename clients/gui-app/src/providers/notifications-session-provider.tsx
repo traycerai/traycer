@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -13,6 +14,7 @@ import {
   type HostConnectionLease,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
@@ -561,6 +563,12 @@ function NotificationsSessionBody(
   const markEntityReadMutation =
     useNotificationMarkEntityRead(servingHostClient);
   const markEntityRead = markEntityReadMutation.mutate;
+  const hostTakesEntityReads = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    () =>
+      servingHostId !== null && canMarkNotificationEntityRead(servingHostId),
+  );
+  const hostReadWithheldRef = useRef(false);
   const activeEntityRef = useRef<FocusedNotificationScope | null>(null);
   const previousUnresolvedCloudRequestsRef = useRef<
     ReadonlyMap<string, CloudRequestToastIdentity>
@@ -687,13 +695,18 @@ function NotificationsSessionBody(
       if (
         hasServingHostClient &&
         servingHostId !== null &&
-        !settlingRef.current &&
-        canMarkNotificationEntityRead(servingHostId) &&
         (acknowledgementScope.originHostId === null ||
           acknowledgementScope.originHostId === servingHostId) &&
         authorizesCloudCapability(useAuthStore.getState().status)
       ) {
-        markEntityRead(acknowledgementScope.entity);
+        if (
+          settlingRef.current ||
+          !canMarkNotificationEntityRead(servingHostId)
+        ) {
+          hostReadWithheldRef.current = true;
+        } else {
+          markEntityRead(acknowledgementScope.entity);
+        }
       }
       if (notificationFeedMode === "cloud") {
         markCloudEntityRead(acknowledgementScope);
@@ -713,6 +726,18 @@ function NotificationsSessionBody(
     },
     [consumeEntity],
   );
+  // Nothing else asks again for a read withheld above: the focus has not
+  // changed, and no further row has to arrive. Only what is in view now is
+  // read; a chat left meanwhile may hold rows the person has not seen.
+  useEffect(() => {
+    if (feedModeSettling || !hostTakesEntityReads) return;
+    if (!hostReadWithheldRef.current) return;
+    hostReadWithheldRef.current = false;
+    const focused = scopeFromFocusedPresence(
+      readFocusedHostNotificationPresence(),
+    );
+    if (focused !== null) consumeFocusedEntity(focused);
+  }, [feedModeSettling, hostTakesEntityReads, consumeFocusedEntity]);
   const onPresenceChanged = useCallback(
     (frame: HostNotificationPresenceFrame, hostId: string): void => {
       if (servingHostId !== hostId) return;

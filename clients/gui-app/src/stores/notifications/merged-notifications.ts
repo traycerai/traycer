@@ -308,15 +308,19 @@ interface HostFeedBulkVariables {
   readonly deltaReader: boolean;
 }
 
-// Another device may keep the account's cloud partition serving while this
-// connection sees a copy delta. Only an origin write reaches that delta.
+// A local feed lists the whole origin, so its bulk write covers the whole
+// origin: a host whose cloud lane is serving answers a `home: "local"` write
+// without changing a row. In cloud mode another device may keep the account's
+// cloud partition serving while this connection sees a copy delta, and only an
+// origin write reaches that delta.
 function hostBulkParams({
   beforeUpdatedAt,
+  feed,
   deltaReader,
 }: HostFeedBulkVariables) {
-  return deltaReader
-    ? { beforeUpdatedAt }
-    : { beforeUpdatedAt, home: "local" as const };
+  return feed.feedMode === "cloud" && !deltaReader
+    ? { beforeUpdatedAt, home: "local" as const }
+    : { beforeUpdatedAt };
 }
 
 function clearAllFloor(): RequiredHostMethodVersion {
