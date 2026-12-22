@@ -291,29 +291,51 @@ describe("bot view eviction stability", () => {
     expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
   });
 
-  it("keeps the collapsed trailing row protected when a prefix row resurrects and shifts list indexes", async () => {
+  it("keeps the collapsed trailing row protected when a prefix row above the buffer resurrects and shifts list indexes", async () => {
     const hiddenAbove = proseRow(0, "Earlier hidden work", DAY + 5_000, false);
-    const prompt = userRow(1, "Update the docs", DAY + 10_000);
-    const firstDoc = docTurn(2, "doc-a", "Plan A", DAY + 20_000);
-    const secondDoc = docTurn(3, "doc-b", "Plan B", DAY + 30_000);
-    const hiddenTail = proseRow(4, "Waiting on workers", DAY + 40_000, false);
+    // Enough drawn rows above the tail (20 * ~90px > 700px viewport + 250px
+    // buffer) so resurrecting ordinal 0 happens strictly above the buffered
+    // window while the visible tail keys stay unchanged.
+    const filler: ChatMessage[] = [];
+    for (let index = 1; index <= 20; index += 1) {
+      filler.push(
+        index % 2 === 1
+          ? userRow(
+              index,
+              `Prompt ${String(index)}`,
+              DAY + 10_000 + index * 100,
+            )
+          : bubbleRow(
+              index,
+              `Reply ${String(index)}`,
+              DAY + 10_000 + index * 100,
+              false,
+            ),
+      );
+    }
+    const firstDoc = docTurn(21, "doc-a", "Plan A", DAY + 20_000);
+    const secondDoc = docTurn(22, "doc-b", "Plan B", DAY + 30_000);
+    const thirdDoc = docTurn(23, "doc-c", "Plan C", DAY + 35_000);
+    const hiddenTail = proseRow(24, "Waiting on workers", DAY + 40_000, false);
 
-    const skeleton: RowSkeletonEntry[] = [
-      skeletonForRow(hiddenAbove, 512, "d-0"),
-      skeletonForRow(prompt, 64, "d-1"),
-      skeletonForRow(firstDoc, 512, "d-2"),
-      skeletonForRow(secondDoc, 512, "d-3"),
-      skeletonForRow(hiddenTail, 512, "d-4"),
+    const baseMessages: ChatMessage[] = [hiddenAbove, ...filler, firstDoc];
+    const initialSkeleton: RowSkeletonEntry[] = [
+      ...baseMessages.map((row) => skeletonForRow(row, 256, `d-${row.id}`)),
+      skeletonForRow(secondDoc, 512, "d-22"),
+      skeletonForRow(hiddenTail, 512, "d-24"),
     ];
-    const hydratedWindow = windowOf({
-      rowCount: 5,
+    const initialWindow = windowOf({
+      rowCount: initialSkeleton.length,
       spans: [
         span(0, [hiddenAbove.id]),
-        span(1, [prompt.id, firstDoc.id]),
-        span(3, [secondDoc.id]),
-        span(4, [hiddenTail.id]),
+        span(
+          1,
+          [...filler, firstDoc].map((row) => row.id),
+        ),
+        span(22, [secondDoc.id]),
+        span(23, [hiddenTail.id]),
       ],
-      skeleton,
+      skeleton: initialSkeleton,
       skeletonComplete: true,
       invalidated: false,
     });
@@ -324,40 +346,53 @@ describe("bot view eviction stability", () => {
     });
 
     const mounted = mount({
-      ...scene(null, [hiddenAbove, prompt, firstDoc, secondDoc, hiddenTail]),
-      transcriptWindow: hydratedWindow,
+      ...scene(null, [...baseMessages, secondDoc, hiddenTail]),
+      transcriptWindow: initialWindow,
       onVisibleOrdinalRangeChange,
     });
     await settle();
-    expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 1, toOrdinal: 4 });
 
-    // Evict ordinal 0, then bump its bodyDigest so a placeholder reappears at
-    // list index 0, shifting [prompt, firstDoc] from [0, 2) to [1, 3). The
-    // layout effect must resolve the shifted bounds rather than replaying [0, 2)
-    // and dropping protection for collapsed ordinal 3.
-    const shiftedSkeleton = skeleton.map((entry, index) =>
-      index === 0 ? { ...entry, bodyDigest: "d-0-updated" } : entry,
-    );
-    const shiftedWindow = windowOf({
-      rowCount: 5,
+    const initialReported = visibleRanges.at(-1);
+    expect(initialReported).not.toBeNull();
+    expect(initialReported?.fromOrdinal).toBeGreaterThan(0);
+    expect(initialReported?.toOrdinal).toBe(23);
+
+    // Evict ordinal 0 and bump its digest so a placeholder reappears above the
+    // buffered window (shifting every buffered index by +1) in the same commit
+    // that appends thirdDoc collapsing onto firstDoc. `toOrdinal` must advance
+    // from 23 to 24 rather than shrinking off the end with stale numeric bounds.
+    const nextSkeleton: RowSkeletonEntry[] = [
+      { ...skeletonForRow(hiddenAbove, 512, "d-0-updated") },
+      ...filler.map((row) => skeletonForRow(row, 256, `d-${row.id}`)),
+      skeletonForRow(firstDoc, 512, `d-${firstDoc.id}`),
+      skeletonForRow(secondDoc, 512, "d-22"),
+      skeletonForRow(thirdDoc, 512, "d-23"),
+      skeletonForRow(hiddenTail, 512, "d-24"),
+    ];
+    const nextWindow = windowOf({
+      rowCount: nextSkeleton.length,
       spans: [
-        span(1, [prompt.id, firstDoc.id]),
-        span(3, [secondDoc.id]),
-        span(4, [hiddenTail.id]),
+        span(
+          1,
+          [...filler, firstDoc].map((row) => row.id),
+        ),
+        span(22, [secondDoc.id]),
+        span(23, [thirdDoc.id]),
+        span(24, [hiddenTail.id]),
       ],
-      skeleton: shiftedSkeleton,
+      skeleton: nextSkeleton,
       skeletonComplete: true,
       invalidated: false,
     });
 
     act(() => {
       mounted.update({
-        messages: [prompt, firstDoc, secondDoc, hiddenTail],
-        transcriptWindow: shiftedWindow,
+        messages: [...filler, firstDoc, secondDoc, thirdDoc, hiddenTail],
+        transcriptWindow: nextWindow,
       });
     });
     await settle();
 
-    expect(visibleRanges.at(-1)?.toOrdinal).toBe(4);
+    expect(visibleRanges.at(-1)?.toOrdinal).toBe(24);
   });
 });
