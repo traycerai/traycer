@@ -1275,6 +1275,9 @@ export class AuthService
   private currentForceRefresh: Promise<void> | null = null;
   private currentForceRefreshAuthority: LiveSessionAuthority | null = null;
   private currentForceRefreshSignals: Array<AbortSignal | null> = [];
+  private currentForceRefreshRunId: number = 0;
+  private currentForceRefreshActiveRunId: number | null = null;
+  private currentForceRefreshDispatched: boolean = false;
   // The bearer `fetchUserSessions()` already spent a repair refresh on without
   // reaching an identified current session. Skips repeating that rotation on
   // every 30s poll/focus refetch for an unchanging bearer; a bearer change
@@ -4496,6 +4499,7 @@ export class AuthService
     expected: OpenFrameBearerSource,
     generation: number,
   ): Promise<LiveRevalidationOutcome | null> {
+    this.releaseStaleQueuedForceRefresh();
     if (this.currentForceRefresh !== null) {
       await this.currentForceRefresh;
       if (
@@ -5376,6 +5380,7 @@ export class AuthService
    */
   private advanceIdentityGeneration(): void {
     this.identityGeneration += 1;
+    this.releaseStaleQueuedForceRefresh();
     for (const { listener } of Array.from(
       this.voiceCallStandingRegistrations,
     )) {
@@ -6714,6 +6719,31 @@ export class AuthService
    * the session-list repair so a late response for account A cannot rotate or
    * clear the credential that account B installed in the meantime.
    */
+  private releaseStaleQueuedForceRefresh(): void {
+    if (
+      this.currentForceRefresh === null ||
+      this.currentForceRefreshDispatched
+    ) {
+      return;
+    }
+    const authority = this.currentForceRefreshAuthority;
+    const allCancelled =
+      this.currentForceRefreshSignals.length > 0 &&
+      this.currentForceRefreshSignals.every(
+        (entry) => entry !== null && entry.aborted,
+      );
+    if (
+      authority === null ||
+      !this.isCloudAuthorizedAuthority(authority) ||
+      allCancelled
+    ) {
+      this.currentForceRefresh = null;
+      this.currentForceRefreshAuthority = null;
+      this.currentForceRefreshSignals = [];
+      this.currentForceRefreshActiveRunId = null;
+    }
+  }
+
   private async forceRefreshExpectedSession(
     expected: LiveSessionAuthority,
     signal: AbortSignal | null,
@@ -6724,6 +6754,7 @@ export class AuthService
     ) {
       return null;
     }
+    this.releaseStaleQueuedForceRefresh();
     if (this.currentForceRefresh !== null) {
       const activeAuthority = this.currentForceRefreshAuthority;
       if (
@@ -6738,19 +6769,32 @@ export class AuthService
       await this.currentForceRefresh;
       return this.captureCloudAuthorizedSessionAuthority(expected);
     }
+    const runId = (this.currentForceRefreshRunId += 1);
     const signals: Array<AbortSignal | null> = [signal];
+    this.currentForceRefreshAuthority = expected;
     this.currentForceRefreshSignals = signals;
-    const op = this.forceRefreshOnce(expected, () =>
-      signals.every((entry) => entry !== null && entry.aborted),
+    this.currentForceRefreshActiveRunId = runId;
+    this.currentForceRefreshDispatched = false;
+    const op = this.forceRefreshOnce(
+      expected,
+      () => signals.every((entry) => entry !== null && entry.aborted),
+      () => {
+        if (this.currentForceRefreshActiveRunId === runId) {
+          this.currentForceRefreshDispatched = true;
+        }
+      },
     ).finally(() => {
-      if (this.currentForceRefresh === op) {
+      if (this.currentForceRefreshActiveRunId === runId) {
         this.currentForceRefresh = null;
         this.currentForceRefreshAuthority = null;
         this.currentForceRefreshSignals = [];
+        this.currentForceRefreshActiveRunId = null;
+        this.currentForceRefreshDispatched = false;
       }
     });
-    this.currentForceRefresh = op;
-    this.currentForceRefreshAuthority = expected;
+    if (this.currentForceRefreshActiveRunId === runId) {
+      this.currentForceRefresh = op;
+    }
     await op;
     return this.captureCloudAuthorizedSessionAuthority(expected);
   }
@@ -6758,6 +6802,7 @@ export class AuthService
   private async forceRefreshOnce(
     expected: LiveSessionAuthority,
     allCancelled: () => boolean,
+    markDispatched: () => void,
   ): Promise<void> {
     if (!this.isCloudAuthorizedAuthority(expected) || allCancelled()) {
       return;
@@ -6775,6 +6820,7 @@ export class AuthService
         return;
       }
     }
+    markDispatched();
     const capturedFact = this.credentialFactFor(
       expected.userId,
       expected.bearer,

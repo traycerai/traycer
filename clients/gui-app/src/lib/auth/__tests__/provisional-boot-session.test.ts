@@ -2168,7 +2168,7 @@ describe("AuthService provisional boot session", () => {
       expect(service.currentSubscriptionStatus()).toBe("PRO");
     });
 
-    it("C13f2c: failed sign-out while reactive post-rotate validation is open does not coalesce the new generation's 1s retry onto the obsolete ordinary revalidation", async () => {
+    it("C13f2c: failed sign-out while reactive post-rotate validation and a queued session-list repair are open releases the stale repair so the new generation verifies before the obsolete read settles", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "token-a");
@@ -2176,13 +2176,20 @@ describe("AuthService provisional boot session", () => {
 
       let phase: "boot" | "reactive" = "boot";
       const staleReactiveBValidation = createDeferredResponse();
+      const freshBValidation = createDeferredResponse();
       let tokenBValidationCalls = 0;
+      let listSessionsCalls = 0;
       restoreFetch();
-      restoreFetch = installFetch((_input, init) => {
+      restoreFetch = installFetch((input, init) => {
+        const url = typeof input === "string" ? input : String(input);
         const authHeader = init?.headers?.Authorization ?? "";
         const bearer = authHeader.startsWith("Bearer ")
           ? authHeader.slice("Bearer ".length)
           : authHeader;
+        if (url.endsWith("/api/v3/user/sessions")) {
+          listSessionsCalls += 1;
+          return status(401);
+        }
         if (phase === "boot") {
           return status(500);
         }
@@ -2191,13 +2198,15 @@ describe("AuthService provisional boot session", () => {
           if (tokenBValidationCalls === 1) {
             return staleReactiveBValidation.promise;
           }
-          return okWithUserTeams("user-1", "PRO", []);
+          return freshBValidation.promise;
         }
         return status(401);
       });
 
-      host.tokenStore.rotate = () =>
-        Promise.resolve({
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
           outcome: "applied" as const,
           diskPressure: null,
           pair: {
@@ -2212,6 +2221,7 @@ describe("AuthService provisional boot session", () => {
           },
           rejection: null,
         });
+      };
 
       await service.startWithMainSession(() =>
         Promise.resolve({
@@ -2232,30 +2242,47 @@ describe("AuthService provisional boot session", () => {
       phase = "reactive";
       const obsoleteReactive = service.revalidateCurrentContext();
       await vi.advanceTimersByTimeAsync(0);
+      expect(rotateCalls).toBe(1);
       expect(tokenBValidationCalls).toBe(1);
       expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
 
-      // Fail sign-out deletion (advancing identityGeneration) while token-b's
-      // ordinary reactive validation is still pending.
+      // Session-list repair receives 401 and queues behind the held reactive B read.
+      const staleSessionsRead = service.fetchUserSessions(
+        new AbortController().signal,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listSessionsCalls).toBe(1);
+
+      // Fail sign-out deletion (advancing identityGeneration) while both the
+      // obsolete B validation and the queued repair are open.
       host.tokenStore.deleteIfAccount = () =>
         Promise.reject(new Error("disk read-only"));
       await expect(service.signOut()).resolves.toBe(false);
       expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
 
-      // Advance the 1s retry while the obsolete pre-sign-out reactive read is
-      // STILL open: the retry must not coalesce onto the prior generation's
-      // ordinary revalidation, and must verify immediately.
+      // A new-generation fetchAuthenticatedUser() before the 1s retry must not
+      // wait on the stale queued repair, and the 1s retry coalesces onto it.
+      const freshUserRead = service.fetchAuthenticatedUser();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tokenBValidationCalls).toBe(2);
+
       await vi.advanceTimersByTimeAsync(1_000);
       expect(tokenBValidationCalls).toBe(2);
+
+      freshBValidation.resolve(await okWithUserTeams("user-1", "PRO", []));
+      await expect(freshUserRead).resolves.not.toBeNull();
       expect(
         useAuthStore.getState().profile?.displayCachedAvatar,
       ).toBeUndefined();
       expect(service.currentSubscriptionStatus()).toBe("PRO");
 
-      // Late resolution of the obsolete pre-sign-out read resolves superseded
-      // and leaves the verified session intact.
+      // Late resolution of the obsolete pre-sign-out read settles both stale
+      // callers without spending a rotation or disturbing the verified session.
       staleReactiveBValidation.resolve(await status(401));
       await expect(obsoleteReactive).resolves.toEqual({ kind: "superseded" });
+      await expect(staleSessionsRead).resolves.toBeNull();
+      expect(rotateCalls).toBe(1);
+      expect(listSessionsCalls).toBe(1);
       expect(useAuthStore.getState().status).toBe("signed-in");
       expect(service.currentSubscriptionStatus()).toBe("PRO");
     });
