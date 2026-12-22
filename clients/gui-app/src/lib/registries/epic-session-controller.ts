@@ -2656,6 +2656,24 @@ function createEpicSessionController(): EpicSessionController {
     );
   }
 
+  /**
+   * The candidate's task is being converted, or that failed. Its content comes
+   * only after the conversion, whose progress and Retry only an installed
+   * session shows. An outgoing session that shows content is not given up.
+   */
+  function showsConversion(
+    candidate: OpenEpicStoreHandle,
+    outgoing: MountedSessionState | null,
+  ): boolean {
+    const { migration, poolTaskStatus } = candidate.store.getState();
+    return (
+      migration.status !== "idle" &&
+      poolTaskStatus === null &&
+      !isEpicSessionHandleDead(candidate) &&
+      outgoing?.handle.store.getState().snapshotLoaded !== true
+    );
+  }
+
   interface RepointOptions {
     readonly entry: ControllerEntry;
     readonly run: ActiveRun;
@@ -2679,6 +2697,7 @@ function createEpicSessionController(): EpicSessionController {
     const pool = createPoolSuccessors({
       deadline: poolDeadline,
       backoff: entry.backoff,
+      showsConversion: (handle) => showsConversion(handle, current),
       open: () => {
         const handle = args.createHandle();
         carryProvisional(current, handle);
@@ -3444,13 +3463,13 @@ function createEpicSessionController(): EpicSessionController {
         return false;
       const state = poolWinner.store.getState();
       if (
-        state.accessLost ||
-        state.epicDeleted !== null ||
+        candidateRevoked() ||
         state.poolTaskStatus === "failed" ||
         state.poolTaskStatus === "refused" ||
         state.poolTaskStatus === "unserved" ||
         state.poolTaskStatus === "replace" ||
         state.hostTransportStatus === "closed" ||
+        showsConversion(poolWinner, current) ||
         (state.poolTaskStatus === "status-ready" && state.snapshotLoaded)
       )
         return false;
@@ -3476,6 +3495,7 @@ function createEpicSessionController(): EpicSessionController {
         return false;
       }
       if (replaceLostPoolWinner()) return false;
+      if (showsConversion(nextHandle, current)) return true;
       if (targetHostId !== POOL_HOST_ID && !restartingComputer) {
         // The effective role is published only after status and records
         // agree. Keep the outgoing task while either proof is outstanding.
