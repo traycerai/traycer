@@ -101,6 +101,8 @@ export function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Linear"
           catalogueId="linear"
+          serverId={null}
+          canEdit
           service={
             linearConnected
               ? {
@@ -153,6 +155,8 @@ export function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Slack"
           catalogueId="slack"
+          serverId={null}
+          canEdit
           service={service(environmentId, slackConnected)}
           usage={answer}
           connected={slackConnected}

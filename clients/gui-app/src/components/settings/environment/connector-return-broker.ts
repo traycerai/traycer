@@ -269,6 +269,14 @@ export function returnView(key: string): ReturnView | null {
   const owner = owners.get(key);
   return owner?.live() ? owner.view : null;
 }
+export function selectConnectorReturn(
+  byService: ReturnView | null,
+  byServer: ReturnView | null,
+): ReturnView | null {
+  if (byService !== null && byService.state.kind !== "failed") return byService;
+  if (byServer !== null && byServer.state.kind !== "failed") return byServer;
+  return byService ?? byServer;
+}
 export function canCancelReturn(view: ReturnView): boolean {
   const { kind } = view.state;
   return (
@@ -548,6 +556,16 @@ function claimAllowed(
   if (state.kind !== "waiting") return false;
   if (action.kind === "code" && view.exhausted) return false;
   return action.kind !== "copy" || copies < 5;
+}
+
+function nonFinalReturnResult(result: ConnectorReturnResult): boolean {
+  return (
+    result.kind === "authorize" ||
+    result.kind === "waiting" ||
+    result.kind === "choose-site" ||
+    result.kind === "choose-github" ||
+    result.kind === "pending"
+  );
 }
 
 function githubOutcomeMatches(
@@ -830,19 +848,48 @@ class Connection {
         return;
       }
       await this.accept(attempt, answer, "start");
+      this.refreshStarted(attempt, epoch, nonFinalReturnResult(answer.result));
     } catch (error) {
-      if (!owned()) return;
-      if (
-        starting &&
-        this.attempt &&
-        !(error instanceof ConnectorReturnRefusal)
-      ) {
-        await this.reconcile(this.attempt);
-        return;
-      }
-      const failure = startFailure(error, selection);
-      this.fail(failure.code, failure.serverId);
+      await this.recoverStartError(error, starting, selection, epoch);
     }
+  }
+
+  private refreshStarted(
+    attempt: Attempt,
+    epoch: number,
+    allow: boolean,
+  ): void {
+    if (
+      !allow ||
+      this.github !== null ||
+      !this.live() ||
+      epoch !== this.epoch ||
+      this.attempt !== attempt ||
+      this.cancelling ||
+      this.view.state.kind === "failed"
+    ) {
+      return;
+    }
+    void this.app
+      .refresh(this.environmentId, false, false)
+      .catch(() => undefined);
+  }
+
+  private async recoverStartError(
+    error: unknown,
+    starting: boolean,
+    selection: ConnectorReturnSelection | null,
+    epoch: number,
+  ): Promise<void> {
+    if (!this.live() || epoch !== this.epoch) return;
+    const lost = this.attempt;
+    if (starting && lost && !(error instanceof ConnectorReturnRefusal)) {
+      await this.reconcile(lost);
+      this.refreshStarted(lost, epoch, true);
+      return;
+    }
+    const failure = startFailure(error, selection);
+    this.fail(failure.code, failure.serverId);
   }
 
   private eventsContinuation(
@@ -1005,11 +1052,7 @@ class Connection {
     const save =
       !this.cancelling &&
       (!samePhase || deadlineMoved) &&
-      (result.kind === "authorize" ||
-        result.kind === "waiting" ||
-        result.kind === "choose-site" ||
-        result.kind === "choose-github" ||
-        result.kind === "pending");
+      nonFinalReturnResult(result);
     return { samePhase, save };
   }
 
