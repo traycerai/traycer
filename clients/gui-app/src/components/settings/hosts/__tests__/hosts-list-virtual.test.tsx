@@ -53,7 +53,6 @@ function computerRow(
     canUpdate: false,
     isQueuedForUpdate: false,
     versionFacts: null,
-    overrideEntries: [],
     hasDifferences,
   };
 }

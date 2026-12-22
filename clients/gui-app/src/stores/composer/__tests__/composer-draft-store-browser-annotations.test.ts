@@ -1,3 +1,4 @@
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
@@ -30,7 +31,6 @@ import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { recordMapStorageKey } from "@/lib/persist/keys";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 
@@ -114,15 +114,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function persistedComposerRowKey(taskId: string): string {
-  return recordMapStorageKey(
-    recordMapStorageKey(STORAGE_KEY, "user-browser-annotations"),
-    JSON.stringify([
-      "drafts",
-      stampDraftKey(
-        "user-browser-annotations",
-        chatDraftKey(epic1Chat(taskId)),
-      ),
-    ]),
+  return phoneDraftRowKey(
+    STORAGE_KEY,
+    "user-browser-annotations",
+    "drafts",
+    stampDraftKey("user-browser-annotations", chatDraftKey(epic1Chat(taskId))),
   );
 }
 

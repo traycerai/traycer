@@ -11,8 +11,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EnvOverrideEditor,
+  type EnvOverrideService,
   type EnvStaleRefusal,
 } from "@/components/settings/panels/env-override-editor";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { PhoneTheme } from "@/components/settings/__tests__/phone-theme";
 import {
   installPhoneViewport,
@@ -357,6 +359,46 @@ describe("EnvOverrideEditor on a phone", () => {
       "ANTHROPIC_API_KEY",
       "sk-replacement-value",
     );
+  });
+
+  it("uses the environment label for a phone sheet save", async () => {
+    const service = {
+      allowUnset: true,
+      saveLabel: "Save for Acme",
+      canEdit: true,
+      scopeKey: "env-a",
+      newDraft: null,
+      status: null,
+      newStatus: null,
+      renderDetails: () => null,
+      onCommit: vi.fn(),
+      onDelete: vi.fn(),
+      captureOrigin: (): EnvironmentCloud | null => null,
+      onUnmountCommit: () => undefined,
+      onDraftChange: () => undefined,
+      onDiscardDraft: () => undefined,
+    } satisfies EnvOverrideService;
+    render(
+      <PhoneTheme>
+        <EnvOverrideEditor
+          onFreshAddOpenChange={undefined}
+          overrides={[{ key: "NODE_ENV", value: "development" }]}
+          disabled={false}
+          rowNotes={NO_NOTES}
+          staleRefusal={null}
+          namePlaceholder="OPENAI_API_KEY"
+          emptyLabel="No environment variables."
+          service={service}
+        />
+      </PhoneTheme>,
+    );
+
+    const dialog = await openPreview("NODE_ENV", "development");
+    const value = within(dialog).getByLabelText("Value for NODE_ENV");
+    fireEvent.change(value, { target: { value: "production" } });
+    expect(
+      within(dialog).getByRole("button", { name: "Save for Acme" }),
+    ).toHaveProperty("disabled", false);
   });
 
   it("does not write on blur or Cancel", async () => {

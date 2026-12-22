@@ -275,6 +275,10 @@ export type AnalyticsNotificationHostState = "exact" | "unknown";
 
 export type AnalyticsNotificationFilter =
   | "unread_only"
+  | "needs_action"
+  | "failure"
+  | "done"
+  | "info"
   | AnalyticsNotificationCategory;
 
 export type AnalyticsNotificationSection = "attention" | "recent";
@@ -1673,6 +1677,10 @@ const ANALYTICS_NOTIFICATION_HOST_STATES = new Set<string>([
 
 const ANALYTICS_NOTIFICATION_FILTERS = new Set<string>([
   "unread_only",
+  "needs_action",
+  "failure",
+  "done",
+  "info",
   "task",
   "collaboration",
   "system",

@@ -4,10 +4,7 @@ import type {
   DesktopAppUpdateCheckIntent,
   DesktopAppUpdateSnapshot,
 } from "../../ipc-contracts/app-update-types";
-import type {
-  AppUpdateInstallRequest,
-  CrossWindowUnsyncableReport,
-} from "../../ipc-contracts/app-lifecycle-types";
+import type { AppUpdateInstallRequest } from "../../ipc-contracts/app-lifecycle-types";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -25,6 +22,8 @@ import {
 import { log } from "../app/logger";
 import { readCrossWindowUnsyncableReport } from "./lifecycle-ipc";
 import type { IpcWindowRecord, RunnerIpcBridge } from "./runner-ipc-bridge";
+
+const UPDATE_TEARDOWN_DRAIN_TIMEOUT_MS = 300;
 
 export function registerAppUpdateIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(RunnerHostInvoke.appUpdateGetSnapshot, () =>
@@ -57,7 +56,29 @@ export function registerAppUpdateIpc(bridge: RunnerIpcBridge): void {
               response.resolve(getAppUpdateSnapshot());
             }),
         },
-        installDownloadedUpdate,
+        async () => {
+          if (isInstallingUpdate()) return getAppUpdateSnapshot();
+          if (process.platform === "darwin") {
+            // Squirrel.Mac closes all windows before emitting `before-quit`, so
+            // drain the renderers once here while they are still alive. Windows
+            // and Linux keep windows open during `before-quit`'s host drain and
+            // run their renderer drain in `runUpdateInstallSequence`.
+            await bridge
+              .requestFreshUnsyncedSnapshot(UPDATE_TEARDOWN_DRAIN_TIMEOUT_MS)
+              .catch((error: unknown) => {
+                log.warn(
+                  "[updater] pre-install renderer drain failed - installing anyway",
+                  error,
+                );
+              });
+            bridge.markUpdateInstallRendererDrained();
+          }
+          const snapshot = installDownloadedUpdate();
+          if (!isInstallingUpdate()) {
+            bridge.consumeUpdateInstallRendererDrained();
+          }
+          return snapshot;
+        },
       )
       .then(
         (snapshot) => response.resolve(snapshot ?? getAppUpdateSnapshot()),
@@ -111,12 +132,25 @@ async function confirmInstall(
   target: IpcWindowRecord,
   onPromptSent: () => void,
 ): Promise<boolean> {
-  let shown = await readCrossWindowUnsyncableReport(bridge);
-  if (shown.epics.length === 0 && !shown.otherWindowsUnknown) return true;
-  for (;;) {
+  const report = await readCrossWindowUnsyncableReport(bridge);
+  if (report.epics.length === 0) return true;
+  let requestId: string | undefined;
+  const contents = target.window.webContents;
+  const onUnresponsive = (): void => {
+    if (requestId !== undefined) {
+      bridge.quitDecisions.rejectRequest(
+        target.windowId,
+        requestId,
+        new Error("Window became unresponsive during update install"),
+      );
+    }
+  };
+  contents?.on?.("unresponsive", onUnresponsive);
+  try {
     const decision = await bridge.quitDecisions.request(
       target,
-      (windowId, requestId) => {
+      (windowId, id) => {
+        requestId = id;
         if (
           bridge.windowRegistry.getRecordById(windowId)?.window !==
           target.window
@@ -126,28 +160,20 @@ async function confirmInstall(
         const sent = bridge.safeSendToWindow(
           windowId,
           RunnerHostEvent.appUpdateInstallRequested,
-          { requestId, ...shown } satisfies AppUpdateInstallRequest,
+          { requestId: id, ...report } satisfies AppUpdateInstallRequest,
         );
         if (sent) onPromptSent();
         return sent;
       },
       // The update dialog host can answer on the sign-in surface as well.
-      { requireReady: false },
+      { requireReady: false, retryable: false },
     );
-    if (decision !== "userConfirmedDiscard") return false;
-    const fresh = await readCrossWindowUnsyncableReport(bridge);
-    if (coversUpdateReport(shown, fresh)) return true;
-    shown = fresh;
+    return decision === "userConfirmedDiscard";
+  } catch {
+    return false;
+  } finally {
+    contents?.removeListener?.("unresponsive", onUnresponsive);
   }
-}
-
-function coversUpdateReport(
-  shown: CrossWindowUnsyncableReport,
-  fresh: CrossWindowUnsyncableReport,
-): boolean {
-  if (fresh.otherWindowsUnknown && !shown.otherWindowsUnknown) return false;
-  const shownIds = new Set(shown.epics.map((row) => row.epicId));
-  return fresh.epics.every((row) => shownIds.has(row.epicId));
 }
 
 function parseAppUpdateCheckIntent(

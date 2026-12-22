@@ -63,8 +63,6 @@ export function buildLifecycleBridge(): LifecycleBridgeSurface {
           RunnerHostEvent.getFreshUnsyncedSnapshot,
           handler,
         ),
-      onReleaseUnsyncedExitFence: (handler) =>
-        subscribe<string>(RunnerHostEvent.releaseUnsyncedExitFence, handler),
       respondFreshUnsyncedSnapshot: (reply: FreshUnsyncedSnapshotResponse) =>
         invokeRunnerHost(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,

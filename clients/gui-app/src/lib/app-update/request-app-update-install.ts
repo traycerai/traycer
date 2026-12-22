@@ -49,7 +49,7 @@ export async function requestAppUpdateInstall(
     return;
   }
   const check = await unsyncableWorkAcrossWindows();
-  if (!check.otherWindowsUnknown && check.epics.length === 0) {
+  if (check.epics.length === 0) {
     void bridge.installUpdate();
     return;
   }
@@ -57,119 +57,33 @@ export async function requestAppUpdateInstall(
 }
 
 /**
- * What the confirmation's Confirm did: installed, or re-asked because the
- * protected set is no longer the one the user was shown.
+ * Fallback confirmation handler when main did not drive the update prompt:
+ * close the dialog and install immediately without re-polling.
  */
-export type ConfirmAppUpdateInstallOutcome = "installed" | "reconfirm";
-
-/**
- * The confirmation's Confirm - the SECOND half of the door, and the half that
- * actually installs after a prompt.
- *
- * `shown` is what the user consented to discard: the rows the dialog listed
- * and whether it said other windows were unaccounted for. Between the dialog
- * opening and Confirm, another window (or this one) can retain a NEW Epic -
- * a host re-point mid-dialog is exactly the kind of event that produces
- * unsyncable work - and installing off the captured list would destroy a
- * buffer the confirmation never named. The update quit skips the
- * unsynced-edits interception on purpose (`update-install-quit.ts`), so this
- * prompt is the ONLY thing standing in front of that buffer; a Confirm that
- * does not re-check leaves it standing in front of a stale list.
- *
- * So Confirm re-runs the app-wide check and installs only if the answer is
- * still COVERED by what was shown: no epic the user was not shown, and no
- * flip from "other windows checked" to "other windows unknown". A set that
- * SHRANK is fine - a retention reclaimed while the dialog was up means less
- * to lose than consented to, and re-asking about less would be noise. A set
- * that GREW (or lost its coverage) replaces the confirmation's rows with the
- * fresh FULL set and does NOT install: the user reads the current list and
- * confirms again, or cancels. (No delta is highlighted - the rows are the
- * whole set, re-listed.) The dialog holds its rows in the store rather than re-deriving
- * (`desktop-dialog-store.ts` says why), and this is the one place they are
- * replaced - by a check, never by a passive re-query.
- */
-export async function confirmAppUpdateInstall(
-  bridge: DesktopAppUpdatesBridge,
-  shown: UpdateUnsyncedConfirmation,
-): Promise<ConfirmAppUpdateInstallOutcome> {
-  const fresh = await unsyncableWorkAcrossWindows();
-  if (!coveredByShown(fresh, shown)) {
-    useDesktopDialogStore.getState().openUpdateUnsyncedConfirm(fresh);
-    return "reconfirm";
-  }
+export function confirmAppUpdateInstall(bridge: DesktopAppUpdatesBridge): void {
   useDesktopDialogStore.getState().close();
   void bridge.installUpdate();
-  return "installed";
 }
 
 /**
- * True when everything `fresh` would destroy was already on the table when
- * the user confirmed. Keyed on `epicId`, not row identity: the rows are
- * rebuilt on every check, and a row whose title or queue size moved is still
- * the same consented-to buffer.
- */
-function coveredByShown(
-  fresh: UpdateUnsyncedConfirmation,
-  shown: UpdateUnsyncedConfirmation,
-): boolean {
-  if (fresh.otherWindowsUnknown && !shown.otherWindowsUnknown) return false;
-  const shownIds = new Set(shown.epics.map((epic) => epic.epicId));
-  return fresh.epics.every((epic) => shownIds.has(epic.epicId));
-}
-
-/**
- * The unsyncable set for the WHOLE APP, not this renderer.
- *
- * `unsyncableWork()` reads a module-scoped registry, so it can only ever see
- * the Epics open in the window that was clicked - while `installUpdate()`
- * quits and relaunches the entire Electron app. A user with a retained buffer
- * in window B who clicked Update in window A got no prompt at all and lost it,
- * which is precisely the case this helper was added to cover: the update quit
- * bypasses the unsynced-edits interception, so this prompt is the only thing
- * standing in front of that buffer.
- *
- * Main answers, because main is the only process holding every window's
- * snapshot. Two things look like "no answer from main" and they are NOT the
- * same:
- *
- *  - No `appLifecycle` namespace at all (gui-app-dev, mobile): there is no
- *    other window - one renderer IS the app - so this window's own registry
- *    is the whole truth and `otherWindowsUnknown` is false.
- *  - The IPC exists and REJECTS: the other windows are unaccounted for. This
- *    used to fall back to the local registry as if that were merely
- *    "conservative", but a local answer of "nothing" from window A while
- *    window B held a retained buffer read as "nothing to lose" and installed -
- *    destroying exactly the work the check exists to protect. A failed
- *    app-wide check therefore FAILS CLOSED: the door reports the local rows it
- *    can see plus `otherWindowsUnknown: true`, and the caller must confirm
- *    (the dialog says other windows could not be checked) rather than
- *    install on an answer nobody gave.
- *
- * A THIRD case fails closed the same way and is easy to miss because the call
- * succeeds: main answered, but a window missed its fresh-snapshot deadline and
- * main substituted that window's cached row. `otherWindowsUnknown` comes back
- * true on the report and is honoured here rather than being flattened into
- * "the IPC resolved, so the answer is complete". A resolved promise is
- * evidence that main replied, never that every window did.
+ * The unsyncable set across windows for shells without main-driven update
+ * confirmation. Fails open to local unsyncable work if the IPC rejects.
  */
 async function unsyncableWorkAcrossWindows(): Promise<UpdateUnsyncedConfirmation> {
   const lifecycle = readAppLifecycle();
   if (lifecycle === null) {
-    return { epics: unsyncableWork(), otherWindowsUnknown: false };
+    return { epics: unsyncableWork() };
   }
   try {
     const report = await lifecycle.unsyncableWorkAcrossWindows();
-    return {
-      epics: report.epics,
-      otherWindowsUnknown: report.otherWindowsUnknown,
-    };
+    return { epics: report.epics };
   } catch (error: unknown) {
     appLogger.error(
       "[app-update] cross-window unsyncable check failed",
       {},
       error,
     );
-    return { epics: unsyncableWork(), otherWindowsUnknown: true };
+    return { epics: unsyncableWork() };
   }
 }
 
@@ -180,7 +94,6 @@ async function unsyncableWorkAcrossWindows(): Promise<UpdateUnsyncedConfirmation
  */
 interface CrossWindowUnsyncableReport {
   readonly epics: ReadonlyArray<UnsyncedEditsEntry>;
-  readonly otherWindowsUnknown: boolean;
 }
 
 interface AppLifecycleUnsyncableReader {

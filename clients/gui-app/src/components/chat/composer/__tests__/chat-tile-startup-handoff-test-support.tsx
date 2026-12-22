@@ -15,10 +15,12 @@ import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
@@ -28,7 +30,6 @@ const answers = vi.hoisted(() => ({
   catalogue: undefined as SandboxCatalogue | undefined,
   catalogueFetching: false,
   refetchCatalogue: vi.fn(),
-  sandboxes: [] as ReadonlyArray<SandboxSummary>,
   /** Whether the tab host answers its model lists; a resting sandbox doesn't. */
   tabHostAnswersModels: true,
   /** The cloud catalog's Traycer models, `undefined` while unread. */
@@ -121,11 +122,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: answers.refetchCatalogue,
   }),
 }));
-// The cloud's sandbox list, which names an awake sandbox host's sandbox.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: { sandboxes: answers.sandboxes },
-  }),
+  useSandboxRow: () => undefined,
   // The chat's own sandboxes row: none of these chats has one.
   useSandboxListSelection: () => ({ data: undefined }),
 }));
@@ -421,6 +419,7 @@ export let ChatLowerDock: Placement["ChatLowerDock"];
 let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 export let TileContext: ContextModule["ComposerStartupTileContext"];
 export let draftStore: DraftStoreModule;
+export let composerLocks: ComposerWebLocks;
 let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
 export let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
 export let chatDraftKey: typeof import("@/lib/drafts/chat-draft-address").chatDraftKey;
@@ -464,7 +463,14 @@ export function installChatTileStartupHandoffHooks(): void {
       await import("@/lib/composer/workspace-composer-availability"));
     ({ harnessRow, providerRow } =
       await import("@/lib/sandboxes/__tests__/pending-send-fixtures"));
+    composerLocks = installComposerWebLocks();
     window.localStorage.clear();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
+      contextMetadata: { userId: USER, username: USER },
+    });
+    await draftStore.useComposerDraftStore.persist.rehydrate();
     draftStore.useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -472,7 +478,6 @@ export function installChatTileStartupHandoffHooks(): void {
     answers.harnesses = [harnessRow("traycer", {})];
     answers.providers = [];
     answers.catalogue = undefined;
-    answers.sandboxes = [];
     answers.cloudTraycerModels = undefined;
     answers.authoredEdits = [];
     answers.submitDraft.mockClear();
@@ -480,11 +485,6 @@ export function installChatTileStartupHandoffHooks(): void {
     answers.showToolbar = false;
     answers.openRequests = [];
     committedSettings = null;
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
-      contextMetadata: { userId: USER, username: USER },
-    });
     keys.keepStartupKeys(window);
     keys.bindStartupKeysToChat(TILE);
     keys.bindStartupKeysToAccount(USER);
@@ -492,7 +492,7 @@ export function installChatTileStartupHandoffHooks(): void {
     window.addEventListener("keydown", noteKey);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     keys.dropStartupKeys();
     window.removeEventListener("keydown", noteKey);
@@ -503,6 +503,8 @@ export function installChatTileStartupHandoffHooks(): void {
       profile: null,
       contextMetadata: null,
     });
+    await composerLocks.idle();
+    removeComposerWebLocks();
   });
 }
 

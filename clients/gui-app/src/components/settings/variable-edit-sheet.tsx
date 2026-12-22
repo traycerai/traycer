@@ -59,6 +59,7 @@ export function VariableEditSheet(props: {
   readonly title: string;
   readonly busy: boolean;
   readonly saveDisabled: boolean;
+  readonly saveLabel: string;
   readonly removeLabel: string;
   readonly onSave: (() => void) | null;
   readonly onRemove: (() => void) | null;
@@ -129,10 +130,11 @@ export function VariableEditSheet(props: {
           {props.onSave === null ? null : (
             <Button
               type="button"
+              className="max-w-full min-w-0 shrink"
               disabled={props.busy || props.saveDisabled}
               onClick={props.onSave}
             >
-              Save
+              <span className="truncate">{props.saveLabel}</span>
             </Button>
           )}
         </div>

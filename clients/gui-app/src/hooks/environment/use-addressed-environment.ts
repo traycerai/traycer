@@ -35,17 +35,12 @@ const PENDING: AddressedEnvironment = { environmentId: null, resolved: false };
  * last answer unless it explicitly refuses authority.
  */
 export function usePersonalEnvironment(enabled: boolean): PersonalEnvironment {
-  const environments = useEnvironmentListQuery(enabled);
+  const environments = useEnvironmentListQuery(enabled ? "personal" : false);
   const { refetch } = environments;
   const retry = useCallback(() => {
     void refetch();
   }, [refetch]);
-  // A stand-in query can omit `error`. `environmentReadData` only treats
-  // `null` as "no refusal"; `undefined` would be read as a refusal and throw.
-  const data = environmentReadData({
-    data: environments.data,
-    error: environments.error ?? null,
-  });
+  const data = environmentReadData(environments);
   if (!enabled || (environments.isError && data === undefined))
     return { ...HOST_OWN, absent: false, retry };
   if (data === undefined) return { ...PENDING, absent: false, retry };

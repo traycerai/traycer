@@ -13,6 +13,7 @@ interface SettingsPanelShellProps {
   title: string;
   /** An information mark beside the title, where the page explains itself in a tooltip instead of a line. */
   titleInfo?: ReactNode;
+  scopeControl?: ReactNode;
   description?: ReactNode;
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
@@ -79,13 +80,14 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           </div>
           <SettingsPhoneScopeLine />
           {description ? (
-            <p className="max-w-[72ch] text-ui-sm text-muted-foreground">
+            <p className="max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground">
               {description}
             </p>
           ) : null}
           {/* A Personal page's header content (Secrets' Details, the page's
               notices); nothing on any other page. */}
           <PersonalPageHeaderStatus />
+          {props.scopeControl}
         </div>
         {headerAction === undefined ? null : (
           <div className="shrink-0">{headerAction}</div>

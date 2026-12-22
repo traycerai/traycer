@@ -5237,7 +5237,9 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
       const view = renderHook(useBothRecordSyncHooks, {
         wrapper: fixture.Wrapper,
       });
-      render(createElement(ChatRecordsStreamMount));
+      render(createElement(ChatRecordsStreamMount), {
+        wrapper: fixture.Wrapper,
+      });
       await waitForRecordEvent(() => {
         expect(fixture.handle.store.getState().chats.allIds).toContain(
           "chat-1",

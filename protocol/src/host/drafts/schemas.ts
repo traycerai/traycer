@@ -290,6 +290,42 @@ export const draftsDeleteResponseSchema = lazySchema(() =>
 );
 export type DraftsDeleteResponse = z.infer<typeof draftsDeleteResponseSchema>;
 
+/**
+ * Delete only the caller's own chat-composer row at the listed revision.
+ * A retry after an uncertain delivery must keep the account, host, store,
+ * selected version, operation ID and exact input. An active delivery excludes
+ * a concurrent resend. Never substitute the unconditional delete.
+ */
+export const draftsDeleteCheckedRequestSchema = lazySchema(() =>
+  z.strictObject({
+    storeId: z.uuid(),
+    hostId: z.string().min(1),
+    // Reject surrounding whitespace without rewriting the addressed row.
+    draftId: z.string().regex(/^\S(?:[\s\S]*\S)?$/),
+    expectedRevision: z.int().positive(),
+    operationId: z.uuid(),
+  }),
+);
+export type DraftsDeleteCheckedRequest = z.infer<
+  typeof draftsDeleteCheckedRequestSchema
+>;
+
+/**
+ * Only "deleted" with the matching operation ID proves a committed delete.
+ * "conflict" leaves the store unchanged when the live row or revision differs.
+ * "unavailable" covers a scope mismatch, a reused key with different input,
+ * or a store without conditional deletion.
+ */
+export const draftsDeleteCheckedResponseSchema = lazySchema(() =>
+  z.strictObject({
+    operationId: z.uuid(),
+    status: z.enum(["deleted", "conflict", "unavailable"]),
+  }),
+);
+export type DraftsDeleteCheckedResponse = z.infer<
+  typeof draftsDeleteCheckedResponseSchema
+>;
+
 export const draftsListRequestSchema = lazySchema(() => z.object({}));
 export type DraftsListRequest = z.infer<typeof draftsListRequestSchema>;
 
@@ -371,6 +407,19 @@ export const draftsListResponseSchema = lazySchema(() =>
   }),
 );
 export type DraftsListResponse = z.infer<typeof draftsListResponseSchema>;
+
+export const draftsListRequestSchemaV22 = draftsListRequestSchemaV21;
+export type DraftsListRequestV22 = DraftsListRequestV21;
+
+/**
+ * The local store instance bound to this snapshot, captured with the rows.
+ * Omit it when unsupported, including on Pool. Absence cannot authorize a
+ * checked delete. The cloud scope is independent of this store identity.
+ */
+export const draftsListResponseSchemaV22 = lazySchema(() =>
+  draftsListResponseSchema.extend({ storeId: z.uuid().optional() }),
+);
+export type DraftsListResponseV22 = z.infer<typeof draftsListResponseSchemaV22>;
 
 /**
  * Frozen `drafts.list@1.0` response: the 1.5.0 shape over the 1.5.0 document.

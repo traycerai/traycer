@@ -498,26 +498,38 @@ export function trackDesktopChatDraftSend(
     readonly settings: unknown;
     readonly worktreeIntent: unknown;
     readonly deliveryPolicy?: string | undefined;
+    readonly fallbackDeliveryPolicy?: string | undefined;
     readonly accountContext?: unknown;
     readonly retriesActionId?: string | undefined;
   },
 ): boolean {
   if (bridge === null) return true;
+  const fingerprintInput = {
+    content: submission.content,
+    browserAnnotations: submission.browserAnnotations ?? [],
+    settings: submission.settings,
+    worktreeIntent: submission.worktreeIntent ?? null,
+    accountContext:
+      submission.accountContext ??
+      useAccountContextStore.getState().accountContext,
+  };
   return trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,
     ...(submission.retriesActionId === undefined
       ? {}
       : { retriesActionId: submission.retriesActionId }),
     submissionFingerprint: chatDraftSubmissionFingerprint({
-      content: submission.content,
-      browserAnnotations: submission.browserAnnotations ?? [],
-      settings: submission.settings,
-      worktreeIntent: submission.worktreeIntent ?? null,
+      ...fingerprintInput,
       deliveryPolicy: submission.deliveryPolicy ?? "auto",
-      accountContext:
-        submission.accountContext ??
-        useAccountContextStore.getState().accountContext,
     }),
+    ...(submission.fallbackDeliveryPolicy === undefined
+      ? {}
+      : {
+          fallbackSubmissionFingerprint: chatDraftSubmissionFingerprint({
+            ...fingerprintInput,
+            deliveryPolicy: submission.fallbackDeliveryPolicy,
+          }),
+        }),
   });
 }
 
@@ -611,6 +623,7 @@ function trackChatDraft(
     readonly clientActionId?: string;
     readonly retriesActionId?: string;
     readonly submissionFingerprint?: string;
+    readonly fallbackSubmissionFingerprint?: string;
     readonly queueEditProof?: QueueEditDraftEvidence | undefined;
   },
 ): boolean {

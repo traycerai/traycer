@@ -2,6 +2,7 @@ import * as annotationImages from "@/lib/composer/annotation-image-atoms";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 // Load the shared boundary mocks before importing the components under test.
 import {
+  RUNNER_HOST,
   toastSpies,
   SANDBOX_HOST,
   TASK_PIN_HOST,
@@ -187,10 +188,13 @@ import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-stora
 import { toast } from "sonner";
 
 import {
+  PendingSandboxSendStrip,
   PendingSandboxSendsDriver,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
 
+import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -6308,6 +6312,42 @@ describe("the ready line above an agent whose first message waited", () => {
     });
   }
 
+  it.each([false, true])(
+    "keeps the ready line quiet on an equal list (delivery %s)",
+    async (hasDelivery) => {
+      if (hasDelivery) usePendingSandboxSendStore.getState().add(delivered());
+      const row = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        idleMinutes: 45,
+      });
+      const decoy = { ...row, id: "another", displayName: "same-host decoy" };
+      sandboxListState.realRows = true;
+      const probe = sandboxReplyProbe(mocks.listSandboxes, [decoy, row]);
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          {probe.measure(<SandboxReadyLineForChat chatId="chat-1" />)}
+        </QueryClientProvider>,
+      );
+      await probe.equalReply();
+      if (!hasDelivery) {
+        expect(screen.queryByTestId("sandbox-ready-line-toggle")).toBeNull();
+        return;
+      }
+      const toggle = screen.getByTestId("sandbox-ready-line-toggle");
+      expect(toggle.textContent).toContain(row.displayName);
+      await probe.changeRows([
+        decoy,
+        { ...row, displayName: "renamed", idleMinutes: 30 },
+      ]);
+      expect(toggle.textContent).toContain("renamed");
+      fireEvent.click(toggle);
+      expect(
+        screen.getByTestId("sandbox-ready-line-detail").textContent,
+      ).toContain("30 minutes");
+    },
+  );
+
   it("reads the sandbox's name and seconds to ready, and opens to the idle rule with the sandbox's own period", () => {
     usePendingSandboxSendStore.getState().add(delivered());
     mocks.sandboxes = [
@@ -7131,6 +7171,29 @@ describe("a task with no chat whose message came back to its own composer on a s
       expect(toastSpies.show).not.toHaveBeenCalled();
     },
   );
+
+  it("updates the rested line in an empty strip only when its sandbox changes", async () => {
+    openTask(true, []);
+    messageBackOn(RESUME_TARGET);
+    sandboxListState.realRows = true;
+    const probe = sandboxReplyProbe(mocks.listSandboxes, [rowIn("suspended")]);
+    render(
+      <RunnerHostContext.Provider value={RUNNER_HOST}>
+        <QueryClientProvider client={new QueryClient()}>
+          {probe.measure(
+            <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />,
+          )}
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>,
+    );
+    const line = await screen.findByTestId(LINE);
+    await probe.equalReply();
+    expect(line.textContent).toContain(EXACT_SUSPENDED);
+    await probe.changeRows([rowIn("stopped")]);
+    expect(screen.getByTestId(LINE).textContent).toContain(EXACT_STOPPED);
+    expect(within(line).getByRole("button", { name: "Add bot" })).toBeTruthy();
+    expect(screen.queryByTestId("pending-sandbox-sends")).toBeNull();
+  });
 
   it("says it again after the draft is rehydrated as a reload would", async ({
     onTestFinished,

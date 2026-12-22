@@ -11,8 +11,11 @@ export interface RendererDecisionWaiter<TDecision> {
   readonly resolve: (decision: TDecision) => void;
   readonly reject: (error: Error) => void;
   timer: NodeJS.Timeout | undefined;
-  acknowledgedAtMs: number | undefined;
-  readonly answerTimeoutMs: number | undefined;
+  acknowledged: boolean;
+  retryReady: boolean;
+  readonly retryable: boolean;
+  sent: boolean;
+  requiredSnapshotRevision: number;
 }
 
 /**
@@ -98,7 +101,7 @@ export class RendererDecisionRequests<TDecision> {
     send: (windowId: string, requestId: string) => boolean,
     options: {
       readonly requireReady: boolean;
-      readonly answerTimeoutMs?: number;
+      readonly retryable: boolean;
     },
   ): Promise<TDecision> {
     if (target === null) {
@@ -121,29 +124,38 @@ export class RendererDecisionRequests<TDecision> {
         this.onAbandoned?.(waiter);
         waiter.reject(new Error(this.messages.notAcknowledged));
       }, this.serviceAckTimeoutMs);
-      this.waiters.push({
+      const waiter: RendererDecisionWaiter<TDecision> = {
         requestId,
         windowId: target.windowId,
         resolve,
         reject,
         timer: serviceTimer,
-        acknowledgedAtMs: undefined,
-        answerTimeoutMs: options.answerTimeoutMs,
-      });
+        acknowledged: false,
+        retryReady: false,
+        retryable: options.retryable,
+        sent: false,
+        requiredSnapshotRevision: 0,
+      };
+      this.waiters.push(waiter);
       this.revealTarget(target.windowId);
+      if (!this.waiters.includes(waiter)) {
+        return;
+      }
+      waiter.sent = true;
       if (send(target.windowId, requestId)) {
         return;
       }
-      const waiter = this.remove(requestId);
-      if (waiter !== null) {
-        waiter.reject(new Error(this.messages.cannotReceive));
+      const removed = this.remove(requestId);
+      if (removed !== null) {
+        removed.reject(new Error(this.messages.cannotReceive));
       }
     });
   }
 
   /**
-   * The window started servicing `requestId`: the ack timer stops, and the
-   * optional answer timer starts. Duplicate acknowledgements cannot extend it.
+   * The window started servicing `requestId`: the ack timer stops, and a
+   * retryable prompt becomes eligible for explicit retry after the ack grace
+   * window without ever timing out on a responsive user.
    */
   acknowledge(windowId: string, requestId: string): boolean {
     const waiter = this.waiters.find(
@@ -152,20 +164,15 @@ export class RendererDecisionRequests<TDecision> {
     if (waiter === undefined) {
       return false;
     }
-    if (waiter.acknowledgedAtMs !== undefined) return true;
-    waiter.acknowledgedAtMs = Date.now();
+    if (waiter.acknowledged) return true;
+    waiter.acknowledged = true;
     clearTimeout(waiter.timer);
-    waiter.timer =
-      waiter.answerTimeoutMs === undefined
-        ? undefined
-        : setTimeout(() => {
-            const expired = this.remove(requestId);
-            if (expired === null) return;
-            this.onAbandoned?.(expired);
-            expired.reject(
-              new Error("Renderer did not answer the window close question"),
-            );
-          }, waiter.answerTimeoutMs);
+    waiter.timer = waiter.retryable
+      ? setTimeout(() => {
+          waiter.retryReady = true;
+          waiter.timer = undefined;
+        }, this.serviceAckTimeoutMs)
+      : undefined;
     return true;
   }
 
@@ -199,6 +206,52 @@ export class RendererDecisionRequests<TDecision> {
     return waiter;
   }
 
+  /** The active sent request id waiting on `windowId`, if any. */
+  activeRequestId(windowId: string): string | null {
+    return (
+      this.waiters.find((entry) => entry.windowId === windowId && entry.sent)
+        ?.requestId ?? null
+    );
+  }
+
+  /**
+   * Raises the minimum snapshot revision a discard decision must carry for
+   * `requestId` so a click on an older displayed task list cannot discard a
+   * newly reported task unseen.
+   */
+  setRequiredSnapshotRevision(
+    windowId: string,
+    requestId: string,
+    revision: number,
+  ): void {
+    const waiter = this.waiters.find(
+      (entry) => entry.windowId === windowId && entry.requestId === requestId,
+    );
+    if (waiter !== undefined && revision > waiter.requiredSnapshotRevision) {
+      waiter.requiredSnapshotRevision = revision;
+    }
+  }
+
+  /**
+   * Resolve `windowId`'s pending request with `decision` and notify the
+   * renderer that the prompt is withdrawn (when it was already sent).
+   */
+  resolveWindowAndWithdraw(windowId: string, decision: TDecision): boolean {
+    const waiterIndex = this.waiters.findIndex(
+      (entry) => entry.windowId === windowId,
+    );
+    if (waiterIndex === -1) {
+      return false;
+    }
+    const waiter = this.waiters.splice(waiterIndex, 1)[0];
+    clearTimeout(waiter.timer);
+    if (waiter.sent) {
+      this.onAbandoned?.(waiter);
+    }
+    waiter.resolve(decision);
+    return true;
+  }
+
   /** Reject `windowId`'s pending request with `error`. */
   rejectWindow(windowId: string, error: Error): void {
     this.rejectWhere((waiter) => waiter.windowId === windowId, error);
@@ -212,13 +265,10 @@ export class RendererDecisionRequests<TDecision> {
     );
   }
 
-  retryTimedDecision(windowId: string): void {
+  retryAcknowledgedDecision(windowId: string): void {
     this.rejectWhere(
       (waiter) =>
-        waiter.windowId === windowId &&
-        waiter.answerTimeoutMs !== undefined &&
-        waiter.acknowledgedAtMs !== undefined &&
-        Date.now() - waiter.acknowledgedAtMs >= this.serviceAckTimeoutMs,
+        waiter.windowId === windowId && waiter.retryable && waiter.retryReady,
       new Error("Window close requested again"),
     );
   }
@@ -257,7 +307,9 @@ export class RendererDecisionRequests<TDecision> {
         continue;
       }
       clearTimeout(waiter.timer);
-      this.onAbandoned?.(waiter);
+      if (waiter.sent) {
+        this.onAbandoned?.(waiter);
+      }
       waiter.reject(error);
     }
     this.waiters.length = 0;

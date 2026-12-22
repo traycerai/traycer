@@ -131,7 +131,7 @@ describe("openAgentChat", () => {
   it("opens the agent's chat as a tab of a threads pane it makes beside the bot, when the task has none", () => {
     const tabId = openBotsOnly();
 
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}), null);
 
     expect(layoutOf(tabId)).toEqual([
       { role: "bots", chats: ["bot-1"] },
@@ -147,7 +147,7 @@ describe("openAgentChat", () => {
   it("joins the task's existing threads pane rather than making another, and leaves the bots pane alone", () => {
     const tabId = openBotsAndThreads();
 
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}), null);
 
     expect(layoutOf(tabId)).toEqual([
       { role: "bots", chats: ["bot-1"] },
@@ -159,7 +159,7 @@ describe("openAgentChat", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
     expect(canvasOf(tabId).root).toBeNull();
 
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}), null);
 
     expect(layoutOf(tabId)).toEqual([{ role: "threads", chats: ["agent-1"] }]);
   });
@@ -167,14 +167,14 @@ describe("openAgentChat", () => {
   it("focuses the tab already open for the agent rather than opening a second", () => {
     const tabId = openBotsAndThreads();
 
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}), null);
     // Another tab takes the pane's focus, then the same agent is pressed again.
     useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, {
       ...THREAD_TILE,
       id: "thread-2",
       instanceId: "inst-thread-2",
     });
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}), null);
 
     expect(tilesOf(tabId, "agent-1")).toHaveLength(1);
     const canvas = canvasOf(tabId);
@@ -186,8 +186,8 @@ describe("openAgentChat", () => {
   it("opens two different agents as two tabs of the one pane", () => {
     const tabId = openBotsOnly();
 
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({ id: "agent-2" }));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}), null);
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({ id: "agent-2" }), null);
 
     expect(layoutOf(tabId)).toEqual([
       { role: "bots", chats: ["bot-1"] },
@@ -198,7 +198,12 @@ describe("openAgentChat", () => {
   it("names an untitled chat Untitled worker, and one with no host on the session's", () => {
     const tabId = openBotsOnly();
 
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({ title: "", hostId: null }));
+    openAgentChat(
+      TASK_ID,
+      SESSION_HOST,
+      agentRow({ title: "", hostId: null }),
+      null,
+    );
 
     expect(tilesOf(tabId, "agent-1")[0]).toMatchObject({
       name: "Untitled worker",
@@ -218,11 +223,13 @@ describe("openAgentChat", () => {
         hostId: SANDBOX_HOST,
         userId: "env_team",
       }),
+      null,
     );
     openAgentChat(
       TASK_ID,
       SESSION_HOST,
       agentRow({ id: "other-agent", userId: "env_team" }),
+      null,
     );
 
     expect(tilesOf(tabId, "sandbox-agent")[0]).toMatchObject({
@@ -239,7 +246,7 @@ describe("openAgentChat", () => {
     );
     registerNestedFocusNavigation(navigate);
 
-    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}));
+    openAgentChat(TASK_ID, SESSION_HOST, agentRow({}), null);
 
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate.mock.calls[0][0]).toBe(TASK_ID);
@@ -249,7 +256,7 @@ describe("openAgentChat", () => {
   });
 
   it("opens nothing for a task with no open tab", () => {
-    openAgentChat("no-such-task", SESSION_HOST, agentRow({}));
+    openAgentChat("no-such-task", SESSION_HOST, agentRow({}), null);
 
     expect(Object.keys(useEpicCanvasStore.getState().canvasByTabId)).toEqual(
       [],

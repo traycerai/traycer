@@ -1,0 +1,230 @@
+import { useState } from "react";
+import { Bell } from "lucide-react";
+import type { NotificationWatchMode } from "@traycer/protocol/host/notifications/contracts";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogHeader,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectItem,
+  SelectTrigger,
+  SelectContent,
+  SelectValue,
+} from "@/components/ui/select";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { useHostQuery, useHostMutation } from "@/hooks/host/use-host-query";
+import type { HostRpcRegistry } from "@/lib/host";
+import { notificationsMutationKeys } from "@/lib/query-keys";
+
+const method = "host.notifications.watch";
+const choices: Record<NotificationWatchMode, string> = {
+  automatic: "Automatic",
+  watch: "Watch",
+  mentions: "Mentions only",
+  mute: "Mute",
+};
+
+export function NotificationWatchDialog({
+  epicId,
+}: {
+  readonly epicId: string;
+}) {
+  const hostId = useEpicSessionHostId();
+  const supported = useHostSupportsMethod(hostId, method);
+  if (!supported || hostId === null) return null;
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Notification settings"
+        >
+          <Bell />
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Notification settings</DialogTitle>
+          <DialogDescription>
+            You automatically watch tasks and factories you create and threads
+            you join. A mention alerts you once.
+          </DialogDescription>
+        </DialogHeader>
+        <WatchScope epicId={epicId} hostId={hostId} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function WatchScope({
+  epicId,
+  hostId,
+}: {
+  readonly epicId: string;
+  readonly hostId: string;
+}) {
+  const chats = useEpicStore((state) => state.chats);
+  const [scope, setScope] = useState("task");
+  const selected = scope === "task" ? undefined : chats.byId[scope];
+  const target = selected?.hostId ?? hostId;
+  let description = "Watch for updates and new threads.";
+  if (selected?.chatKind === "bot") {
+    description = "Watch for replies across this bot’s threads.";
+  } else if (selected?.chatKind === "thread") {
+    description = "This setting takes priority over the bot and task settings.";
+  }
+  return (
+    <>
+      <Select value={selected?.id ?? "task"} onValueChange={setScope}>
+        <SelectTrigger aria-label="Notifications for" className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="task">This task or factory</SelectItem>
+          {chats.allIds.map((id) => {
+            const chat = chats.byId[id];
+            if (chat.chatKind !== "thread" && chat.chatKind !== "bot")
+              return null;
+            return (
+              <SelectItem key={id} value={id}>
+                {chat.chatKind === "bot" ? "Bot" : "Thread"} ·{" "}
+                {chat.title || "Untitled"}
+              </SelectItem>
+            );
+          })}
+        </SelectContent>
+      </Select>
+      <p className="text-sm text-muted-foreground">{description}</p>
+      <WatchMode
+        key={JSON.stringify([target, epicId, scope])}
+        hostId={target}
+        epicId={epicId}
+        chatId={selected?.id ?? null}
+      />
+    </>
+  );
+}
+
+function WatchMode({
+  epicId,
+  hostId,
+  chatId,
+}: {
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly chatId: string | null;
+}) {
+  const client = useHostClientForHostId(hostId);
+  const supported = useHostSupportsMethod(hostId, method);
+  const current = useHostQuery<HostRpcRegistry, typeof method>({
+    client,
+    method,
+    params: { epicId, chatId },
+    cacheKeyIdentity: undefined,
+    options: { enabled: supported && client !== null },
+  });
+  const save = useHostMutation<
+    HostRpcRegistry,
+    typeof method,
+    unknown,
+    NotificationWatchMode
+  >({
+    client,
+    method,
+    mapVariables: (mode) => ({ epicId, chatId, mode }),
+    options: {
+      mutationKey: notificationsMutationKeys.watch(),
+      scope: { id: JSON.stringify([method, hostId, epicId, chatId]) },
+      onSuccess: async () => {
+        await current.refetch();
+      },
+    },
+  });
+  if (!supported || client === null)
+    return (
+      <p role="alert">
+        Notification settings are unavailable on this computer.
+      </p>
+    );
+  if (current.isError)
+    return (
+      <>
+        <p role="alert">Couldn’t load notification settings.</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={current.isFetching}
+          onClick={() => {
+            void current.refetch();
+          }}
+        >
+          Try again
+        </Button>
+      </>
+    );
+  if (!current.data)
+    return (
+      <p role="status">
+        Loading settings{" "}
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      </p>
+    );
+  return (
+    <>
+      <Select
+        value={current.data.mode}
+        disabled={save.isPending}
+        onValueChange={(value) => {
+          if (
+            value === "automatic" ||
+            value === "watch" ||
+            value === "mentions" ||
+            value === "mute"
+          )
+            save.mutate(value);
+        }}
+      >
+        <SelectTrigger aria-label="Notification level" className="w-full">
+          <SelectValue />
+          {save.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+        </SelectTrigger>
+        <SelectContent>
+          {Object.entries(choices).map(([id, label]) => (
+            <SelectItem key={id} value={id}>
+              {label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p className="text-sm text-muted-foreground">
+        Mute silences mentions too. Choose Automatic to reset your preference.
+      </p>
+      {save.isError ? (
+        <p role="alert">Couldn’t save your notification settings. Try again.</p>
+      ) : null}
+    </>
+  );
+}

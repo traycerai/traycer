@@ -11,11 +11,6 @@ import {
   type OwedBodyWork,
 } from "./runtime/worker/owed-body-work";
 import {
-  canApplyBodyEdit,
-  deferUntilUnsyncedExitFenceReleased,
-  runEpicWrite,
-} from "@/lib/windows/unsynced-exit-fence";
-import {
   SUPERSEDED_BODY_GRANT,
   type ConfirmedChatMutation,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -1563,6 +1558,12 @@ export interface OpenEpicStoreHandle {
     observer: (event: RendererBodyCutEvent) => void,
   ) => () => void;
   readonly hasUnattributedWork?: () => boolean;
+  /**
+   * True when the live renderer holds memory-only body edits with no worker
+   * replica or held-body journal cut (dropped/pending non-named body updates
+   * or uncaptured named-body renderer work) that a relaunch would destroy.
+   */
+  readonly hasUnsyncableBodyWork?: () => boolean;
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
@@ -2938,9 +2939,7 @@ export function createOpenEpicStore(
     mutation: EpicMutation,
   ): Promise<EpicMutationResult> => {
     try {
-      return await runEpicWrite(() =>
-        runtime.port.call("mutation/apply", mutation, NO_TRANSFER),
-      );
+      return await runtime.port.call("mutation/apply", mutation, NO_TRANSFER);
     } catch (cause: unknown) {
       // A DISPOSED session answers INERT, it does not reject.
       //
@@ -5615,14 +5614,6 @@ export function createOpenEpicStore(
     );
   }
 
-  /** Runs `send` when the exit seal that holds this edit is released. */
-  function afterUnsyncedExitFence<T>(send: () => Promise<T>): Promise<T> {
-    const released = new Promise<void>((resolve) => {
-      if (!deferUntilUnsyncedExitFenceReleased(resolve)) resolve();
-    });
-    return released.then(send);
-  }
-
   function dispatchBodyUpdate(
     docKey: string,
     update: Uint8Array,
@@ -5646,7 +5637,7 @@ export function createOpenEpicStore(
     const localSequence = nextBodyLocalSequence++;
     bodySequenceByDocKey.set(docKey, localSequence);
     // The edit is already in main's live doc, so it counts as new unsynced
-    // work now, whichever way it goes out and even while an exit seal holds it.
+    // work immediately.
     storeApi?.setState((state) => ({
       localBodyEditRevision: state.localBodyEditRevision + 1,
     }));
@@ -5667,8 +5658,8 @@ export function createOpenEpicStore(
     // below.
     notePendingBodyUpdate(dispatchedGeneration);
     publishDirtyState();
-    const send = () =>
-      runtime.port.call(
+    const pending = runtime.port
+      .call(
         "body/update",
         {
           docKey,
@@ -5677,16 +5668,7 @@ export function createOpenEpicStore(
           update,
         },
         NO_TRANSFER,
-      );
-    const pending = (
-      canApplyBodyEdit()
-        ? send()
-        : afterUnsyncedExitFence(() => {
-            if (bodyDocGenerationByDocKey.get(docKey) !== dispatchedGeneration)
-              throw new Error("the document was replaced under a held edit");
-            return send();
-          })
-    )
+      )
       .then((answer) => {
         if (answer.outcome.kind !== "dropped") return;
         markBodyUpdateRefused(docKey, dispatchedGeneration);
@@ -6356,10 +6338,8 @@ export function createOpenEpicStore(
            * on the way here.
            */
           enqueueWriteCommand: async (intent) => {
-            const answer = await runEpicWrite(() =>
-              callOrNullOnTeardown(() =>
-                runtime.port.call("command/enqueue", { intent }, NO_TRANSFER),
-              ),
+            const answer = await callOrNullOnTeardown(() =>
+              runtime.port.call("command/enqueue", { intent }, NO_TRANSFER),
             );
             // `null` is the queue's own REFUSAL, and a torn-down session is a
             // refusal too - it minted no id and recorded nothing. Pre-flip
@@ -7299,6 +7279,13 @@ export function createOpenEpicStore(
       return (
         (workerReplicaIsDirty &&
           !store.getState().locallyDivergentRoomIds?.length) ||
+        refusedBodyUpdateDocKeys.size > 0 ||
+        pendingBodyUpdateCallCountByGeneration.size > 0 ||
+        namedBodies.hasUncapturedRendererWork(() => true)
+      );
+    },
+    hasUnsyncableBodyWork: () => {
+      return (
         refusedBodyUpdateDocKeys.size > 0 ||
         pendingBodyUpdateCallCountByGeneration.size > 0 ||
         namedBodies.hasUncapturedRendererWork(() => true)

@@ -1,5 +1,6 @@
-import { type ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { resourceDisplayLifecycle } from "@/lib/resources/resource-display-lifecycle";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
 interface RunnerHostProviderProps {
@@ -16,6 +17,11 @@ interface RunnerHostProviderProps {
  * no error boundary - if mount reached this provider, the host is ready.
  */
 export function RunnerHostProvider(props: RunnerHostProviderProps) {
+  useLayoutEffect(() => {
+    resourceDisplayLifecycle.install(props.runnerHost);
+  }, [props.runnerHost]);
+  useLayoutEffect(() => () => resourceDisplayLifecycle.dispose(), []);
+
   return (
     <RunnerHostContext.Provider value={props.runnerHost}>
       {props.children}

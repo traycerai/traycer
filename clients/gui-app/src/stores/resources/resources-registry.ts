@@ -1,5 +1,5 @@
-import { useCallback, useSyncExternalStore } from "react";
-import { create, useStore } from "zustand";
+import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
+import { create, createStore, useStore } from "zustand";
 import {
   areResourcesSuspended,
   subscribeResourcesSuspension,
@@ -80,6 +80,12 @@ export interface GlobalResourceProjection {
   readonly entries: readonly GlobalResourceEpicEntry[];
 }
 
+export type ResourceHeader = Pick<
+  GlobalResourceProjection,
+  "hostId" | "sampledAt" | "app" | "hostTree"
+>;
+type EntryHeader = Omit<ResourceHeader, "hostId">;
+
 /** Nothing tracked, from nowhere — a stand-in when no stream may be read. */
 export const EMPTY_GLOBAL_RESOURCE_PROJECTION: GlobalResourceProjection = {
   hostId: null,
@@ -98,6 +104,7 @@ class ResourcesRegistry {
   private readonly listeners = new Set<() => void>();
   private readonly globalListeners = new Set<() => void>();
   private globalVersion = 0;
+  private header: ResourceHeader | null = null;
   /** Holders currently asking for interactive global cadence. */
   private interactiveGlobalDemands = 0;
   /**
@@ -135,10 +142,65 @@ class ResourcesRegistry {
   }
 
   private notifyGlobal(): void {
+    this.header = null;
     this.globalVersion += 1;
     for (const listener of Array.from(this.globalListeners)) {
       listener();
     }
+  }
+
+  /** A closed trigger only needs totals. Leave owner grouping to the panel. */
+  getResourceHeader(binding: {
+    readonly client: object | null;
+    readonly precheck: boolean;
+  }): ResourceHeader | null {
+    // A replacement transport can render before the old lease's passive
+    // cleanup. An unsupported probe supplies no data, so only the epic
+    // leases need to match the client in that case.
+    const entry = this.usableGlobalEntry();
+    const token = entry?.clientToken;
+    if (
+      typeof token === "object" &&
+      token !== null &&
+      "transport" in token &&
+      token.transport !== binding.client
+    )
+      return null;
+    if (entry) {
+      if (binding.precheck) return null;
+    } else {
+      if (this.entries.size === 0) return EMPTY_GLOBAL_RESOURCE_PROJECTION;
+      // Epic leases use the client directly, or a factory in lieu of a
+      // transport when the renderer is running with a stream override.
+      for (const { clientToken } of this.entries.values()) {
+        if (
+          clientToken !== binding.client &&
+          !(binding.client === null && typeof clientToken === "function")
+        )
+          return null;
+      }
+    }
+    return this.getLiveResourceHeader();
+  }
+
+  getLiveResourceHeader(): ResourceHeader {
+    if (this.header !== null) return this.header;
+    const entry = this.usableGlobalEntry();
+    if (entry !== null) {
+      const { sampledAt, app, hostTree } = entry.handle.store.getState();
+      this.header = { hostId: entry.hostId, sampledAt, app, hostTree };
+    } else {
+      const entries = [...this.entries.values()];
+      const attribution = hostAttribution(entries);
+      this.header =
+        attribution.kind === "mixed"
+          ? EMPTY_GLOBAL_RESOURCE_PROJECTION
+          : fallbackHeader(
+              attribution.hostId,
+              entries.map(({ handle }) => handle.store.getState()),
+            );
+    }
+    return this.header;
   }
 
   getGlobalProjection(): GlobalResourceProjection {
@@ -181,22 +243,9 @@ class ResourcesRegistry {
       };
     });
     const owners = entries.flatMap((entry) => entry.owners);
-    const app = latestAppSnapshot(entries);
-    const hostTree = latestHostTreeSnapshot(entries);
-    const other = latestOtherSnapshot(entries);
-    const sampledAt = Math.max(
-      app?.sampledAt ?? 0,
-      ...entries.map((entry) => entry.sampledAt ?? 0),
-    );
     const projection = {
-      // The fallback aggregates the per-epic leases' entries, which all ride
-      // one transport and so agree on a host. A disagreeing set never reaches
-      // here — it returned empty above.
-      hostId: attribution.hostId,
-      sampledAt: sampledAt > 0 ? sampledAt : null,
-      app,
-      hostTree,
-      other,
+      ...fallbackHeader(attribution.hostId, entries),
+      other: latestOtherSnapshot(entries),
       // A per-epic restricted aggregate means "outside this epic". Combining
       // one of those with the fallback's already-combined visible owners would
       // count the same trees twice and relabel them Restricted. Only a real
@@ -527,8 +576,25 @@ function hostAttribution(
   return { kind: "sole", hostId: [...hostIds][0] ?? null };
 }
 
+function fallbackHeader(
+  hostId: string | null,
+  entries: readonly EntryHeader[],
+): ResourceHeader {
+  const app = latestAppSnapshot(entries);
+  const sampledAt = Math.max(
+    app?.sampledAt ?? 0,
+    ...entries.map((entry) => entry.sampledAt ?? 0),
+  );
+  return {
+    hostId,
+    sampledAt: sampledAt > 0 ? sampledAt : null,
+    app,
+    hostTree: latestHostTreeSnapshot(entries),
+  };
+}
+
 function latestAppSnapshot(
-  entries: readonly GlobalResourceEpicEntry[],
+  entries: readonly EntryHeader[],
 ): AppResourceUsage | null {
   let latest: AppResourceUsage | null = null;
   for (const entry of entries) {
@@ -545,12 +611,12 @@ function latestAppSnapshot(
 // object (with its old timestamp) when display values are unchanged, so the
 // nested `sampledAt` can lag the frame that actually delivered it.
 function latestHostTreeSnapshot(
-  entries: readonly GlobalResourceEpicEntry[],
+  entries: readonly EntryHeader[],
 ): HostTreeResourceUsage | null {
   const latest = entries
     .filter((entry) => entry.hostTree !== null)
     .reduce(
-      (best: GlobalResourceEpicEntry | null, entry) =>
+      (best: EntryHeader | null, entry) =>
         best === null || (entry.sampledAt ?? 0) > (best.sampledAt ?? 0)
           ? entry
           : best,
@@ -668,7 +734,15 @@ export function useGlobalResourcesScopeSupport(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+// Only the Resources panel consumes the full projection. Count committed
+// readers, so a notice, a trigger and an abandoned render never count.
+export const resourcePanelReaders = createStore<number>(() => 0);
+
 export function useGlobalResourceProjection(): GlobalResourceProjection {
+  useLayoutEffect(() => {
+    resourcePanelReaders.setState((count) => count + 1);
+    return () => resourcePanelReaders.setState((count) => count - 1);
+  }, []);
   const subscribe = useCallback(
     (onChange: () => void) => resourcesRegistry.subscribeGlobal(onChange),
     [],

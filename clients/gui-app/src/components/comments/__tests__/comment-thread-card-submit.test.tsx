@@ -295,6 +295,7 @@ function cardElement(
           artifactType="spec"
           artifactId={ARTIFACT_ID}
           thread={threadToRender}
+          pinNumber={null}
           currentUserId="user-1"
           canModerate={false}
           isExpanded={isExpanded}
@@ -920,6 +921,7 @@ describe("<CommentThreadCard /> sharing a draft across two mounted instances", (
         artifactType="canvas"
         artifactId={ARTIFACT_ID}
         thread={thread}
+        pinNumber={null}
         currentUserId="user-1"
         canModerate={false}
         isExpanded

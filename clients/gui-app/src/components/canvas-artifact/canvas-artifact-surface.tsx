@@ -11,6 +11,11 @@ import {
   describeVersionSkew,
 } from "@/lib/host/version-skew-copy";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
+import {
+  readStreamClientIdentity,
+  readStreamClientViewerGeneration,
+} from "@/lib/host/stream-runtime-context";
+import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -43,6 +48,7 @@ export interface CanvasErrorAttachment extends CanvasPageError {
   readonly boardPath: string;
 }
 interface CanvasArtifactSurfaceProps {
+  readonly editorId?: string;
   readonly viewOnly?: boolean;
   readonly onAddError?: (error: CanvasErrorAttachment) => void;
   readonly epicId: string;
@@ -227,10 +233,26 @@ function RecordsCanvasSurface({
   readonly onRetry: () => void;
 }) {
   const streamBinding = useSurfaceHostStreamBinding(hostId);
+  const client = useTabHostClient();
+  const stream = streamBinding?.wsStreamClient;
+  const owner = () =>
+    remoteAwareOwnerIdentityKey(
+      client?.getActiveHost() ?? null,
+      client?.getRequestContextUserId() ?? null,
+    );
   const store = useRecordsCanvasLayout(
     streamBinding?.wsStreamClient ?? null,
     props.epicId,
     props.artifactId,
+    {
+      retain: streamBinding?.retain ?? null,
+      editorId: props.editorId ?? null,
+      viewOnly: props.viewOnly === true,
+      hostId: streamBinding?.hostId ?? null,
+      identity: stream ? (readStreamClientIdentity(stream) ?? owner()) : null,
+      generation: stream ? readStreamClientViewerGeneration(stream) : null,
+      owner,
+    },
   );
   if (store?.hasOpenFailed()) {
     const failure = canvasOpenError(store.openFailureReason(), hostId);

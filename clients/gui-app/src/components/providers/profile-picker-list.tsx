@@ -50,13 +50,37 @@ function sectionsBelowFold(scroller: HTMLElement): string {
   return parts.join(" · ");
 }
 
-/** Re-reads the fold whenever the list changes size or its rows change. */
+/** Rows a long list opens with; the next row shows half, so the list reads as scrollable. */
+const OPEN_ROWS = 5;
+/** How far the cut reaches into that row at most: through its name, even when a second line sits below. */
+const CUT_DEPTH_PX = 16;
+
+/** Caps a list of more than six profiles partway through its sixth row, wherever the section lines fall. */
+function capToOpenRows(scroller: HTMLElement): void {
+  const rows = scroller.querySelectorAll<HTMLElement>("[data-profile-choice]");
+  const cut = rows.length > OPEN_ROWS + 1 ? rows[OPEN_ROWS] : null;
+  if (cut === null) {
+    scroller.style.maxHeight = "";
+    return;
+  }
+  // An unlaid-out row has no height to cut through.
+  if (cut.offsetHeight === 0) return;
+  // Layout offsets from the scroller, so the menu's opening zoom and the
+  // scroll position leave the cap unchanged.
+  const depth = Math.min(cut.offsetHeight / 2, CUT_DEPTH_PX);
+  scroller.style.maxHeight = `${String(cut.offsetTop + depth)}px`;
+}
+
+/** Sizes the list and re-reads the fold whenever the list changes size or its rows change. */
 function watchFold(
   scroller: HTMLDivElement | null,
   onChange: (below: string) => void,
 ): (() => void) | undefined {
   if (scroller === null) return undefined;
-  const read = (): void => onChange(sectionsBelowFold(scroller));
+  const read = (): void => {
+    capToOpenRows(scroller);
+    onChange(sectionsBelowFold(scroller));
+  };
   const resized = new ResizeObserver(read);
   resized.observe(scroller);
   // A row can change section without changing the list's height.
@@ -184,7 +208,7 @@ export function ProfilePickerList(props: {
       </div>
       <div
         ref={foldRef}
-        className="min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
+        className="relative min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
         onScroll={(event) => setBelow(sectionsBelowFold(event.currentTarget))}
       >
         {main.map((profile) => props.renderRow(profile, showHints, false))}

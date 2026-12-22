@@ -1,3 +1,4 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   useCallback,
   useEffect,
@@ -24,6 +25,7 @@ import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate"
 import {
   useHostScope,
   useHostScopeFor,
+  useStillLocalHostScope,
   WINDOW_HOST_SELECTION,
   type HostScopeSelection,
   type SettingsHostScope,
@@ -41,6 +43,7 @@ import {
   HostsBatchUpdateStatusSummary,
 } from "@/components/settings/hosts/hosts-batch-update-dialog";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
   HostsListNavigationContext,
@@ -85,7 +88,6 @@ import {
 import { useEnvironmentItemsByIdQuery } from "@/hooks/environment/use-provider-environment-items";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   configurationOf,
@@ -100,7 +102,6 @@ import {
   type HostPageReturn,
   type HostProviderSegment,
 } from "@/stores/settings/hosts-page-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
@@ -320,6 +321,7 @@ function useHostsPageInventory(
     enabled: resolvedEnvironmentId !== null,
     poll: true,
   });
+  const listedHosts = environmentReadData(hostListQuery);
   const overridesSummaryQuery = useHostOverridesSummaryQuery({
     environmentId: resolvedEnvironmentId,
     enabled: resolvedEnvironmentId !== null,
@@ -352,7 +354,7 @@ function useHostsPageInventory(
         ? { envHosts: [], stillLocalHosts: [], latestVersion: null }
         : buildHostsPageRows({
             isTeamEnvironment: isTeamPick,
-            envRecords: hostListQuery.data?.hosts ?? [],
+            envRecords: listedHosts?.hosts ?? [],
             fallbackMembers: isPersonalPick ? membership.hosts : [],
             stillLocalRows,
             scopeHosts: globalScope.hosts,
@@ -361,7 +363,7 @@ function useHostsPageInventory(
           }),
     [
       globalScope.hosts,
-      hostListQuery.data?.hosts,
+      listedHosts?.hosts,
       isLocalPick,
       isPersonalPick,
       isTeamPick,
@@ -390,8 +392,8 @@ function useHostsPageInventory(
     return byId;
   }, [globalScope.hosts, envHosts, stillLocalHosts, localHost]);
   const hostOsById = useMemo(
-    () => buildHostOsById(globalScope.hosts, hostListQuery.data?.hosts ?? []),
-    [globalScope.hosts, hostListQuery.data?.hosts],
+    () => buildHostOsById(globalScope.hosts, listedHosts?.hosts ?? []),
+    [globalScope.hosts, listedHosts?.hosts],
   );
 
   const personalEmptyAnswered = isPersonalEmptyAnswered({
@@ -673,7 +675,14 @@ function useHostsSelectionAndDetailScope(input: {
   });
   const selectedRow =
     selectedHostId === null ? null : (rowById.get(selectedHostId) ?? null);
-  const activeStillLocalRow = selectedRow?.isStillLocal ? selectedRow : null;
+  // A saved Personal computer with unreadable status also appears under Still
+  // local. Keep its offline details and Retry action. A live preview would
+  // remount the failed status read every time the fallback row appears.
+  const activeStillLocalRow =
+    selectedRow?.isStillLocal &&
+    !(scope.shownFromRow && selectedRow.hostId === scope.hostId)
+      ? selectedRow
+      : null;
 
   const stillLocalSelection = useMemo<HostScopeSelection>(
     () => ({
@@ -685,27 +694,20 @@ function useHostsSelectionAndDetailScope(input: {
     }),
     [activeStillLocalRow?.hostId, setStillLocalSelectedId],
   );
-  const rawStillLocalScope = useHostScopeFor(stillLocalSelection);
-
-  const detailScope: SettingsHostScope = useMemo(
-    () =>
-      activeStillLocalRow === null
-        ? scope
-        : {
-            ...rawStillLocalScope,
-            shownFromRow: false,
-            waitingPersonalHost: false,
-            accountListsAnswered: scope.accountListsAnswered,
-          },
-    [activeStillLocalRow, rawStillLocalScope, scope],
-  );
+  const stillLocalScope = useStillLocalHostScope(stillLocalSelection);
+  const detailScope = activeStillLocalRow === null ? scope : stillLocalScope;
 
   useEffect(() => {
     if (inventory.isLocalPick || activeStillLocalRow !== null) return;
     if (candidateRows.length === 0) return;
-    // A saved computer that left this configuration or still awaits its own
-    // status keeps its choice until the person forgets it or picks another.
-    if (scope.vanishedSelection !== null || scope.waitingPersonalHost) return;
+    // An explicit open can still be waiting on an account row even when
+    // Personal has no saved choice. Auto-selecting would cancel that request.
+    if (
+      scope.shownFromRow ||
+      scope.vanishedSelection !== null ||
+      scope.waitingPersonalHost
+    )
+      return;
     const currentInCandidates =
       scope.hostId !== null &&
       candidateRows.some((row) => row.hostId === scope.hostId);
@@ -1112,7 +1114,6 @@ function buildOverviewPageContext(input: {
     onOpenStillLocalSettings,
     ...duplicateIdentity(inventory, selectedRow),
     versionFacts: selectedRow?.versionFacts ?? null,
-    overrideEntries: selectedRow?.overrideEntries ?? [],
   };
 }
 
@@ -1146,7 +1147,7 @@ function HostsPageDescription(props: {
   if (props.returnTo === null) {
     return props.subtitleText;
   }
-  const { section: destination, providerId, label } = props.returnTo;
+  const { section: destination, label } = props.returnTo;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
       <button
@@ -1154,18 +1155,6 @@ function HostsPageDescription(props: {
         data-testid="hosts-return-link"
         onClick={() => {
           props.onClearReturn();
-          if (destination === "providers" && providerId !== null) {
-            const match = ORDERED_PROVIDERS.find(
-              (entry) =>
-                entry.providerId === providerId ||
-                entry.harnessId === providerId,
-            );
-            if (match !== undefined) {
-              useProvidersFocusStore
-                .getState()
-                .setFocusHarnessId(match.harnessId);
-            }
-          }
           navigateToSettingsSection(destination);
         }}
         className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
@@ -1696,6 +1685,7 @@ function HostsPageBody(props: {
   return (
     <>
       <HostsPageLayout
+        notices={<HostKeyAlerts team={inventory.isTeamPick} />}
         showListPane={showListPane}
         isLocalPick={inventory.isLocalPick}
         isMobile={isMobile}

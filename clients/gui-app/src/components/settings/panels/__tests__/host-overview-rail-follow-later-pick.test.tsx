@@ -71,7 +71,10 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => reads.statuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: reads.statuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture: fixture, hostScopeOptionFixture: option } =

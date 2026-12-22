@@ -83,19 +83,21 @@ export function TeamGuide(): ReactNode {
     "environment.configuration.guide.get",
   );
   const needsHost = (
-    <TeamContentNeedsHost
-      content="guide"
-      teamName={name}
-      onPickHost={() => setPicking(true)}
-    />
-  );
-  return (
-    <section className="flex h-full min-h-0 flex-col gap-3 p-5">
+    <>
       <TeamViewingHostPicker
         open={picking}
         onOpenChange={setPicking}
         configurationName={name}
       />
+      <TeamContentNeedsHost
+        content="guide"
+        teamName={name}
+        onPickHost={() => setPicking(true)}
+      />
+    </>
+  );
+  return (
+    <section className="flex h-full min-h-0 flex-col gap-3 p-5">
       {scope.client === null ||
       environmentId === null ||
       supported === false ? (

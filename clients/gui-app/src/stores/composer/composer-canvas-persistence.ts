@@ -356,7 +356,7 @@ export function prepareCanvasPromotion(
     original: readonly BrowserAnnotationRecord[];
     current: readonly BrowserAnnotationRecord[];
   },
-): void {
+): (() => void) | undefined {
   if (!draftOwnerLifetimeCurrent(lifetime))
     throw new Error("Draft owner changed");
   const target = windowStorage();
@@ -377,6 +377,12 @@ export function prepareCanvasPromotion(
   else storage.setItem(slot, value);
   if (storage.getItem(slot) !== value)
     throw new Error("Could not save the draft's canvas cards");
+  return () => {
+    if (!draftOwnerLifetimeCurrent(lifetime) || storage.getItem(slot) !== value)
+      return;
+    if (raw === null) storage.removeItem(slot);
+    else storage.setItem(slot, raw);
+  };
 }
 
 /** A return merges its cards only after the shared row has been installed. */

@@ -87,7 +87,6 @@ function renderIcon(
       thread={null}
       worker={<span data-testid="worker-node" />}
       fallback={<span data-testid="existing-icon" />}
-      botStateTile={null}
     />,
     { wrapper: Session },
   );
@@ -126,7 +125,6 @@ describe("TaskChatTabIcon", () => {
           thread={<span data-testid="custom-thread-node" />}
           worker={<span data-testid="worker-node" />}
           fallback={<span data-testid="existing-icon" />}
-          botStateTile={null}
         />
       </EpicSessionContext.Provider>,
     );
@@ -161,21 +159,18 @@ describe("TaskChatTabIcon", () => {
             thread={null}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="bot-fallback" />}
-            botStateTile={null}
           />
           <TaskChatTabIcon
             tab={live("thread")}
             thread={null}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="thread-fallback" />}
-            botStateTile={null}
           />
           <TaskChatTabIcon
             tab={live("agent")}
             thread={null}
             worker={<WorkerMark className="size-3.5" />}
             fallback={<span data-testid="agent-fallback" />}
-            botStateTile={null}
           />
         </div>
       );

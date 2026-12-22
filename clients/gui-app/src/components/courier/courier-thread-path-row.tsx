@@ -409,6 +409,6 @@ function openPathThread(press: PathPress, thread: TaskChatRow): boolean {
   ) {
     return false;
   }
-  openThread(tile.taskId, row.id);
+  openThread(tile.taskId, row.id, null);
   return true;
 }

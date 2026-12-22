@@ -3,6 +3,7 @@ import { SettingsModalContent } from "@/components/settings/settings-modal-conte
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   beginRulesEditHandoff,
@@ -34,6 +35,7 @@ export const settingsOverlayModule: SystemOverlayModule<"settings"> = {
       useSettingsSearchStore.getState().beginRevealHandoff();
       beginRulesEditHandoff();
       useEnvironmentsPageStore.getState().beginHandoff();
+      useSettingsScopeStore.getState().beginHandoff();
     },
     // A refused promotion keeps the modal open, and no tab will take either
     // handoff: each ends here, so the modal's real close still resets.
@@ -41,6 +43,7 @@ export const settingsOverlayModule: SystemOverlayModule<"settings"> = {
       useSettingsSearchStore.getState().endRevealHandoff();
       cancelRulesEditHandoff();
       useEnvironmentsPageStore.getState().endHandoff();
+      useSettingsScopeStore.getState().endHandoff();
     },
   },
 };

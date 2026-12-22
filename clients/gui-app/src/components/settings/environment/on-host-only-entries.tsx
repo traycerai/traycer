@@ -244,7 +244,6 @@ export function OnHostOnlyServersLine(props: {
             returnTo: {
               section: "mcp-servers",
               label: "Connectors",
-              providerId: null,
             },
             hostFilter: null,
             hostFilterLabel: null,

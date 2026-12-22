@@ -620,7 +620,9 @@ describe("Variables and shells service variables", () => {
     expect(value.tagName).toBe("TEXTAREA");
     await userEvent.clear(value);
     await userEvent.type(value, "linux-after");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save for this team" }),
+    );
 
     await waitFor(() => {
       expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
@@ -673,7 +675,9 @@ describe("Variables and shells service variables", () => {
     });
     await userEvent.click(preview);
     const dialog = await screen.findByRole("dialog");
-    const save = within(dialog).getByRole("button", { name: "Save" });
+    const save = within(dialog).getByRole("button", {
+      name: "Save for this team",
+    });
     const remove = within(dialog).getByRole("button", {
       name: "Remove NODE_ENV",
     });
@@ -1459,7 +1463,9 @@ describe("Variables and shells service variables", () => {
       name: "Shell path",
     });
     fireEvent.change(shellPath, { target: { value: "/bin/fish" } });
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for this team" }),
+    );
 
     await waitFor(() => {
       expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
@@ -1540,12 +1546,13 @@ describe("Variables and shells service variables", () => {
       name: "Shell path",
     });
     expect(shellPath).toHaveProperty("value", "");
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    expect(
+      screen.getByRole("button", { name: "Save for this team" }),
+    ).toHaveProperty("disabled", true);
     fireEvent.change(shellPath, { target: { value: "/bin/fish" } });
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for this team" }),
+    );
 
     await waitFor(() => {
       expect(harness.paramsOf("environment.configuration.items.put")).toEqual([

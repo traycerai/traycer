@@ -9,6 +9,7 @@ import {
   SIDE_STRIP_MAX_WIDTH_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { HostKeyAlert } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
   buildHostsListPresentation,
@@ -105,7 +106,6 @@ function computer(input: {
     canUpdate: false,
     isQueuedForUpdate: false,
     versionFacts: null,
-    overrideEntries: [],
     hasDifferences: false,
   };
 }
@@ -171,6 +171,7 @@ const BODIES: HostOverviewTabBodies = {
     "Keeps running after you quit Traycer, so agents on this computer carry on.",
     "Version 2.0.0, installed from the Traycer release channel.",
   ]),
+  updates: textBody("updates", ["Updates"]),
   providers: textBody("providers", ["Providers"]),
   variables: textBody("variables", ["Variables & shell"]),
   worktrees: textBody("worktrees", [
@@ -221,6 +222,19 @@ export function HostsContent(): ReactNode {
       mobileDetailOpen={mobileDetailOpen}
       unresolved={false}
       title="Hosts"
+      notices={
+        params.has("blocked") ? (
+          <HostKeyAlert
+            host={{
+              hostId: "linux-vm",
+              displayName: "Linux VM",
+              canVerify: true,
+              staging: true,
+            }}
+            verify={() => Promise.resolve(false)}
+          />
+        ) : null
+      }
       description="in Personal · Studio-MacBook-Pro.local, build-box and 1 offline"
       headerAction={undefined}
       mobileListNotice={null}

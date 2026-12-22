@@ -124,7 +124,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       const callbacksBeforeManualRetry = canvas.canvasStreamCallbacks.length;
       fireEvent.click(
         await screen.findByRole("button", {
-          name: "Retry original computer",
+          name: "Retry",
         }),
       );
       await waitFor(() => {
@@ -345,9 +345,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(owner.store.getState().fatalClose?.code).toBe(
       "HOST_OLDER_THAN_DATA",
     );
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     const beforeUpgrade = canvas.canvasStreamCallbacks.length;
     act(() => {
       ownerVersion = "2.1.0";
@@ -369,9 +367,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     );
     expect(screen.getByText("here is the change")).not.toBeNull();
     const beforeRetry = canvas.canvasStreamCallbacks.length;
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(canvas.canvasStreamCallbacks).toHaveLength(beforeRetry + 1),
     );

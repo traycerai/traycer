@@ -1413,24 +1413,14 @@ describe("configuration access after the team-computer lift", () => {
     const probe = await screen.findByTestId("configuration-permission-probe");
     expect(probe.getAttribute("data-effective-role")).toBe("admin");
     expect(probe.getAttribute("data-can-edit")).toBe("true");
-    const listQuery = queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
-
     failEnvironmentList.current = true;
     await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.list"),
+      });
     });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
+    await screen.findByText("Couldn't read these settings.");
     expect(probe.getAttribute("data-can-edit")).toBe("false");
-    // The role is unknown, not lost: the page says the read failed.
-    expect(
-      await screen.findByText("Couldn't read these settings."),
-    ).toBeTruthy();
     expect(
       screen.queryByText("You can see Acme's settings but not change them."),
     ).toBeNull();
@@ -1466,19 +1456,13 @@ describe("configuration access after the team-computer lift", () => {
       expect(editor.hasAttribute("aria-readonly")).toBe(false);
     });
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
-    const listQuery = queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
-
     failEnvironmentList.current = true;
     await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.list"),
+      });
     });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
+    await screen.findByText("Couldn't read these settings.");
     await waitFor(() =>
       expect(
         screen

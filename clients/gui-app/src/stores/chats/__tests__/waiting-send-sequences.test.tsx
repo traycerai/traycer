@@ -135,6 +135,7 @@ describe("an opening the client sends itself, through the handoff's consumption"
         failedSendRestoration: state.failedSendRestoration,
         restorationHeld: false,
         deliveryMessageId: null,
+        openingSettled: false,
       },
     );
     expect(step).toEqual({

@@ -802,7 +802,11 @@ const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
     candidates: [],
     authPending: false,
     checkedAt: null,
-    apiKey: { supported: false, configured: false, source: null },
+    apiKey: {
+      supported: providerId === "claude-code",
+      configured: false,
+      source: null,
+    },
     auth: {
       status: "authenticated",
       badgeText: null,

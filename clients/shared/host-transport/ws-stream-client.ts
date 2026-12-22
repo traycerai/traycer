@@ -180,6 +180,11 @@ export interface WsStreamClientOptions<
    * to another host, and that host's credential must not reach this one.
    */
   readonly bearer: HostBearerSourceProvider;
+  /** Watched local streams only. Neither read may start a mint. */
+  readonly probeToken?: {
+    readonly heldRefused: () => boolean;
+    readonly ready: (signIn: OpenFrameBearerSource) => boolean;
+  };
   readonly localOpenAuth?: LocalOpenAuth;
   readonly door?: StreamDoorObserver;
   /** Told the refused socket's host instance when a bare refusal of the host-only token plans the person's sign-in (the released way). */
@@ -789,6 +794,7 @@ export class WsStreamClient<
       endpoint: this.options.endpoint,
       boundHostId: this.options.hostId,
       bearer: (hostId) => this.bearer(hostId, caller),
+      probeToken: this.options.probeToken,
       localOpenAuth: this.options.localOpenAuth,
       door: this.door,
       hosts: this.hosts,
@@ -1908,6 +1914,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
   readonly boundHostId: string | null;
   /** The client's bearer with this session already bound as the caller of any mint a read starts. */
   readonly bearer: (hostId: string) => OpenFrameBearerSource | null;
+  readonly probeToken: WsStreamClientOptions<Registry>["probeToken"];
   readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door a session reaches, fenced by host instance. */
   readonly door: InstanceDoor | undefined;
@@ -2193,6 +2200,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    */
   private probeNextOwner: HostInstance | null = null;
   private probing = false;
+  private probeSignIn: OpenFrameBearerSource | null = null;
   /**
    * Dials that chose a plan. A refresh that answers after its budget acts only
    * while this is still the count it was asked at: a later dial owns the plan
@@ -2454,6 +2462,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (this.disposed) {
       return;
     }
+    this.probeSignIn = null;
     this.teardownSocket(1000, reason);
     this.reconnectAttempt = 0;
     this.slowClientReconnectStreak = 0;
@@ -2808,6 +2817,15 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       (registering || this.probeNextOwner === dialedOwner) &&
       this.releasedPlan === "host-token";
     this.probeNextOwner = null;
+    this.probeSignIn =
+      this.probing &&
+      !registering &&
+      selected.hostId === boundHostId &&
+      this.config.probeToken !== undefined &&
+      released?.mayPresentSignIn() &&
+      !this.config.probeToken.heldRefused()
+        ? signInNow
+        : null;
     const bearer = this.wireBearer(selected.hostId);
     this.openFrameBearer = bearer;
     this.usesSessionGrant = false;
@@ -3880,9 +3898,41 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         this.redialWithSignInNow(owner, endpointUrl);
         return;
       }
+      // The placeholder stays on the wire even when a token arrives in the
+      // dial queue. Check before declineProbe forgets a held refusal.
+      const url = this.socketEndpointUrl;
+      const attempt = this.dialsStarted;
+      const ready =
+        !this.openAcknowledged &&
+        !retryable &&
+        reason !== "not_provisioned" &&
+        this.probeTokenReady();
       this.declineProbe(reason);
       this.teardownSocket(1000, "no-host-token-probe");
       this.dropAndReconnect(details);
+      // Status and backoff listeners can close, force a reconnect or move
+      // the endpoint. Consume this wait synchronously or leave it intact.
+      if (ready && owner !== null && probeUser !== undefined) {
+        const timer = this.backoffTimer;
+        const endpoint = this.config.endpoint();
+        if (
+          timer !== null &&
+          endpoint?.hostId === owner.hostId &&
+          endpoint.websocketUrl === url &&
+          this.config.hosts.isCurrent(owner) &&
+          !owner.registrationFor?.(probeUser)?.pending &&
+          this.probeTokenReady() &&
+          this.dialsStarted === attempt &&
+          this.backoffTimer === timer &&
+          !this.disposed &&
+          this.activeSocket === null &&
+          this.grantMintAbort === null
+        ) {
+          clearTimeout(timer);
+          this.backoffTimer = null;
+          this.connect();
+        }
+      }
       return;
     }
     // Only a refusal of the invited sign-in, a credential one or one naming its
@@ -4042,6 +4092,18 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     this.answerSignInRefusal(details, this.socketOwner, recovery);
+  }
+
+  private probeTokenReady(): boolean {
+    const signIn = this.probeSignIn;
+    const released = this.config.releasedSignOn;
+    return (
+      signIn !== null &&
+      released !== null &&
+      released.signIn() === signIn &&
+      released.mayPresentSignIn() &&
+      this.config.probeToken?.ready(signIn) === true
+    );
   }
 
   /**

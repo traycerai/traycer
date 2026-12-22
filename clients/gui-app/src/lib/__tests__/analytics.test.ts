@@ -824,6 +824,10 @@ describe("analytics", () => {
 
       for (const filter of [
         "unread_only",
+        "needs_action",
+        "failure",
+        "done",
+        "info",
         "task",
         "collaboration",
         "system",
@@ -954,7 +958,7 @@ describe("analytics", () => {
       ).toBeNull();
       expect(
         sanitizeAnalyticsProperties(AnalyticsEvent.NotificationFilterChanged, {
-          filter: "task",
+          filter: "done",
         }),
       ).toBeNull();
     });

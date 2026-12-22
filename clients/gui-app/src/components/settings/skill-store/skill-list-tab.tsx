@@ -562,7 +562,6 @@ function SkillListEntry(props: {
           returnTo={{
             section: "skills",
             label: "Skills",
-            providerId: null,
           }}
           hostFilterLabel={row.name}
           className={undefined}

@@ -14,10 +14,7 @@ import {
   hostOverviewTabForIntent,
   type HostOverviewTab,
 } from "@/components/settings/panels/host-overview.definitions";
-import {
-  HostOverviewTabs,
-  HostOverrideCountBadge,
-} from "@/components/settings/panels/host-overview-tabs";
+import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
   SettingsRetiredHostTabContext,
@@ -40,6 +37,7 @@ function bodies(omitted: readonly HostOverviewTab[]): HostOverviewTabBodies {
   const omittedSet = new Set<HostOverviewTab>(omitted);
   return {
     overview: body("overview", omittedSet),
+    updates: body("updates", omittedSet),
     providers: body("providers", omittedSet),
     variables: body("variables", omittedSet),
     worktrees: body("worktrees", omittedSet),
@@ -118,7 +116,7 @@ describe("Host overview tabs and header", () => {
     });
   });
 
-  it("shows the eight tabs in order, and six when providers and variables have no body", () => {
+  it("keeps seven machine tabs whether or not the host has overrides", () => {
     const onSelectTab = vi.fn();
     const view = render(
       <HostOverviewTabs
@@ -131,8 +129,7 @@ describe("Host overview tabs and header", () => {
     );
     expect(triggerTestIds()).toEqual([
       "host-overview-tab-overview",
-      "host-overview-tab-providers",
-      "host-overview-tab-variables",
+      "host-overview-tab-updates",
       "host-overview-tab-worktrees",
       "host-overview-tab-ports",
       "host-overview-tab-simulators",
@@ -141,6 +138,8 @@ describe("Host overview tabs and header", () => {
     ]);
     expect(hostOverviewTabForIntent("secrets")).toBe("overview");
     expect(hostOverviewTabForIntent("costs")).toBe("overview");
+    expect(hostOverviewTabForIntent("status")).toBe("updates");
+    expect(hostOverviewTabForIntent("updates")).toBe("updates");
     expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
     expect(screen.queryByTestId("host-overview-tab-costs")).toBeNull();
 
@@ -157,21 +156,13 @@ describe("Host overview tabs and header", () => {
     expect(screen.queryByTestId("host-overview-tab-variables")).toBeNull();
     expect(triggerTestIds()).toEqual([
       "host-overview-tab-overview",
+      "host-overview-tab-updates",
       "host-overview-tab-worktrees",
       "host-overview-tab-ports",
       "host-overview-tab-simulators",
       "host-overview-tab-data",
       "host-overview-tab-diagnostics",
     ]);
-  });
-
-  it("uses the provider menu's theme-independent override count on the tab strip", () => {
-    render(<HostOverrideCountBadge count={3} testId="override-count" />);
-    expect(
-      screen
-        .getByTestId("override-count")
-        .hasAttribute("data-host-override-count-badge"),
-    ).toBe(true);
   });
 
   it("keeps Rename, Restart, Doctor, and Copy ID on the header", async () => {

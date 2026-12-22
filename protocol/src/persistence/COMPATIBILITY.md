@@ -222,6 +222,27 @@ ever sent in the chat; `anchorMessageId` is `null` when the chat was not started
 from a message. A 1.3 peer's rows upgrade with both keys absent, which a caller
 reads as not known: written, and possibly anchored.
 
+### Logged change: a chat's own sharing choice beside its effective one
+
+On a personal task, a private bot makes its threads and workers private, and a
+private thread its workers. The cloud row keeps each chat's own choice
+(`ownVisibility`) apart from the effective `visibility` every reader enforces.
+No record changes: the host passes the server's values through and stores
+nothing.
+
+`epic.listCloudChats` 1.6 adds optional `ownVisibility` to a cloud chat summary
+and optional `sharingDefault` (the viewer's own default for the task) beside
+the rows, each present only from a server that cascades privacy on the task,
+so their presence is the sign that it does. A 1.5 peer's answer upgrades with
+both absent, which a caller never reads as a choice. `epic.setCloudChatVisibility`
+1.2 answers the flipped chat in the 1.6 list row's shape and adds optional
+`changedChats`, every chat whose effective visibility the flip moved, the
+target included when it moved. A 1.1 peer's schema strips both; a 1.1 host's
+answer upgrades with `changedChats` absent. A share refused because the chat's
+bot or thread is private answers the new `CHAT_PARENT_PRIVATE` error code
+(409), which an older peer narrows to `RPC_ERROR` with the status kept. Both
+methods stay optional capabilities that degrade `unsupported`.
+
 ### Logged change: a steer with other settings ends the turn
 
 `chat.subscribe` 1.65 is 1.64's schema plus one optional key on the active

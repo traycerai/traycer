@@ -19,8 +19,9 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
  *
  *   pending → waitingProjection → waitingChat
  *      └── (driver may be terminated by markFailed at any of the above)
- *   pending / waitingProjection + delivery view names the message (not
- *      importedPending) → "consume" (no send; direct proof the host holds it)
+ *   pending / waitingProjection + message in messages[] or delivery view names
+ *      it (not importedPending) → "consume" (no send; direct proof the host
+ *      holds it)
  *   waitingChat (here) → tile mounts → "send"
  *   waitingChat + message in messages[] or delivery view names it → "consume" (no send)
  *   "send" → markSending → driver returns "noop" until the host acks
@@ -79,6 +80,13 @@ export interface HandoffTransitionContext {
    * once it is withdrawn, and a second restorer either way.
    */
   readonly deliveryMessageId: string | null;
+  /**
+   * Whether final `consume()` already ran for this opening while desktop
+   * deletion failed or conflicted. Once settled, the opening is eligible only
+   * for cleanup and must never fall back to `send` if `deliveryMessageId`
+   * clears before storage deletion finishes.
+   */
+  readonly openingSettled: boolean;
 }
 
 /**
@@ -103,6 +111,16 @@ export function nextHandoffTransition(
 
   if (handoff === null || handoff.chatId !== ctx.nodeId) {
     return { kind: "noop" };
+  }
+
+  if (handoff.opening !== undefined) return hostOpeningStep(handoff, ctx);
+
+  if (ctx.openingSettled) {
+    return {
+      kind: "consume",
+      clientActionId:
+        handoff.status === "sending" ? handoff.clientActionId : null,
+    };
   }
 
   if (canConsumeBeforeWaitingChat(handoff, ctx)) {
@@ -133,6 +151,20 @@ export function nextHandoffTransition(
   return { kind: "noop" };
 }
 
+function hostOpeningStep(
+  handoff: InitialChatHandoff,
+  ctx: HandoffTransitionContext,
+): HandoffStep {
+  // A receipt only identifies the chat. Only the host can dispatch the opening.
+  return handoff.opening?.committed &&
+    ctx.snapshotLoaded &&
+    ctx.canAct &&
+    (handoff.opening.intent?.kind === "delivered" ||
+      deliveryViewNamesHandoff(handoff, ctx))
+    ? { kind: "consume", clientActionId: null }
+    : { kind: "noop" };
+}
+
 function canConsumeBeforeWaitingChat(
   handoff: InitialChatHandoff,
   ctx: HandoffTransitionContext,
@@ -141,7 +173,8 @@ function canConsumeBeforeWaitingChat(
     (handoff.status === "pending" || handoff.status === "waitingProjection") &&
     handoff.importedPending !== true &&
     ctx.snapshotLoaded &&
-    deliveryViewNamesHandoff(handoff, ctx)
+    (messageInTranscript(handoff, ctx) ||
+      deliveryViewNamesHandoff(handoff, ctx))
   );
 }
 

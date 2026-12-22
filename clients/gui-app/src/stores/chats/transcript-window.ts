@@ -6299,6 +6299,7 @@ function voidedTranscriptWindow(
       (message.role === "user" ||
         isTransientLiveAssistantMessageId(message.messageId)),
   );
+  const liveEvents = input.rowCount > 0 ? window.liveEvents : [];
   const carriedStaleSpans = input.rowCount > 0 ? staleCarrySpans(window) : [];
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
   return {
@@ -6327,7 +6328,8 @@ function voidedTranscriptWindow(
     // owned no ordinal yet was discarded here and stayed gone until the
     // replacement index named it. Gated on `rowCount` for the same reason the
     // records are: a zero-row authority says those rows no longer exist.
-    liveEvents: input.rowCount > 0 ? window.liveEvents : [],
+    liveEvents,
+    hydratedBytes: recordsByteLength(liveMessages, liveEvents),
     // The discarded bodies stay renderable while the replacement index
     // streams in - see {@link TranscriptWindow.staleSpans}. A zero-row
     // authority means the rows themselves are gone, so nothing is carried.
@@ -10285,33 +10287,41 @@ function evictTranscriptWindowWithRecordOverhead(
     return members;
   };
   let sawUnbreakableGroup = false;
-  for (const span of candidates) {
-    if (bytes <= maxBytes) break;
-    if (dropped.has(span)) continue;
-    const saving = marginalSaving(span);
-    if (saving > 0) {
-      evictSpan(span);
-      bytes -= saving;
-      continue;
+  let madeProgress = false;
+  do {
+    sawUnbreakableGroup = false;
+    madeProgress = false;
+    for (const span of candidates) {
+      if (bytes <= maxBytes) break;
+      if (dropped.has(span)) continue;
+      const saving = marginalSaving(span);
+      if (saving > 0) {
+        evictSpan(span);
+        bytes -= saving;
+        madeProgress = true;
+        continue;
+      }
+      const closure = aliasClosure(span);
+      if ([...closure].some((member) => isProtected(member))) {
+        // Genuinely unevictable while its closure still reaches a protected
+        // span. If a warmer bridge span drops later in this pass, the outer
+        // loop revisits this span so it is not stranded behind a broken bridge.
+        sawUnbreakableGroup = true;
+        continue;
+      }
+      // Every member unprotected: evict the closure as one unit and charge the
+      // union saving.
+      const saved = evictClosureUnit(closure, window.records, evictSpan, {
+        recordOverheadBytes,
+        staleRefs,
+        includeStaleBytes,
+      });
+      if (saved > 0) {
+        bytes -= saved;
+        madeProgress = true;
+      }
     }
-    const closure = aliasClosure(span);
-    if ([...closure].some((member) => isProtected(member))) {
-      // Genuinely unevictable: what it retains is bounded, not an open leak -
-      // the protected anchor's charge is capped by the merge ceiling (tail)
-      // or finite (viewport), and the chain part by sharing locality. If that
-      // locality ever drifts, the growth lands in the terminal below,
-      // observable rather than silent.
-      sawUnbreakableGroup = true;
-      continue;
-    }
-    // Every member unprotected: evict the closure as one unit and charge the
-    // union saving.
-    bytes -= evictClosureUnit(closure, window.records, evictSpan, {
-      recordOverheadBytes,
-      staleRefs,
-      includeStaleBytes,
-    });
-  }
+  } while (madeProgress && bytes > maxBytes);
   let evictionTerminal: TranscriptWindow["evictionTerminal"] = "none";
   if (bytes > maxBytes) {
     evictionTerminal = sawUnbreakableGroup

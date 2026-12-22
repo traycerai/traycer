@@ -2820,8 +2820,16 @@ export type FinishArtifactImageResponse = z.infer<
   typeof finishArtifactImageResponseSchema
 >;
 
+export const reparentChatRequestSchemaV10 = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+    newParentId: z.string().nullable(),
+  }),
+);
 export const reparentChatRequestSchema = lazySchema(() =>
   z.object({
+    threadAction: z.enum(["move", "promote"]).optional(),
     epicId: z.string(),
     chatId: z.string(),
     newParentId: z.string().nullable(),

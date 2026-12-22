@@ -124,7 +124,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       "sk-ant-test-key",
     );
     await userEvent.click(
-      within(section).getByRole("button", { name: "Save" }),
+      within(section).getByRole("button", { name: "Save for Acme" }),
     );
     await waitFor(() => {
       const anthropicPut = harness.cloudRequests.find(
@@ -330,7 +330,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(connectOpenAiWarm);
     const openAiInput = within(section).getByLabelText("OpenAI API key");
     fillApiKey(openAiInput, "sk-openai-synth-warm-race");
-    const openAiSave = within(section).getByRole("button", { name: "Save" });
+    const openAiSave = within(section).getByRole("button", {
+      name: "Save for Acme",
+    });
     expect(openAiSave).toHaveProperty("disabled", false);
 
     // Also verify a pending warm refresh disables Save/input and blocks Enter + Save.
@@ -377,7 +379,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     const anthropicInput = within(section).getByLabelText("Anthropic API key");
     fillApiKey(anthropicInput, "sk-ant-synth-conflict-01");
     expect(anthropicInput).toHaveProperty("value", "sk-ant-synth-conflict-01");
-    const anthropicSave = within(section).getByRole("button", { name: "Save" });
+    const anthropicSave = within(section).getByRole("button", {
+      name: "Save for Acme",
+    });
     expect(anthropicSave).toHaveProperty("disabled", false);
     await userEvent.click(anthropicSave);
 
@@ -412,7 +416,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       "sk-mistral-synth-create-02",
     );
     await userEvent.click(
-      within(section).getByRole("button", { name: "Save" }),
+      within(section).getByRole("button", { name: "Save for Acme" }),
     );
 
     expect(
@@ -458,10 +462,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     fireEvent.change(screen.getByLabelText("OpenAI API key"), {
       target: { value: "synthetic-connect-draft" },
     });
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
-      "disabled",
-      false,
-    );
+    expect(
+      screen.getByRole("button", { name: "Save for Acme" }),
+    ).toHaveProperty("disabled", false);
     view.rerender(page("viewer"));
     expect(screen.queryByLabelText("OpenAI API key")).toBeNull();
     expect(connect).toHaveProperty("disabled", true);

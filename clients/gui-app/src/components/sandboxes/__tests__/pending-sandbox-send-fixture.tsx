@@ -22,6 +22,7 @@ import { useLayoutEffect, useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 
@@ -926,6 +927,7 @@ export const environmentListAnswer = {
 export const sandboxListState = {
   pending: false,
   failed: false,
+  realRows: false,
 };
 
 vi.mock("@/lib/commands/actions/new-chat", () => ({
@@ -1097,25 +1099,43 @@ vi.mock(
 
 // The real list query backs the staged run's own reads; the hook the ready
 // line reads is the account's rows.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
-  >()),
-  useSandboxList: () => {
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  function useFixtureAnswer() {
     useAnswerVersion();
-    return {
-      data:
-        sandboxListState.pending || sandboxListState.failed
-          ? undefined
-          : (mocks.setupAnswer ?? { sandboxes: mocks.sandboxes }),
-      dataUpdatedAt: mocks.listReadAt,
-      refetch: mocks.refetchSandboxes,
-      isError: sandboxListState.failed,
-    };
-  },
-  // The answered request's send time; an old fixture's read is sent when it arrives.
-  sandboxListReadSentAt: () => mocks.listReadSentAt ?? mocks.listReadAt,
-}));
+    return sandboxListState.pending || sandboxListState.failed
+      ? undefined
+      : (mocks.setupAnswer ?? { sandboxes: mocks.sandboxes });
+  }
+  return {
+    ...actual,
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxList(...args);
+      return {
+        data: answer,
+        dataUpdatedAt: mocks.listReadAt,
+        refetch: mocks.refetchSandboxes,
+        isError: sandboxListState.failed,
+      };
+    },
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxRow(...args);
+      const [field, id] = args;
+      return answer?.sandboxes.find((row) => row[field] === id);
+    },
+    sandboxListReadSentAt: (
+      ...args: Parameters<typeof actual.sandboxListReadSentAt>
+    ) =>
+      sandboxListState.realRows
+        ? actual.sandboxListReadSentAt(...args)
+        : (mocks.listReadSentAt ?? mocks.listReadAt),
+  };
+});
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
   // A verb as the real mutation reports it: the call is recorded, the result
@@ -1832,6 +1852,18 @@ export async function resolvePendingCreate(
   });
 }
 
+/** A bound message also takes the composer lock after the fixture clears storage. */
+export async function installLocksAndHydrateComposer(): Promise<() => void> {
+  const locks = installFakeWebLocks();
+  try {
+    await useComposerDraftStore.persist.rehydrate();
+    return locks.restore;
+  } catch (error) {
+    locks.restore();
+    throw error;
+  }
+}
+
 /**
  * Grants a real per-send exclusive reservation for withdrawal-specific cases.
  * Like the Web Locks API, the grant runs after the requesting call returns.
@@ -1938,6 +1970,7 @@ beforeEach(() => {
   mocks.authUser = createAuthenticatedUserFixture(undefined);
   sandboxListState.pending = false;
   sandboxListState.failed = false;
+  sandboxListState.realRows = false;
   installLegendListTestClock();
   localStorage.clear();
   environmentListAnswer.role = null;

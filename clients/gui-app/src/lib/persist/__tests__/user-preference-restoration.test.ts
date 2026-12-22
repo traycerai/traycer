@@ -87,7 +87,7 @@ describe("desktop preference restoration", () => {
     ]);
   });
 
-  it("merges notification category changes and restores all on reset", async () => {
+  it("merges notification severity and category changes and restores all on reset", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     const first =
@@ -95,13 +95,18 @@ describe("desktop preference restoration", () => {
     await openWindow(main, "window-2");
     const second =
       await import("@/stores/notifications/notifications-popover-store");
+    expect(first.useNotificationsPopoverStore.getState().severities).toEqual(
+      new Set(["needs_action", "failure", "done", "info"]),
+    );
     expect(first.useNotificationsPopoverStore.getState().categories).toEqual(
       new Set(["task", "collaboration", "system"]),
     );
+    first.useNotificationsPopoverStore.getState().toggleSeverity("done");
     first.useNotificationsPopoverStore.getState().toggleCategory("task");
-    expect(second.useNotificationsPopoverStore.getState().categories).toEqual(
-      new Set(["task", "collaboration", "system"]),
+    expect(second.useNotificationsPopoverStore.getState().severities).toEqual(
+      new Set(["needs_action", "failure", "done", "info"]),
     );
+    second.useNotificationsPopoverStore.getState().toggleSeverity("info");
     second.useNotificationsPopoverStore
       .getState()
       .toggleCategory("collaboration");
@@ -110,6 +115,9 @@ describe("desktop preference restoration", () => {
     await openWindow(main, "fresh");
     const fresh =
       await import("@/stores/notifications/notifications-popover-store");
+    expect(fresh.useNotificationsPopoverStore.getState().severities).toEqual(
+      new Set(["needs_action", "failure"]),
+    );
     expect(fresh.useNotificationsPopoverStore.getState().categories).toEqual(
       new Set(["system"]),
     );
@@ -118,6 +126,9 @@ describe("desktop preference restoration", () => {
     await openWindow(main, "fresh-again");
     const reopened =
       await import("@/stores/notifications/notifications-popover-store");
+    expect(reopened.useNotificationsPopoverStore.getState().severities).toEqual(
+      new Set(["needs_action", "failure", "done", "info"]),
+    );
     expect(reopened.useNotificationsPopoverStore.getState().categories).toEqual(
       new Set(["task", "collaboration", "system"]),
     );

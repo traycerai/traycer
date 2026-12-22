@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { hostVerificationCode } from "@traycer-clients/shared/host-client/host-key-pin";
 import { homedir } from "node:os";
 import {
   readBootstrapLogTail,
@@ -25,7 +27,11 @@ import {
   type HostUpdateAttemptRecord,
   type HostUpdateLastAttempt,
 } from "@traycer-clients/shared/host-update";
-import { bootstrapLogPath, hostHomeDir } from "../store/paths";
+import {
+  bootstrapLogPath,
+  hostHomeDir,
+  hostEnrollmentRecordPath,
+} from "../store/paths";
 import {
   describeNonterminalRecordRecovery,
   parkedActivationRelaunchable,
@@ -182,6 +188,34 @@ async function readNonterminalUpdateAttempt(
 // pretty-print is replaced by the runner's `{ type:"result", status:"ok",
 // data: ... }` line so Desktop can parse it through `runTraycerCliJson`.
 // Free-form human text is never mixed into the JSON stream.
+// Only the public registration receipt is suitable for display. The CLI never
+// opens the host's private key file or asks the directory for a comparison.
+async function verificationCode(
+  environment: Environment,
+  hostId: string,
+): Promise<string | null> {
+  try {
+    const receipt: unknown = JSON.parse(
+      await readFile(hostEnrollmentRecordPath(environment), "utf8"),
+    );
+    if (
+      typeof receipt !== "object" ||
+      receipt === null ||
+      !("hostId" in receipt) ||
+      receipt.hostId !== hostId ||
+      !("publicKey" in receipt) ||
+      typeof receipt.publicKey !== "string" ||
+      !("pqPublicKey" in receipt) ||
+      (receipt.pqPublicKey !== null && typeof receipt.pqPublicKey !== "string")
+    )
+      return null;
+    return hostVerificationCode(hostId, receipt.publicKey, receipt.pqPublicKey);
+  } catch {
+    // Older hosts, incomplete enrollment and unreadable receipts have no code.
+    return null;
+  }
+}
+
 export const hostStatusCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
@@ -232,6 +266,9 @@ export const hostStatusCommand: CommandFn = async (
     data: output,
     human: renderHumanStatus(
       output,
+      running
+        ? await verificationCode(ctx.runtime.environment, pidMetadata.hostId)
+        : null,
       updateAttempt === null ? null : updateAttempt.recovery,
       ctx.runtime,
     ),
@@ -256,6 +293,7 @@ async function readUpdateLockHolder(
 
 function renderHumanStatus(
   output: HostStatusOutput,
+  code: string | null,
   // The recovery sentence for a standing nonterminal update record, `null`
   // when there is none; the not-running hint below is built from it.
   updateRecovery: string | null,
@@ -287,6 +325,7 @@ function renderHumanStatus(
         ["WebSocket", m.websocketUrl],
         ["Started", formatStartedAt(m.startedAt, c)],
         ["Host ID", m.hostId],
+        ...(code === null ? [] : [["Verification code", code] as const]),
         ["Log", tildePath(output.bootstrapLogPath)],
       ]),
     );

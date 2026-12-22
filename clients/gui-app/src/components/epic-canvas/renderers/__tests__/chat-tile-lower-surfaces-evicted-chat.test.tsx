@@ -249,14 +249,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/sandboxes/use-sandbox-list-query")
   >()),
-  useSandboxList: () => ({
-    data: {
-      sandboxes:
-        chatSandboxStateHarness.sandbox === null
-          ? []
-          : [chatSandboxStateHarness.sandbox],
-    },
-  }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) => {
+    const row = chatSandboxStateHarness.sandbox;
+    return row !== null && row[field] === id ? row : undefined;
+  },
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-configurations",

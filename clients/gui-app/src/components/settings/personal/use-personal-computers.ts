@@ -36,7 +36,7 @@ export function usePersonalComputers(enabled: boolean): PersonalComputers {
     () => computers.map((host) => host.hostId),
     [computers],
   );
-  const statuses = useRegisteredHostEnvironmentStatuses(computers);
+  const statuses = useRegisteredHostEnvironmentStatuses(computers).statuses;
   const versions = useHostNegotiatedMethodVersions(
     hostIds,
     "environment.status",

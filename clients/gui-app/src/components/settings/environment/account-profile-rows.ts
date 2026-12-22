@@ -5,10 +5,11 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 
-/** One account's `managed_profile` row and every profile id it answers for. */
+/** One account's `managed_profile` row, every profile id it answers for, and its live record id when adopted. */
 export interface AccountProfileRow<Item extends ConfigurationItem> {
   readonly item: Item;
   readonly profileIds: readonly string[];
+  readonly recordProfileId: string | null;
 }
 
 /** The account records a page folds its rows by. */
@@ -58,19 +59,12 @@ export function accountProfileRows<Item extends ConfigurationItem>(
     if (entry !== own) entryOf.set(item.key, `${harnessOf(item.key)}:${entry}`);
   }
   const oldIds = oldIdsByRecord(records?.accountAliases ?? []);
-  const listed = (records?.providers ?? []).flatMap((provider) =>
-    provider.profiles.map((record) => ({
-      providerId: provider.providerId,
-      profileId: record.profileId,
-    })),
+  const { recordOf, recordIdByKey } = resolveListedRecordRows(
+    records?.providers ?? [],
+    oldIds,
+    keys,
+    entryOf,
   );
-  const recordOf = new Map<string, string>();
-  for (const [own, ids] of recordKeys(listed, oldIds)) {
-    const read = entryOf.get(own) ?? own;
-    // authn lists a record from that entry item; with none here, its ids keep their own rows.
-    if (!keys.has(read) || entryOf.has(read)) continue;
-    for (const id of ids) recordOf.set(id, read);
-  }
   const removed = new Set(
     [...recordKeys(records?.removedProfiles ?? [], oldIds).values()].flat(),
   );
@@ -89,9 +83,47 @@ export function accountProfileRows<Item extends ConfigurationItem>(
     rowOf(item.key) === item.key &&
     !entryOf.has(item.key) &&
     !removed.has(item.key)
-      ? [{ item, profileIds: [...(profileIds.get(item.key) ?? [])] }]
+      ? [
+          {
+            item,
+            profileIds: [...(profileIds.get(item.key) ?? [])],
+            recordProfileId: recordIdByKey.get(item.key) ?? null,
+          },
+        ]
       : [],
   );
+}
+
+/** Maps each listed record's item keys to its displayed entry key and live record id. */
+function resolveListedRecordRows(
+  providers: EnvironmentProfileRecords["providers"],
+  oldIds: ReadonlyMap<string, readonly string[]>,
+  keys: ReadonlySet<string>,
+  entryOf: ReadonlyMap<string, string>,
+): {
+  readonly recordOf: ReadonlyMap<string, string>;
+  readonly recordIdByKey: ReadonlyMap<string, string>;
+} {
+  const listed = providers.flatMap((provider) =>
+    provider.profiles.map((record) => ({
+      providerId: provider.providerId,
+      profileId: record.profileId,
+    })),
+  );
+  const recordOf = new Map<string, string>();
+  const recordIdByKey = new Map<string, string>();
+  for (const [own, ids] of recordKeys(listed, oldIds)) {
+    const recordId = profileIdOf(own);
+    const read = entryOf.get(own) ?? own;
+    for (const id of ids) {
+      if (!recordIdByKey.has(id)) recordIdByKey.set(id, recordId);
+    }
+    // authn lists a record from that entry item; with none here, its ids keep their own rows.
+    if (!keys.has(read) || entryOf.has(read)) continue;
+    if (!recordIdByKey.has(read)) recordIdByKey.set(read, recordId);
+    for (const id of ids) recordOf.set(id, read);
+  }
+  return { recordOf, recordIdByKey };
 }
 
 /** Each record's item key and the old ids the list answers to it. */

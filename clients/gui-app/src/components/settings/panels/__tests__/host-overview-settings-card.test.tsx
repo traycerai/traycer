@@ -410,6 +410,8 @@ beforeEach(() => {
   roleAnswers = new Map();
   authnFixture = fakeEnvironmentCloud((request) => {
     const path = new URL(request.url).pathname;
+    if (path.endsWith("/settings-summary"))
+      return { status: 404, body: { code: "FST_ERR_NOT_FOUND" } };
     if (path.endsWith("/hosts"))
       return { status: 200, body: { hosts: [{ purgePending: false }] } };
     if (path.endsWith("/members")) {
@@ -1632,7 +1634,6 @@ describe("<HostOverviewSettingsCard /> follows the rail", () => {
           duplicateShortId: null,
           duplicateNameCount: 0,
           versionFacts: null,
-          overrideEntries: [],
         },
       },
     );

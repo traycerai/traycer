@@ -1998,6 +1998,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     onStartRename,
     onPerformDelete,
   });
+  const touch = useArtifactTreeSurface()?.revealRowControls ?? false;
 
   return (
     <div
@@ -2022,6 +2023,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
             </ContextMenuContent>
           ) : null
         }
+        pressOpensMenu={touch}
       >
         {isRenaming ? (
           <ArtifactRenameRow
@@ -2082,6 +2084,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
             nodeId={nodeId}
             nodeName={nodeName}
             entries={rowMenuEntries}
+            drawn={!touch}
           />
         ) : null}
       </SidebarReparentRowDropWrapper>
@@ -2507,21 +2510,23 @@ function ArtifactMoreMenu(props: {
   readonly nodeId: string;
   readonly nodeName: string;
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
+  readonly drawn: boolean;
 }) {
   const { nodeId, nodeName, entries } = props;
-  const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
   return (
     <SidebarRowMoreMenu
       nodeId={nodeId}
       label={`Artifact actions for ${nodeName}`}
-      size={rowControlSize(revealed)}
       entries={entries}
-      className={cn(
-        "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
-        revealed
-          ? "opacity-100"
-          : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
-      )}
+      drawn={
+        props.drawn
+          ? {
+              size: rowControlSize(false),
+              className:
+                "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
+            }
+          : null
+      }
     />
   );
 }

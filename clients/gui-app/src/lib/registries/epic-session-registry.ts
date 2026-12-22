@@ -306,6 +306,25 @@ export function getOpenEpicRegistry(): OpenEpicSessionRegistry {
   return registry;
 }
 
+/**
+ * Awaits any in-flight `heldBodyJournal` write up to `timeoutMs`, clearing its
+ * timer on settle so review/reload/teardown paths never stall past main's IPC
+ * deadline or leak timers.
+ */
+export function boundedFlushHeldBodyJournal(
+  targetRegistry: OpenEpicSessionRegistry,
+  timeoutMs: number,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = globalThis.setTimeout(resolve, timeoutMs);
+    const done = (): void => {
+      globalThis.clearTimeout(timer);
+      resolve();
+    };
+    void targetRegistry.flushHeldBodyJournal().then(done, done);
+  });
+}
+
 export function getEpicSessionHostId(epicId: string): string | null {
   const handle = registry.peek(epicId);
   return handle === null ? null : getEpicSessionHandleHostId(handle);
@@ -896,6 +915,7 @@ export function drainEpicUnsyncedEdits(epicId: string): void {
  * go with them. Any other way a tab leaves keeps them for the next open.
  */
 export function discardEpicDeviceCopy(epicId: string): void {
+  registry.discardCanvasDrafts(epicId, null);
   registry.discardHeldBodies(epicId);
 }
 
@@ -913,7 +933,8 @@ export function discardEpicDeviceCopyOnClose(
     (openTabId) =>
       openTabId !== tabId && state.tabsById[openTabId]?.epicId === epicId,
   );
-  if (!stillOpen) discardEpicDeviceCopy(epicId);
+  if (stillOpen) registry.discardCanvasDrafts(epicId, tabId);
+  else discardEpicDeviceCopy(epicId);
 }
 
 /**

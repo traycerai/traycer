@@ -1,4 +1,5 @@
 export const notificationsMutationKeys = {
+  watch: () => ["notifications.watch"] as const,
   markRead: () => ["notifications.markRead"] as const,
   resolve: () => ["notifications.resolve"] as const,
   resolveAll: () => ["notifications.resolveAll"] as const,

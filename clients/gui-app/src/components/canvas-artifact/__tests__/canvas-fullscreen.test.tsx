@@ -1,7 +1,9 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
+import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CanvasFullscreen } from "../canvas-fullscreen";
 import type { CanvasFrameEvents } from "../canvas-frame";
@@ -21,31 +23,41 @@ const snapshot = snapshotFromFixture({
 
 const BOOM: CanvasPageError = { message: "boom in the page", stack: null };
 
-function renderFullscreen(
+function fullscreenHeader(
   path: string,
   errors: Readonly<Record<string, CanvasPageError | null | undefined>>,
   onAddError: CanvasFrameEvents["onAddError"],
-): void {
+): ReactNode {
   const events: CanvasFrameEvents = {
     onBridge: () => undefined,
     onStatus: () => undefined,
     onEditPointer: () => undefined,
     onAddError,
   };
+  return (
+    <CanvasFullscreen
+      path={path}
+      snapshot={snapshot}
+      errors={errors}
+      events={events}
+      viewOnly={false}
+      sizing="fit"
+      onSizing={() => undefined}
+      onSelect={() => undefined}
+      onClose={() => undefined}
+      container={null}
+    />
+  );
+}
+
+function renderFullscreen(
+  path: string,
+  errors: Readonly<Record<string, CanvasPageError | null | undefined>>,
+  onAddError: CanvasFrameEvents["onAddError"],
+): void {
   render(
     <TooltipProvider>
-      <CanvasFullscreen
-        path={path}
-        snapshot={snapshot}
-        errors={errors}
-        events={events}
-        viewOnly={false}
-        sizing="fit"
-        onSizing={() => undefined}
-        onSelect={() => undefined}
-        onClose={() => undefined}
-        container={null}
-      />
+      {fullscreenHeader(path, errors, onAddError)}
     </TooltipProvider>,
   );
 }
@@ -74,5 +86,53 @@ describe("<CanvasFullscreen /> for a board path", () => {
     ).toBe("constructor");
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add to agent" })).toBeNull();
+  });
+});
+
+describe("<CanvasFullscreen /> board menu", () => {
+  it("closes when the board shown changes under it", async () => {
+    const view = render(
+      <TooltipProvider>
+        {fullscreenHeader("home.html", {}, undefined)}
+      </TooltipProvider>,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Choose board" }));
+    expect(screen.getByRole("menuitem", { name: "Home screen" })).toBeTruthy();
+
+    view.rerender(
+      <TooltipProvider>
+        {fullscreenHeader("constructor", {}, undefined)}
+      </TooltipProvider>,
+    );
+
+    expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+});
+
+describe("<CanvasFullscreen /> and the artifact expansion", () => {
+  it("offers Expand in the header until the surface is raised, then leaves Close to the raised surface", async () => {
+    render(
+      <TooltipProvider>
+        <ArtifactExpansion title="Canvas" commentsInline>
+          {fullscreenHeader("home.html", {}, undefined)}
+        </ArtifactExpansion>
+      </TooltipProvider>,
+    );
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Expand" }));
+
+    const raised = screen.getByRole("dialog", { name: "Canvas" });
+    expect(within(raised).queryByRole("button", { name: "Expand" })).toBeNull();
+    expect(within(raised).getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("offers no Expand where nothing can raise the surface", () => {
+    renderFullscreen("home.html", {}, undefined);
+
+    expect(screen.queryByRole("button", { name: "Expand" })).toBeNull();
   });
 });

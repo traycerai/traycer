@@ -1,4 +1,8 @@
 import {
+  sendCheckedDraftDelete,
+  type DraftDeleteSelection,
+} from "./checked-draft-delete";
+import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
 } from "@/lib/persist/phone-draft-commits";
@@ -11,6 +15,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   draftMirrorRequestLifetime,
+  draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
@@ -89,7 +94,10 @@ import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 import { interviewDraftBindingKey } from "./draft-ids";
 import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
-import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
+import {
+  EMPTY_LANDING_DRAFT_CONTENT,
+  sameDraftHostContent,
+} from "@/stores/home/landing-draft-content";
 import {
   adoptLandingDraft,
   applyLandingHostDelete,
@@ -114,19 +122,21 @@ import {
 } from "@/stores/home/landing-draft-store";
 import {
   applyComposerHostDelete,
-  applyComposerHostDocumentForOwner,
+  settleComposerTombstone,
   applyComposerHostDocumentsForOwner,
+  pendingComposerInstall,
   collectComposerDirtyWrites,
   composerDraftIsDirty,
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
   composerDraftWriteIsRetired,
+  dispatchComposerDelete,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
-  pendingSubmittedDraftDeletesForHost,
+  submittedDraftReceiptsForHost,
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -234,6 +244,10 @@ const deletedComposerLines = new Map<string, Map<string, number>>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
+let sessionEpoch = 0;
+export function readSessionEpoch(): number {
+  return sessionEpoch;
+}
 
 /**
  * Whether this window holds a draft mirror session with `hostId` - the "All"
@@ -243,6 +257,16 @@ const sessionListeners = new Set<() => void>();
  */
 export function hasDraftMirrorSession(hostId: string): boolean {
   return sessions.has(hostId);
+}
+
+export function listedDeleteWitness(
+  hostId: string,
+  draftId: string,
+  revision: number,
+): DraftDeleteSelection | null {
+  return (
+    sessions.get(hostId)?.session.listedDeleteWitness(draftId, revision) ?? null
+  );
 }
 
 export function subscribeDraftMirrorSessions(listener: () => void): () => void {
@@ -288,6 +312,7 @@ function notifyStoppedSessionListeners(): void {
 }
 
 function notifySessionListeners(): void {
+  sessionEpoch++;
   for (const listener of sessionListeners) listener();
 }
 
@@ -777,23 +802,40 @@ const sink: DraftMirrorSink = {
   pendingDeletesForHost(hostId) {
     return [
       ...pendingLandingDraftDeletesForHost(hostId),
-      ...pendingSubmittedDraftDeletesForHost(hostId),
+      ...submittedDraftReceiptsForHost(hostId),
     ];
   },
-  settleDelete(hostId, draftId, outcome) {
-    // Landing: only while the receipt still names this host. Composer: a
-    // retired submitted id is done once the host has answered anything but
-    // a failure.
-    settleLandingDeleteOutcome(draftId, hostId, outcome);
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+  composerReceipt(draftId) {
+    return (
+      useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] ??
+      null
+    );
   },
-  async applyUpsert(document, stillCurrent, sessionOwner) {
+  dispatchPendingDelete(draftId, hostId, current, delivery) {
+    if (!current()) return Promise.resolve<DraftDeleteOutcome>("failed");
+    const destination = pendingSubmittedDraftDeleteHostId(draftId);
+    if (destination === null && !composerDraftWriteIsRetired(draftId))
+      return delivery.send();
+    if (destination !== hostId)
+      return Promise.resolve<DraftDeleteOutcome>("failed");
+    return dispatchComposerDelete(draftId, hostId, current, delivery);
+  },
+  settleDelete(hostId, draftId, outcome) {
+    settleLandingDeleteOutcome(draftId, hostId, outcome);
+    if (pendingSubmittedDraftDelete(draftId)?.hostId === hostId)
+      useComposerDraftStore
+        .getState()
+        .completeSubmittedDraftDelete(
+          outcome === "unsupported" ? { unsupported: draftId } : draftId,
+        );
+  },
+  async applyUpsert(document, stillCurrent, sessionOwner, storeId) {
     if (
       !stillCurrent() ||
       sessionOwner === null ||
       currentDraftBlobOwnerId() !== sessionOwner
     )
-      return;
+      return false;
     if (document.kind === "chat-composer" || document.kind === "new-chat") {
       if (desktopLandingDraftAdmission(document.draftId) !== "allowed")
         observeDesktopTakenDraftOnHost(
@@ -803,19 +845,17 @@ const sink: DraftMirrorSink = {
           document.revision,
         );
     }
-    // The sink contract is `void`: a stream frame has nobody to report an
-    // abandonment to, and `rememberIncomingSynced` already re-derives what it
-    // needs from `held`. The boolean exists for the CLOUD ingest caller, which
-    // writes bytes on the strength of the apply.
-    await applyHostDocument(document, {
+    const installed = await applyHostDocument(document, {
       stashImages: null,
       queue: null,
       stillCurrent,
       sessionOwner,
+      storeId,
     });
+    return document.kind !== "chat-composer" || installed;
   },
-  openListing() {
-    const composerInstalls = new ComposerListingInstalls();
+  openListing(storeId) {
+    const composerInstalls = new ComposerListingInstalls(storeId);
     return {
       queueUpsert: (document, stillCurrent, sessionOwner) =>
         queueHostDocument(
@@ -854,7 +894,7 @@ const sink: DraftMirrorSink = {
     if (knownLanding && !desktopLandingSends())
       retireLandingDraft(draftId, null);
     completeLandingDraftDelete(draftId);
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    settleComposerTombstone(draftId, hostId);
     if (
       !desktopLandingSends() ||
       knownLanding ||
@@ -869,6 +909,13 @@ const sink: DraftMirrorSink = {
   },
   collectDirtyWrites(hostId) {
     return Promise.resolve(collectAllDirtyWrites(hostId));
+  },
+  rememberOwnComposer(sync) {
+    if (!composerSyncPredatesDelete(sync))
+      composerDraftsRememberSynced(
+        [{ ...sync, confirmedOwn: true }],
+        new Map(),
+      );
   },
   rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
     // Only the stores that KEY a frontier on the owner are told who owns the
@@ -1012,6 +1059,20 @@ function composerSyncPredatesDelete(sync: DraftSync): boolean {
   return deleted !== null && sync.hostRevision <= deleted;
 }
 
+function composerDocumentInstalled(
+  key: string,
+  document: DraftDocument,
+): boolean {
+  const row = useComposerDraftStore.getState().drafts[key];
+  return (
+    document.kind === "chat-composer" &&
+    row?.draftId === document.draftId &&
+    row.ownerHostId === document.ownerHostId &&
+    row.hostRevision === document.revision &&
+    sameDraftHostContent(row.content, document.portable.content)
+  );
+}
+
 interface WaitingComposerRow {
   readonly document: DraftDocument;
   readonly stillCurrent: () => boolean;
@@ -1029,6 +1090,7 @@ interface ApplyQueue {
 }
 
 interface HostDocumentApplyContext {
+  readonly storeId?: string | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
    * caller has none to offer (see `applyHeldHostDocument`).
@@ -1050,6 +1112,7 @@ interface HostDocumentApplyContext {
  * store first; each store still takes its rows in the order they were listed.
  */
 class ComposerListingInstalls {
+  constructor(private readonly storeId: string | null) {}
   private readonly waiting: WaitingComposerRow[] = [];
 
   /** By draft id, the row each document this listing installed went into. */
@@ -1104,15 +1167,44 @@ class ComposerListingInstalls {
     }
     if (live.length === 0) return;
     try {
+      const signal = draftMirrorWriteSignal();
       const batchOwner = live[0]?.sessionOwner ?? null;
       const takenBy = applyComposerHostDocumentsForOwner(
         live.map((row) => row.document),
         batchOwner,
+        this.storeId,
       );
       live.forEach((row, index) => {
         const key = takenBy[index];
-        if (key !== null) this.installedAt.set(row.document.draftId, key);
-        row.settle(key !== null);
+        if (key === null) return row.settle(false);
+        const { draftId } = row.document;
+        const installed = () => {
+          // A successful grant may have reprojected a sibling's newer edit.
+          if (!composerDocumentInstalled(key, row.document))
+            return row.settle(false);
+          this.installedAt.set(draftId, key);
+          row.settle(true);
+        };
+        const saving = pendingComposerInstall(
+          key,
+          row.document,
+          this.storeId,
+          row.stillCurrent,
+        );
+        if (saving === null) return installed();
+        void saving
+          .then((saved) => {
+            if (
+              !row.stillCurrent() ||
+              !draftMirrorWriteIsCurrent(signal) ||
+              currentDraftBlobOwnerId() !== row.sessionOwner
+            )
+              return row.settle(false);
+            if (!saved)
+              return row.fail(new Error("Could not persist composer draft"));
+            installed();
+          })
+          .catch(row.fail);
       });
     } catch (error: unknown) {
       for (const row of live) row.fail(error);
@@ -1511,7 +1603,7 @@ function queueHostDocument(
       queue: { queued, composerInstalls },
       stillCurrent,
       sessionOwner,
-    }).then(() => undefined);
+    }).then((taken) => document.kind !== "chat-composer" || taken);
     installed.then(queued, queued);
   });
 }
@@ -1539,12 +1631,7 @@ function dispatchAppliedHostDocument(
     );
   }
   if (document.kind === "chat-composer") {
-    return installComposerHostDocument(
-      document,
-      queue,
-      stillCurrent,
-      sessionOwner,
-    );
+    return installComposerHostDocument(document, context);
   }
   return applyNewChatHostDocumentForOwner(document, sessionOwner);
 }
@@ -1600,13 +1687,28 @@ async function applyHeldHostDocument(
  */
 async function installComposerHostDocument(
   document: Extract<DraftDocument, { kind: "chat-composer" }>,
-  queue: ApplyQueue | null,
-  stillCurrent: () => boolean,
-  sessionOwner: string | null,
+  { queue, stillCurrent, sessionOwner, storeId }: HostDocumentApplyContext,
 ): Promise<boolean> {
   if (predatesComposerDelete(document)) return false;
   if (queue === null) {
-    return applyComposerHostDocumentForOwner(document, sessionOwner);
+    const [key] = applyComposerHostDocumentsForOwner(
+      [document],
+      sessionOwner,
+      storeId ?? null,
+    );
+    if (key === null) return false;
+    const saving = pendingComposerInstall(
+      key,
+      document,
+      storeId ?? null,
+      stillCurrent,
+    );
+    if (saving !== null && !(await saving)) return false;
+    return (
+      stillCurrent() &&
+      currentDraftBlobOwnerId() === sessionOwner &&
+      composerDocumentInstalled(key, document)
+    );
   }
   const taken = queue.composerInstalls.wait(
     document,
@@ -2203,6 +2305,7 @@ function buildDraftMirrorSession(
     sessionOwner,
     rpc: {
       list: async (draftIds) => {
+        const signal = draftMirrorWriteSignal();
         const listed = await args.client.requestAsVersion(
           "drafts.list",
           draftIds === null ? {} : { draftIds: [...draftIds] },
@@ -2210,6 +2313,7 @@ function buildDraftMirrorSession(
         );
         if (
           sessions.get(args.hostId)?.session === session &&
+          draftMirrorWriteIsCurrent(signal) &&
           currentDraftBlobOwnerId() === sessionOwner
         ) {
           setCloudScopeId(args.hostId, listed.scopeId ?? null);
@@ -2217,6 +2321,8 @@ function buildDraftMirrorSession(
         return listed;
       },
       upsert: (draft, signal) => upsertMirroredDraft(args, draft, signal),
+      deleteChecked: (command, signal) =>
+        sendCheckedDraftDelete(args.client, command, signal),
       delete: (draftId, signal) =>
         args.client.requestAsVersion(
           "drafts.delete",
@@ -2240,6 +2346,7 @@ function buildDraftMirrorSession(
     sink,
     timing: args.timing,
     now: undefined,
+    onListed: notifySessionListeners,
     onStopped: () => {
       if (sessions.get(args.hostId)?.session === session) {
         notifyStoppedSessionListeners();
@@ -2513,29 +2620,22 @@ export function draftMirrorSessionCountForTests(): number {
 export async function submitComposerDraft(
   address: ChatDraftAddress,
 ): Promise<void> {
+  const signal = draftMirrorWriteSignal();
   const before = readComposerDraftSnapshot(address);
+  if (!draftMirrorWriteIsCurrent(signal)) return;
   const hostId =
     before.draftId === null ? null : hostIdForDraft(before.draftId);
   const store = useComposerDraftStore.getState();
-  store.clearDraft(address);
-  if (before.draftId === null || hostId === null) return;
-  // A row the tab host does not own (a replica, or another host's row),
-  // submitted without an edit that would have forked it: `drafts.delete`
-  // there would answer `absent` and the owner's cloud row would survive.
-  // The id is dropped with no pending delete, and the cloud row is
-  // retracted on the user's authority through the tab host instead - the
-  // same rule the landing path applies to a foreign row.
+  if (before.draftId === null || hostId === null) {
+    store.clearDraft(address);
+    return;
+  }
+  // Keep the observed text intact until the journal can detach it with the
+  // receipt. An earlier empty edit could overwrite a sibling's newer text.
   const foreign = composerDraftRowIsForeign(before, hostId);
-  // Retire the id BEFORE any host round trip below is awaited. `clearDraft`
-  // keeps it, so an edit typed during an awaited retract or delete would
-  // re-dirty the id, the mirror could upsert it, and the tombstone that
-  // follows would remove that content and mark it synced. Fenced first,
-  // the next edit mints a fresh id and a fresh host row.
-  store.fenceAndDetachSubmittedDraft(
-    address,
-    before.draftId,
-    foreign ? null : hostId,
-  );
+  store.fenceAndDetachSubmittedDraft(address, before.draftId, {
+    clearAndRetire: foreign ? { hostId, retract: true } : hostId,
+  });
   // A fork whose first write has not been acknowledged still carries
   // `supersedes`: the upsert that would make the host retract the
   // ancestor's cloud row has not landed (and after the fence above it never
@@ -2544,13 +2644,8 @@ export async function submitComposerDraft(
   // row's ownership reads; a host that already retracted it (the ack raced
   // this submit) has nothing left to pay.
   if (before.supersedes !== null) {
-    store.recordPendingSubmittedDraftRetract(before.supersedes, hostId);
-    await retractDraftThroughHost(hostId, before.supersedes);
-  }
-  if (foreign) {
-    store.recordPendingSubmittedDraftRetract(before.draftId, hostId);
-    await retractDraftThroughHost(hostId, before.draftId);
-    return;
+    await retrySubmittedDraftDelete(before.supersedes);
+    if (!draftMirrorWriteIsCurrent(signal)) return;
   }
   await retrySubmittedDraftDelete(before.draftId);
 }
@@ -2566,26 +2661,42 @@ export async function submitComposerDraft(
 export async function retrySubmittedDraftDelete(
   draftId: string,
 ): Promise<void> {
+  const signal = draftMirrorWriteSignal();
+  const lifetime = captureDraftMirrorApplyLifetime();
+  const selection =
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId];
+  const current = () =>
+    lifetime() &&
+    draftMirrorWriteIsCurrent(signal) &&
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] ===
+      selection;
+  // The visible receipt is quarantined until this ID's journal commit.
+  // Resolve the receipt and session only after the grant (including Retry).
+  const saving = pendingPhoneDraftWrite(draftId);
+  if (saving !== null && !(await saving)) {
+    afterPhoneDraftSave(draftId, () => {
+      if (current()) void retrySubmittedDraftDelete(draftId);
+    });
+    return;
+  }
+  if (!current()) return;
   const pending = pendingSubmittedDraftDelete(draftId);
   if (pending === null) return;
   const session = sessions.get(pending.hostId)?.session;
   if (session === undefined) return;
-  const current = captureDraftMirrorApplyLifetime();
-  const saving = pendingPhoneDraftWrite(draftId);
-  if (saving !== null) {
-    if (!(await saving)) {
-      afterPhoneDraftSave(draftId, () => {
-        if (current()) void retrySubmittedDraftDelete(draftId);
-      });
-      return;
-    }
-    if (!current() || pendingSubmittedDraftDelete(draftId) === null) return;
-  }
   const outcome = pending.retract
     ? await session.retractOnHostOutcome(draftId)
     : await session.deleteOnHostOutcome(draftId, null);
-  if (outcome !== "failed" && current()) {
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+  if (
+    outcome !== "failed" &&
+    current() &&
+    pendingSubmittedDraftDelete(draftId) === pending
+  ) {
+    useComposerDraftStore
+      .getState()
+      .completeSubmittedDraftDelete(
+        outcome === "unsupported" ? { unsupported: draftId } : draftId,
+      );
   }
 }
 

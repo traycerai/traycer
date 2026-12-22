@@ -23,16 +23,19 @@ import {
   listAnswers,
   type Deferred,
   deferred,
-  installImmediateExclusiveLocks,
+  installLocksAndHydrateComposer,
   userSignedIn,
   settleAsyncWork,
   reloadPendingSandboxStores,
   openTask,
+  sandboxListState,
 } from "./pending-sandbox-send-fixture";
 
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import {
   act,
   cleanup,
@@ -69,6 +72,10 @@ import {
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  sandboxListReadSentAt,
+  sandboxListReadSequence,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 
 import {
   readStagedSandbox,
@@ -107,8 +114,8 @@ describe("choosing Stop on an unclaimed send", () => {
   const SAVED_DRAFT_RECEIPT =
     "Stopped api-refactor. Your message wasn't sent; it's saved in your drafts.";
   let restoreLocks: () => void = () => undefined;
-  beforeEach(() => {
-    restoreLocks = installImmediateExclusiveLocks();
+  beforeEach(async () => {
+    restoreLocks = await installLocksAndHydrateComposer();
   });
   afterEach(() => {
     restoreLocks();
@@ -133,7 +140,7 @@ describe("choosing Stop on an unclaimed send", () => {
   }
 
   /** The driver stays; the strip, and with it the Stop's attention, can be closed. */
-  function mountWithRemovableStrip(): { removeStrip: () => void } {
+  function mountWithRemovableStrip() {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -148,7 +155,7 @@ describe("choosing Stop on an unclaimed send", () => {
       </RunnerHostContext.Provider>
     );
     const view = render(tree(true));
-    return { removeStrip: () => view.rerender(tree(false)) };
+    return { client, removeStrip: () => view.rerender(tree(false)) };
   }
 
   /** Stop pending, the task closed, then a fresh row reads `state` before the Stop answers. */
@@ -1003,6 +1010,72 @@ describe("choosing Stop on an unclaimed send", () => {
         name: "Start",
       }),
     ).toBeDefined();
+  });
+
+  it("dismisses a stopped receipt only when an equal awake row was read after the Stop answer", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    const answer = deferred<SandboxVerbOutcome>();
+    onTestFinished(() => {
+      clock.mockRestore();
+      answer.resolve({ kind: "settled", state: "stopped" });
+    });
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    });
+    sandboxListState.realRows = true;
+    mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
+    mocks.verbAnswer = answer.promise;
+    const { client } = await chooseStopWith(mountWithRemovableStrip);
+    await waitFor(() => expect(mocks.stopSandbox).toHaveBeenCalledTimes(1));
+    const boundary =
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.stopRequestedAt;
+    if (boundary === undefined) throw new Error("the Stop wrote no boundary");
+    const list = client.getQueryCache().find<SandboxListResponse>({
+      queryKey: sandboxQueryKeys.listAll(),
+      exact: false,
+    });
+    if (!list?.state.data) throw new Error("missing initial list answer");
+    let previous = sandboxListReadSequence(list.state.data);
+    const readEqualRowAt = async (sentAt: number) => {
+      clock.mockReturnValue(sentAt);
+      const response = { sandboxes: [structuredClone(row)] };
+      mocks.listSandboxes.mockResolvedValueOnce({ kind: "ok", response });
+      await act(async () => {
+        await client.refetchQueries({ queryKey: list.queryKey, exact: true });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(list.state.data).toBe(response);
+      expect(sandboxListReadSentAt(response)).toBe(sentAt);
+      const sequence = sandboxListReadSequence(response);
+      expect(sequence).toBeGreaterThan(previous ?? 0);
+      previous = sequence;
+    };
+
+    await readEqualRowAt(boundary);
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    await readEqualRowAt(boundary + 1);
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+
+    const confirmedAt = boundary + 2;
+    clock.mockReturnValue(confirmedAt);
+    await act(async () => {
+      answer.resolve({ kind: "settled", state: "stopped" });
+      await answer.promise;
+    });
+    await screen.findByTestId("sandbox-stopped-line");
+    const receipt = () =>
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID];
+    expect(receipt()).toMatchObject({ kind: "stopped", confirmedAt });
+    await readEqualRowAt(confirmedAt);
+    expect(receipt()).toBeDefined();
+    await readEqualRowAt(confirmedAt + 1);
+    await waitFor(() => expect(receipt()).toBeUndefined());
+    expect(screen.queryByTestId("sandbox-stopped-line")).toBeNull();
+    expect(toastSpies.dismissByUser).not.toHaveBeenCalled();
   });
 
   it("removes the durable receipt when the person dismisses its toast", async () => {

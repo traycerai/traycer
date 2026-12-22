@@ -1,6 +1,5 @@
 import * as Y from "yjs";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
-import { isUnsyncedExitFenceHeld } from "@/lib/windows/unsynced-exit-fence";
 import type {
   CanvasBoardMoveWire,
   CanvasDragItemWire,
@@ -178,7 +177,6 @@ export class CanvasLayoutStore implements CanvasLayoutStorePort {
     };
   };
   readonly transact = (write: (layout: CanvasLayoutHandle) => void): void => {
-    if (isUnsyncedExitFenceHeld()) return;
     this.undoManager?.stopCapturing();
     this.doc.transact(() => write(this.handle), CANVAS_LOCAL_ORIGIN);
     this.undoManager?.stopCapturing();
@@ -274,11 +272,9 @@ export class CanvasLayoutStore implements CanvasLayoutStorePort {
     this.transact((layout) => removePage(layout, pageId));
   };
   readonly undo = (): void => {
-    if (isUnsyncedExitFenceHeld()) return;
     this.undoManager?.undo();
   };
   readonly redo = (): void => {
-    if (isUnsyncedExitFenceHeld()) return;
     this.undoManager?.redo();
   };
 }

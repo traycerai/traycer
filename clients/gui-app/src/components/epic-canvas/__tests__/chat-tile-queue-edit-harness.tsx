@@ -39,6 +39,7 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   __getOpenEpicRegistryForTests,
@@ -536,6 +537,7 @@ export function resetQueueEditTileTest(): void {
   useComposerDraftStore.setState({ drafts: {} });
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerHarnessMemoryStore.getState().resetForTests();
+  useInitialChatHandoffStore.getState().resetForTests();
   useSettingsStore.setState({
     steerOnModEnterEnabled: true,
     defaultSelection: {
@@ -592,10 +594,13 @@ export function renderChatTileWithSession(
 }
 
 /** The tile drawn as a new task's opening chat. */
-export function renderChatTileOpening(opening: OpeningBot): {
+export function renderChatTileOpening(
+  opening: OpeningBot,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+): {
   rerender: () => void;
 } {
-  return renderChatTileIn(undefined, null, opening);
+  return renderChatTileIn(undefined, session, opening);
 }
 
 function renderChatTileIn(

@@ -26,7 +26,6 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
   shell.pageLoad = async () => {
     const window = bootWindows()[1];
     const renderer = new FakeRenderer(window, invoke);
-    renderer.fenceCapable = true;
     await renderer.push([]);
     await loadAccount(renderer);
     shell.nativeTabWindows.add(window.windowId);
@@ -50,7 +49,6 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
   expect(await move).toMatchObject({ runnerHostFault: { name: "Error" } });
 
   expect(destination.window.isDestroyed()).toBe(false);
-  expect(destination.heldFences.size).toBe(0);
   expect(shell.captureStarted).toBe(0);
   expect(
     await invoke(RunnerHostInvoke.perWindowStateGet, destination.window),

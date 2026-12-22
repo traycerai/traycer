@@ -135,7 +135,13 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
           commitBrowserTabPreviewInsertion(editor, range, action.entry);
           return;
         }
-        commitMentionInsertion(editor, range, action.mention);
+        commitMentionInsertion(
+          editor,
+          range,
+          action.kind === "mention-user"
+            ? { contextType: "user", id: action.userId, label: action.label }
+            : mentionAttrsFromAttachment(action.mention),
+        );
       },
     },
   });
@@ -183,7 +189,7 @@ export function commitBrowserTabPreviewInsertion(
 function commitMentionInsertion(
   editor: Editor,
   range: { from: number; to: number },
-  mention: MentionAttachment,
+  attrs: Record<string, unknown>,
 ): boolean {
   const overrideSpace =
     editor.state.doc.textBetween(range.to, range.to + 1) === " ";
@@ -194,7 +200,7 @@ function commitMentionInsertion(
       .insertContentAt(
         { from: range.from, to: overrideSpace ? range.to + 1 : range.to },
         [
-          { type: "mention", attrs: mentionAttrsFromAttachment(mention) },
+          { type: "mention", attrs },
           { type: "text", text: " " },
         ],
       )
@@ -207,7 +213,11 @@ export function insertMentionAttachmentCommand(
   mention: MentionAttachment,
 ): boolean {
   const { from, to } = editor.state.selection;
-  return commitMentionInsertion(editor, { from, to }, mention);
+  return commitMentionInsertion(
+    editor,
+    { from, to },
+    mentionAttrsFromAttachment(mention),
+  );
 }
 
 /**

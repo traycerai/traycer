@@ -3,7 +3,13 @@ import {
   splitConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/index";
+import { isRpcErrorCode } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  listCloudChatsResponseV15Schema,
+  listCloudChatsResponseV16Schema,
+  setCloudChatVisibilityResponseV12Schema,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
 import {
@@ -73,7 +79,7 @@ describe("cloud-chat visibility mutations are optional, not floor", () => {
       );
       expect(split.optionalManifest[method]).toEqual({
         major: 1,
-        minor: method === "epic.setCloudChatVisibility" ? 1 : 0,
+        minor: method === "epic.setCloudChatVisibility" ? 2 : 0,
       });
       expect(split.manifest[method]).toBeUndefined();
     },
@@ -253,5 +259,31 @@ describe("setChatSharingDefaultResponseSchema", () => {
     expect(setChatSharingDefaultResponseSchema.safeParse({}).success).toBe(
       false,
     );
+  });
+});
+
+describe("a chat's own sharing choice and what a flip moved", () => {
+  const ROW = { ...SUMMARY, ownVisibility: "task" as const };
+
+  it("keeps ownVisibility and sharingDefault at listCloudChats 1.6 and strips both for a 1.5 peer", () => {
+    expect(hostRpcRegistry["epic.listCloudChats"][1].latestMinor).toBe(6);
+    const body = { chats: [ROW], sharingDefault: "private" as const };
+    expect(listCloudChatsResponseV16Schema.parse(body)).toEqual(body);
+    const v15 = listCloudChatsResponseV15Schema.parse(body);
+    expect(v15).not.toHaveProperty("sharingDefault");
+    expect(v15.chats[0]).not.toHaveProperty("ownVisibility");
+  });
+
+  it("strips changedChats and the row's newer keys for a 1.1 peer", () => {
+    const body = { chat: ROW, changedChats: [ROW] };
+    expect(setCloudChatVisibilityResponseV12Schema.parse(body)).toEqual(body);
+    const v11 = setCloudChatVisibilityResponseSchema.parse(body);
+    expect(v11).not.toHaveProperty("changedChats");
+    expect(v11.chat).not.toHaveProperty("ownVisibility");
+  });
+
+  it("registers CHAT_PARENT_PRIVATE as an RPC error code that an unknown code is not", () => {
+    expect(isRpcErrorCode("CHAT_PARENT_PRIVATE")).toBe(true);
+    expect(isRpcErrorCode("CHAT_PARENT_PRIVATE_FROM_THE_FUTURE")).toBe(false);
   });
 });

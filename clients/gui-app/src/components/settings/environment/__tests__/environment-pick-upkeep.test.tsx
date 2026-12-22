@@ -99,7 +99,10 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => reads.statuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: reads.statuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersions: () => reads.versions,
@@ -119,9 +122,6 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: reads.environments },
   }),
-}));
-vi.mock("@/hooks/environment/use-environment-status-lifecycle", () => ({
-  useEnvironmentStatusPlacementLists: () => undefined,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -1228,7 +1228,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     view.rerender(pickerElement("old"));
 
     expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
-    expect(trigger.textContent).toBe("PersonalCloud · 1 host");
+    expect(trigger.textContent).toBe("PersonalCloud");
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 
