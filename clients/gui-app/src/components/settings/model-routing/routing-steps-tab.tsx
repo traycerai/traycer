@@ -61,15 +61,15 @@ export function RoutingStepsTab(props: {
               </span>
               <span
                 className={cn(
-                  "min-w-0",
-                  step.kind === "wait" ? "" : "flex-1",
+                  "min-w-0 flex-1",
+                  step.kind === "wait" && "sm:flex-none",
                   step.on ? "font-medium" : "text-muted-foreground",
                 )}
               >
                 {STEP_LABELS[step.kind].long}
               </span>
               {step.kind === "wait" ? (
-                <span className="flex flex-1 basis-full items-center gap-2 pl-7 text-muted-foreground sm:basis-auto sm:pl-0">
+                <span className="order-last flex flex-1 basis-full items-center gap-2 pl-7 text-muted-foreground sm:order-none sm:basis-auto sm:pl-0">
                   up to
                   <RoutingSelect
                     label="Longest wait"

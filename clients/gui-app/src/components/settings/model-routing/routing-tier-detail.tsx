@@ -205,40 +205,44 @@ function CandidateRow(props: {
         {index === 0 ? "First" : "Then"}
       </span>
       <div className={CARD} {...drag}>
-        {readOnly ? (
-          <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium">
-            <ChipContent candidate={candidate} />
-          </span>
-        ) : (
-          <RoutingModelPicker
-            client={props.client}
-            tabs="model-and-pattern"
-            value={candidate}
-            onCommit={props.onChange}
-            trigger={
-              <Button
-                type="button"
-                variant="outline"
-                data-sort-focus={index}
-                aria-describedby={props.hintId}
-                onKeyDown={(event) => reorderOnKey(event, index, count, onMove)}
-              >
-                <ChipContent candidate={candidate} />
-                <ChevronDown aria-hidden />
-              </Button>
-            }
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+          {readOnly ? (
+            <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium">
+              <ChipContent candidate={candidate} />
+            </span>
+          ) : (
+            <RoutingModelPicker
+              client={props.client}
+              tabs="model-and-pattern"
+              value={candidate}
+              onCommit={props.onChange}
+              trigger={
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="max-w-full"
+                  data-sort-focus={index}
+                  aria-describedby={props.hintId}
+                  onKeyDown={(event) =>
+                    reorderOnKey(event, index, count, onMove)
+                  }
+                >
+                  <ChipContent candidate={candidate} />
+                  <ChevronDown aria-hidden />
+                </Button>
+              }
+            />
+          )}
+          <CandidateNotes
+            candidate={candidate}
+            providerNotice={props.providerNotice}
           />
-        )}
-        <CandidateNotes
-          candidate={candidate}
-          providerNotice={props.providerNotice}
-        />
+        </div>
         {readOnly ? null : (
           <Button
             type="button"
             variant="muted"
             size="icon-sm"
-            className="ml-auto"
             aria-label={`Remove ${rowLabel(candidate, models)}`}
             onClick={props.onRemove}
           >
