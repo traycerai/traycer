@@ -105,14 +105,15 @@ export function SandboxTile(props: {
               >
                 {pill.word}
               </span>
+              {/* How long it has been in its state, which comes first. */}
+              {index === 0 && timer !== null ? (
+                <>
+                  {timer.resolution === "seconds" ? " · " : " "}
+                  <SandboxStatusElapsed timer={timer} />
+                </>
+              ) : null}
             </Fragment>
           ))}
-          {timer === null ? null : (
-            <>
-              {timer.resolution === "seconds" ? " · " : " "}
-              <SandboxStatusElapsed timer={timer} />
-            </>
-          )}
           {props.shape === null ? null : (
             <span data-testid="sandbox-tile-shape">
               {pills.length === 0 ? null : " · "}

@@ -38,10 +38,12 @@ export function SandboxTileList(props: {
 }
 
 /**
- * Opens each tile added after the list first drew: it widens from nothing
- * while the others in its row give way, and a tile that starts a row fades in
- * at full width. Its measured width caps it for the length of the opening
- * only, so the row's own sizing holds before and after.
+ * Brings in each tile added after the list first drew. The last one, where it
+ * joins a row, widens from nothing while the others in that row give way; any
+ * other fades in at its full width. Only the last may widen: a narrowed tile
+ * makes room in its row that a tile after it would wrap up into. Its measured
+ * width caps it for the length of the opening only, so the row's own sizing
+ * holds before and after.
  */
 function useTileEntrance(
   list: RefObject<HTMLUListElement | null>,
@@ -49,31 +51,33 @@ function useTileEntrance(
 ): void {
   const motionEnabled = useMotionEnabled();
   const drawn = useRef(count);
+  const widening = useRef<Animation | null>(null);
   useLayoutEffect(() => {
     const from = drawn.current;
     drawn.current = count;
-    if (!motionEnabled || list.current === null) return;
-    const tiles = [...list.current.children];
-    for (let index = from; index < tiles.length; index += 1) {
-      const tile = tiles[index];
-      const before = tiles[index - 1];
-      if (!(tile instanceof HTMLElement) || !(before instanceof HTMLElement))
-        continue;
-      const joinsRow = before.offsetTop === tile.offsetTop;
-      const clip = { overflow: "hidden", whiteSpace: "nowrap" };
-      tile.animate(
-        joinsRow
-          ? [
-              { ...clip, maxWidth: "0px", opacity: 0 },
-              {
-                ...clip,
-                maxWidth: `${String(tile.offsetWidth)}px`,
-                opacity: 1,
-              },
-            ]
-          : [{ opacity: 0 }, { opacity: 1 }],
-        { duration: TILE_ENTRANCE_MS, easing: TILE_ENTRANCE_EASE },
-      );
+    if (!motionEnabled || list.current === null || from >= count) return;
+    // A tile still widening is no longer the last one.
+    widening.current?.finish();
+    widening.current = null;
+    const timing = { duration: TILE_ENTRANCE_MS, easing: TILE_ENTRANCE_EASE };
+    const tiles = [...list.current.children].filter(
+      (tile) => tile instanceof HTMLElement,
+    );
+    const last = tiles[tiles.length - 1];
+    const joinsRow =
+      tiles.length > 1 && tiles[tiles.length - 2].offsetTop === last.offsetTop;
+    const fading = tiles.slice(from, joinsRow ? -1 : undefined);
+    for (const tile of fading) {
+      tile.animate([{ opacity: 0 }, { opacity: 1 }], timing);
     }
+    if (!joinsRow) return;
+    const clip = { overflow: "hidden", whiteSpace: "nowrap" };
+    widening.current = last.animate(
+      [
+        { ...clip, maxWidth: "0px", opacity: 0 },
+        { ...clip, maxWidth: `${String(last.offsetWidth)}px`, opacity: 1 },
+      ],
+      timing,
+    );
   }, [count, list, motionEnabled]);
 }

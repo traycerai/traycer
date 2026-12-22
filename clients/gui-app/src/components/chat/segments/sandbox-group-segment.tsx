@@ -1,6 +1,7 @@
 import { useContext, useMemo, useState, type ReactNode } from "react";
 import { Box, ChevronRight } from "lucide-react";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { ToolCallSandboxCreated } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { SandboxCreatedSegment } from "@/components/chat/chat-activity-groups";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
@@ -193,6 +194,14 @@ function SandboxGroupCost(props: {
   );
 }
 
+/** A sandbox in one of these states will not be given a worker. */
+const PAST_WORKERS: ReadonlySet<HostSandboxState> = new Set([
+  "destroying",
+  "destroyed",
+  "failed",
+  "released",
+]);
+
 function GroupedSandboxTile(props: {
   readonly sandbox: GroupedSandbox;
   readonly shape: string | null;
@@ -211,10 +220,9 @@ function GroupedSandboxTile(props: {
         worker={
           <SandboxWorker
             hostId={sandbox.hostId}
-            // A viewer may not be able to see the worker's chat, and a failed
-            // sandbox will not get one.
+            // A viewer may not be able to see the worker's chat.
             absent={
-              viewer || presence.summary.state === "failed"
+              viewer || PAST_WORKERS.has(presence.summary.state)
                 ? null
                 : "No worker yet"
             }

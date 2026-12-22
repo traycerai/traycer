@@ -87,6 +87,32 @@ describe("created sandboxes", () => {
       },
     ],
     [
+      "a plan",
+      {
+        id: "message",
+        kind: "plan" as const,
+        planId: "plan-1",
+        planStatus: "approved" as const,
+        harnessId: "codex",
+        source: {
+          harnessId: "codex",
+          sessionId: null,
+          turnId: null,
+          kind: "structured" as const,
+        },
+        title: null,
+        summary: "Build on six sandboxes",
+        markdownPreview: "",
+        fullContentRef: null,
+        steps: [],
+        actions: [],
+        approvalId: null,
+        supersededByPlanId: null,
+        isStreaming: false,
+        contentIdentity: "identity-1",
+      },
+    ],
+    [
       "a permission request",
       {
         id: "message",

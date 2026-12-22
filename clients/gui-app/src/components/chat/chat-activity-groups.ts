@@ -518,13 +518,14 @@ function isSandboxCreatedSegment(
 
 /**
  * Whether the sandboxes created after `segment` start a card of their own: it
- * is something the person reads or answers. Every segment that opens a turn
+ * is something the agent told or asked the person. Every segment that opens a turn
  * part (`assistant-turn-parts.ts`) is one, so a group never spans two parts.
  */
 function endsSandboxGroup(segment: MessageSegment): boolean {
   switch (segment.kind) {
     case "text":
     case "interview":
+    case "plan":
       return true;
     case "approval":
     case "file_change":

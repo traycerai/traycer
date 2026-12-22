@@ -79,7 +79,7 @@ import type { MessageSegment } from "@/stores/composer/chat-store";
  *
  * First, an error segment is never folded away AND never dropped - two
  * separate questions, and the second is the one that would actually hurt.
- * `buildChatActivityTimeline` has exactly four dispositions per segment, and
+ * `buildChatActivityTimeline` has exactly five dispositions per segment, and
  * an error can only reach the last:
  *
  * | Disposition | Gate | Reaches an error? |
@@ -87,6 +87,7 @@ import type { MessageSegment } from "@/stores/composer/chat-store";
  * | dropped, no push | `shouldSuppressInlineSegment` - a STREAMING `interview`, or an `approval` with no decision | no, gated on `kind` |
  * | dropped, no push | `isSuppressedQuestionTool` - a `tool` whose name is a known interview display tool | no, gated on `kind` |
  * | folded into a group | `isActivitySegment` - tool, command, file_change, subagent, decided approval, reasoning | no, gated on `kind` |
+ * | folded into a sandbox card | `isSandboxCreatedSegment` - a `tool` stamped with a created sandbox | no, gated on `kind` |
  * | pushed standalone | everything else, as `{kind: "segment", id: segment.id}` | YES, always |
  *
  * So for the only kind this predicate can ever select, timeline item ids and

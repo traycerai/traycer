@@ -149,17 +149,24 @@ const epic = vi.hoisted(() => ({
 vi.mock("@/providers/use-open-epic-handle", () => {
   const byId = <T extends { id: string }>(rows: readonly T[]) =>
     Object.fromEntries(rows.map((item) => [item.id, item]));
+  const stateOf = (chats: typeof epic.chats) => ({
+    chats: { allIds: chats.map((chat) => chat.id), byId: byId(chats) },
+    tree: { nodeById: byId(chats) },
+  });
+  // One state per list of chats, as the store keeps a slice that has not moved.
+  let from = epic.chats;
+  let state = stateOf(from);
   const handle = {
     epicId: "epic-card",
     store: {
       subscribe: () => () => undefined,
-      getState: () => ({
-        chats: {
-          allIds: epic.chats.map((chat) => chat.id),
-          byId: byId(epic.chats),
-        },
-        tree: { nodeById: byId(epic.chats) },
-      }),
+      getState: () => {
+        if (from !== epic.chats) {
+          from = epic.chats;
+          state = stateOf(from);
+        }
+        return state;
+      },
     },
   };
   return { useMaybeOpenEpicHandle: () => handle };
@@ -1966,12 +1973,27 @@ describe("a card of several sandboxes", () => {
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
   });
 
-  it("does not promise a failed sandbox a worker", async () => {
-    serveList([row("a", { state: "failed" })]);
+  it.each([
+    ["failed", "Failed"],
+    ["destroying", "Destroying"],
+  ] as const)("does not promise a %s sandbox a worker", async (state, word) => {
+    serveList([row("a", { state })]);
     mount(cardRegion(["a"]));
 
-    await region("card").findByText("Failed");
+    await region("card").findByText(word);
     expect(region("card").queryByText("No worker yet")).toBeNull();
+  });
+
+  it("says how long beside the state it counts, before what else holds", async () => {
+    serveList([
+      row("a", { frozen: true, lastTransitionAt: NOW - 180 * 60_000 }),
+    ]);
+    mount(cardRegion(["a"]));
+
+    await region("card").findByText("Out of credits");
+    expect(region("card").getByTestId("sandbox-tile").textContent).toMatch(
+      /Awake .+ · Out of credits/,
+    );
   });
 
   it("does not tell a viewer that a sandbox has no worker", async () => {

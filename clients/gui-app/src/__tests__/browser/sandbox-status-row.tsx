@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import { type ReactElement, type ReactNode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SegmentCard } from "@/components/chat/segments/segment-card";
 import {
@@ -314,6 +314,45 @@ export function Tiles(props: { readonly width: string }): ReactElement {
   );
 }
 
+/** A list the page adds to, a button for each number of tiles at once. */
+export function GrowingTiles(): ReactElement {
+  const [count, setCount] = useState(1);
+  return (
+    <section data-testid="fixture-growing" style={{ maxWidth: "44rem" }}>
+      {[1, 3].map((more) => (
+        <Button
+          key={more}
+          type="button"
+          onClick={() => {
+            setCount((current) => current + more);
+          }}
+        >
+          {`Add ${String(more)}`}
+        </Button>
+      ))}
+      <SandboxTileList
+        tiles={CASES.slice(0, count).map((item) => ({
+          id: item.id,
+          tile: (
+            <SandboxTile
+              name={item.id}
+              pills={item.pills}
+              timer={null}
+              worker={null}
+              shape={null}
+              cost={null}
+              onSelect={null}
+              actions={null}
+              notice={null}
+              quiet={item.quiet}
+            />
+          ),
+        }))}
+      />
+    </section>
+  );
+}
+
 export function Fixture(): ReactElement {
   return (
     <main className="flex min-h-screen flex-col gap-6 bg-background p-4 text-foreground">
@@ -321,6 +360,7 @@ export function Fixture(): ReactElement {
       <Cards width="44rem" />
       <Tiles width="22rem" />
       <Tiles width="44rem" />
+      <GrowingTiles />
       <Panel width="22rem" />
       <Panel width="44rem" />
     </main>

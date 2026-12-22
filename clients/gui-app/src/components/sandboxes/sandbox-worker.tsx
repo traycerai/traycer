@@ -1,5 +1,4 @@
-import { useCallback, type ReactNode } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { useMemo, type ReactNode } from "react";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -8,9 +7,6 @@ import { displayTitle } from "@/lib/display-title";
 import { useMaybeEpicTreeNodeTitle } from "@/lib/epic-selectors";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-
-const NO_WORKERS: ReadonlyArray<string> = [];
 
 /**
  * The task's chats that run on a host, the one to name first: those still
@@ -19,21 +15,23 @@ const NO_WORKERS: ReadonlyArray<string> = [];
  * less its own.
  */
 function useWorkerIdsOnHost(hostId: string): ReadonlyArray<string> {
-  const select = useCallback(
-    (state: OpenEpicState): ReadonlyArray<string> =>
-      state.chats.allIds
-        .map((id) => state.chats.byId[id])
-        .filter((chat) => chat.hostId === hostId)
-        .sort(
-          (left, right) =>
-            Number(left.archivedAt !== null) -
-              Number(right.archivedAt !== null) ||
-            right.createdAt - left.createdAt,
-        )
-        .map((chat) => chat.id),
-    [hostId],
+  const chats = useMaybeEpicStore((state) => state.chats, null);
+  return useMemo(
+    () =>
+      chats === null
+        ? []
+        : chats.allIds
+            .map((id) => chats.byId[id])
+            .filter((chat) => chat.hostId === hostId)
+            .sort(
+              (left, right) =>
+                Number(left.archivedAt !== null) -
+                  Number(right.archivedAt !== null) ||
+                right.createdAt - left.createdAt,
+            )
+            .map((chat) => chat.id),
+    [chats, hostId],
   );
-  return useMaybeEpicStore(useShallow(select), NO_WORKERS);
 }
 
 /**

@@ -270,3 +270,35 @@ for (const { width, across } of [
     }
   });
 }
+
+for (const presses of [["Add 3"], ["Add 1", "Add 1", "Add 1"]] as const) {
+  test(`a tile that starts a row is on it from its first frame (${presses.join(", ")})`, async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const growing = page.getByTestId("fixture-growing");
+    // Pressed and read inside one task a frame, while the tiles still open.
+    const rows = await growing.evaluate(async (section, labels) => {
+      const buttons = [...section.querySelectorAll("button")];
+      for (const label of labels) {
+        buttons.find((button) => button.textContent === label)?.click();
+        await new Promise(requestAnimationFrame);
+      }
+      const tiles = [
+        ...section.querySelectorAll('[data-testid="sandbox-tile"]'),
+      ];
+      const tops = tiles.map((tile) =>
+        Math.round(tile.getBoundingClientRect().top),
+      );
+      return {
+        opening: section
+          .getAnimations({ subtree: true })
+          .some((animation) => animation.playState === "running"),
+        perRow: [...Map.groupBy(tops, (top) => top).values()].map(
+          (row) => row.length,
+        ),
+      };
+    }, presses);
+    expect(rows).toEqual({ opening: true, perRow: [3, 1] });
+  });
+}
