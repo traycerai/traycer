@@ -46,6 +46,7 @@ import { ClaimedComputerNotifier } from "@/providers/claimed-computer-notifier";
 import { OnboardingPage } from "@/components/onboarding/onboarding-page";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
 import { TabDetachOwner } from "@/components/layout/tabs/tab-detach-owner";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
 import {
@@ -214,6 +215,7 @@ export function RootComponent() {
                     the first launch after the update, whatever the window
                     shows. */}
                 <EnvironmentSheetsHost />
+                <TaskMoveDialogHost />
                 {/* Mobile-only full-screen notifications surface (renders null on
                   desktop, where the header bell + popover are used instead). */}
                 <NotificationsMobileSheet />

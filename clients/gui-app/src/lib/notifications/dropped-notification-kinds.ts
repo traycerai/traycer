@@ -3,7 +3,7 @@ import {
   isBotConversationAttention,
   isBotThreadVerdictNotification,
   type HostNotificationKind,
-  type HostNotificationsCloudFeedRowV112,
+  type HostNotificationsCloudFeedRowV113,
   type HostNotificationSeverity,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -91,7 +91,7 @@ export function notificationSummaryContribution(
 }
 
 export function visibleSummaryCounts(
-  rows: Iterable<HostNotificationsCloudFeedRowV112 | undefined>,
+  rows: Iterable<HostNotificationsCloudFeedRowV113 | undefined>,
 ): {
   readonly total: number;
   readonly unread: number;

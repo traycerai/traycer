@@ -1202,6 +1202,8 @@ import {
   browserScreencastV25,
   browserScreencastV26,
   browserScreencastV27,
+  browserScreencastV28,
+  browserScreencastV29,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1350,6 +1352,7 @@ import {
   hostNotificationsCloudFeedSubscribeV110,
   hostNotificationsCloudFeedSubscribeV111,
   hostNotificationsCloudFeedSubscribeV112,
+  hostNotificationsCloudFeedSubscribeV113,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -1494,6 +1497,7 @@ import {
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
+import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
 import {
   hostInventorySubscribeV10,
   hostInventorySubscribeV11,
@@ -9607,6 +9611,21 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // The task move's facts. Optional (non-floor): the overview names a computer
+  // without it, and its agents move from their last synced copy.
+  "epic.move.sourceFacts": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicMoveSourceFactsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.listPinned": {
     degrade: { kind: "unsupported" },
     1: {
@@ -16393,7 +16412,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16428,6 +16447,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         11: { contract: hostNotificationsCloudFeedSubscribeV111 },
         // `@1.12`: `a2a.review.pending`.
         12: { contract: hostNotificationsCloudFeedSubscribeV112 },
+        // `@1.13`: `task.move.requested` and `task.move.ended`.
+        13: { contract: hostNotificationsCloudFeedSubscribeV113 },
       },
     },
   },
@@ -16895,7 +16916,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 7,
+      latestMinor: 9,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16919,6 +16940,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         },
         6: { contract: browserScreencastV26 },
         7: { contract: browserScreencastV27 },
+        8: { contract: browserScreencastV28 },
+        9: { contract: browserScreencastV29 },
       },
     },
   },

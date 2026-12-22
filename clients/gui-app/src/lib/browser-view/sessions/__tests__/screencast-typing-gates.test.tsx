@@ -353,6 +353,23 @@ describe("a native finger with nothing painted", () => {
     return mounted;
   }
 
+  it.each([
+    ["press", 0, [], 1],
+    ["swipe", 40, ["textEdit field-1"], 0],
+  ] as const)(
+    "judges an abandoned %s by its last position before typing",
+    (_kind, travel, frames, reports) => {
+      const mounted = unpainted();
+      const built = mounted.sent.length;
+      finger(mounted, "down", TAP.clientX);
+      if (travel) finger(mounted, "move", TAP.clientX + travel);
+      mounted.controller.abandonPointers();
+      softLetter(mounted, "k");
+      expect(pageFrames(mounted.sent.slice(built))).toEqual(frames);
+      expect(timesTold(mounted.fieldConflicts)).toBe(reports);
+    },
+  );
+
   it("that swipes and lifts is no lost press: k after it is an edit, and nothing is told", () => {
     const mounted = unpainted();
     const built = mounted.sent.length;

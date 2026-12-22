@@ -65,7 +65,14 @@ export function BotStateMarks(props: {
       )}
       style={minWidth === null ? undefined : { minWidth }}
     >
-      <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
+      <span
+        className={cn(
+          "flex shrink-0 items-center gap-1.5 whitespace-nowrap",
+          activity.word === "Replied"
+            ? "text-foreground"
+            : "text-muted-foreground",
+        )}
+      >
         {state.activity === "working" ? <WorkingDots /> : null}
         <span data-testid="bot-activity-word">{activity.word}</span>
       </span>

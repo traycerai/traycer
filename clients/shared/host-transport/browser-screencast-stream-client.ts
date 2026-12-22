@@ -2,8 +2,11 @@ import {
   browserScreencastServerFrameSchema,
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
+  browserScreencastServerFrameV27Schema,
+  BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+  BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   browserScreencastServerFrameV22Schema,
   projectBrowserScreencastClientFrameToV21,
   type BrowserScreencastClientFrame,
@@ -71,6 +74,12 @@ export class BrowserScreencastStreamClient {
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
     if (frame.kind === "composition" && !this.servesComposition()) return;
+    if (
+      (frame.kind === "touchSelectionHandle" ||
+        frame.kind === "touchMenuAction") &&
+      !this.servesTouchGestures()
+    )
+      return;
     if (!this.supportsNativeTouch()) {
       if (frame.kind === "arm") {
         const { resumeField: _resumeField, ...legacy } = frame;
@@ -153,6 +162,35 @@ export class BrowserScreencastStreamClient {
     );
   }
 
+  /**
+   * Whether the host serves `@2.8`: a phone's long-press menu, selection and
+   * drag reach the viewer, and the viewer answers them.
+   */
+  servesTouchGestures(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR))
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.9` or later: it reads a touch frame off the
+   * video plane's `input-reliable` channel as it reads its stream copy.
+   * `false` until a version is negotiated.
+   */
+  servesChannelTouch(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR))
+    );
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -163,13 +201,15 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.servesFieldHints()
+    const schema = this.servesTouchGestures()
       ? browserScreencastServerFrameSchema
-      : this.supportsNativeTouch()
-        ? browserScreencastServerFrameV26Schema
-        : this.servesComposition()
-          ? browserScreencastServerFrameV25Schema
-          : browserScreencastServerFrameV22Schema;
+      : this.servesFieldHints()
+        ? browserScreencastServerFrameV27Schema
+        : this.supportsNativeTouch()
+          ? browserScreencastServerFrameV26Schema
+          : this.servesComposition()
+            ? browserScreencastServerFrameV25Schema
+            : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text

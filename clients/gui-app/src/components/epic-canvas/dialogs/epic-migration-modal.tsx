@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useRef, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
@@ -23,6 +23,7 @@ import { LANDING_ROUTE } from "@/lib/routes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
+import { useInertEpicShell } from "./use-inert-epic-shell";
 
 const TITLE_RUNNING = "Migrating your task";
 const TITLE_ERROR = "Migration didn't finish";
@@ -174,42 +175,6 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
       </div>
     </DialogPrimitive.Root>
   );
-}
-
-function useInertEpicShell(
-  modalRootRef: RefObject<HTMLDivElement | null>,
-  active: boolean,
-): void {
-  useEffect(() => {
-    if (!active) {
-      return;
-    }
-    const parent = modalRootRef.current?.parentElement ?? null;
-    const shell = parent?.querySelector<HTMLElement>(
-      '[data-epic-shell-root="true"]',
-    );
-    if (shell === null || shell === undefined) {
-      return;
-    }
-
-    const previousInert = shell.getAttribute("inert");
-    const previousAriaHidden = shell.getAttribute("aria-hidden");
-    shell.setAttribute("inert", "");
-    shell.setAttribute("aria-hidden", "true");
-
-    return () => {
-      if (previousInert === null) {
-        shell.removeAttribute("inert");
-      } else {
-        shell.setAttribute("inert", previousInert);
-      }
-      if (previousAriaHidden === null) {
-        shell.removeAttribute("aria-hidden");
-      } else {
-        shell.setAttribute("aria-hidden", previousAriaHidden);
-      }
-    };
-  }, [active, modalRootRef]);
 }
 
 interface RunningBodyProps {

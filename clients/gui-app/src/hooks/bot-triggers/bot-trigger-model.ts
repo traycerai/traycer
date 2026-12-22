@@ -299,6 +299,34 @@ export function shownLabel(label: string, fallback: string): string {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
+const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
+  assigneeAccountIds: "Assignee account IDs",
+  toStatuses: "New status",
+  stateTypes: "State type",
+  urgencies: "Urgency",
+  levels: "Level",
+  rules: "Rule",
+  emoji: "Emoji",
+};
+
+export function triggerParameterLabel(key: string): string {
+  if (Object.hasOwn(TRIGGER_PARAMETER_LABELS, key)) {
+    return TRIGGER_PARAMETER_LABELS[key];
+  }
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length > 0)
+    .map((word, index) => formatParameterWord(word.toLowerCase(), index === 0));
+  return shownLabel(words.join(" "), "Filter");
+}
+
+function formatParameterWord(word: string, first: boolean): string {
+  if (word === "id") return "ID";
+  if (word === "ids") return "IDs";
+  return first ? word.charAt(0).toUpperCase() + word.slice(1) : word;
+}
+
 /**
  * The checkbox is the kind. Turning it on adds one instance only when none
  * is stored, and leaves every stored instance of that kind alone. Turning it

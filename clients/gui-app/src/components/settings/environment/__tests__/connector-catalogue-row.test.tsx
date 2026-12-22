@@ -149,6 +149,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Linear"
           catalogueId="linear"
+          serverId={null}
+          canEdit
           service={undefined}
           usage={undefined}
           connected={false}
@@ -164,6 +166,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Sentry"
           catalogueId="sentry"
+          serverId={null}
+          canEdit
           service={sentry}
           usage={usage(install("sentry", "sentry-install", [BOT]))}
           connected
@@ -179,6 +183,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Slack"
           catalogueId="slack"
+          serverId={null}
+          canEdit
           service={slack}
           usage={usage(install("slack", "slack-install", [BOT, OTHER_BOT]))}
           connected
@@ -194,6 +200,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Discord"
           catalogueId="discord"
+          serverId={null}
+          canEdit
           service={discord}
           usage={discordUsage}
           connected
@@ -223,6 +231,8 @@ function UsageLoadingFixture(): ReactNode {
         environmentId={null}
         name="Slack"
         catalogueId="slack"
+        serverId={null}
+        canEdit
         service={service("slack", "slack-install")}
         usage={
           loading ? "loading" : usage(install("slack", "slack-install", [BOT]))
@@ -312,6 +322,8 @@ describe("connector catalogue row", () => {
         environmentId={null}
         name="Linear"
         catalogueId="linear"
+        serverId={null}
+        canEdit
         service={service("linear", "linear-install")}
         usage="loading"
         connected

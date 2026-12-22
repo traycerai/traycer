@@ -53,6 +53,10 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
+  TaskMoveCall,
+  TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
+import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
@@ -4992,6 +4996,13 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     return this.runnerHost.attachTaskEnvironment(bearer, request);
+  }
+
+  /** One call to a task move route on traycer-server. */
+  async taskMove(call: TaskMoveCall): Promise<TaskMoveResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unavailable" };
+    return this.runnerHost.taskMove(bearer, call);
   }
 
   /** One call to a bot's connector settings on traycer-server. */

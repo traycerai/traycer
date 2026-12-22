@@ -1,4 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
+import { presentLiveFrame } from "./browser-peek-tile-live-frame";
+
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -67,7 +69,7 @@ function sessionsState(
         sessionId: PEEK_NODE.sessionId,
         tabId: PEEK_NODE.tabId,
         intent: { mode: "fit" },
-        applied: null,
+        applied: { width: 800, height: 600, dpr: 1 },
         revision: 1,
         source: "user",
         fitOwnerId: native ? "other-viewer" : null,
@@ -98,6 +100,9 @@ function renderTile(native: boolean): {
       framesBefore: stream?.sentFrames.length ?? 0,
     });
   }, native);
+  // Opening in the background leaves Fit with the existing viewer.
+  // Restore window focus before the first deliberate press.
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   renderPeekTile(
     <BrowserSessionsContext.Provider value={sessions}>
       <PaneSurfaceActivityContext.Provider
@@ -117,45 +122,10 @@ function renderTile(native: boolean): {
   );
   stream = fixtureLiveStream(hookState);
   presentLiveFrame(stream);
+  focus.mockRestore();
+
   reports.length = 0;
   return { stream, reports };
-}
-
-function presentLiveFrame(stream: FakeStreamSession): void {
-  act(() => {
-    stream.emit(
-      {
-        kind: "started",
-        hasBinaryPayload: false,
-        frameWidth: 800,
-        frameHeight: 600,
-        deviceScaleFactor: 1,
-      },
-      null,
-    );
-    stream.emit(
-      {
-        kind: "frame",
-        hasBinaryPayload: true,
-        sequence: 7,
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 600,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-          timestamp: 1,
-        },
-      },
-      new Uint8Array([1, 2, 3]),
-    );
-  });
-  const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
-  vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 800, 600),
-  );
-  fireEvent.load(image);
 }
 
 function presentJpegFrame(
@@ -249,6 +219,67 @@ function emitInputAck(
       null,
     );
   });
+}
+
+function emitTouchSelection(stream: FakeStreamSession): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "viewportEpoch",
+        hasBinaryPayload: false,
+        epoch: 4,
+        logicalViewport: { width: 800, height: 600, dpr: 1 },
+      },
+      null,
+    );
+    stream.emit(
+      {
+        kind: "touchSelection",
+        hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
+        selection: {
+          start: { x: 100, y: 200, width: 2, height: 20 },
+          end: { x: 300, y: 200, width: 2, height: 20 },
+          editable: false,
+        },
+      },
+      null,
+    );
+  });
+}
+
+function emitSelectionCleared(stream: FakeStreamSession): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "touchSelection",
+        hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
+        selection: null,
+      },
+      null,
+    );
+  });
+}
+
+function selectionStartHandle(): HTMLElement {
+  const handle = document.querySelector('[data-selection-handle="start"]');
+  if (!(handle instanceof HTMLElement))
+    throw new Error("expected the selection's start handle");
+  return handle;
+}
+
+function lastHandleFrame(
+  stream: FakeStreamSession,
+  phase: "start" | "end",
+): { readonly seq: number; readonly index: number } {
+  return lastInput(
+    stream,
+    `selection handle ${phase}`,
+    (frame) => frame.kind === "touchSelectionHandle" && frame.phase === phase,
+  );
 }
 
 /** The seq of the last pointer frame of `type` sent, and its place. */
@@ -476,6 +507,73 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
 
     emitInputAck(stream, 1, up.seq);
     expectClaimedAfter(reports, up.index);
+  });
+
+  it.each(["ack-before-lift", "lift-before-ack"] as const)(
+    "holds a selection handle Fit claim until its start is acked and the press ends (%s)",
+    (order) => {
+      const { stream, reports } = renderTile(true);
+      armWithTap(stream, reports);
+      emitTouchSelection(stream);
+      const handlePressStart = stream.sentFrames.length;
+
+      const handle = selectionStartHandle();
+      fireEvent.pointerDown(handle, pressInit("touch", 1));
+      const start = lastHandleFrame(stream, "start");
+      expect(claims(reports)).toEqual([]);
+      expect(
+        stream.sentFrames
+          .slice(handlePressStart)
+          .filter(
+            (frame) =>
+              frame.kind === "touchSelectionHandle" && frame.phase === "end",
+          ),
+      ).toEqual([]);
+
+      if (order === "ack-before-lift") {
+        emitInputAck(stream, 1, start.seq);
+        expect(claims(reports)).toEqual([]);
+      }
+
+      fireEvent.pointerUp(handle, pressInit("touch", 0));
+      const end = lastHandleFrame(stream, "end");
+      expect(end.seq).toBeGreaterThan(start.seq);
+      expect(claims(reports)).toEqual([]);
+      expect(
+        stream.sentFrames
+          .slice(handlePressStart)
+          .filter((frame) => frame.kind === "pointer"),
+      ).toEqual([]);
+
+      if (order === "lift-before-ack") {
+        emitInputAck(stream, 1, start.seq);
+        expect(claims(reports)).toEqual([]);
+      }
+
+      emitInputAck(stream, 1, end.seq);
+      expectClaimedAfter(reports, end.index);
+    },
+  );
+
+  it("settles an acknowledged held handle when the host clears its selection", () => {
+    const { stream, reports } = renderTile(true);
+    armWithTap(stream, reports);
+    emitTouchSelection(stream);
+
+    const handle = selectionStartHandle();
+    fireEvent.pointerDown(handle, pressInit("touch", 1));
+    const start = lastHandleFrame(stream, "start");
+    emitInputAck(stream, 1, start.seq);
+    expect(claims(reports)).toEqual([]);
+
+    emitSelectionCleared(stream);
+    expect(document.querySelector("[data-selection-handle]")).toBeNull();
+    expect(
+      stream.sentFrames
+        .slice(start.index + 1)
+        .filter((frame) => frame.kind === "touchSelectionHandle"),
+    ).toEqual([]);
+    expectClaimedAfter(reports, start.index);
   });
 
   it("holds a key's and a toolbar press's claim behind a press not yet acked", () => {

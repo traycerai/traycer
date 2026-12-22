@@ -390,6 +390,37 @@ export function noteChatSessionChatHost(
   sessionChatHostIds.set(handle, chatHostId);
 }
 
+export interface MovedChatSessionReleaseTarget {
+  readonly ownerHostId: string;
+  readonly canReleaseSession: (
+    hostId: string,
+    ownerUserId: string | null,
+  ) => boolean;
+}
+
+/**
+ * Ends every session of a moved chat (`targets`: chat to its new computer and
+ * eligible origin-session predicate) that reads it from another computer in the
+ * moved chat's ownership or lineage: leased, warm, or kept for one tile. A
+ * staying third owner's namesake session is left untouched.
+ */
+export function releaseMovedChatSessions(
+  epicId: string,
+  targets: ReadonlyMap<string, MovedChatSessionReleaseTarget>,
+): void {
+  registry.forceReleaseWhere(epicId, (chatId, hostId, session) => {
+    const target = targets.get(chatId);
+    if (target === undefined) return false;
+    const sessionHostId = sessionChatHostIds.get(session) ?? hostId;
+    const sessionOwnerUserId =
+      session.store.getState().access?.ownerUserId ?? null;
+    return (
+      sessionHostId !== target.ownerHostId &&
+      target.canReleaseSession(sessionHostId, sessionOwnerUserId)
+    );
+  });
+}
+
 /**
  * A chat set aside reads nothing, so every session of it ends when the reason
  * arrives on its task's status lane: leased, warm, or kept for one tile. A

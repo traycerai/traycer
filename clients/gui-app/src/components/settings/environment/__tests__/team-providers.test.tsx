@@ -31,6 +31,7 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  configurationItem,
   hostIdsOf,
   mountTeamPage,
   mountVerifiedTeamProvidersPage,
@@ -1197,6 +1198,60 @@ describe("Provider settings for an environment", () => {
       });
       expect(profileCombobox).toBeNull();
       expect(profileTrigger).toBeTruthy();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("opens Details on the stored claude-code key while titling the drawer with the canonical claude key", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    const provider = vi.fn<DetailsProvider>(() =>
+      Promise.reject(new Error("no evidence")),
+    );
+    const unregister = registerDetailsProvider("env_override", provider);
+    try {
+      const storedOldForm = configurationItem({
+        kind: "env_override",
+        key: "claude-code:ANTHROPIC_BASE_URL",
+        os: "any",
+        value: { value: "https://old.example" },
+        revision: 7,
+      });
+      const harness = mountVerifiedTeamProvidersPage(
+        poolSource("viewer"),
+        {
+          ...handlers(() => [storedOldForm]),
+          "providers.list": () => ({
+            providers: [providerState("claude-code", null)],
+            native: null,
+          }),
+        },
+        null,
+      );
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+      await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Details" }),
+      );
+
+      const drawer = await screen.findByRole("dialog");
+      expect(
+        within(drawer).getByRole("heading", {
+          name: "claude:ANTHROPIC_BASE_URL",
+        }),
+      ).toBeTruthy();
+
+      await waitFor(() => {
+        expect(provider).toHaveBeenCalled();
+      });
+      expect(provider.mock.calls[0]?.[0]).toEqual({
+        environmentId: "env-a",
+        kind: "env_override",
+        key: "claude-code:ANTHROPIC_BASE_URL",
+      });
     } finally {
       unregister();
     }

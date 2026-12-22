@@ -1025,6 +1025,33 @@ describe("the Bots filter menu", () => {
     return user;
   }
 
+  it("shares one status selection between the counter and menu, leaving archive visibility alone", async () => {
+    botsListState.unreadReplies = new Set(["botA"]);
+    mountBotsList(SEED);
+    const counter = screen.getByRole("button", {
+      name: "Show pending chats, 1 unread",
+    });
+    fireEvent.click(counter);
+    const user = await openMenu();
+    expect(
+      await screen.findByRole("menuitemradio", {
+        name: "All pending · 1",
+        checked: true,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitemcheckbox", {
+        name: "Show archived",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("menuitemradio", { name: "Unread · 1" }));
+    expect(botRowIds()).toEqual(["botA"]);
+    await user.click(screen.getByRole("menuitemradio", { name: "Any status" }));
+    expect(counter.getAttribute("aria-pressed")).toBe("false");
+    expect(botRowIds()).toContain("botB");
+  });
+
   it("returns focus to the filter, pressed without focus, when its menu closes on Escape", async () => {
     mountBotsList(SEED);
     const search = screen.getByTestId("task-panel-bots-search-input");

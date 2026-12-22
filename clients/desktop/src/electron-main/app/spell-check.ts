@@ -83,7 +83,11 @@ export function installContextMenu(webContents: WebContents): void {
       menu.append(
         new MenuItem({
           label: "Copy Link",
-          click: () => clipboard.writeText(params.linkURL),
+          click: () => {
+            void clipboard.writeText(params.linkURL).catch(() => {
+              log.warn("[spell-check] copying link failed");
+            });
+          },
         }),
       );
     }
