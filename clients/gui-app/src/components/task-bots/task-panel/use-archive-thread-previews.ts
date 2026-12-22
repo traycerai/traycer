@@ -84,6 +84,7 @@ interface Connection {
 function archiveEpoch(state: OpenEpicState): string | null {
   if (
     state.chatListCoverage !== "unarchived" ||
+    state.requestedChatListCoverage !== "unarchived" ||
     !state.chatRecordListAuthoritative ||
     state.scopedChatSnapshotReplacing ||
     state.writeSessionEnded ||
@@ -95,6 +96,7 @@ function archiveEpoch(state: OpenEpicState): string | null {
   // A new stream row can lack a document home. Its delta completeness
   // counter fences list stamps, but the preview still has continuous coverage.
   return JSON.stringify([
+    state.chatListCoverageEpoch,
     state.chatRecordRefs.viewerGeneration,
     state.absentIdsGeneration,
     state.chatSnapshotIncompleteSeq,

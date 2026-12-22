@@ -578,25 +578,22 @@ describe("Show archived", () => {
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
       if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
       act(() => {
-        handle.store.setState({ chatListCoverage: "unarchived" });
+        handle.store.getState().requestChatListCoverage("unarchived", HOST);
       });
     }
 
     /** Clicks the bot's Restore and returns once its mutation is out. */
-    async function pressRestore(
-      queryClient: QueryClient,
-    ): Promise<HTMLElement> {
+    async function pressRestore(queryClient: QueryClient): Promise<void> {
       const row = screen.getByTestId("task-panel-archived-bot-row");
       fireEvent.click(within(row).getByRole("button", { name: "Restore" }));
       await waitFor(() => expect(queryClient.isMutating()).toBe(1));
-      return row;
     }
 
     it("sends no thread or worker restore after the bot's own restore succeeds", async () => {
       const { queryClient } = mountBotsList(WHOLE_GROUP);
       setShowArchived(true);
       const release = holdNextRestore();
-      const row = await pressRestore(queryClient);
+      await pressRestore(queryClient);
       await waitFor(() =>
         expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(1),
       );
@@ -611,7 +608,7 @@ describe("Show archived", () => {
           chats: [expect.objectContaining({ chatId: "botZ" })],
         }),
       );
-      expect(within(row).queryByRole("button", { name: "Restore" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     });
 
     it("sends no worker restore after the threads' restore succeeds", async () => {
@@ -619,7 +616,7 @@ describe("Show archived", () => {
       setShowArchived(true);
       archiveChats.mutateAsync.mockResolvedValueOnce([{ status: "fulfilled" }]);
       const release = holdNextRestore();
-      const row = await pressRestore(queryClient);
+      await pressRestore(queryClient);
       await waitFor(() =>
         expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(2),
       );
@@ -634,7 +631,7 @@ describe("Show archived", () => {
       await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
       expect(archiveChats.mutateAsync).toHaveBeenCalledTimes(2);
-      expect(within(row).queryByRole("button", { name: "Restore" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     });
   });
 

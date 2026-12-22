@@ -215,6 +215,8 @@ interface TaskPanelBotsTabProps {
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }
 
+type BotListCoverage = OpenEpicState["chatListCoverage"] | "pending" | null;
+
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const [query, setQuery] = useState("");
   useReportSearching(query.trim().length > 0);
@@ -242,7 +244,18 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const showArchived =
     useChatArchiveVisibility(props.epicId) !==
     CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const archived = useArchivedTaskBots(showArchived && !searching);
+  const coverage = useMaybeEpicStore<BotListCoverage>(
+    (state) =>
+      state.requestedChatListCoverage === state.chatListCoverage
+        ? state.chatListCoverage
+        : "pending",
+    null,
+  );
+  // A point lookup can leave archived rows in a partial list. Only a
+  // confirmed whole list can supply the archive from held records.
+  const archived = useArchivedTaskBots(
+    showArchived && !searching && coverage === "whole",
+  );
   const archivePages = useArchivePages(
     JSON.stringify([
       props.epicId,
@@ -283,6 +296,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
           viewerId={viewerId}
           archived={archived}
           showArchived={showArchived}
+          coverage={coverage}
           revealActive={activePanel === "bots"}
         />
       )}
@@ -308,6 +322,7 @@ function TaskBotsList(
     readonly archivePages: ArchivePages;
     readonly viewerId: string | null;
     readonly showArchived: boolean;
+    readonly coverage: BotListCoverage;
     readonly archived: readonly ArchivedTaskBot[];
   },
 ): ReactNode {
@@ -323,15 +338,14 @@ function TaskBotsList(
 
   const threadFilter = useTaskThreadFilter(tabId);
   const loaded = useEpicSnapshotLoaded();
-  const whole = useMaybeEpicStore(
-    (state) => state.chatListCoverage === "whole",
-    false,
-  );
+  const whole = props.coverage === "whole";
   const canEdit = isEditableRole(useEpicPermissionRole()) && whole;
   const sessionHostId = useEpicSessionHostId();
   const { botLimit, pages, changePage, pins } = archivePages;
   const pinnedKeys = usePinnedRowKeys(pins);
-  const remote = useArchiveThreadPreviews(showArchived && !whole);
+  const remote = useArchiveThreadPreviews(
+    showArchived && props.coverage === "unarchived",
+  );
   const entries = remote?.entries;
   const roots = remote?.bots;
   const appendPreviews = useAppendPreviewRows(entries, pins);
@@ -348,7 +362,7 @@ function TaskBotsList(
         appendPreviews,
         viewerId,
         threadFilter,
-        showArchived,
+        showArchived: showArchived && whole,
       }),
     [
       epicId,
@@ -361,6 +375,7 @@ function TaskBotsList(
       viewerId,
       threadFilter,
       showArchived,
+      whole,
     ],
   );
   const buildRemoved = useCallback(
@@ -368,6 +383,7 @@ function TaskBotsList(
       if (!showArchived) return NO_SECTION;
       if (roots && entries)
         return previewBotSection(roots, entries, appendPreviews);
+      if (!whole) return NO_SECTION;
       return archivedBotSection({
         epicId,
         tabId,
@@ -384,6 +400,7 @@ function TaskBotsList(
       props.sessionHostId,
       pages,
       showArchived,
+      whole,
       archived,
       botLimit,
       roots,
@@ -502,14 +519,16 @@ function TaskBotsList(
       }),
     [epicId, open, teammateBots, threadFilter],
   );
+  const awaitingArchive = showArchived && props.coverage === "pending";
   const rows = useMemo(
     () => [
       ...(empty ? [EMPTY_BOTS_ROW] : []),
       ...live.rows,
       ...teammateRows,
+      ...(awaitingArchive ? [LOADING_ARCHIVE_ROW] : []),
       ...removed.rows,
     ],
-    [empty, live, removed, teammateRows],
+    [empty, live, removed, teammateRows, awaitingArchive],
   );
   const canFocusRow = useCallback(
     (key: string) => {
@@ -585,6 +604,17 @@ const EMPTY_BOTS_ROW: PanelVirtualRow = {
   nodeId: null,
   estimate: 28,
   content: <PanelEmpty text={null} action={null} />,
+};
+
+const LOADING_ARCHIVE_ROW: PanelVirtualRow = {
+  key: "empty:archive-loading",
+  nodeId: null,
+  estimate: 28,
+  content: (
+    <p role="status" className="px-2 py-1.5 text-ui-xs text-muted-foreground">
+      Loading archived bots and threads…
+    </p>
+  ),
 };
 
 const NO_HOLDS: ReadonlySet<string> = new Set();
