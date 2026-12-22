@@ -21,7 +21,11 @@ import {
   MobileSecondaryTileClose,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
-import { type MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
+import {
+  tileChatId,
+  type MobileTileSelection,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { TabSwitcherSheet } from "@/components/epic-canvas/mobile/tab-switcher-sheet";
 import {
   useMobileTileReading,
@@ -457,6 +461,15 @@ function MobileTilePane(props: {
     [slot, tabId],
   );
   const ownTarget = useMemo(() => ({ tabId, slot }), [slot, tabId]);
+  const chatId = tileChatId(selection.ref);
+  const frontChat =
+    chatId === null
+      ? null
+      : {
+          chatId,
+          hostId: selection.ref.hostId,
+          instanceId: selection.ref.instanceId,
+        };
   const sheet = useTileSheet(tabId, slot);
   const { setOpen: setSheetOpen } = sheet;
   const openSheet = useCallback(() => setSheetOpen(true), [setSheetOpen]);
@@ -511,6 +524,17 @@ function MobileTilePane(props: {
           open={sheet.open}
           onOpenChange={setSheetOpen}
           target={ownTarget}
+        />
+      ) : null}
+      {/* The sheet has no Bots, so the task's drawer is what reaches them
+          here, as the tile bar's is in the `bar` form; mounted once, for the
+          first tile, since both slots open the same drawer. */}
+      {form === "pane" && slot === "primary" ? (
+        <MobileTaskPanelDrawer
+          epicId={epicId}
+          tabId={tabId}
+          frontInstanceId={selection.ref.instanceId}
+          frontChat={frontChat}
         />
       ) : null}
       <div
