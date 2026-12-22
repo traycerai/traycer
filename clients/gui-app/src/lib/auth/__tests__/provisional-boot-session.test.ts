@@ -1469,6 +1469,107 @@ describe("AuthService provisional boot session", () => {
       expect(snapshots.at(-1)).toBe(false);
     });
 
+    it("C13g2: failed local sign-in launch while initial validation is still open re-arms provisional validation despite authResolvedDuringStart", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+      const initialValidation = createDeferredResponse();
+      restoreFetch();
+      restoreFetch = installFetch(() => initialValidation.promise);
+
+      const snapshots: Array<boolean> = [];
+      service.onSessionSnapshotChange((snapshot) => {
+        snapshots.push(snapshot.profile?.displayCachedAvatar === true);
+      });
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Fail local sign-in while `starting` is still true (sets authResolvedDuringStart).
+      vi.spyOn(host.deviceFlow, "start").mockRejectedValue(
+        new Error("launch failed"),
+      );
+      await service.signIn();
+      expect(service.getLastError()).toBe(AUTH_ERROR_LAUNCH_FAILED);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+
+      // The original in-flight validation resolves 401 and must be ignored.
+      const emissionsBeforeRecovery = snapshots.length;
+      restoreFetch();
+      restoreFetch = installFetch(() => okWithUser("user-1", "PRO"));
+      initialValidation.resolve(await status(401));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getLastError()).toBe(AUTH_ERROR_LAUNCH_FAILED);
+
+      // The re-armed retry under the new generation still runs and verifies.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+      expect(snapshots.length).toBeGreaterThan(emissionsBeforeRecovery);
+      expect(snapshots.at(-1)).toBe(false);
+    });
+
+    it("C13h: a cleared provisional validation resolving late on the same bearer cannot overwrite a newer revalidateCurrentContext verdict", async () => {
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      seedSnapshot(
+        host,
+        validSnapshotEnvelopeWithName("user-1", "FREE", "Cached Name"),
+      );
+      const staleProvisional = createDeferredResponse();
+      let callIndex = 0;
+      restoreFetch();
+      restoreFetch = installFetch(() => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          return staleProvisional.promise;
+        }
+        return okWithUserNamed("user-1", "PRO", "Fresh Name");
+      });
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Newer revalidation on the same token settles PRO / Fresh Name and
+      // clears provisional validation (advancing runId).
+      const revalidated = await service.revalidateCurrentContext();
+      expect(revalidated?.kind).toBe("valid");
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+      expect(useAuthStore.getState().profile?.userName).toBe("Fresh Name");
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+
+      // Stale provisional validation resolves late with older FREE / Old Name:
+      // must be ignored by the runId fence.
+      staleProvisional.resolve(
+        await okWithUserNamed("user-1", "FREE", "Stale Name"),
+      );
+      await flush();
+
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+      expect(useAuthStore.getState().profile?.userName).toBe("Fresh Name");
+    });
+
     // The defect this pins: rotating with the rejected session still installed
     // made a TRANSIENT rotate failure terminal, because the rotate and every
     // recovery tick stand down for a session that is already settled. Cleared

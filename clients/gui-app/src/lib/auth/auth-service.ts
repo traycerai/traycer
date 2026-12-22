@@ -2151,6 +2151,7 @@ export class AuthService
           stored,
           provisional.user.id,
           startGeneration,
+          true,
         )
           // `validateToken` is unguarded on the awaited path too, where a
           // rejection escapes into `start()`'s caller. Nothing awaits this
@@ -2289,6 +2290,7 @@ export class AuthService
     stored: StoredCredentials,
     provisionalUserId: string,
     startGeneration: number,
+    isInitialStartFlow: boolean,
   ): Promise<void> {
     const credentialGeneration = this.getCredentialGeneration();
     const pending = {
@@ -2307,14 +2309,15 @@ export class AuthService
     this.provisionalValidationInFlightRunId = runId;
     try {
       const outcome = await this.validateToken(stored.token);
+      if (this.provisionalValidationRunId !== runId) {
+        return;
+      }
       if (
-        this.shouldStopStartFlow(startGeneration) ||
+        !this.isProvisionalFlowCurrent(startGeneration, isInitialStartFlow) ||
         !this.currentBearerIs(stored.token) ||
         this.getCredentialGeneration() !== credentialGeneration
       ) {
-        if (this.provisionalValidationRunId === runId) {
-          this.clearProvisionalValidationRetry();
-        }
+        this.clearProvisionalValidationRetry();
         return;
       }
       if (this.isInteractiveAttemptInFlight()) {
@@ -2378,12 +2381,22 @@ export class AuthService
       this.clearUiSessionIfSignedIn();
       await this.rotateStoredSession(
         stored,
-        () => !this.shouldStopStartFlow(startGeneration),
+        () =>
+          this.isProvisionalFlowCurrent(startGeneration, isInitialStartFlow),
         "startup:provisional",
       );
     } finally {
       this.finishProvisionalValidationRun(runId);
     }
+  }
+
+  private isProvisionalFlowCurrent(
+    startGeneration: number,
+    isInitialStartFlow: boolean,
+  ): boolean {
+    return isInitialStartFlow
+      ? !this.shouldStopStartFlow(startGeneration)
+      : this.isIdentityCurrent(startGeneration);
   }
 
   private commitProvisionalValidVerdict(
@@ -2972,7 +2985,7 @@ export class AuthService
     readonly credentialGeneration: number;
   }): boolean {
     return (
-      !this.shouldStopStartFlow(pending.startGeneration) &&
+      this.isIdentityCurrent(pending.startGeneration) &&
       this.currentBearerIs(pending.stored.token) &&
       this.getCredentialGeneration() === pending.credentialGeneration &&
       this.currentProfile?.displayCachedAvatar === true
@@ -3013,6 +3026,7 @@ export class AuthService
         current.stored,
         current.provisionalUserId,
         current.startGeneration,
+        false,
       ).catch((error: unknown) => {
         appLogger.warn("[auth] provisional session validation retry threw", {
           error: describeLogError(error),
@@ -3073,6 +3087,7 @@ export class AuthService
       pending.stored,
       pending.provisionalUserId,
       pending.startGeneration,
+      false,
     ).catch((error: unknown) => {
       appLogger.warn("[auth] deferred provisional session validation threw", {
         error: describeLogError(error),
@@ -5987,16 +6002,16 @@ export class AuthService
       this.provisionalStoredCredentials = pair;
       this.clearProvisionalValidationRetry();
       if (validateProvisionalReplacement) {
-        void this.settleProvisionalSession(pair, userId, generation).catch(
-          (error: unknown) => {
-            appLogger.warn(
-              "[auth] provisional post-rotation validation threw",
-              {
-                error: describeLogError(error),
-              },
-            );
-          },
-        );
+        void this.settleProvisionalSession(
+          pair,
+          userId,
+          generation,
+          false,
+        ).catch((error: unknown) => {
+          appLogger.warn("[auth] provisional post-rotation validation threw", {
+            error: describeLogError(error),
+          });
+        });
       }
     }
     return { status: "rotated", token: pair.token, pair };
