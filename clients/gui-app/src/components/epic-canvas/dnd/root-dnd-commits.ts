@@ -567,14 +567,15 @@ function placeResolvedCanvasTile(
               position: placement.edge,
             });
           }
-          canvasStore.moveTabOnTabStrip(viewTabId, {
+          canvasStore.prepareMoveActiveTabOnTabStripFocusTarget(viewTabId, {
             sourcePaneId: existing.paneId,
             tabId: existing.instanceId,
             targetPaneId: placement.paneId,
             targetIndex: placement.index ?? 0,
           });
-          // The moved tile comes to the front, as one the drop opened would.
-          // Often another tile is there: a press inside a chat fronts the chat.
+          // The move names no target unless the tile was in front already, and
+          // it often is not: a press inside a chat fronts the chat. The moved
+          // tile comes to the front either way, as one the drop opened would.
           return canvasStore.prepareSetActiveTileTabFocusTarget(
             viewTabId,
             placement.paneId,

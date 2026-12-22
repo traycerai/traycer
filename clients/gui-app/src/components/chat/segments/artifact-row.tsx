@@ -17,10 +17,7 @@ import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-arti
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { useChatCollapsibleTileInstanceId } from "@/stores/chats/chat-find-force-store-context";
-import {
-  useArtifactDragSource,
-  type ArtifactDragIdentity,
-} from "@/components/epic-canvas/dnd/use-artifact-drag-source";
+import { useArtifactDragSource } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactDownloadButton } from "@/components/html-artifact/html-artifact-download-button";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -45,7 +42,6 @@ import type {
 } from "@/lib/sandbox/artifact-serving";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
-import { cn } from "@/lib/utils";
 import type { SandboxSize, SandboxStatus } from "@/lib/sandbox/bridge-host";
 import {
   artifactManifestsEqual,
@@ -566,9 +562,9 @@ function InlineArtifactActions(props: {
   const viewTabId = useEpicViewTabId();
   // The expanded view covers the panes, so a drag would have nowhere to land.
   const expanded = useArtifactExpanded();
-  const artifact: ArtifactDragIdentity = {
+  const artifact = {
     id: props.source.artifactId,
-    type: "html",
+    type: "html" as const,
     name: props.title,
     hostId: props.scope.hostId,
   };
@@ -602,7 +598,7 @@ function InlineArtifactActions(props: {
           type="button"
           variant="ghost"
           size={coarsePointer ? "icon-touch" : "icon-sm"}
-          className={cn(isDraggable ? grabCursor : null)}
+          className={isDraggable ? grabCursor : undefined}
           aria-label="Open in panel"
           onClick={() => {
             openTile(
