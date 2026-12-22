@@ -23,11 +23,13 @@ import {
   refreshInitialHandoff,
   sameWithdrawnOpening,
   selectInitialChatHandoff,
+  selectUnsettledFollowUps,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   readComposerDraftSnapshot,
@@ -104,6 +106,13 @@ function identifiedHandoff(
   );
 }
 
+// A desktop window may install `undeliveredSends` without `landingSends`; either
+// bridge puts delivery restoration on the desktop synchronous path rather than
+// the browser localStorage journal.
+function isDesktopRestore(): boolean {
+  return desktopLandingSends() || desktopUndeliveredSends();
+}
+
 // A receipt replay skips the merge. Re-read the durable handoff at every
 // admission and settlement check, including inside the document queue.
 function ordinaryWithdrawal(
@@ -120,11 +129,11 @@ function ordinaryWithdrawal(
   if (row === null) return true;
   if (row === undefined || !identifiedHandoff(row, scope)) return false;
   if (row.messageId !== messageId) return true;
-  const queued = row.followUps?.length;
   return (
     row.chatId === chatId &&
     row.opening === undefined &&
-    (row.followUps === undefined || queued === 0)
+    selectUnsettledFollowUps(useInitialChatHandoffStore.getState(), row)
+      .length === 0
   );
 }
 
@@ -180,7 +189,7 @@ export function useChatMessageDeliveryRestoreDriver(
     const { hostId, epicId, chatId } = claim;
     const scope = { hostId, epicId, userId: profileUserId };
     const { messageId, revision } = restoration;
-    const desktop = desktopLandingSends();
+    const desktop = isDesktopRestore();
     const ordinary = !desktop && !supportsExclusiveDraftWrites();
     const ownsDraft = (): boolean =>
       desktop ||

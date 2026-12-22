@@ -384,6 +384,7 @@ export const epicGetTaskContextsV15 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 5 } as const,
   requestSchema: getTaskContextsRequestSchema,
+<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
   responseSchema: getTaskContextsResponseSchemaPre16,
 });
 
@@ -391,6 +392,18 @@ export const epicGetTaskContextsV16 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 6 } as const,
   requestSchema: getTaskContextsRequestSchema,
+||||||| 42ef7bc4c3
+=======
+  responseSchema: getTaskContextsResponseSchemaPre16,
+});
+
+// `@1.6` adds the `ownerEnvironmentIdByTaskId` sibling map beside the frozen
+// `tasks` record so context-resolved tasks carry authoritative ownership.
+export const epicGetTaskContextsV16 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+>>>>>>> refs/private/keeper/main2
   responseSchema: getTaskContextsResponseSchema,
 });
 

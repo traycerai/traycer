@@ -45,7 +45,7 @@ import { SIDE_TAB_TITLE_INPUT_CLASS } from "./side-strip-tokens";
 import type { SideTabRowClose } from "./side-tab-row";
 import { joinedAttribute, useSideTabJoin } from "./side-tab-join";
 import { TaskHoverCard } from "./task-hover-card";
-import { TaskListRow } from "./task-list-row";
+import { TaskListRow, type TaskListRowPin } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
 import { useSideTabLiveAgents } from "./side-tab-live-agents";
 import { TaskCountWords } from "./count-ping";
@@ -76,9 +76,10 @@ export const TaskListTabItem = memo(function TaskListTabItem(
  * batch is read for this row's tab alone.
  */
 /**
- * Sortable wiring and Pinned-block flags for an open tab drawn inside Pinned:
- * replaces the strip's drag with Pinned's own sortable drag and hides the
- * close cross. `null` everywhere outside Pinned.
+ * Sortable wiring for an open tab drawn inside its section's pinned slice:
+ * replaces the strip's drag with the pinned slice's sortable drag while
+ * keeping the tab closable (closing removes it from the sidebar and leaves
+ * it pinned in History). `null` everywhere outside the pinned slice.
  */
 export interface TaskListPinnedSlot {
   readonly listeners: DraggableSyntheticListeners;
@@ -118,6 +119,21 @@ function sameTaskListPin(
   );
 }
 
+function sameTaskListRowPin(
+  a: TaskListRowPin | null,
+  b: TaskListRowPin | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.label === b.label &&
+    a.tooltip === b.tooltip &&
+    a.pending === b.pending &&
+    a.unavailable === b.unavailable &&
+    a.onUnpin === b.onUnpin
+  );
+}
+
 function taskListTabItemEqual<P extends TaskListTabItemProps>(
   prev: P,
   next: P,
@@ -126,6 +142,7 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
     handlers: prevHandlers,
     row: prevRow,
     pinnedSlot: prevPinnedSlot,
+    pinControl: prevPinControl,
     taskListPin: prevTaskListPin,
     ...prevRest
   } = prev;
@@ -133,6 +150,7 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
     handlers: nextHandlers,
     row: nextRow,
     pinnedSlot: nextPinnedSlot,
+    pinControl: nextPinControl,
     taskListPin: nextTaskListPin,
     ...nextRest
   } = next;
@@ -140,6 +158,7 @@ function taskListTabItemEqual<P extends TaskListTabItemProps>(
     shallow(prevRest, nextRest) &&
     sameTaskListTabRow(prevRow, nextRow) &&
     samePinnedSlot(prevPinnedSlot, nextPinnedSlot) &&
+    sameTaskListRowPin(prevPinControl, nextPinControl) &&
     sameTaskListPin(prevTaskListPin, nextTaskListPin) &&
     stripItemPinPropsEqual<SideStripHandlers>(() => [nextRow.tab])(
       prevHandlers,
@@ -181,9 +200,11 @@ interface TaskListTabItemProps {
   readonly peopleMark: boolean;
   /** The environment its hover card names, or `null` for none. */
   readonly environmentName: string | null;
-  /** Pinned-block sortable wiring when drawn in Pinned; `null` everywhere else. */
+  /** Pinned-slice sortable wiring when drawn in the pinned slice; `null` elsewhere. */
   readonly pinnedSlot: TaskListPinnedSlot | null;
-  /** Resolved pin state from the Pinned block for menu consistency; `null` when unknown. */
+  /** Trailing clickable unpin control when drawn in the pinned slice; `null` elsewhere. */
+  readonly pinControl: TaskListRowPin | null;
+  /** Resolved pin state from the pinned list for menu consistency; `null` when unknown. */
   readonly taskListPin: TaskListPinOverride | null;
 }
 
@@ -239,7 +260,7 @@ function TaskListTabItemRow(
   const agents = useSideTabLiveAgents(tab.kind === "epic" ? tab.epicId : null);
   const tabFailed = hasUnreadNonTerminalFailure(item.indicatorState);
   const title = row.draft ? row.title : item.displayName;
-  const close = rowCloseOf(pinnedSlot !== null, tab, title, item);
+  const close = rowCloseOf(tab, title, item);
   const presentation = rowPresentationOf(
     pinnedSlot,
     item,
@@ -264,12 +285,14 @@ function TaskListTabItemRow(
             frame={{
               ...presentation.dragListeners,
               ...item.rootProps,
+              "data-task-list-row-focus-id": row.itemId,
               className: "cursor-pointer [-webkit-app-region:no-drag]",
             }}
             shell={{ ...joinedAttribute(joined), ref: bindRow }}
             row={row}
             title={rowTitleOf(item, tab, title)}
             selected={props.isActive}
+            pin={props.pinControl}
             draft={row.draft}
             unread={tab.kind === "epic" ? item.indicatorState.unreadDone : null}
             peopleMark={props.peopleMark}
@@ -431,12 +454,10 @@ function StripTabItemMotionFrame(props: {
 }
 
 function rowCloseOf(
-  inPinned: boolean,
   tab: HeaderTab,
   title: string,
   item: Pick<StripTabItem, "canClose" | "close">,
-): SideTabRowClose | null {
-  if (inPinned) return null;
+): SideTabRowClose {
   return {
     label: `Close ${title}`,
     testId: `tab-close-${tab.kind}-${tab.id}`,

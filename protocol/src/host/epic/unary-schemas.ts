@@ -1648,7 +1648,14 @@ export function isConfirmedAbsentTaskContext(
   return result?.status === "confirmed-absent";
 }
 
+<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
 export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
+||||||| 42ef7bc4c3
+export const getTaskContextsResponseSchema = lazySchema(() =>
+=======
+/** Frozen `@1.5` response schema for `epic.getTaskContexts` (pre-`ownerEnvironmentIdByTaskId`). */
+export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
+>>>>>>> refs/private/keeper/main2
   z.object({
     tasks: z.record(z.string(), taskContextResolutionSchema),
     /**
@@ -1674,11 +1681,33 @@ export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
     taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
   }),
 );
+<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
 export const getTaskContextsResponseSchema = lazySchema(() =>
   getTaskContextsResponseSchemaPre16.extend({
     syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
+||||||| 42ef7bc4c3
+=======
+
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  z.object({
+    tasks: z.record(z.string(), taskContextResolutionSchema),
+    localHomedTaskIds: z.array(z.string()).optional(),
+    recentAtByTaskId: z.record(z.string(), z.number()).optional(),
+    taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
+    /**
+     * Authoritative server-resolved owner environment ID per found cloud task,
+     * as `POST /api/tasks/context` returns it (`ownerEnvironmentId` — explicit
+     * owner environment or the caller's personal environment for direct-owned
+     * tasks). Present as a record (including `{}`) on `@1.6` peers so clients
+     * distinguish "no resolved owner environment" (legacy grant placement) from
+     * an older peer that did not send ownership facts at all (`undefined`).
+     */
+    ownerEnvironmentIdByTaskId: z.record(z.string(), z.string()).optional(),
+  }),
+);
+>>>>>>> refs/private/keeper/main2
 export type GetTaskContextsResponse = z.infer<
   typeof getTaskContextsResponseSchema
 >;

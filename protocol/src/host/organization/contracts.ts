@@ -17,8 +17,10 @@ import {
   cloudListTasksRequestSchema,
   cloudListTasksRequestSchemaPre12,
   cloudListTasksRequestSchemaPre13,
+  cloudListTasksRequestSchemaPre14,
   cloudListTasksResponseSchemaV10,
   cloudListTasksResponseSchemaPre13,
+  cloudListTasksResponseSchemaPre14,
   cloudListTasksResponseSchema,
 } from "./schemas";
 
@@ -301,8 +303,8 @@ export const organizationHistoryUpgradeV11ToV12 = defineUpgradePath<
 export const organizationHistoryV13 = defineRpcContract({
   method: "organization.history",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: cloudListTasksRequestSchema,
-  responseSchema: cloudListTasksResponseSchema,
+  requestSchema: cloudListTasksRequestSchemaPre14,
+  responseSchema: cloudListTasksResponseSchemaPre14,
 });
 export const organizationHistoryUpgradeV12ToV13 = defineUpgradePath<
   typeof organizationHistoryV12,
@@ -310,6 +312,24 @@ export const organizationHistoryUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: organizationHistoryV12.schemaVersion,
   to: organizationHistoryV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+// Environment filtering (`environmentIds`), explicit independent kind/label
+// semantics (`taskKindsMatchSeparate`), `ownerEnvironmentId` on rows, and
+// end-to-end server acknowledgement (`appliedFilterContract`).
+export const organizationHistoryV14 = defineRpcContract({
+  method: "organization.history",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: cloudListTasksRequestSchema,
+  responseSchema: cloudListTasksResponseSchema,
+});
+export const organizationHistoryUpgradeV13ToV14 = defineUpgradePath<
+  typeof organizationHistoryV13,
+  typeof organizationHistoryV14
+>({
+  from: organizationHistoryV13.schemaVersion,
+  to: organizationHistoryV14.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

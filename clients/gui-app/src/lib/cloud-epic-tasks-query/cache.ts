@@ -469,14 +469,27 @@ export async function rereadEpicTitlesFromHost(
 }
 
 /**
- * Whether `filters` ask for a server-side organization filter (labels or task
- * kind). Such lists use `organization.history`, and a label catalog or
- * task-label change alters which rows belong on every page.
+ * Whether `filters` ask for a server-side organization filter (labels, task
+ * kind, or environment). Such lists route through `organization.history`,
+ * suppress unprovable local rows, and reset retained pages on refresh.
  */
 export function hasOrganizationFilters(
   filters: CloudTaskFilters | null,
 ): boolean {
-  return Boolean(filters?.labelNames?.length || filters?.taskKinds?.length);
+  return Boolean(
+    filters?.labelNames?.length ||
+    filters?.taskKinds?.length ||
+    filters?.environmentIds?.length,
+  );
+}
+
+/**
+ * Narrower subset of {@link hasOrganizationFilters}: whether `filters` depend
+ * on task labels. Label catalog and task-label edits invalidate only queries
+ * matching this predicate so environment-only or type-only lists stay cached.
+ */
+export function hasLabelFilters(filters: CloudTaskFilters | null): boolean {
+  return Boolean(filters?.labelNames?.length);
 }
 
 /**
@@ -780,9 +793,9 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
 }
 
 /**
- * Invalidates only organization-filtered `cloud.listTasks` queries in `scope`
- * when label catalog or task labels change. Unfiltered lists overlay labels
- * client-side and do not need a refetch.
+ * Invalidates only label-filtered `cloud.listTasks` queries in `scope` when
+ * label catalog or task labels change. Unfiltered, type-only, and
+ * environment-only lists overlay labels client-side and do not need a refetch.
  */
 export function invalidateOrganizationFilteredCloudEpicTasks(
   queryClient: QueryClient,
@@ -794,7 +807,7 @@ export function invalidateOrganizationFilteredCloudEpicTasks(
         return false;
       }
       const request = cloudEpicTasksRequestFromQueryKey(query.queryKey);
-      return request !== null && hasOrganizationFilters(request.filters);
+      return request !== null && hasLabelFilters(request.filters);
     },
   });
 }

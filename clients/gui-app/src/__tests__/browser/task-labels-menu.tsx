@@ -136,6 +136,7 @@ export function Page(): ReactNode {
               canEdit
               title="Fix login"
               poolLabelFallback={false}
+              includeType={false}
               rightsUnknown={false}
             />
             {["Duplicate Tab", "Close Tab"].map((name) => (

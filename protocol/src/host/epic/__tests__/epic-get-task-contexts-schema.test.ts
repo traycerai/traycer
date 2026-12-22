@@ -5,6 +5,7 @@ import {
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchemaPre16,
   getTaskContextsResponseSchema,
+  getTaskContextsResponseSchemaPre16,
   type ListTaskLight,
   listTaskLightSchema,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -42,18 +43,36 @@ function createListTaskLight(): ListTaskLight {
 describe("epic.getTaskContexts", () => {
   const line = hostRpcRegistry["epic.getTaskContexts"][1];
   const v15Contract = line.versions[5].contract;
+  const v16Contract = line.versions[6].contract;
 
+<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
   it("registers @1.5 as an optional unsupported-degrade method", () => {
+||||||| 42ef7bc4c3
+  it("registers @1.5 only as an optional unsupported-degrade method", () => {
+=======
+  it("registers @1.5 and @1.6 as an optional unsupported-degrade method", () => {
+>>>>>>> refs/private/keeper/main2
     expect(v15Contract.method).toBe("epic.getTaskContexts");
     expect(v15Contract.schemaVersion).toEqual({ major: 1, minor: 5 });
+<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
     expect(line.latestMinor).toBe(6);
     expect(Object.keys(line.versions)).toEqual(["5", "6"]);
+||||||| 42ef7bc4c3
+    expect(line.latestMinor).toBe(5);
+    expect(Object.keys(line.versions)).toEqual(["5"]);
+=======
+    expect(v16Contract.method).toBe("epic.getTaskContexts");
+    expect(v16Contract.schemaVersion).toEqual({ major: 1, minor: 6 });
+    expect(line.latestMinor).toBe(6);
+    expect(Object.keys(line.versions)).toEqual(["5", "6"]);
+>>>>>>> refs/private/keeper/main2
     expect(line.versions[5].upgradeFromPreviousVersion).toBeNull();
     expect(line.versions[6].upgradeFromPreviousVersion).not.toBeNull();
     expect(hostRpcRegistry["epic.getTaskContexts"].degrade).toEqual({
       kind: "unsupported",
     });
     expect(v15Contract.requestSchema).toBe(getTaskContextsRequestSchema);
+<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
     expect(v15Contract.responseSchema).toBe(getTaskContextsResponseSchemaPre16);
     expect(line.versions[6]?.contract.responseSchema).toBe(
       getTaskContextsResponseSchema,
@@ -68,13 +87,21 @@ describe("epic.getTaskContexts", () => {
     expect(
       getTaskContextsResponseSchema.parse(response).syncPendingTaskIds,
     ).toEqual(["task-a"]);
+||||||| 42ef7bc4c3
+    expect(v15Contract.responseSchema).toBe(getTaskContextsResponseSchema);
+=======
+    expect(v15Contract.responseSchema).toBe(getTaskContextsResponseSchemaPre16);
+    expect(v16Contract.requestSchema).toBe(getTaskContextsRequestSchema);
+    expect(v16Contract.responseSchema).toBe(getTaskContextsResponseSchema);
+>>>>>>> refs/private/keeper/main2
   });
 
-  it("accepts optional `localHomedTaskIds`, `recentAtByTaskId`, and `taskKindByTaskId`", () => {
+  it("accepts optional `localHomedTaskIds`, `recentAtByTaskId`, `taskKindByTaskId`, and `ownerEnvironmentIdByTaskId`", () => {
     const empty = getTaskContextsResponseSchema.parse({ tasks: {} });
     expect(empty.localHomedTaskIds).toBeUndefined();
     expect(empty.recentAtByTaskId).toBeUndefined();
     expect(empty.taskKindByTaskId).toBeUndefined();
+    expect(empty.ownerEnvironmentIdByTaskId).toBeUndefined();
 
     const response = {
       tasks: {
@@ -94,8 +121,14 @@ describe("epic.getTaskContexts", () => {
         },
         "epic-2": { kind: "task" },
       },
+      ownerEnvironmentIdByTaskId: {
+        "epic-1": "env_FOREIGN",
+      },
     };
     expect(getTaskContextsResponseSchema.parse(response)).toEqual(response);
+    // Frozen @1.5 strips `ownerEnvironmentIdByTaskId`.
+    const v15Parsed = getTaskContextsResponseSchemaPre16.parse(response);
+    expect("ownerEnvironmentIdByTaskId" in v15Parsed).toBe(false);
   });
 
   it("round-trips a request within the id cap", () => {

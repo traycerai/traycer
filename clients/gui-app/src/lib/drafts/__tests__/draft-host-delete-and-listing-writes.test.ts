@@ -343,11 +343,17 @@ describe("a host delete landing on a synced composer row", () => {
         if (operation === "delete") {
           await submitComposerDraft(ADDRESS);
           expect(log.deletes).toBe(0);
-          expect(
+          const pendingReceipt =
             useComposerDraftStore.getState().pendingSubmittedDraftDeletes[
               draftId
-            ],
-          ).toEqual({ hostId: HOST_ID, retract: false });
+            ];
+          expect(typeof pendingReceipt?.receiptId).toBe("string");
+          expect(pendingReceipt?.receiptId?.length).toBeGreaterThan(0);
+          expect(pendingReceipt).toEqual({
+            hostId: HOST_ID,
+            retract: false,
+            receiptId: pendingReceipt?.receiptId,
+          });
         } else {
           useComposerDraftStore
             .getState()
