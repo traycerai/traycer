@@ -19,7 +19,7 @@ function explanation(page: Page) {
 async function openRow(page: Page, width: number, query: string) {
   await page.setViewportSize({ width, height: 900 });
   await page.goto(`${fixture("host-auto-update-row")}?${query}`);
-  await expect(page.getByTestId(BADGE)).toContainText(VERSION);
+  await expect(page.getByTestId(SWITCH)).toBeVisible();
   await nextFrames(page, 2);
 }
 
@@ -31,6 +31,7 @@ for (const width of [390, 430, 573, 1280]) {
     }) => {
       await openRow(page, width, `state=${state}`);
       const badge = page.getByTestId(BADGE);
+      await expect(badge).toContainText(VERSION);
       if (state === "pending") {
         await expect(badge).toContainText("Update pending");
       }
@@ -67,4 +68,17 @@ test("the badge stays beside the text where the card has the room", async ({
   expect(pill.x).toBeGreaterThanOrEqual(title.x + title.width);
   expect(middle).toBeGreaterThan(title.y);
   expect(middle).toBeLessThan(text.y + text.height);
+});
+
+test("the text stays beside the switch in the narrowest card", async ({
+  page,
+}) => {
+  await openRow(page, 960, "state=registry");
+  const toggle = await boxOf(page.getByTestId(SWITCH));
+  const title = await boxOf(page.getByText("Auto-update", { exact: true }));
+  const text = await boxOf(explanation(page));
+  // The switch is centred against the title and its explanation together.
+  expect(title.x).toBeGreaterThanOrEqual(toggle.x + toggle.width);
+  expect(toggle.y).toBeGreaterThanOrEqual(title.y);
+  expect(toggle.y + toggle.height).toBeLessThanOrEqual(text.y + text.height);
 });
