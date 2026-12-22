@@ -295,6 +295,7 @@ import {
 } from "@/lib/epic-selectors";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import { useWaitingTriggerEditor } from "@/components/chat/segments/use-waiting-trigger-editor";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import {
@@ -1026,13 +1027,15 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
     subscribe,
     () => handle?.store.getState().poolChatIdentityMismatch === true,
   );
-  const snapshotOwnerUserId = useSyncExternalStore(subscribe, () => {
-    const snapshot = handle?.store.getState();
-    return snapshot?.snapshotLoaded
-      ? (snapshot.access?.ownerUserId ?? null)
-      : null;
-  });
+  const snapshotOwnerUserId = useSyncExternalStore(subscribe, () =>
+    handle === null ? null : sessionSnapshotOwner(handle.store.getState()),
+  );
   return { snapshotLoaded, identityMismatch, snapshotOwnerUserId };
+}
+
+/** Whose chat the session says it is, once its snapshot is loaded. */
+function sessionSnapshotOwner(state: ChatSessionState): string | null {
+  return state.snapshotLoaded ? (state.access?.ownerUserId ?? null) : null;
 }
 
 /**
@@ -1260,23 +1263,39 @@ function useChatTileOpenAdmission(input: {
   };
 }
 
-function triggerSession(
-  chat: ChatProjection | null,
-  session: ChatTileSessionValue | null,
-  canEditTask: boolean,
-  readOnlyNotice: string | null,
-) {
+function useTriggerSession({
+  chat,
+  session,
+  handle,
+  chatKind,
+  canEditTask,
+  readOnlyNotice,
+}: {
+  chat: ChatProjection | null;
+  session: ChatTileSessionValue | null;
+  handle: ChatSessionStoreHandle | null;
+  chatKind: ChatTitleKind;
+  canEditTask: boolean;
+  readOnlyNotice: string | null;
+}) {
+  const bot =
+    chat === null || session === null
+      ? null
+      : connectorBotKeyOf(session.epicId, chat);
+  const canEdit =
+    canEditTask &&
+    chat?.ownedByViewer === true &&
+    !chat.pendingMove &&
+    chat.archivedAt === null &&
+    readOnlyNotice === null;
+  const eligible = useWaitingTriggerEditor(
+    bot,
+    canEdit && chatKind === "bot" && chat.hostId === session?.hostId,
+  );
   return {
-    bot:
-      chat === null || session === null
-        ? null
-        : connectorBotKeyOf(session.epicId, chat),
-    canEdit:
-      canEditTask &&
-      chat?.ownedByViewer === true &&
-      !chat.pendingMove &&
-      chat.archivedAt === null &&
-      readOnlyNotice === null,
+    bot,
+    canEdit,
+    waitingTriggers: eligible ? handle?.waitingTriggers : undefined,
   };
 }
 
@@ -1382,6 +1401,14 @@ function LiveChatTile(props: ChatTileProps) {
       tabHostId,
       projectedOwnerUserId: chatRecord?.userId,
     });
+  const proposals = useTriggerSession({
+    chat: chatRecord,
+    session: tileSession,
+    handle,
+    chatKind,
+    canEditTask,
+    readOnlyNotice,
+  });
   const lease = useHostLease(servingHostId);
   const hasReadySession = useRemoteSessionPollReadiness(servingHostId);
   const ownerRetryAction = useChatOriginalComputerRetryAction(
@@ -1622,12 +1649,8 @@ function LiveChatTile(props: ChatTileProps) {
                   <ChatTileSessionContext value={tileSession}>
                     <TriggerProposalProvider
                       hostId={tabHostId}
-                      {...triggerSession(
-                        chatRecord,
-                        tileSession,
-                        canEditTask,
-                        readOnlyNotice,
-                      )}
+                      surfaceId={viewTabId}
+                      {...proposals}
                     >
                       <ChatTileCompositionContext value={composition}>
                         <ChatTileSessionView
@@ -2469,6 +2492,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // reader is looking at; the session store turns that into range requests.
   // Keyed on the handle so a reconnected store keeps receiving reports.
   const viewHandle = view.handle;
+  // The header's thread path is drawn only for the owner the session names.
+  const sessionOwnerUserId = useStore(viewHandle.store, sessionSnapshotOwner);
+  const readSessionOwnerUserId = useCallback(
+    () => sessionSnapshotOwner(viewHandle.store.getState()),
+    [viewHandle],
+  );
   const onVisibleOrdinalRangeChange = useCallback(
     (range: OrdinalRange | null): void => {
       viewHandle.store.getState().reportVisibleTranscriptRange(range);
@@ -3283,6 +3312,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                     sessionHostId={hostId}
                     owner={tileChatOwner}
                     instanceId={view.node.instanceId}
+                    live={props.isLiveSession}
+                    sessionOwnerUserId={sessionOwnerUserId}
+                    readSessionOwnerUserId={readSessionOwnerUserId}
                   />
                 ) : null}
                 {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's

@@ -471,10 +471,10 @@ describe("EnvironmentProviderSource profiles", () => {
 
     await userEvent.keyboard("{Escape}");
     await userEvent.click(
-      await screen.findByRole("combobox", { name: "Use another host" }),
+      await screen.findByRole("combobox", { name: "Change reporting host" }),
     );
     const choice = await screen.findByRole("dialog", {
-      name: "Use another host",
+      name: "Change reporting host",
     });
     await userEvent.click(within(choice).getByText("Studio"));
     await screen.findByText("as reported by Studio");

@@ -1,3 +1,4 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   useCallback,
   useEffect,
@@ -85,7 +86,6 @@ import {
 import { useEnvironmentItemsByIdQuery } from "@/hooks/environment/use-provider-environment-items";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   configurationOf,
@@ -100,7 +100,6 @@ import {
   type HostPageReturn,
   type HostProviderSegment,
 } from "@/stores/settings/hosts-page-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
@@ -320,6 +319,7 @@ function useHostsPageInventory(
     enabled: resolvedEnvironmentId !== null,
     poll: true,
   });
+  const listedHosts = environmentReadData(hostListQuery);
   const overridesSummaryQuery = useHostOverridesSummaryQuery({
     environmentId: resolvedEnvironmentId,
     enabled: resolvedEnvironmentId !== null,
@@ -352,7 +352,7 @@ function useHostsPageInventory(
         ? { envHosts: [], stillLocalHosts: [], latestVersion: null }
         : buildHostsPageRows({
             isTeamEnvironment: isTeamPick,
-            envRecords: hostListQuery.data?.hosts ?? [],
+            envRecords: listedHosts?.hosts ?? [],
             fallbackMembers: isPersonalPick ? membership.hosts : [],
             stillLocalRows,
             scopeHosts: globalScope.hosts,
@@ -361,7 +361,7 @@ function useHostsPageInventory(
           }),
     [
       globalScope.hosts,
-      hostListQuery.data?.hosts,
+      listedHosts?.hosts,
       isLocalPick,
       isPersonalPick,
       isTeamPick,
@@ -390,8 +390,8 @@ function useHostsPageInventory(
     return byId;
   }, [globalScope.hosts, envHosts, stillLocalHosts, localHost]);
   const hostOsById = useMemo(
-    () => buildHostOsById(globalScope.hosts, hostListQuery.data?.hosts ?? []),
-    [globalScope.hosts, hostListQuery.data?.hosts],
+    () => buildHostOsById(globalScope.hosts, listedHosts?.hosts ?? []),
+    [globalScope.hosts, listedHosts?.hosts],
   );
 
   const personalEmptyAnswered = isPersonalEmptyAnswered({
@@ -1112,7 +1112,6 @@ function buildOverviewPageContext(input: {
     onOpenStillLocalSettings,
     ...duplicateIdentity(inventory, selectedRow),
     versionFacts: selectedRow?.versionFacts ?? null,
-    overrideEntries: selectedRow?.overrideEntries ?? [],
   };
 }
 
@@ -1146,7 +1145,7 @@ function HostsPageDescription(props: {
   if (props.returnTo === null) {
     return props.subtitleText;
   }
-  const { section: destination, providerId, label } = props.returnTo;
+  const { section: destination, label } = props.returnTo;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
       <button
@@ -1154,18 +1153,6 @@ function HostsPageDescription(props: {
         data-testid="hosts-return-link"
         onClick={() => {
           props.onClearReturn();
-          if (destination === "providers" && providerId !== null) {
-            const match = ORDERED_PROVIDERS.find(
-              (entry) =>
-                entry.providerId === providerId ||
-                entry.harnessId === providerId,
-            );
-            if (match !== undefined) {
-              useProvidersFocusStore
-                .getState()
-                .setFocusHarnessId(match.harnessId);
-            }
-          }
           navigateToSettingsSection(destination);
         }}
         className="inline-flex items-center gap-1 font-medium text-primary hover:underline"

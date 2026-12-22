@@ -10,6 +10,7 @@ import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
 import {
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -48,7 +49,13 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
-import type { ChatProgressRollup } from "@/components/chat/chat-progress-icon";
+import {
+  ChatProgressIcon,
+  type ChatProgressRollup,
+} from "@/components/chat/chat-progress-icon";
+import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
+import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
+import type { TaskChatMarkKind } from "@/components/task-bots/task-chat-mark";
 import { useThreadTabStatus } from "@/components/task-bots/use-bot-tab-live-chat";
 import {
   TaskChatMark,
@@ -198,9 +205,8 @@ export interface TabStripProps {
   readonly tabId: string;
   readonly groupId: string;
   readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
-  // For the auto-scroll effect only. Per-tab active/preview/globally-active
-  // state is read inside `TabItem` via `useTabActivation`, NOT threaded through
-  // the map - see the `tabs.map(...)` note below.
+  // Only auto-scroll needs the active id. Passing it to every row would
+  // invalidate siblings whose own activation flags stayed equal.
   readonly activeTabId: string | null;
   readonly onSelectTab: (groupId: string, tabId: string) => void;
   readonly onCloseTab: (groupId: string, tabId: string) => void;
@@ -389,20 +395,12 @@ export function TabStrip(props: TabStripProps) {
             onDoubleClick={handleStripEndDoubleClick}
             className="no-scrollbar flex min-w-0 flex-1 touch-pan-x items-stretch overflow-x-auto overscroll-x-contain"
           >
-            {/*
-            Per-tab active/preview/globally-active state is read inside TabItem
-            via `useTabActivation`, NOT computed here from `activeTabId`. If it
-            were a map dep, React Compiler would re-run this whole map on every
-            active/preview change and re-render every tab. Keeping the map's
-            deps to `tabs` + stable handlers means a pure active-switch
-            re-renders only the two tabs whose flags flip.
-          */}
             <LayoutGroup id={`epic-tab-strip-${groupId}`}>
               {tabs.map((tab, index) => {
                 return (
                   <TabItem
                     key={tab.instanceId}
-                    domRef={setTabRef(tab.instanceId)}
+                    setTabRef={setTabRef}
                     tab={tab}
                     epicId={epicId}
                     tabId={tabId}
@@ -415,12 +413,8 @@ export function TabStrip(props: TabStripProps) {
                     onPromotePreview={onPromotePreview}
                     canRenameTabs={canRenameTabs}
                     taskPane={taskPane}
-                    menuProps={{
-                      groupId,
-                      tabId: tab.instanceId,
-                      canCloseRight: index < tabs.length - 1,
-                      ...menuHandlers,
-                    }}
+                    menuHandlers={menuHandlers}
+                    canCloseRight={index < tabs.length - 1}
                   />
                 );
               })}
@@ -547,7 +541,13 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
 function shortenedTitleClass(
   pinClose: boolean,
   leaderBadge: CanvasLeaderBadge | null,
+  stateSlot: boolean,
 ): string {
+  // A state slot's padding already keeps the dot's and the close's room.
+  if (stateSlot) {
+    if (pinClose || leaderBadge !== null) return "right-[26px] flex";
+    return "right-[26px] hidden group-focus-within:flex group-hover:flex";
+  }
   if (pinClose) return "right-5 flex";
   if (leaderBadge === null) {
     return "right-5 hidden group-focus-within:flex group-hover:flex";
@@ -555,12 +555,22 @@ function shortenedTitleClass(
   return "right-0";
 }
 
+/** The title box's limits and padding, with or without a state slot. */
+function stateSlotTitleClass(stateSlot: boolean, taskPane: boolean): string {
+  if (stateSlot) {
+    return taskPane
+      ? STATE_SLOT_TITLE_CLASS.taskPane
+      : STATE_SLOT_TITLE_CLASS.other;
+  }
+  return taskPane ? "min-w-[7ch] max-w-60 pr-5" : "min-w-[7ch] max-w-40";
+}
+
 /**
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
- * mascot with its state on the corner, a live thread its status over the
- * thread mark, an agent the worker mark over its status; anything else the tab
- * kind's icon.
+ * mascot, a thread the thread mark, an agent the worker mark, each at rest
+ * (its state is {@link TabItemStateDot}, after the title); anything else the
+ * tab kind's icon.
  */
 export function TabItemIcon(props: {
   readonly epicId: string;
@@ -584,22 +594,23 @@ export function TabItemIcon(props: {
       tab={chat}
       thread={
         props.tab.type === "chat" ? (
-          <ThreadTabIcon
+          <ChatTabRestingIcon
             epicId={props.epicId}
             tab={props.tab}
             titleGenerationPending={props.titleGenerationPending}
+            mark={<ThreadMark className="size-3.5" />}
           />
         ) : null
       }
       worker={
-        <WorkerTabIcon
+        <ChatTabRestingIcon
           epicId={props.epicId}
           tab={props.tab}
           titleGenerationPending={props.titleGenerationPending}
+          mark={<WorkerMark className="size-3.5" />}
         />
       }
       fallback={icon}
-      botStateTile={props.tab.type === "chat" ? props.tab : null}
     />
   );
 }
@@ -729,16 +740,9 @@ interface TabItemProps {
   readonly canRenameTabs: boolean;
   /** Chat tabs draw a mascot, and the active tab keeps its close button. */
   readonly taskPane: boolean;
-  readonly menuProps: Omit<
-    TabStripContextMenuProps,
-    | "canRename"
-    | "revealRow"
-    | "onCopyFilePath"
-    | "onEditTitle"
-    | "onOpenUsage"
-    | "chatRouting"
-  >;
-  readonly domRef: (el: HTMLElement | null) => void;
+  readonly menuHandlers: TabStripProps["menuHandlers"];
+  readonly canCloseRight: boolean;
+  readonly setTabRef: (id: string) => (el: HTMLElement | null) => void;
 }
 
 // The chat cost line: the tab's own overflow (this context menu),
@@ -783,7 +787,7 @@ function useChatUsageMenuHandler(
   ]);
 }
 
-function TabItem(props: TabItemProps) {
+const TabItem = memo(function TabItem(props: TabItemProps) {
   if (props.tab.type === "browser-session") {
     return <BrowserTabItem {...props} tab={props.tab} />;
   }
@@ -801,7 +805,7 @@ function TabItem(props: TabItemProps) {
       <TerminalTabItem {...props} tab={props.tab} />
     </TabHostProvider>
   );
-}
+});
 
 function BrowserTabItem(
   props: Omit<TabItemProps, "tab"> & { readonly tab: BrowserSessionTileRef },
@@ -851,17 +855,15 @@ function useTabRenameControl(args: {
   readonly epicId: string;
   /** The view (canvas) tab id the tile's persisted snapshot lives under. */
   readonly viewTabId: string;
-  readonly groupId: string;
   readonly canRenameTabs: boolean;
   readonly terminalControl: TerminalTabControl | null;
   readonly browserPresentation: BrowserTabPresentation | null;
-  readonly onRename: TabItemProps["menuProps"]["onRename"];
+  readonly onRename: TabItemProps["menuHandlers"]["onRename"];
 }) {
   const {
     tab,
     epicId,
     viewTabId,
-    groupId,
     canRenameTabs,
     terminalControl,
     browserPresentation,
@@ -920,7 +922,7 @@ function useTabRenameControl(args: {
       renameTerminalMutate({ sessionId: tab.id, title: trimmed });
       return;
     }
-    onRename(groupId, tab.instanceId, next);
+    onRename(tab, next);
   };
   const rename = useInlineRename({
     value: displayTitle,
@@ -1029,17 +1031,16 @@ function TabItemBody(
     onPromotePreview,
     canRenameTabs,
     taskPane,
-    menuProps,
-    domRef,
+    menuHandlers,
+    canCloseRight,
+    setTabRef,
   } = props;
-  // Read this tab's active/preview/globally-active state per tab so the strip's
-  // map need not depend on the group's `activeTabId`; an active-switch then
-  // re-renders only the two tabs whose flags flip. See `makeSelectTabActivation`.
   const { isActive, isPreview, isGloballyActive } = useTabActivation(
     tabId,
     groupId,
     tab.instanceId,
   );
+  const stateMark = useChatTabMarkKind(tab);
   const isActivePane = useIsActivePane(tabId, groupId);
   const leaderModifier = useCanvasTabLeaderModifierForIndex(
     index,
@@ -1085,13 +1086,12 @@ function TabItemBody(
     // mask the adjacent tab that should drive the next insertion boundary.
     disabled: dropDisabled,
   });
-  const { onRename } = menuProps;
+  const { onRename } = menuHandlers;
   const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
       tab,
       epicId,
       viewTabId: tabId,
-      groupId,
       canRenameTabs,
       terminalControl: props.terminalControl,
       browserPresentation: props.browserPresentation,
@@ -1104,8 +1104,8 @@ function TabItemBody(
     tabHostId(tab),
   );
   const setRef = useMemo(
-    () => mergeRefs<HTMLElement>(domRef, dragRef, dropRef),
-    [domRef, dragRef, dropRef],
+    () => mergeRefs<HTMLElement>(setTabRef(tab.instanceId), dragRef, dropRef),
+    [setTabRef, tab.instanceId, dragRef, dropRef],
   );
 
   const { copy } = useClipboardCopy({
@@ -1266,12 +1266,20 @@ function TabItemBody(
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
+              stateDot={
+                stateMark === null || tab.type !== "chat" ? null : (
+                  <TabItemStateDot epicId={epicId} tab={tab} kind={stateMark} />
+                )
+              }
             />
           </div>
         </ContextMenuTrigger>
       </TabItemMotionFrame>
       <TabStripContextMenu
-        {...menuProps}
+        groupId={groupId}
+        tab={tab}
+        canCloseRight={canCloseRight}
+        {...menuHandlers}
         canRename={canRename}
         revealRow={revealedPanelRowOf(tab)}
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
@@ -1311,7 +1319,26 @@ interface TabItemLabelSlotProps {
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
+  /**
+   * A bot's, thread's or agent's state dot, drawn in a slot the title keeps
+   * at rest too, so a state coming or going never moves the strip; `null`
+   * for a tab that holds none.
+   */
+  readonly stateDot: ReactNode | null;
 }
+
+/**
+ * The title's box with a state slot, its padding the slot: 6px of gap, the
+ * 8px dot, then the close button's 12px. Its limits are the plain title's
+ * own (`min-w-[7ch]`, then `max-w-60` with `pr-5` in a task pane, else
+ * `max-w-40` with no padding) plus the width the padding adds, so a tab with
+ * a slot is one fixed width wider than without, whatever its title's length:
+ * 6px in a task pane, 26px in any other.
+ */
+const STATE_SLOT_TITLE_CLASS = {
+  taskPane: "pr-[26px] min-w-[calc(7ch+6px)] max-w-[calc(15rem+6px)]",
+  other: "pr-[26px] min-w-[calc(7ch+26px)] max-w-[calc(10rem+26px)]",
+} as const;
 
 function TabItemLabelSlot(props: TabItemLabelSlotProps) {
   const {
@@ -1328,16 +1355,29 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     onClose,
     tabInstanceId,
     tabIndex,
+    stateDot,
   } = props;
+  const stateSlot = stateDot !== null;
 
   if (isEditing) {
     return (
-      <input
-        {...inputProps}
-        aria-label="Edit tab title"
-        data-testid={`tab-title-input-${tabInstanceId}`}
-        className="h-6 min-w-[7ch] max-w-40 rounded-sm border border-border bg-background px-1 text-ui-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      />
+      <>
+        <input
+          {...inputProps}
+          aria-label="Edit tab title"
+          data-testid={`tab-title-input-${tabInstanceId}`}
+          className="h-6 min-w-[7ch] max-w-40 rounded-sm border border-border bg-background px-1 text-ui-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        />
+        {stateSlot ? (
+          // After the field, with the close button's room on its right.
+          <span
+            data-testid={`tab-state-slot-${tabInstanceId}`}
+            className="flex w-2 shrink-0 items-center me-3"
+          >
+            {stateDot}
+          </span>
+        ) : null}
+      </>
     );
   }
 
@@ -1346,10 +1386,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
       {/* The title keeps the tab width stable; hints share its overlay.
           On release, restore the title and close control together without an exit fade. */}
       <span
-        className={cn(
-          "relative min-w-[7ch]",
-          taskPane ? "max-w-60 pr-5" : "max-w-40",
-        )}
+        className={cn("relative", stateSlotTitleClass(stateSlot, taskPane))}
       >
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1373,7 +1410,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
         <span
           className={cn(
             "pointer-events-none absolute inset-y-0 left-0 flex min-w-0 items-center gap-1 pr-1",
-            shortenedTitleClass(pinClose, leaderBadge),
+            shortenedTitleClass(pinClose, leaderBadge, stateSlot),
             isPreview && "italic",
             isActive ? "font-medium" : "font-normal",
           )}
@@ -1399,6 +1436,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             </span>
           ) : null}
         </span>
+        {stateSlot ? (
+          <span
+            data-testid={`tab-state-slot-${tabInstanceId}`}
+            className="absolute top-1/2 right-3 flex w-2 -translate-y-1/2 items-center"
+          >
+            {stateDot}
+          </span>
+        ) : null}
       </span>
       {leaderBadge === null ? (
         <button
@@ -1704,30 +1749,119 @@ export function TabIcon(props: {
 }
 
 /**
- * A thread's chat tab icon: the thread's live status (including rolled-up
- * child worker status from the canvas scope) as {@link TabIcon} draws it, with
- * the thread mark in place of the chat glyph while it is at rest. Withholds
- * live status when the live-chat ownership, powers, session-access,
- * remote-deletion, or reachability guards fail.
+ * A thread's or an agent's tab icon in the canvas strip: its mark, or what
+ * replaces it at rest ({@link TabIcon}'s read-only lock, title spinner or
+ * unreachable-host lock), never its live status, which the strip draws as
+ * {@link TabItemStateDot}.
  */
-function ThreadTabIcon(props: {
+function ChatTabRestingIcon(props: {
   readonly epicId: string;
-  readonly tab: EpicArtifactRef;
+  readonly tab: EpicCanvasTileRef;
   readonly titleGenerationPending: boolean;
+  readonly mark: ReactNode;
 }): ReactNode {
-  const { showsLiveStatus, rollup } = useThreadTabStatus(
-    props.epicId,
-    props.tab,
-  );
   return (
     <TabIconBody
       epicId={props.epicId}
       tab={props.tab}
       titleGenerationPending={props.titleGenerationPending}
       browserPresentation={null}
-      chatRestingIcon={<ThreadMark className="size-3.5" />}
-      chatRollup={rollup}
-      chatLiveStatusAllowed={showsLiveStatus}
+      chatRestingIcon={props.mark}
+      chatRollup={null}
+      chatLiveStatusAllowed={false}
+    />
+  );
+}
+
+const NO_CHAT_IDENTITY = { chatId: "", ownerUserId: null, hostId: null };
+
+/**
+ * The mark a chat tab wears, which decides whether it holds a state slot:
+ * a bot, a thread or an agent; `null` for any other tab.
+ */
+function useChatTabMarkKind(tab: EpicCanvasTileRef): TaskChatMarkKind | null {
+  const handle = useMaybeOpenEpicHandle();
+  const mark = useResolvedTaskChatMark(
+    handle,
+    tab.type === "chat"
+      ? { chatId: tab.id, ownerUserId: null, hostId: tab.hostId }
+      : NO_CHAT_IDENTITY,
+  );
+  return tab.type === "chat" ? (mark?.kind ?? null) : null;
+}
+
+/**
+ * A chat tab's state as a dot after its title, as the sidebar marks a task:
+ * a bot's from its row's marks and its unread reply ({@link BotTabStateDot});
+ * a thread's and an agent's from the chat's live status, a thread's with its
+ * workers rolled in. Nothing at rest.
+ */
+function TabItemStateDot(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+  readonly kind: TaskChatMarkKind;
+}): ReactNode {
+  switch (props.kind) {
+    case "bot":
+      return <BotTabStateDot tile={props.tab} />;
+    case "thread":
+      return <ThreadTabStateDot epicId={props.epicId} tab={props.tab} />;
+    case "agent":
+      return (
+        <LiveChatStateDot
+          epicId={props.epicId}
+          tab={props.tab}
+          rollup={null}
+          liveStatusAllowed
+        />
+      );
+  }
+}
+
+/**
+ * A thread's dot, with its child workers rolled in, withheld when the
+ * live-chat ownership, powers, session-access, remote-deletion or
+ * reachability guards fail.
+ */
+function ThreadTabStateDot(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+}): ReactNode {
+  const { showsLiveStatus, rollup } = useThreadTabStatus(
+    props.epicId,
+    props.tab,
+  );
+  return (
+    <LiveChatStateDot
+      epicId={props.epicId}
+      tab={props.tab}
+      rollup={rollup}
+      liveStatusAllowed={showsLiveStatus}
+    />
+  );
+}
+
+/** A live chat's status as a dot; none while its bound host is out of reach. */
+function LiveChatStateDot(props: {
+  readonly epicId: string;
+  readonly tab: EpicArtifactRef;
+  readonly rollup: ChatProgressRollup | null;
+  readonly liveStatusAllowed: boolean;
+}): ReactNode {
+  const reachability = useHostReachability(props.tab.hostId);
+  if (reachability.status === "unreachable") return null;
+  return (
+    <ChatProgressIcon
+      epicId={props.epicId}
+      chatId={props.tab.id}
+      hostId={props.tab.hostId}
+      className={undefined}
+      mutedClassName="text-muted-foreground"
+      testId="chat-tab-state"
+      defaultIcon={null}
+      rollup={props.rollup}
+      liveStatusAllowed={props.liveStatusAllowed}
+      presentation="dot"
     />
   );
 }

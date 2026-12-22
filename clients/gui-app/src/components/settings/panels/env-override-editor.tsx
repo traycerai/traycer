@@ -64,7 +64,10 @@ export interface EnvOverrideValue {
   readonly identity?: string;
   readonly renderIdentity?: string;
   readonly osLabel?: string | null;
-  readonly draft?: { readonly key: string; readonly value: string } | null;
+  readonly draft?: {
+    readonly key: string;
+    readonly value: string | null;
+  } | null;
   readonly status?: ReactNode;
   readonly sourceItem?: ConfigurationItem;
   readonly removable?: boolean;
@@ -72,9 +75,15 @@ export interface EnvOverrideValue {
 }
 
 export interface EnvOverrideService {
+  readonly allowUnset: boolean;
+  /** Names where a phone sheet's Save writes, since the sheet covers the page. */
+  readonly saveLabel: string;
   readonly canEdit: boolean;
   readonly scopeKey: string;
-  readonly newDraft: { readonly key: string; readonly value: string } | null;
+  readonly newDraft: {
+    readonly key: string;
+    readonly value: string | null;
+  } | null;
   readonly status: ReactNode;
   readonly newStatus: ReactNode;
   readonly renderDetails: (entry: EnvOverrideValue) => ReactNode;
@@ -87,12 +96,12 @@ export interface EnvOverrideService {
   readonly captureOrigin: () => EnvironmentCloud | null;
   readonly onUnmountCommit: (
     original: EnvOverrideValue,
-    value: string,
+    value: string | null,
     origin: EnvironmentCloud | null,
   ) => void;
   readonly onDraftChange: (
     original: EnvOverrideValue | null,
-    value: string,
+    value: string | null,
   ) => void;
   readonly onDiscardDraft: (original: EnvOverrideValue | null) => void;
 }
@@ -129,6 +138,10 @@ function isReadOnlyDesktop(
   entry: EnvOverrideValue,
 ): boolean {
   return (service?.canEdit === false || entry.readOnly === true) && !phone;
+}
+
+function allowsUnset(service: EnvOverrideService | undefined): boolean {
+  return service?.allowUnset ?? true;
 }
 
 function canEditVariable(
@@ -332,6 +345,10 @@ type EnvOverrideEditorProps = {
   | { readonly service: EnvOverrideService }
 );
 
+function sheetSaveLabel(service: EnvOverrideService | undefined): string {
+  return service?.saveLabel ?? "Save";
+}
+
 function variableDetails(
   props: EnvOverrideEditorProps,
   entry: EnvOverrideValue,
@@ -455,7 +472,7 @@ export function EnvOverrideEditor(props: EnvOverrideEditorProps) {
           <div className="flex items-center gap-2">
             {/* Spacer mirrors the Set/Unset select width (+ gap) so the "Value"
               label sits above the value input, not the action dropdown. */}
-            {props.service === undefined ? (
+            {allowsUnset(props.service) ? (
               <span className="w-[5.25rem] shrink-0" aria-hidden="true" />
             ) : null}
             <span>Value</span>
@@ -626,9 +643,12 @@ function EnvOverrideRow(props: {
             recordValue(value);
             editDraft((current) => ({ ...current, value }));
           }}
-          onMode={(mode) => editDraft((current) => ({ ...current, mode }))}
+          onMode={(mode) => {
+            recordValue(mode === "unset" ? null : draft.value);
+            editDraft((current) => ({ ...current, mode }));
+          }}
           onCommit={commit}
-          service={props.service !== undefined}
+          service={props.service}
           osLabel={entry.osLabel}
         />
         {props.phone ? null : (
@@ -666,7 +686,7 @@ function EnvOverrideRow(props: {
               "truncate font-mono text-ui-xs text-foreground",
             )}
           >
-            {entry.value}
+            {entry.value ?? "Unset"}
           </span>
         </div>
         {entry.status}
@@ -728,6 +748,7 @@ function EnvOverrideRow(props: {
         title={entry.key}
         busy={disabled}
         saveDisabled={false}
+        saveLabel={sheetSaveLabel(props.service)}
         removeLabel={`Remove ${entry.key}`}
         onSave={() => {
           if (!canEdit) return;
@@ -830,7 +851,7 @@ function EnvOverrideAddRow(props: {
   const [draft, setDraft] = useState<Draft>(() => ({
     key: props.service?.newDraft?.key ?? "",
     value: props.service?.newDraft?.value ?? "",
-    mode: "set",
+    mode: props.service?.newDraft?.value === null ? "unset" : "set",
     error: null,
   }));
 
@@ -890,14 +911,20 @@ function EnvOverrideAddRow(props: {
           disabled={disabled}
           ariaLabel="New variable value"
           className={VALUE_FIELD_PLACEMENT}
-          onModeChange={(mode) => setDraft((current) => ({ ...current, mode }))}
+          onModeChange={(mode) => {
+            props.service?.onDraftChange(
+              null,
+              mode === "unset" ? null : draft.value,
+            );
+            setDraft((current) => ({ ...current, mode }));
+          }}
           onValueChange={(value) => {
             props.service?.onDraftChange(null, value);
             setDraft((current) => ({ ...current, value }));
           }}
           onBlur={() => undefined}
           onKeyDown={addOnEnter}
-          service={props.service !== undefined}
+          allowUnset={allowsUnset(props.service)}
         />
         {props.phone ? null : (
           <div className={cn(ROW_ACTIONS_PLACEMENT, "flex")}>
@@ -947,6 +974,7 @@ function EnvOverrideAddRow(props: {
       open
       title="Add a variable"
       busy={disabled}
+      saveLabel={sheetSaveLabel(props.service)}
       saveDisabled={
         props.service === undefined
           ? draft.key.trim().length === 0
@@ -988,14 +1016,16 @@ function EnvDraftFields(props: {
   readonly onValue: (value: string) => void;
   readonly onMode: (mode: EnvMode) => void;
   readonly onCommit: () => void;
-  readonly service: boolean;
+  readonly service: EnvOverrideService | undefined;
   readonly osLabel: string | null | undefined;
 }): ReactNode {
   // A phone writes only from the sheet's Save, never on blur.
   const onBlur = props.phone ? () => undefined : props.onCommit;
   return (
     <>
-      <label className={variableNameLayout(props.phone, props.service)}>
+      <label
+        className={variableNameLayout(props.phone, props.service !== undefined)}
+      >
         {props.phone ? "Name" : null}
         <Input
           value={props.draft.key}
@@ -1003,7 +1033,9 @@ function EnvDraftFields(props: {
           spellCheck={false}
           aria-label={props.nameLabel}
           className={
-            props.service && !props.phone ? "h-8 min-w-0 flex-1" : "h-8"
+            props.service !== undefined && !props.phone
+              ? "h-8 min-w-0 flex-1"
+              : "h-8"
           }
           font="mono"
           size="xs"
@@ -1029,7 +1061,7 @@ function EnvDraftFields(props: {
         onKeyDown={(event) => {
           if (isPlainEnter(event)) event.currentTarget.blur();
         }}
-        service={props.service}
+        allowUnset={allowsUnset(props.service)}
       />
     </>
   );
@@ -1049,7 +1081,7 @@ function EnvValueField(props: {
   readonly onBlur: () => void;
   /** Keys in the single-line value; the multi-line one keeps Enter as a newline. */
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
-  readonly service: boolean;
+  readonly allowUnset: boolean;
 }) {
   const {
     value,
@@ -1076,7 +1108,7 @@ function EnvValueField(props: {
       )}
     >
       {props.phone ? "Value" : null}
-      {props.service ? null : (
+      {props.allowUnset ? (
         <Select
           value={mode}
           disabled={disabled}
@@ -1097,7 +1129,7 @@ function EnvValueField(props: {
             <SelectItem value="unset">Unset</SelectItem>
           </SelectContent>
         </Select>
-      )}
+      ) : null}
       {multiline ? (
         <Textarea
           ref={placeCaret}
@@ -1144,7 +1176,7 @@ function useVariableUnmountWrite(props: {
   ) => void;
   readonly phone: boolean;
   readonly service: EnvOverrideService | undefined;
-}): (value: string) => void {
+}): (value: string | null) => void {
   const { entry, draft, otherKeys, onCommit, phone, service } = props;
   const typedOn = useRef<EnvironmentCloud | null>(null);
   const serviceRef = useRef(service);
@@ -1181,11 +1213,7 @@ function useVariableUnmountWrite(props: {
       const nextValue = current.mode === "unset" ? null : current.value;
       if (serviceRef.current !== undefined) {
         if (!serviceRef.current.canEdit) return;
-        if (
-          nextKey === currentEntry.key &&
-          nextValue !== null &&
-          nextValue !== currentEntry.value
-        )
+        if (nextKey === currentEntry.key && nextValue !== currentEntry.value)
           serviceRef.current.onUnmountCommit(
             currentEntry,
             nextValue,
@@ -1219,7 +1247,7 @@ function useEnvRowDraft(
   const [draft, setDraft] = useState<Draft>(() =>
     entry.draft === undefined || entry.draft === null
       ? draftOf(entry)
-      : { ...draftOf(entry), ...entry.draft },
+      : draftOf(entry.draft),
   );
   // Until the person edits, and again after a completed save or stale
   // refusal, the draft follows the stored value: an untouched, normalized or

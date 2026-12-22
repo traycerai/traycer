@@ -13,6 +13,7 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type Query,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -177,21 +178,32 @@ export function useEnvironmentInvitationAcceptMutation() {
           captured.viewerUserId,
         ),
       });
-      // The account is read again first so the new team is among them; the list is still
-      // invalidated after, for an accept that changes no team or a failed read.
+      const isList = (query: Query) =>
+        hostQueryKeys.matchesMethodOnAnyHost(
+          query.queryKey,
+          "environment.list",
+        );
+      // A first read in flight predates acceptance. Mark both views stale
+      // before revalidation so a list opened during it cannot reuse old rows.
+      if (accepted) await queryClient.cancelQueries({ predicate: isList });
+      await queryClient.invalidateQueries({
+        predicate: isList,
+        refetchType: "none",
+      });
       if (accepted && captured.auth !== null)
         await captured.auth
           .revalidateCurrentContextAfterInvalidation()
           .catch(() => null);
+      // New team keys start their own read. Join any refresh already in progress.
       await Promise.all([
         invitations,
-        queryClient.invalidateQueries({
-          predicate: (query) =>
-            hostQueryKeys.matchesMethodOnAnyHost(
-              query.queryKey,
-              "environment.list",
-            ),
-        }),
+        queryClient.refetchQueries(
+          {
+            type: "active",
+            predicate: (query) => isList(query) && query.state.isInvalidated,
+          },
+          { cancelRefetch: false },
+        ),
       ]);
     },
     onError: (error) =>

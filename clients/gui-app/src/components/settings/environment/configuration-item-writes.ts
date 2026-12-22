@@ -15,7 +15,7 @@ import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   configurationShellValueSchema,
-  configurationTextValueSchema,
+  configurationVariableValueSchema,
 } from "@/hooks/environment/team/configuration-item-values";
 import { useConfigurationSource } from "./configuration-source";
 
@@ -251,8 +251,8 @@ function acceptedValueMatches(
     );
   }
   return (
-    configurationTextValueSchema.parse(write.value).value ===
-    configurationTextValueSchema.parse(row.value).value
+    configurationVariableValueSchema.parse(write.value).value ===
+    configurationVariableValueSchema.parse(row.value).value
   );
 }
 

@@ -49,6 +49,11 @@ import {
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  __resetAppLocalNotificationsStoreForTests,
+  emitChatStreamErrorNotification,
+  useAppLocalNotificationsStore,
+} from "@/stores/notifications/app-local-notifications-store";
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
@@ -218,7 +223,7 @@ function renderTabStrip(tab: typeof TAB, canRenameTabs: boolean): void {
         leading: boolean,
       ) => void
     >();
-  const onRevealInSidebar = vi.fn<(tabId: string) => void>();
+  const onRevealInSidebar = vi.fn<() => void>();
 
   render(
     <QueryClientProvider client={queryClient}>
@@ -298,6 +303,7 @@ describe("TabStrip title", () => {
   afterEach(() => {
     cleanup();
     queryClient.clear();
+    __resetAppLocalNotificationsStoreForTests();
     resetAgentActivity();
     harness.teardown();
     useEpicCanvasStore.getState().clearAllTitleGenerationPending();
@@ -457,7 +463,7 @@ describe("TabStrip title", () => {
     ).toBeNull();
   });
 
-  it("shows running chat status over the title spinner on first-send overlap", async () => {
+  it("keeps the title spinner while showing a running dot on first-send overlap", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
 
     renderTabStrip(TAB, true);
@@ -473,16 +479,16 @@ describe("TabStrip title", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByTestId(`chat-tab-spinner-activity-${CHAT_ID}`),
+        screen.getByTestId(`chat-tab-state-activity-${CHAT_ID}`),
       ).toBeTruthy();
     });
-    expect(anyTooltipHasText("Agent in progress")).toBe(true);
+    expect(anyTooltipHasText("Running")).toBe(true);
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
+    ).toBeTruthy();
   });
 
-  it("shows the chat's pending-approval status instead of the title spinner", async () => {
+  it("shows the chat's pending-approval dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -499,13 +505,14 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    expect(
-      screen.getByTestId(`chat-tab-spinner-approval-${CHAT_ID}`),
     ).toBeTruthy();
+    expect(
+      screen.getByTestId(`chat-tab-state-approval-${CHAT_ID}`),
+    ).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Needs you" })).toBeTruthy();
   });
 
-  it("shows the chat's pending-interview status instead of the title spinner", async () => {
+  it("shows the chat's pending-interview dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -522,13 +529,14 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    expect(
-      screen.getByTestId(`chat-tab-spinner-interview-${CHAT_ID}`),
     ).toBeTruthy();
+    expect(
+      screen.getByTestId(`chat-tab-state-interview-${CHAT_ID}`),
+    ).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Needs you" })).toBeTruthy();
   });
 
-  it("shows the chat's unread-failure status instead of the title spinner", async () => {
+  it("shows the chat's unread-failure dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -545,14 +553,55 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    const failure = screen.getByTestId(`chat-tab-spinner-failure-${CHAT_ID}`);
-    expect(
-      failure.closest("[data-status-glyph]")?.getAttribute("data-status-glyph"),
-    ).toBe("failure");
+    ).toBeTruthy();
+    const failure = screen.getByTestId(`chat-tab-state-failure-${CHAT_ID}`);
+    expect(failure.getAttribute("data-status-dot")).toBe("failure");
+    expect(screen.getByRole("status", { name: "Failed" })).toBeTruthy();
   });
 
-  it("shows the chat's unread-done status instead of the title spinner", async () => {
+  it("updates the mounted row from an app-local unread failure and clears it when read", async () => {
+    useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
+    useAppLocalNotificationsStore.getState().activateIdentity("viewer-1");
+    renderTabStrip(TAB, true);
+    const row = await screen.findByTestId(`tab-item-${TAB.instanceId}`);
+    expect(
+      screen.getByTestId(`tab-title-generating-${TAB.instanceId}`),
+    ).toBeTruthy();
+
+    act(() => {
+      emitChatStreamErrorNotification({
+        hostId: TAB.hostId,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        details: {
+          code: "CONNECTION_LOST",
+          reason: "Connection lost",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    });
+    expect(screen.getByTestId(`tab-item-${TAB.instanceId}`)).toBe(row);
+    expect(
+      screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId(`chat-tab-state-failure-${CHAT_ID}`),
+    ).toBeTruthy();
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().markAllAsRead(Date.now());
+    });
+    expect(
+      screen.queryByTestId(`chat-tab-state-failure-${CHAT_ID}`),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`tab-title-generating-${TAB.instanceId}`),
+    ).toBeTruthy();
+    expect(screen.getByTestId(`tab-item-${TAB.instanceId}`)).toBe(row);
+  });
+
+  it("shows the chat's unread-done dot beside the title spinner", async () => {
     useEpicCanvasStore.getState().markChatTitlePending(CHAT_ID, "New chat");
     fleetIndicators.chats = {
       [CHAT_ID]: {
@@ -569,8 +618,13 @@ describe("TabStrip title", () => {
 
     expect(
       screen.queryByTestId(`tab-title-generating-${TAB.instanceId}`),
-    ).toBeNull();
-    expect(screen.getByTestId(`chat-tab-spinner-done-${CHAT_ID}`)).toBeTruthy();
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByTestId(`chat-tab-state-done-${CHAT_ID}`)
+        .getAttribute("data-status-dot"),
+    ).toBe("done");
+    expect(screen.getByRole("status", { name: "Unread" })).toBeTruthy();
   });
 
   it("clears chat title spinner when generation completes with the same title", async () => {

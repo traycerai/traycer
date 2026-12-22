@@ -1,9 +1,12 @@
 import {
   PhoneDraftJournal,
+  type PhoneDeleteSettlement,
   phoneDraftLifetimeKey,
   availablePhoneDraftLifetime,
   phoneDraftChange,
   phoneDraftRowKey,
+  visibleComposerRow,
+  listedReceiptId,
 } from "./phone-draft-journal";
 import {
   persistKey,
@@ -393,11 +396,12 @@ export function mayMigratePhoneDrafts(
   const finished = () => {
     queuedPhoneClaims.delete(epoch);
   };
-  void requireAccountStorageLock(() => {
+  void requireAccountStorageLock((turn) => {
     // A store's initial read can run before it registers. In that case
     // hold the grant through registration before rehydrating the stores.
-    if (!participants.has(recordKey)) return Promise.resolve().then(claim);
-    claim();
+    const migrate = () => turn("save", claim);
+    if (!participants.has(recordKey)) return Promise.resolve().then(migrate);
+    return migrate();
   }).then(finished, finished);
   return false;
 }
@@ -522,6 +526,7 @@ interface ComposerRecovery {
 
 export interface PhoneDraftStorage extends StateStorage {
   readonly restore: PhoneDraftJournal["restore"];
+  readonly stillObserved: (address: string) => boolean;
   readonly deleteListed: (
     row: { address: string; id: string; current: () => boolean },
     cleared: object,
@@ -536,7 +541,11 @@ export interface PhoneDraftStorage extends StateStorage {
   ) => void;
   readonly blocked: (id: string) => boolean;
   readonly replacementIfRetired: (id: string) => string | null;
-  readonly settle: (id: string, retract: boolean, done: () => void) => void;
+  readonly settle: (
+    id: string,
+    settlement: PhoneDeleteSettlement,
+    done: () => void,
+  ) => void;
 }
 
 interface SavedEntry {
@@ -647,6 +656,49 @@ export function phoneDraftStorage(
     return rows;
   }
 
+  function projectRows(rows: Map<string, string>, owner: string) {
+    const maps = new Map(
+      fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
+    );
+    const listings = new Map<string, PreferenceFieldValue>();
+    function collectListing(key: string, value: PreferenceFieldValue): boolean {
+      const listed = listedReceiptId(owner, key, value);
+      if (listed === null || !isFieldRecord(value)) return false;
+      if (value.settled !== true)
+        listings.set(stampDraftKey(owner, listed), value);
+      return true;
+    }
+    for (const [id, raw] of rows) {
+      const row = parsePhoneRecord(raw);
+      for (const [field, map] of maps) {
+        for (const [key, value] of Object.entries(
+          phoneEntries(row, field, owner),
+        )) {
+          if (id !== phoneDraftRowKey(recordKey, owner, field, key)) continue;
+          const composer =
+            recordKey === COMPOSER_DRAFTS_KEY && field === "drafts";
+          if (composer && collectListing(key, value)) continue;
+          const visible = composer
+            ? visibleComposerRow(local, owner, key, raw)
+            : raw;
+          if (visible === raw) {
+            map.set(key, value);
+            continue;
+          }
+          // Future edits and Undo must compare the bytes the editor saw.
+          rows.set(id, visible);
+          map.set(
+            key,
+            phoneEntries(parsePhoneRecord(visible), field, owner)[key],
+          );
+        }
+      }
+    }
+    for (const [key, value] of listings)
+      maps.get("pendingSubmittedDraftDeletes")?.set(key, value);
+    return maps;
+  }
+
   function changedEntries(current: Map<string, SavedEntry>) {
     const changes = [];
     for (const [id, entry] of current) {
@@ -700,6 +752,15 @@ export function phoneDraftStorage(
   }
 
   return {
+    stillObserved: (address) => {
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      if (!lifetime || lifetime !== active || !journal) return false;
+      const { owner } = lifetime;
+      const key = stampDraftKey(owner, address);
+      const row = phoneDraftRowKey(recordKey, owner, "drafts", key);
+      const prior = observed.get(row);
+      return prior !== undefined && journal.stillObserved(key, prior);
+    },
     deleteListed: ({ address, id, current }, cleared, receipts) => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       if (!lifetime || lifetime !== active || !journal) return false;
@@ -744,20 +805,7 @@ export function phoneDraftStorage(
       )
         rows = readRows(owner);
       lastRead = rows;
-      const maps = new Map(
-        fields.map((field) => [field, new Map<string, PreferenceFieldValue>()]),
-      );
-      for (const [id, raw] of rows) {
-        const row = parsePhoneRecord(raw);
-        for (const [field, map] of maps) {
-          for (const [key, value] of Object.entries(
-            phoneEntries(row, field, owner),
-          )) {
-            if (id === phoneDraftRowKey(recordKey, owner, field, key))
-              map.set(key, value);
-          }
-        }
-      }
+      const maps = projectRows(rows, owner);
       const state = Object.fromEntries(
         [...maps].map(([field, rows]) => [field, Object.fromEntries(rows)]),
       );
@@ -808,10 +856,10 @@ export function phoneDraftStorage(
       const storage = bind(lifetime);
       return storage.blocked(id) ? storage.replacement(id) : null;
     },
-    settle: (id, retract, done) => {
+    settle: (id, settlement, done) => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       if (lifetime === null) return;
-      bind(lifetime).settle(id, retract, aliases.get(id) ?? [], () => {
+      bind(lifetime).settle(id, settlement, aliases.get(id) ?? [], () => {
         if (readDraftOwnerLifetimeSnapshot() !== lifetime) return;
         const key = phoneDraftRowKey(
           recordKey,

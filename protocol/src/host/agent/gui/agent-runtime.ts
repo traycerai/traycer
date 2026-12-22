@@ -63,6 +63,8 @@ import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/m
 import {
   connectorProposalStampSchema,
   triggerProposalStampSchema,
+  canCarryDeferredTrigger,
+  deferredTriggerProposalStampSchema,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 
 export {
@@ -672,10 +674,24 @@ export const toolCallCompletedEventSchemaPreTriggerProposal = lazySchema(() =>
   }),
 );
 
+export const toolCallCompletedEventSchemaPreDeferredTriggerProposal =
+  lazySchema(() =>
+    toolCallCompletedEventSchemaPreTriggerProposal.extend({
+      triggerProposal: triggerProposalStampSchema.optional(),
+    }),
+  );
+
 export const toolCallCompletedEventSchema = lazySchema(() =>
-  toolCallCompletedEventSchemaPreTriggerProposal.extend({
-    triggerProposal: triggerProposalStampSchema.optional(),
-  }),
+  toolCallCompletedEventSchemaPreDeferredTriggerProposal
+    .extend({
+      deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+    })
+    .refine(
+      (value) =>
+        value.deferredTriggerProposal === undefined ||
+        canCarryDeferredTrigger(value),
+      "Expected a standalone deferred trigger proposal",
+    ),
 );
 // Frozen through chat.subscribe@1.30.
 export const toolCallCompletedEventSchemaPreArtifact = lazySchema(() =>

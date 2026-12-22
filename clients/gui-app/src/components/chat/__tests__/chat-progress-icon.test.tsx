@@ -353,6 +353,7 @@ function renderIcon() {
       mutedClassName="text-muted-foreground"
       testId={TEST_ID}
       defaultIcon={undefined}
+      presentation="glyph"
     />,
   );
 }
@@ -370,6 +371,7 @@ function renderIconInTask(chatId: string) {
         mutedClassName="text-muted-foreground"
         testId={TEST_ID}
         defaultIcon={undefined}
+        presentation="glyph"
       />
     </MarkTask>,
   );

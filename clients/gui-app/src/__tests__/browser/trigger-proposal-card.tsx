@@ -16,6 +16,7 @@ import {
 } from "@/components/chat/segments/request-shell";
 import { TriggerProposalCard } from "@/components/chat/segments/trigger-proposal-card";
 import { Button } from "@/components/ui/button";
+import { DeferredTriggerScene } from "./deferred-trigger-scene";
 import "@/index.css";
 
 const PROPOSAL: TriggerProposalStamp = {
@@ -214,6 +215,8 @@ const scene = new URLSearchParams(window.location.search);
 function Fixture() {
   if (scene.has("trigger-statuses")) return <TriggerStatusesFixture />;
   if (scene.has("pending-requests")) return <PendingRequestsFixture />;
+  if (scene.has("deferred"))
+    return <DeferredTriggerScene column={TRANSCRIPT} />;
   return <TriggerProposalCardFixture />;
 }
 createRoot(root).render(<Fixture />);

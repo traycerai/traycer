@@ -159,6 +159,7 @@ function mountDropdown(profileId: string | null): ProfileListHost {
         runTargetHostId={host.hostId}
         admissionByProfileId={null}
         onManageProfiles={() => undefined}
+        onSignInProfile={null}
         openHandle={null}
       />
     </host.Wrapper>,

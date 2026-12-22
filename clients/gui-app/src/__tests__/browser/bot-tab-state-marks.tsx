@@ -20,8 +20,15 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import {
+  __setAgentActivityStateForTests,
+  __setHostAgentActivityHealthForTests,
+} from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import {
   BotTabStatesContext,
@@ -48,7 +55,17 @@ const GROUP_ID = "bot-tab-state-marks-group";
 const FIXTURE_HOST_ID = "fixture-host";
 const FIXTURE_OWNER_ID = "fixture-owner";
 const NOW = Date.now();
+const WIDTH_TITLES = {
+  short: "X",
+  ordinary: "Ordinary worker",
+  capped:
+    "A capped worker title long enough to reach the maximum canvas tab width",
+} as const;
 const THEME = new URLSearchParams(window.location.search).get("theme");
+const TASK_PANE =
+  new URLSearchParams(window.location.search).get("taskPane") === "1";
+const RENAME_FIXTURE =
+  new URLSearchParams(window.location.search).get("rename") === "1";
 if (THEME === "dark" || THEME === "light") {
   useSettingsStore.getState().setTheme(THEME);
 }
@@ -97,9 +114,41 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot-working", "Working bot", { chatKind: "bot" }),
   chat("bot-reply", "Reply bot", { chatKind: "bot" }),
   chat("bot-approval", "Approval bot", { chatKind: "bot" }),
-  chat("bot-failed", "Failed bot", { chatKind: "bot" }),
+  chat(
+    "bot-failed",
+    RENAME_FIXTURE
+      ? "Failed bot title long enough to test editor spacing"
+      : "Failed bot",
+    { chatKind: "bot" },
+  ),
   chat("bot-idle", "Idle bot", { chatKind: "bot" }),
+  chat("bot-unread", "Unread bot", { chatKind: "bot" }),
+  chat("thread-tab", "Thread tab", {
+    chatKind: "thread",
+    threadOf: "bot-reply",
+  }),
+  chat("thread-coverage", "Idle coverage thread", {
+    chatKind: "thread",
+    threadOf: "bot-reply",
+  }),
+  chat("worker-tab", "Worker tab", {
+    chatKind: "agent",
+    parentId: "thread-tab",
+  }),
+  ...Object.entries(WIDTH_TITLES).flatMap(([length, title]) => [
+    chat(`worker-width-${length}`, title, {
+      chatKind: "agent",
+      parentId: "thread-tab",
+    }),
+    chat(`plain-width-${length}`, title, {}),
+  ]),
 ];
+
+// The plain chats' tabs have no row in the task, so no mark decides them:
+// they wear the ordinary chat icon and hold no state slot.
+const PLACED_CHATS = CHATS.filter(
+  (entry) => !entry.id.startsWith("plain-width-"),
+);
 
 const TILES: ReadonlyArray<EpicCanvasTileRef> = CHATS.map((entry) => ({
   id: entry.id,
@@ -150,8 +199,8 @@ const epicHandle = openStoreForTest({
 });
 epicHandle.store.setState({
   chats: {
-    allIds: CHATS.map((entry) => entry.id),
-    byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
+    allIds: PLACED_CHATS.map((entry) => entry.id),
+    byId: Object.fromEntries(PLACED_CHATS.map((entry) => [entry.id, entry])),
   },
 });
 // An unmounted, untagged tab shows the state of a row its viewer owns.
@@ -165,7 +214,12 @@ useAuthStore.setState({
 // The chat icon reads the task's activity through the registry.
 __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epicHandle);
 __setAgentActivityStateForTests(
-  { [EPIC_ID]: { working: ["bot-working"], turn: ["bot-working"] } },
+  {
+    [EPIC_ID]: {
+      working: ["bot-working", "thread-tab"],
+      turn: ["bot-working"],
+    },
+  },
   "local",
   "connected",
 );
@@ -203,6 +257,31 @@ botTabStates.setState(
   ]),
   true,
 );
+const fixtureChatIndicators = {
+  "bot-unread": {
+    pendingFork: false,
+    pendingApproval: false,
+    pendingInterview: false,
+    unreadFailure: false,
+    unreadDone: true,
+    unreadCount: 1,
+  },
+  "worker-tab": {
+    pendingFork: false,
+    pendingApproval: true,
+    pendingInterview: false,
+    unreadFailure: false,
+    unreadDone: false,
+    unreadCount: 0,
+  },
+};
+const notificationIndicators = createNotificationIndicatorsStore({
+  epics: {},
+  chats: fixtureChatIndicators,
+  byOriginHostId: {
+    [FIXTURE_HOST_ID]: { epics: {}, chats: fixtureChatIndicators },
+  },
+});
 
 declare global {
   interface Window {
@@ -210,6 +289,8 @@ declare global {
       chatId: string,
       mark: "failed" | "reply" | "approval" | "working" | null,
     ): void;
+    __setWorkerFailure(chatId: string, failed: boolean): void;
+    __setThreadHostServed(served: boolean): void;
     __activateBotTab(tileInstanceId: string): void;
   }
 }
@@ -225,6 +306,42 @@ window.__setBotTabMark = (chatId, mark) => {
       });
     return next;
   }, true);
+};
+window.__setWorkerFailure = (chatId, failed) => {
+  const indicator = {
+    pendingFork: false,
+    pendingApproval: false,
+    pendingInterview: false,
+    unreadFailure: failed,
+    unreadDone: false,
+    unreadCount: failed ? 1 : 0,
+  };
+  notificationIndicators.setState((previous) => {
+    const origin = previous.byOriginHostId?.[FIXTURE_HOST_ID] ?? {
+      epics: {},
+      chats: {},
+    };
+    return {
+      ...previous,
+      chats: { ...previous.chats, [chatId]: indicator },
+      byOriginHostId: {
+        ...previous.byOriginHostId,
+        [FIXTURE_HOST_ID]: {
+          ...origin,
+          chats: { ...origin.chats, [chatId]: indicator },
+        },
+      },
+    };
+  });
+};
+window.__setThreadHostServed = (served) => {
+  __setHostAgentActivityHealthForTests(FIXTURE_HOST_ID, {
+    connectionStatus: served ? "open" : "closed",
+    servedBy: served ? "local" : null,
+    cloudSyncStatus: null,
+    stateFrameSeenThisEpoch: served,
+    settled: served,
+  });
 };
 window.__activateBotTab = (tileInstanceId) => {
   useEpicCanvasStore
@@ -256,7 +373,8 @@ export function FixtureTabStrip(): ReactNode {
       onSplit={() => undefined}
       onCloseGroup={() => undefined}
       onOpenBlankTab={() => undefined}
-      canRenameTabs={false}
+      taskPane={TASK_PANE}
+      canRenameTabs={RENAME_FIXTURE}
       menuHandlers={{
         onClose: () => undefined,
         onCloseOthers: () => undefined,
@@ -286,13 +404,15 @@ createRoot(container).render(
         >
           <TooltipProvider>
             <NotificationConsumptionContext.Provider value={() => undefined}>
-              <EpicSessionContext.Provider value={epicHandle}>
-                <BotTabStatesContext value={botTabStates}>
-                  <DndContext>
-                    <FixtureTabStrip />
-                  </DndContext>
-                </BotTabStatesContext>
-              </EpicSessionContext.Provider>
+              <NotificationIndicatorsContext value={notificationIndicators}>
+                <EpicSessionContext.Provider value={epicHandle}>
+                  <BotTabStatesContext value={botTabStates}>
+                    <DndContext>
+                      <FixtureTabStrip />
+                    </DndContext>
+                  </BotTabStatesContext>
+                </EpicSessionContext.Provider>
+              </NotificationIndicatorsContext>
             </NotificationConsumptionContext.Provider>
           </TooltipProvider>
         </HostRuntimeProvider>

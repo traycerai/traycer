@@ -19,6 +19,7 @@ import {
   removeFromDeviceList,
 } from "./device-preference-lists";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { applyThemeLibraryOperation } from "@/lib/themes/theme-library-operations";
 import {
   addWorkspaceFolders,
@@ -145,15 +146,28 @@ function isThemeOperation(
   return operation.kind.startsWith("theme-");
 }
 
+function currentDeviceList(
+  state: PreferenceFieldRecord,
+  listName: ListOperation["list"],
+  field: string,
+): readonly DevicePreferenceListItem[] {
+  if (!Array.isArray(state[field])) {
+    if (listName === "notification-categories") {
+      return [...ALL_NOTIFICATION_CATEGORIES];
+    }
+    if (listName === "notification-severities") {
+      return [...ALL_NOTIFICATION_SEVERITIES];
+    }
+  }
+  return listOf(state[field]);
+}
+
 function applyListOperation(
   state: PreferenceFieldRecord,
   operation: ListOperation,
 ): StateResult {
   const { field } = DEVICE_PREFERENCE_LISTS[operation.list];
-  const list =
-    operation.list === "notification-categories" && !Array.isArray(state[field])
-      ? [...ALL_NOTIFICATION_CATEGORIES]
-      : listOf(state[field]);
+  const list = currentDeviceList(state, operation.list, field);
   switch (operation.kind) {
     case "list-add": {
       const added = addToDeviceList(list, operation.item, operation.list);
@@ -280,6 +294,7 @@ function applyRecordOperation(
       return withFields(state, {
         unreadOnly: false,
         categories: [...ALL_NOTIFICATION_CATEGORIES],
+        severities: [...ALL_NOTIFICATION_SEVERITIES],
       });
     case "workspace-folders-add":
       return withFields(state, {

@@ -37,7 +37,7 @@ export function PanelTaskHeaderBody(props: {
           </span>
           {props.teamChip}
           {props.titleAction === null ? null : (
-            <span className="flex shrink-0 opacity-0 transition-opacity group-hover/task-header:opacity-100 focus-within:opacity-100">
+            <span className="flex shrink-0 opacity-0 transition-opacity pointer-coarse:opacity-100 group-hover/task-header:opacity-100 focus-within:opacity-100">
               {props.titleAction}
             </span>
           )}

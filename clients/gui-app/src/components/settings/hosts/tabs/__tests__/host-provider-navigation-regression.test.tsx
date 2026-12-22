@@ -10,9 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
-import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -85,15 +83,25 @@ async function renderOfflineProviderTab() {
         key: "codex",
         value: { enabled: false },
       }),
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: false },
+      }),
     ]),
     "environment.host.list": () => ({ hosts: [OFFLINE_HOST] }),
   });
   await teamPageSignedIn();
   admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-a/host-overrides",
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
   const { providerId, segment, focusKey, selectProvider } =
     useHostsPageStore.getState();
   render(
     <HostProvidersTab
+      layout="menu"
       environmentId="env-a"
       hostId={OFFLINE_HOST.hostId}
       canEdit
@@ -122,6 +130,7 @@ describe("HostProvidersTab navigation regressions", () => {
     admitCurrentUserToTeamWindow();
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={reachableHost.hostId}
         canEdit
@@ -190,8 +199,13 @@ describe("HostProvidersTab navigation regressions", () => {
     });
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => jsonEnvironmentAnswer({ overrides: [] }),
+    );
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={reachableHost.hostId}
         canEdit
@@ -211,30 +225,6 @@ describe("HostProvidersTab navigation regressions", () => {
     trigger.focus();
     await harness.queryClient.invalidateQueries();
     expect(document.activeElement).toBe(trigger);
-  });
-
-  it("Env destination keeps OpenCode from Set for one host when the host has no OpenCode auth", async () => {
-    useHostsPageStore.getState().openTarget({
-      hostId: OFFLINE_HOST.hostId,
-      tab: "providers",
-      providerId: "opencode",
-      segment: "env",
-      focusKey: null,
-      returnTo: {
-        section: "providers",
-        label: "Providers · OpenCode",
-        providerId: "opencode",
-      },
-      hostFilter: null,
-      hostFilterLabel: null,
-    });
-
-    await renderOfflineProviderTab();
-
-    expect(
-      (await screen.findByText(/Enable OpenCode/)).getAttribute("role"),
-    ).toBe("status");
-    expect(screen.queryByRole("tabpanel")).toBeNull();
   });
 
   it("falls back to an enabled CLI for a remembered Model Providers segment on another host", async () => {
@@ -272,6 +262,10 @@ it("distinguishes same-name team members without Hosts page or scope rows", asyn
   );
   await teamPageSignedIn();
   admitCurrentUserToTeamWindow();
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/env-a/host-overrides",
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
   harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
     jsonEnvironmentAnswer({
       hosts: [
@@ -455,6 +449,7 @@ function ControlledHostProvidersTab() {
   }>({ providerId: "claude-code", segment: "cli" });
   return (
     <HostProvidersTab
+      layout="menu"
       environmentId="env-a"
       hostId={reachableHost.hostId}
       canEdit
@@ -499,66 +494,5 @@ describe("host provider standing when a key read fails", () => {
         hasExistingAuth,
       }),
     ).toBe(false);
-  });
-});
-
-describe("local host picker labels", () => {
-  it("uses This computer for an off-macOS local host when there is no field summary", async () => {
-    const localHostId = mockLocalHostEntry.hostId;
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...providerHandlers(() => []),
-      "environment.host.list": () => ({
-        hosts: [
-          {
-            ...reachableHost,
-            hostId: localHostId,
-            hostLabel: "Linux computer",
-            hostPlatform: "linux",
-          },
-          {
-            ...reachableHost,
-            hostId: "host-linux-peer",
-            hostLabel: "Linux peer",
-            hostPlatform: "linux",
-          },
-        ],
-      }),
-    });
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-
-    render(
-      <SetForOneHostButton
-        tab="providers"
-        providerId="claude-code"
-        segment="cli"
-        focusKey={null}
-        returnTo={{
-          section: "providers",
-          label: "Providers",
-          providerId: "claude-code",
-        }}
-        scope={{
-          kinds: ["cli_path"],
-          exactKey: null,
-          keyPrefix: null,
-          keys: null,
-          envOs: null,
-        }}
-        hostFilterLabel="Claude Code"
-        providerOff={false}
-        providerDisplayName="Claude Code"
-        selectedOs="linux"
-      />,
-      { wrapper: harness.Wrapper },
-    );
-
-    const user = userEvent.setup();
-    await user.click(await screen.findByTestId("set-for-one-host-button"));
-    const status = "Linux · This computer";
-    const row = await screen.findByRole("menuitem", {
-      name: /Linux · This computer/,
-    });
-    expect(row.textContent.indexOf(status)).toBeGreaterThan(0);
   });
 });

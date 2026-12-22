@@ -69,6 +69,7 @@ import {
   removeComposerWebLocks,
   type ComposerWebLocks,
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 vi.mock(
@@ -267,6 +268,29 @@ function submitDraft(
       }),
     ).toBeNull();
   });
+}
+
+/** A real Send of the draft: resolves, when its attempt ends, with whether the create was dispatched. */
+function submitUntilSettled(
+  actions: LandingComposerActions,
+  draftId: string,
+): Promise<boolean> {
+  const settled = Promise.withResolvers<boolean>();
+  act(() => {
+    expect(
+      actions.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: (dispatched) => {
+          settled.resolve(dispatched);
+        },
+        toolbar: defaultToolbar(),
+      }),
+    ).toBeNull();
+  });
+  return settled.promise;
 }
 
 function loseFirstAnswer() {
@@ -1679,28 +1703,153 @@ describe("useLandingComposerActions durable create intent", () => {
     ).toContain(draftId);
   });
 
-  it("keeps the draft without dispatch when the browser has no lock manager", async () => {
+  it("sends one ordinary create without a protected opening when the browser has no lock manager, and keeps a pick selected after Send", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 7 },
     });
     const draftId = "no-locks";
     openDraftTab(draftId, SUBMITTED_PROMPT);
-    const { result, runtime } = setupActionsHarness(draftId);
+    // Nothing is staged when Send is pressed; the folder only resolves.
+    useLandingDraftStore.getState().addDraftResolvedFolders(draftId, [
+      {
+        path: "/repo/sent",
+        name: "repo/sent",
+        repoIdentifier: null,
+        hostId: TEST_HOST_ID,
+      },
+    ]);
+    const slot: WorktreeStagingKey = {
+      surface: "landing",
+      hostId: TEST_HOST_ID,
+      draftId,
+    };
+    const { result } = setupActionsHarness(draftId);
+    const issued = Promise.withResolvers<unknown>();
+    const reply = Promise.withResolvers<unknown>();
+    landingMocks.request.mockImplementation((method, payload) => {
+      if (method !== "epic.create") return Promise.resolve({});
+      issued.resolve(payload);
+      return reply.promise;
+    });
     removeComposerWebLocks();
     try {
       pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
-      submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
-      await waitFor(() =>
-        expect(runtime.store.getState().isSubmitting).toBe(false),
-      );
-      expect(epicCreateCalls()).toHaveLength(0);
-      expect(
-        useLandingDraftStore.getState().drafts.map(({ id }) => id),
-      ).toContain(draftId);
+      const settled = submitUntilSettled(result.current.actions, draftId);
+      await issued.promise;
+      const ids = sentIdsAt(0);
+      // The create is ordinary: the handoff row exists, with no opening.
+      expect(handoffOf(ids.epicId)).toMatchObject({ epicId: ids.epicId });
+      expect(handoffOf(ids.epicId)?.opening).toBeUndefined();
+      // Chosen while the create is out, so Send never took it.
+      act(() => {
+        useWorktreeIntentStagingStore
+          .getState()
+          .setIntent(slot, pick("/repo/sent"));
+      });
+      await act(async () => {
+        reply.resolve({
+          roomInfo: null,
+          task: taskFixture(ids.epicId),
+          initialTurnStarted: false,
+        });
+        await reply.promise;
+        expect(await settled).toBe(true);
+      });
+
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(readStagedWorktreeIntent(slot)).toEqual(pick("/repo/sent"));
     } finally {
       locks = installComposerWebLocks();
     }
   });
+
+  it.each(["the lock manager disappearing", "a denied grant"] as const)(
+    "keeps a protected create unresolved, sends nothing else and keeps Retry when %s ends its answer",
+    async (loss) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const draftId = "protected-lock-lost";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const { result } = setupActionsHarness(draftId);
+      const issued = Promise.withResolvers<unknown>();
+      const reply = Promise.withResolvers<unknown>();
+      landingMocks.request.mockImplementation((method, payload) => {
+        if (method !== "epic.create") return Promise.resolve({});
+        if (epicCreateCalls().length > 1)
+          return Promise.resolve({
+            roomInfo: null,
+            task: taskFixture(
+              createEpicRequestSchemaV15.parse(payload).epic.id,
+            ),
+            initialTurnStarted: false,
+          });
+        issued.resolve(payload);
+        return reply.promise;
+      });
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      const settled = submitUntilSettled(result.current.actions, draftId);
+      const payload = await issued.promise;
+      const firstCall = epicCreateCalls()[0];
+      const ids = sentIdsAt(0);
+      expect(handoffOf(ids.epicId)?.opening).toMatchObject({
+        draftId,
+        request: firstCall[1],
+        intent: null,
+        committed: false,
+      });
+
+      // The protected create is out; the lock is lost before its answer is saved.
+      const fake = loss === "a denied grant" ? installFakeWebLocks() : null;
+      const allow = fake === null ? null : fake.refuseRequests();
+      if (fake === null) removeComposerWebLocks();
+      const restoreLock = (): void => {
+        if (fake === null) {
+          locks = installComposerWebLocks();
+          return;
+        }
+        allow?.();
+        fake.restore();
+      };
+      try {
+        await act(async () => {
+          reply.resolve(
+            createIntentAnswer(payload, 3, (epicId) => ({
+              kind: "chat-committed",
+              chatKind: "bot",
+              task: taskFixture(epicId),
+              permissionState: "verified",
+              retry: null,
+            })),
+          );
+          await reply.promise;
+          // The attempt itself ends: nothing more is sent after that.
+          await settled;
+        });
+        expect(epicCreateCalls()).toHaveLength(1);
+        expect(handoffOf(ids.epicId)?.opening).toMatchObject({
+          committed: false,
+          intent: null,
+        });
+        expect(handoffOf(ids.epicId)?.status).not.toBe("failed");
+        expect(landingMocks.navigate).not.toHaveBeenCalled();
+        expect(
+          useLandingDraftStore.getState().drafts.map(({ id }) => id),
+        ).toContain(draftId);
+      } finally {
+        restoreLock();
+      }
+
+      const row = handoffOf(ids.epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      await act(async () => {
+        await result.current.actions.retryOpening(row);
+      });
+      expect(epicCreateCalls()).toHaveLength(2);
+      expect(sentIdsAt(1)).toEqual(ids);
+      expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
+    },
+  );
 
   it("keeps the draft and sends nothing when the create cannot be saved before dispatch", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {

@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
@@ -146,6 +147,7 @@ function renderDropdown(
       <ProfileDropdownWithOpenHandle
         openHandle={null}
         onManageProfiles={vi.fn()}
+        onSignInProfile={null}
         unresolvedTriggerProfile={null}
         providerLabel="Codex"
         profiles={profiles}
@@ -351,7 +353,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("keeps usage on a mounted row and clears it when that row moves into a collapsed group", async () => {
+  it("keeps usage on a mounted row and clears it when that row moves into the At limit section", async () => {
     const refresh = vi.fn(() => Promise.resolve());
     const updateProfiles = renderDropdown(
       PROFILES,
@@ -378,10 +380,51 @@ describe("ProfileDropdown picker usage opt-in", () => {
     expect(screen.getByRole("complementary")).toBe(card);
 
     updateProfiles([{ ...AMBIENT, rateLimitStatus: "hard_limit" }, WORK]);
-    expect(screen.getByRole("menuitem", { name: /At limit/ })).toBeDefined();
+    expect(
+      within(screen.getByRole("group", { name: "At limit" })).getByRole(
+        "menuitem",
+        { name: /Local sign-in on this computer/ },
+      ),
+    ).toBeDefined();
     expect(screen.queryByRole("complementary")).toBeNull();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "r" });
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("draws no usage bar on a row under Needs sign-in, and draws it once the account is usable", async () => {
+    const expired = profile("expired", "managed", "Expired");
+    const signedOut: ProviderProfile = {
+      ...expired,
+      auth: { ...expired.auth, status: "unauthenticated" },
+    };
+    const updateProfiles = renderDropdown(
+      [AMBIENT, WORK, signedOut],
+      {
+        isHostReady: true,
+        entries: new Map([
+          [
+            "expired",
+            detailEntry(
+              "expired",
+              vi.fn(() => Promise.resolve()),
+              true,
+            ),
+          ],
+        ]),
+      },
+      vi.fn(),
+    );
+    const section = await screen.findByRole("group", {
+      name: "Needs sign-in",
+    });
+    expect(
+      within(section).getByRole("menuitem", { name: /^Expired/ }),
+    ).toBeDefined();
+    expect(screen.queryByTestId("profile-usage-bar-expired")).toBeNull();
+
+    updateProfiles([AMBIENT, WORK, expired]);
+    expect(screen.queryByRole("group", { name: "Needs sign-in" })).toBeNull();
+    expect(screen.getByTestId("profile-usage-bar-expired")).toBeDefined();
   });
 
   it("refreshes exactly the previewed profile by pointer or R without selecting", async () => {

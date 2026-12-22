@@ -1937,7 +1937,7 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("passes runSandboxVerb's once-recorded flag on to the shared call only when it is true, and refuses a non-boolean", async () => {
+  it("forwards the once-recorded and force flags on Suspend and rejects non-booleans", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -1990,7 +1990,44 @@ describe("RunnerIpcBridge", () => {
         ),
       ).resolves.toMatchObject(INVOKE_FAILURE);
     }
-    expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
+    await buildAuthBridge().runSandboxVerb(
+      "bearer-1",
+      "sbx_1",
+      "suspend",
+      null,
+      119_000,
+      false,
+      true,
+      true,
+    );
+    expect(runSandboxVerbViaHttpMock).toHaveBeenLastCalledWith(
+      config.serverBaseUrl,
+      "bearer-1",
+      IAP_PROXY_TOKEN,
+      "sbx_1",
+      "suspend",
+      null,
+      119_000,
+      false,
+      true,
+      true,
+    );
+    for (const bad of ["true", null, 1, {}]) {
+      await expect(
+        handler(
+          bareEvent(),
+          "bearer-1",
+          "sbx_1",
+          "suspend",
+          null,
+          119_000,
+          false,
+          true,
+          bad,
+        ),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+    }
+    expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
   });
 

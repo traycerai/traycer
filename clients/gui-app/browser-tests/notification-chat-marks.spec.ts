@@ -1,10 +1,16 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A notification about a chat leads with that chat's mark: a bot's mascot, the
 // worker mark or the thread mark, 16px in the row's 24px slot, with the
-// notification's own glyph small on its corner. `?open=0` leaves the task
+// notification's status dot on its corner. `?open=0` leaves the task
 // unopened, which draws what the app drew before the mark; the rows must keep
 // every other box where that puts it.
 //
@@ -24,7 +30,7 @@ interface RowReading {
   readonly entry: Box;
   readonly slot: Box;
   readonly mark: Box | null;
-  readonly badge: Box | null;
+  readonly dot: Box | null;
   readonly title: Box;
   readonly timestamp: Box;
   readonly rail: Box | null;
@@ -88,9 +94,7 @@ async function readRow(page: Page, id: string): Promise<RowReading> {
         entry: need(entry),
         slot: need(slot),
         mark: box(markElement),
-        badge: box(
-          entry.querySelector('[data-testid="notification-mark-badge"]'),
-        ),
+        dot: box(entry.querySelector('[data-testid="notification-mark-dot"]')),
         title: need(entry.querySelector('[data-testid="notification-title"]')),
         timestamp: need(
           entry.querySelector('[data-testid="notification-timestamp"]'),
@@ -136,6 +140,29 @@ async function shoot(
     .screenshot({ path: testInfo.outputPath(name) });
 }
 
+async function expectInnerDot(
+  dot: Locator,
+  tokenClass: "bg-warning" | "bg-destructive",
+): Promise<void> {
+  const inner = dot.locator("span");
+  await expect(inner).toBeVisible();
+  const box = await inner.boundingBox();
+  expect(box?.width).toBe(6);
+  expect(box?.height).toBe(6);
+  const colors = await inner.evaluate((element, className) => {
+    const probe = document.createElement("span");
+    probe.className = className;
+    document.body.append(probe);
+    const expected = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {
+      actual: getComputedStyle(element).backgroundColor,
+      expected,
+    };
+  }, tokenClass);
+  expect(colors.actual).toBe(colors.expected);
+}
+
 test.describe("notification chat marks", () => {
   for (const width of WIDTHS) {
     test.describe(`width ${width}`, () => {
@@ -166,28 +193,47 @@ test.describe("notification chat marks", () => {
         await shoot(page, testInfo, "marks-list", `after-list-${width}.png`);
       });
 
-      test("each mark is 16px in the 24px slot and its badge stays inside the row, clear of the title", async ({
+      test("each mark is 16px in the 24px slot and its dot stays inside the row, clear of the title", async ({
         page,
       }) => {
         await load(page, true);
-        for (const id of ["n-bot", "n-worker", "n-thread"]) {
+        for (const id of ["n-bot", "n-worker"]) {
           const reading = await readRow(page, id);
           expect(reading.slot.width, id).toBe(24);
           expect(reading.slot.height, id).toBe(24);
           expect(reading.mark?.width, id).toBe(16);
           expect(reading.mark?.height, id).toBe(16);
-          if (reading.mark === null || reading.badge === null) {
-            throw new Error(`${id} has no mark or badge`);
+          if (reading.mark === null || reading.dot === null) {
+            throw new Error(`${id} has no mark or dot`);
           }
           expect(inside(reading.mark, reading.slot), id).toBe(true);
-          expect(inside(reading.badge, reading.entry), id).toBe(true);
-          expect(overlaps(reading.badge, reading.title), id).toBe(false);
+          expect(reading.dot.width, id).toBe(12);
+          expect(reading.dot.height, id).toBe(12);
+          expect(inside(reading.dot, reading.entry), id).toBe(true);
+          expect(overlaps(reading.dot, reading.title), id).toBe(false);
+          if (width === 390) {
+            const tone = id === "n-bot" ? "needs-you" : "failed";
+            const tokenClass = id === "n-bot" ? "bg-warning" : "bg-destructive";
+            const dot = page
+              .locator(
+                `[data-testid="notification-entry"][data-notification-id="host:${id}"]`,
+              )
+              .getByTestId("notification-mark-dot");
+            await expect(dot).toHaveAttribute("data-tone", tone);
+            await expectInnerDot(dot, tokenClass);
+          }
         }
+        const thread = await readRow(page, "n-thread");
+        if (thread.mark === null) throw new Error("n-thread has no mark");
+        expect(thread.mark.width).toBe(16);
+        expect(thread.mark.height).toBe(16);
+        expect(inside(thread.mark, thread.slot)).toBe(true);
+        expect(thread.dot).toBeNull();
         const unknown = await readRow(page, "n-unknown");
-        expect(unknown.badge).toBeNull();
+        expect(unknown.dot).toBeNull();
       });
 
-      test("the Needs you item wears the bot's mascot with the reason on its corner", async ({
+      test("the Needs you item wears the bot's mascot with a needs-you dot", async ({
         page,
       }, testInfo) => {
         await load(page, false);
@@ -202,7 +248,16 @@ test.describe("notification chat marks", () => {
         await load(page, true);
         const item = page.getByTestId("marks-needs-you");
         await expect(item.getByTestId("bot-mascot-bot")).toBeVisible();
-        await expect(item.getByTestId("notification-mark-badge")).toBeVisible();
+        await expect(item.getByTestId("notification-mark-dot")).toHaveAttribute(
+          "data-tone",
+          "needs-you",
+        );
+        if (width === 390) {
+          await expectInnerDot(
+            item.getByTestId("notification-mark-dot"),
+            "bg-warning",
+          );
+        }
         await shoot(
           page,
           testInfo,

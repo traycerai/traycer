@@ -45,6 +45,7 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
+  suspendTarget,
   useSandboxOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -413,6 +414,7 @@ function SandboxLifecycleRowActions(
         run={run}
       />
       <SandboxOperationFailure
+        suspendTarget={suspendTarget(summary, offered("suspend"))}
         sandboxId={summary.id}
         name={name}
         configuration={props.credits ?? undefined}

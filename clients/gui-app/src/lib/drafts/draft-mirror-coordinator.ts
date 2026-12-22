@@ -1,4 +1,8 @@
 import {
+  sendCheckedDraftDelete,
+  type DraftDeleteSelection,
+} from "./checked-draft-delete";
+import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
 } from "@/lib/persist/phone-draft-commits";
@@ -118,6 +122,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import {
   applyComposerHostDelete,
+  settleComposerTombstone,
   applyComposerHostDocumentsForOwner,
   collectComposerDirtyWrites,
   composerDraftIsDirty,
@@ -125,6 +130,7 @@ import {
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
   composerDraftWriteIsRetired,
+  dispatchComposerDelete,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
   pendingSubmittedDraftDelete,
@@ -237,6 +243,10 @@ const deletedComposerLines = new Map<string, Map<string, number>>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
 const sessionListeners = new Set<() => void>();
+let sessionEpoch = 0;
+export function readSessionEpoch(): number {
+  return sessionEpoch;
+}
 
 /**
  * Whether this window holds a draft mirror session with `hostId` - the "All"
@@ -246,6 +256,16 @@ const sessionListeners = new Set<() => void>();
  */
 export function hasDraftMirrorSession(hostId: string): boolean {
   return sessions.has(hostId);
+}
+
+export function listedDeleteWitness(
+  hostId: string,
+  draftId: string,
+  revision: number,
+): DraftDeleteSelection | null {
+  return (
+    sessions.get(hostId)?.session.listedDeleteWitness(draftId, revision) ?? null
+  );
 }
 
 export function subscribeDraftMirrorSessions(listener: () => void): () => void {
@@ -291,6 +311,7 @@ function notifyStoppedSessionListeners(): void {
 }
 
 function notifySessionListeners(): void {
+  sessionEpoch++;
   for (const listener of sessionListeners) listener();
 }
 
@@ -783,12 +804,29 @@ const sink: DraftMirrorSink = {
       ...submittedDraftReceiptsForHost(hostId),
     ];
   },
+  composerReceipt(draftId) {
+    return (
+      useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] ??
+      null
+    );
+  },
+  dispatchPendingDelete(draftId, hostId, current, delivery) {
+    if (!current()) return Promise.resolve<DraftDeleteOutcome>("failed");
+    const destination = pendingSubmittedDraftDeleteHostId(draftId);
+    if (destination === null && !composerDraftWriteIsRetired(draftId))
+      return delivery.send();
+    if (destination !== hostId)
+      return Promise.resolve<DraftDeleteOutcome>("failed");
+    return dispatchComposerDelete(draftId, hostId, current, delivery);
+  },
   settleDelete(hostId, draftId, outcome) {
     settleLandingDeleteOutcome(draftId, hostId, outcome);
-    // Bootstrap also sees quarantined receipts to resume after Retry.
-    // An unsupported host cannot settle one before the journal grants it.
     if (pendingSubmittedDraftDelete(draftId)?.hostId === hostId)
-      useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+      useComposerDraftStore
+        .getState()
+        .completeSubmittedDraftDelete(
+          outcome === "unsupported" ? { unsupported: draftId } : draftId,
+        );
   },
   async applyUpsert(document, stillCurrent, sessionOwner) {
     if (
@@ -854,7 +892,7 @@ const sink: DraftMirrorSink = {
     if (knownLanding && !desktopLandingSends())
       retireLandingDraft(draftId, null);
     completeLandingDraftDelete(draftId);
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    settleComposerTombstone(draftId, hostId);
     if (
       !desktopLandingSends() ||
       knownLanding ||
@@ -869,6 +907,13 @@ const sink: DraftMirrorSink = {
   },
   collectDirtyWrites(hostId) {
     return Promise.resolve(collectAllDirtyWrites(hostId));
+  },
+  rememberOwnComposer(sync) {
+    if (!composerSyncPredatesDelete(sync))
+      composerDraftsRememberSynced(
+        [{ ...sync, confirmedOwn: true }],
+        new Map(),
+      );
   },
   rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
     // Only the stores that KEY a frontier on the owner are told who owns the
@@ -2264,6 +2309,8 @@ function buildDraftMirrorSession(
         return listed;
       },
       upsert: (draft, signal) => upsertMirroredDraft(args, draft, signal),
+      deleteChecked: (command, signal) =>
+        sendCheckedDraftDelete(args.client, command, signal),
       delete: (draftId, signal) =>
         args.client.requestAsVersion(
           "drafts.delete",
@@ -2287,6 +2334,7 @@ function buildDraftMirrorSession(
     sink,
     timing: args.timing,
     now: undefined,
+    onListed: notifySessionListeners,
     onStopped: () => {
       if (sessions.get(args.hostId)?.session === session) {
         notifyStoppedSessionListeners();
@@ -2603,7 +2651,13 @@ export async function retrySubmittedDraftDelete(
 ): Promise<void> {
   const signal = draftMirrorWriteSignal();
   const lifetime = captureDraftMirrorApplyLifetime();
-  const current = () => lifetime() && draftMirrorWriteIsCurrent(signal);
+  const selection =
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId];
+  const current = () =>
+    lifetime() &&
+    draftMirrorWriteIsCurrent(signal) &&
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] ===
+      selection;
   // The visible receipt is quarantined until this ID's journal commit.
   // Resolve the receipt and session only after the grant (including Retry).
   const saving = pendingPhoneDraftWrite(draftId);
@@ -2626,7 +2680,11 @@ export async function retrySubmittedDraftDelete(
     current() &&
     pendingSubmittedDraftDelete(draftId) === pending
   ) {
-    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    useComposerDraftStore
+      .getState()
+      .completeSubmittedDraftDelete(
+        outcome === "unsupported" ? { unsupported: draftId } : draftId,
+      );
   }
 }
 

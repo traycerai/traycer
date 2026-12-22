@@ -34,6 +34,19 @@ import {
   stampDraftKey,
 } from "@traycer-clients/shared/draft-entry-operations";
 import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { isMobileApp } from "@/lib/mobile-app";
+import {
+  deliveryRestoreAckKey,
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
+import {
+  initialChatHandoffKey,
+  refreshInitialHandoff,
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import {
   clickSaveRetry,
   readZustandMap,
@@ -262,6 +275,39 @@ function firstSentFrame(
   }
   return frame;
 }
+
+// Durable keys and rows of the chat's draft, read straight from storage:
+// reading through the store during a failure could enqueue recovery.
+const stamped = stampDraftKey(OWNER_ID, chatDraftKey(ADDRESS));
+const rowKey = phoneDraftRowKey(
+  COMPOSER_DRAFTS_KEY,
+  OWNER_ID,
+  "drafts",
+  stamped,
+);
+const storedRow = () => readZustandMap(rowKey, "drafts")[stamped];
+const pendingKey = phoneDraftRowKey(
+  COMPOSER_DRAFTS_KEY,
+  OWNER_ID,
+  "pending",
+  "active",
+);
+const receiptKey = phoneDraftRowKey(
+  COMPOSER_DRAFTS_KEY,
+  OWNER_ID,
+  "drafts",
+  stampDraftKey(
+    OWNER_ID,
+    ":restore:" +
+      JSON.stringify([
+        "message-delivery",
+        HOST_ID,
+        EPIC_ID,
+        CHAT_ID,
+        "message-1",
+      ]),
+  ),
+);
 
 let handles: ChatSessionStoreHandle[] = [];
 
@@ -634,37 +680,6 @@ it.each(["admission", "receipt", "predecessor"])(
     const harness = createHarness();
     handles.push(harness.handle);
     const typed = typedDraft("my typed draft");
-    // Reading through the store during a failure could enqueue recovery.
-    const stamped = stampDraftKey(OWNER_ID, chatDraftKey(ADDRESS));
-    const rowKey = phoneDraftRowKey(
-      COMPOSER_DRAFTS_KEY,
-      OWNER_ID,
-      "drafts",
-      stamped,
-    );
-    const storedRow = () => readZustandMap(rowKey, "drafts")[stamped];
-    const pendingKey = phoneDraftRowKey(
-      COMPOSER_DRAFTS_KEY,
-      OWNER_ID,
-      "pending",
-      "active",
-    );
-    const receiptKey = phoneDraftRowKey(
-      COMPOSER_DRAFTS_KEY,
-      OWNER_ID,
-      "drafts",
-      stampDraftKey(
-        OWNER_ID,
-        ":restore:" +
-          JSON.stringify([
-            "message-delivery",
-            HOST_ID,
-            EPIC_ID,
-            CHAT_ID,
-            "message-1",
-          ]),
-      ),
-    );
     const refusedKey = failure === "receipt" ? receiptKey : pendingKey;
     const merged = appendBlocks(RESTORED, typed.content ?? []);
     const notices = vi.spyOn(reportableToast, "reportableErrorToast");
@@ -760,3 +775,236 @@ it.each(["admission", "receipt", "predecessor"])(
     }
   },
 );
+
+describe("useChatMessageDeliveryRestoreDriver: a plain browser without Web Locks, one writer document", () => {
+  const ackKey = deliveryRestoreAckKey({
+    accountId: OWNER_ID,
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+  });
+  const handoffScope = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
+  const handoffKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.initialChatHandoff),
+    initialChatHandoffKey(handoffScope),
+  );
+  const typed = typedDraft("original text");
+  const merged = appendBlocks(RESTORED, typed.content ?? []);
+
+  // The document queue is the only barrier: no Web Locks, and not the phone
+  // app, whose own one-writer guard this must not borrow.
+  beforeEach(async () => {
+    removeComposerWebLocks();
+    expect(navigator.locks).toBeUndefined();
+    expect(isMobileApp()).toBe(false);
+    useInitialChatHandoffStore.getState().resetForTests();
+    await useComposerDraftStore.persist.rehydrate();
+    await locks.idle();
+  });
+
+  afterEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  /** A first tile restores the withdrawal over the user's own text. */
+  async function restoreOnce() {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, typed, null);
+    await settleRestore();
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    // The durable record at the instant the frame really goes out.
+    const atSend: { receipt: string | null; row: unknown }[] = [];
+    const send = harness.sent.push.bind(harness.sent);
+    harness.sent.push = (...frames) => {
+      atSend.push({
+        receipt: window.localStorage.getItem(receiptKey),
+        row: storedRow(),
+      });
+      return send(...frames);
+    };
+    mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+    await settleRestore();
+    return { harness, atSend };
+  }
+
+  /** A reload: the store is gone, only the scoped ACK marker is cleared. */
+  function reload(first: Harness): Harness {
+    cleanup();
+    first.handle.dispose();
+    window.localStorage.removeItem(ackKey);
+    const second = createHarness();
+    handles.push(second.handle);
+    emitSnapshot(second.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    return second;
+  }
+
+  it("restores an ordinary withdrawal once and acknowledges it after the journal holds it, then a replay of the receipt never merges again", async () => {
+    const { harness, atSend } = await restoreOnce();
+
+    expect(atSend).toHaveLength(1);
+    expect(atSend[0].receipt).not.toBeNull();
+    expect(atSend[0].row).toMatchObject({ content: merged });
+    expect(firstSentFrame(harness)).toMatchObject({
+      messageId: "message-1",
+      expectedRevision: 1,
+    });
+    expect(harness.sent).toHaveLength(1);
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(merged);
+    expect(window.localStorage.getItem(pendingKey)).toBeNull();
+
+    const receipt = window.localStorage.getItem(receiptKey);
+    const row = window.localStorage.getItem(rowKey);
+    const second = reload(harness);
+    mountDriver(second.handle, CHAT_ID, OWNER_ID);
+    await settleRestore();
+
+    expect(second.sent).toHaveLength(1);
+    expect(firstSentFrame(second)).toMatchObject({
+      messageId: "message-1",
+      expectedRevision: 1,
+    });
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(merged);
+    expect(window.localStorage.getItem(rowKey)).toBe(row);
+    expect(window.localStorage.getItem(receiptKey)).toBe(receipt);
+  });
+
+  it("sends no acknowledgement when the journal cannot be written", async () => {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, typed, null);
+    await settleRestore();
+    const row = window.localStorage.getItem(rowKey);
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    const local = localStorage.setItem.bind(localStorage);
+    const session = sessionStorage.setItem.bind(sessionStorage);
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, name, value) {
+        if (this === window.localStorage && name === pendingKey)
+          throw new DOMException("quota", "QuotaExceededError");
+        (this === window.localStorage ? local : session)(name, value);
+      });
+    try {
+      mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+      await settleRestore();
+      expect(write).toHaveBeenCalledWith(pendingKey, expect.any(String));
+      expect(harness.sent).toHaveLength(0);
+      expect(
+        harness.handle.store.getState().peekMessageDeliveryRestoration(),
+      ).not.toBeNull();
+      expect(window.localStorage.getItem(rowKey)).toBe(row);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.each([
+    ["matching", "before the first merge"],
+    ["unknown", "before the first merge"],
+    ["matching", "on a journal receipt replay"],
+    ["unknown", "on a journal receipt replay"],
+  ])(
+    "a %s protected opening handoff blocks the restore %s: nothing is merged, consumed or acknowledged",
+    async (kind, stage) => {
+      let second: Harness;
+      let expected: JsonContent;
+      if (stage === "before the first merge") {
+        second = createHarness();
+        handles.push(second.handle);
+        useComposerDraftStore.getState().replaceDraft(ADDRESS, typed, null);
+        await settleRestore();
+        emitSnapshot(second.callbacks(), {
+          messageDelivery: withdrawnDelivery("message-1", 1, {
+            restore: RESTORED,
+          }),
+        });
+        expected = typed;
+      } else {
+        const { harness } = await restoreOnce();
+        // A missing receipt would make the replay vacuous.
+        expect(window.localStorage.getItem(receiptKey)).not.toBeNull();
+        second = reload(harness);
+        expected = merged;
+      }
+      const receipt = window.localStorage.getItem(receiptKey);
+      const row = window.localStorage.getItem(rowKey);
+      if (kind === "matching") {
+        // The stored row of an opening already frozen as withdrawn, which a
+        // replay would otherwise consume.
+        window.localStorage.setItem(
+          handoffKey,
+          JSON.stringify({
+            key: initialChatHandoffKey(handoffScope),
+            ...handoffScope,
+            chatId: CHAT_ID,
+            status: "sending",
+            content: RESTORED,
+            settings: {
+              ultracode: false,
+              harnessId: "codex",
+              model: "gpt-5-codex",
+              permissionMode: "supervised",
+              reasoningEffort: null,
+              serviceTier: null,
+              agentMode: "regular",
+              profileId: null,
+            },
+            worktreeIntent: null,
+            placement: null,
+            opensNewTask: true,
+            clientActionId: "cai-1",
+            messageId: "message-1",
+            failureReason: null,
+            createdAt: 1,
+            updatedAt: 1,
+            opening: {
+              draftId: "draft-opening",
+              request: {},
+              intent: null,
+              committed: true,
+              withdrawn: true,
+            },
+          }),
+        );
+        // The driver's own read recognizes it, so the block below is its guard
+        // and not an unreadable row.
+        expect(refreshInitialHandoff(handoffScope, false)).toMatchObject({
+          chatId: CHAT_ID,
+          messageId: "message-1",
+          status: "sending",
+          opening: { committed: true, withdrawn: true },
+        });
+      } else {
+        window.localStorage.setItem(handoffKey, "{malformed");
+        expect(refreshInitialHandoff(handoffScope, false)).toBeUndefined();
+      }
+      const stored = window.localStorage.getItem(handoffKey);
+
+      mountDriver(second.handle, CHAT_ID, OWNER_ID);
+      await settleRestore();
+
+      expect(second.sent).toHaveLength(0);
+      expect(
+        second.handle.store.getState().peekMessageDeliveryRestoration(),
+      ).not.toBeNull();
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(expected);
+      expect(window.localStorage.getItem(rowKey)).toBe(row);
+      expect(window.localStorage.getItem(receiptKey)).toBe(receipt);
+      expect(window.localStorage.getItem(handoffKey)).toBe(stored);
+      if (kind === "matching")
+        expect(
+          selectInitialChatHandoff(
+            useInitialChatHandoffStore.getState(),
+            handoffScope,
+          ),
+        ).not.toBeNull();
+    },
+  );
+});

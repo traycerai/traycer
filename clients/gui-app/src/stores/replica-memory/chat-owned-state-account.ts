@@ -156,6 +156,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   autoPermissionModeProtocolSupported:
     "small scalar included in the fixed store charge",
   ultracodeProtocolSupported: "boolean included in the fixed store charge",
+  deferredTriggerProtocolSupported:
+    "boolean included in the fixed store charge",
   requestsProtocolSupported: "boolean included in the fixed store charge",
   queuedWorktreeIntentProtocolSupported:
     "small scalar included in the fixed store charge",

@@ -65,6 +65,7 @@ import {
   toolCallBlockSchemaPreNextSteps,
   toolCallBlockSchemaPreSkillChange,
   toolCallBlockSchemaPreTriggerProposal,
+  toolCallBlockSchemaPreDeferredTriggerProposal,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
@@ -414,10 +415,20 @@ const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
   z.discriminatedUnion("type", [
     openTextBlockSchema,
     reasoningBlockSchema,
-    toolCallBlockSchema,
+    toolCallBlockSchemaPreDeferredTriggerProposal,
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApproval,
+  ]),
+);
+const openContentBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreDeferredTriggerProposal,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApprovalLive,
   ]),
 );
 export const openContentBlockSchema = lazySchema(() =>
@@ -809,6 +820,14 @@ export const openMessageSchemaPreCodexGoal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreCodexGoal),
+    }),
+  ]),
+);
+export const openMessageSchemaPreDeferredTriggerProposal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreDeferredTriggerProposal),
     }),
   ]),
 );

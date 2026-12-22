@@ -108,6 +108,7 @@ import {
   reparentArtifactRequestSchema,
   reparentArtifactResponseSchema,
   reparentChatRequestSchema,
+  reparentChatRequestSchemaV10,
   reparentChatResponseSchema,
   replyToCommentThreadRequestSchema,
   replyToCommentThreadRequestSchemaPreHtml,
@@ -177,7 +178,9 @@ import {
   listCloudChatsResponseV13Schema,
   listCloudChatsResponseV14Schema,
   listCloudChatsResponseV15Schema,
+  listCloudChatsResponseV16Schema,
   resolveCloudChatHeadResponseV13Schema,
+  setCloudChatVisibilityResponseV12Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   listChatPublicationTargetsRequestSchema,
@@ -900,8 +903,26 @@ export const epicDeleteChatUpgradeV11ToV12 = defineUpgradePath<
 export const epicReparentChatV10 = defineRpcContract({
   method: "epic.reparentChat",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: reparentChatRequestSchemaV10,
+  responseSchema: reparentChatResponseSchema,
+});
+
+// Older hosts must never interpret promotion as a generic parent clear.
+export const epicReparentChatV11 = defineRpcContract({
+  method: "epic.reparentChat",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: reparentChatRequestSchema,
   responseSchema: reparentChatResponseSchema,
+});
+
+export const epicReparentChatUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicReparentChatV10,
+  typeof epicReparentChatV11
+>({
+  from: epicReparentChatV10.schemaVersion,
+  to: epicReparentChatV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Optional (non-floor) capability: durable host-backed archive toggle for a
@@ -1480,6 +1501,30 @@ export const epicListCloudChatsUpgradeV14ToV15 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// `@1.6` adds `ownVisibility` to each row and the viewer's `sharingDefault`
+// beside them, optional keys a `@1.5` peer's schema strips. Request unchanged.
+export const epicListCloudChatsV16 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV16Schema,
+});
+
+/**
+ * A `@1.5` peer's answer does not say what each chat chose for itself or what
+ * the viewer's default is, so it upgrades with `ownVisibility` and
+ * `sharingDefault` ABSENT: a server that does not say.
+ */
+export const epicListCloudChatsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicListCloudChatsV15,
+  typeof epicListCloudChatsV16
+>({
+  from: epicListCloudChatsV15.schemaVersion,
+  to: epicListCloudChatsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicResolveCloudChatHeadV12 = defineRpcContract({
   method: "epic.resolveCloudChatHead",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -1546,6 +1591,32 @@ export const epicSetCloudChatVisibilityV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: setCloudChatVisibilityRequestSchema,
   responseSchema: setCloudChatVisibilityResponseSchema,
+});
+
+// `@1.2` answers the flipped chat as a `@1.5` list row and adds
+// `changedChats`, every chat whose effective visibility the flip moved (a
+// private bot takes its threads and workers with it). A `@1.1` peer's schema
+// strips both. Request unchanged.
+export const epicSetCloudChatVisibilityV12 = defineRpcContract({
+  method: "epic.setCloudChatVisibility",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: setCloudChatVisibilityRequestSchema,
+  responseSchema: setCloudChatVisibilityResponseV12Schema,
+});
+
+/**
+ * A `@1.1` host's answer upgrades with `changedChats` ABSENT, a host that
+ * does not report what else moved, and with the `chat` row's newer keys
+ * absent.
+ */
+export const epicSetCloudChatVisibilityUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicSetCloudChatVisibilityV11,
+  typeof epicSetCloudChatVisibilityV12
+>({
+  from: epicSetCloudChatVisibilityV11.schemaVersion,
+  to: epicSetCloudChatVisibilityV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicSetChatSharingDefaultV10 = defineRpcContract({

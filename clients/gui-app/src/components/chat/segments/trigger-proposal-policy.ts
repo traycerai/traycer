@@ -33,6 +33,11 @@ export const NEW_PROPOSAL_NEEDED = "Ask the bot to propose this trigger again.";
 export const SCOPE_UNAVAILABLE =
   "No longer available. Ask the bot to propose this trigger again.";
 
+export function eventTitle(kind: string) {
+  const words = kind.replace(/[._]/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 const unavailable: ProposalView = { action: "none", status: "Unavailable" };
 
 export function triggerProposalView(input: ProposalRead): ProposalView {

@@ -1,6 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ListCloudChatsResponseV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
 import { queryKeys } from "@/lib/query-keys";
@@ -80,6 +81,67 @@ export function cloudChatListQueryKey(args: {
 }
 
 /**
+ * Reads the viewer's list again: after a write whose answer does not carry the
+ * rows it changed, and when a record shows a collaborator's chat the list
+ * holds differently. Nothing for a request that cannot be formed.
+ */
+export function invalidateCloudChatList(
+  queryClient: QueryClient,
+  args: {
+    readonly hostId: string | null;
+    readonly viewerUserId: string;
+    readonly taskId: string;
+  },
+): void {
+  if (args.hostId === null || args.viewerUserId.length === 0) return;
+  void queryClient.invalidateQueries({
+    queryKey: cloudChatListQueryKey(args),
+  });
+}
+
+/**
+ * Reads the viewer's list again when a record delta shows a collaborator's
+ * chat other than the cached list holds it: removed, gone private, or shared
+ * and not yet listed. Only a mismatch reads it again, and a read never sends
+ * a record delta, so a refetch settles it rather than repeating.
+ */
+export function invalidateCloudChatListOnRecordDelta(
+  queryClient: QueryClient,
+  args: {
+    readonly hostId: string | null;
+    readonly viewerUserId: string;
+    readonly taskId: string;
+  },
+  delta: ChatRecordDelta,
+): void {
+  if (args.hostId === null || args.viewerUserId.length === 0) return;
+  const list = queryClient.getQueryData<ListCloudChatsResponseV16>(
+    cloudChatListQueryKey(args),
+  );
+  if (list === undefined) return;
+  if (!listMissesRecordDelta(list, delta, args.viewerUserId)) return;
+  invalidateCloudChatList(queryClient, args);
+}
+
+function listMissesRecordDelta(
+  list: ListCloudChatsResponseV16,
+  delta: ChatRecordDelta,
+  viewerUserId: string,
+): boolean {
+  const owner =
+    delta.kind === "upsert" ? delta.record.ownerUserId : delta.ownerUserId;
+  if (owner === viewerUserId) return false;
+  const chatId = delta.kind === "upsert" ? delta.record.chatId : delta.chatId;
+  const row = list.chats.find(
+    (chat) =>
+      chat.identity.ownerUserId === owner && chat.identity.chatId === chatId,
+  );
+  if (delta.kind === "remove") return row !== undefined;
+  if (row === undefined) return delta.record.visibility === "task";
+  return row.visibility !== delta.record.visibility;
+}
+
+/**
  * The signed-in viewer, for the caller that cannot use `useCloudChatViewerId`.
  *
  * Same store, same field, same `""`-means-unresolved convention as that hook -
@@ -138,7 +200,7 @@ export function readCloudKnownChatIds(
     return null;
   }
   const state = queryClient.getQueryState<
-    ListCloudChatsResponseV14,
+    ListCloudChatsResponseV16,
     HostRpcError
   >(cloudChatListQueryKey(args));
   if (state === undefined) return null;

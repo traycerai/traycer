@@ -480,6 +480,48 @@ afterEach(() => {
 });
 
 describe("DraftMirrorSession", () => {
+  it("drives the replacement receipt only after its predecessor drains", async () => {
+    const started = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    let receipt = { hostId: HOST_ID, retract: false };
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 0, [])),
+        upsert: () => Promise.reject(new Error("Unexpected save")),
+        delete: async () => {
+          calls.push("delete");
+          started.resolve();
+          await hold.promise;
+          return { deleted: true };
+        },
+        retract: () => {
+          calls.push("retract");
+          return Promise.resolve({ retracted: true });
+        },
+      }),
+      streamClient: createStreamHarness().client,
+      sink: {
+        ...createSink({ dirty: new Set(), writes: [] }),
+        composerReceipt: () => receipt,
+      },
+      timing: undefined,
+      now: undefined,
+    });
+    onTestFinished(() => session.close());
+    const first = session.deleteOnHostOutcome("draft", null);
+    await started.promise;
+    receipt = { hostId: HOST_ID, retract: true };
+    const next = session.retractOnHostOutcome("draft");
+    const join = session.retractOnHostOutcome("draft");
+    expect(calls).toEqual(["delete"]);
+    hold.resolve();
+    await first;
+    expect(await Promise.all([next, join])).toEqual(["deleted", "deleted"]);
+    expect(calls).toEqual(["delete", "retract"]);
+  });
+
   it("opens subscribe when drafts.list returns with a null scopeId", async () => {
     const stream = createStreamHarness();
     const sink = createSink({ dirty: new Set(), writes: [] });
@@ -928,6 +970,175 @@ describe("DraftMirrorSession", () => {
       listing.failed();
       expect(listing.dropped).toEqual([]);
     });
+  });
+
+  it("drops a delayed stream install and its acknowledgement when the host replaces its store", async () => {
+    const stream = createStreamHarness();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const applied: string[] = [];
+    const present: boolean[] = [];
+    const replacement = {
+      ...listResponse([], 0, []),
+      storeId: crypto.randomUUID(),
+    };
+    const list = vi
+      .fn<DraftsHostRpc["list"]>()
+      .mockResolvedValueOnce({
+        ...listResponse([], 1, []),
+        storeId: crypto.randomUUID(),
+      })
+      .mockResolvedValue(replacement);
+    const sink = createSink({
+      dirty: new Set(),
+      writes: [],
+      applyUpsert: async (doc, current) => {
+        entered.resolve();
+        await release.promise;
+        if (!current()) return false;
+        applied.push(doc.draftId);
+        return true;
+      },
+      dropAbsentFromList: (_host, ids) => {
+        present.push(ids.has("d"));
+      },
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      streamClient: stream.client,
+      sink,
+      rpc: createRpc({
+        list,
+        upsert: () => Promise.reject(new Error("Unexpected write")),
+        delete: () => Promise.reject(new Error("Unexpected delete")),
+      }),
+      timing: undefined,
+      now: undefined,
+    });
+    onTestFinished(() => session.close());
+    await session.refresh();
+    const frame = {
+      kind: "upsert" as const,
+      hasBinaryPayload: false as const,
+      storeSeq: 10,
+      draftId: "d",
+      revision: 2,
+      draft: landingDocument({ draftId: "d", revision: 2 }),
+    };
+    const install = vi.spyOn(sink, "applyUpsert");
+    stream.emit(frame);
+    await entered.promise;
+    await session.refresh();
+    release.resolve();
+    const attempt = install.mock.results.at(0);
+    if (attempt?.type !== "return") throw new Error("Missing stream install");
+    expect(await attempt.value).toBe(false);
+    expect(present.at(-1)).toBe(false);
+    expect(applied).toEqual([]);
+    expect(sink.synced).toEqual([]);
+  });
+
+  it("does not reinstall a row deleted on the replacement stream before its first list returns", async () => {
+    const stream = createStreamHarness();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const storeId = crypto.randomUUID();
+    const stale = landingDocument({ draftId: "d", revision: 1 });
+    const list = vi
+      .fn<DraftsHostRpc["list"]>()
+      .mockResolvedValueOnce({
+        ...listResponse([], 1, []),
+        storeId: crypto.randomUUID(),
+      })
+      .mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return { ...listResponse([stale], 5, []), storeId };
+      })
+      .mockResolvedValueOnce({ ...listResponse([], 6, []), storeId });
+    const sink = createSink({ dirty: new Set(), writes: [] });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      streamClient: stream.client,
+      sink,
+      timing: undefined,
+      now: undefined,
+      rpc: createRpc({
+        list,
+        upsert: () => Promise.reject(new Error("Unexpected write")),
+        delete: () => Promise.reject(new Error("Unexpected delete")),
+      }),
+    });
+    onTestFinished(() => session.close());
+    await session.refresh();
+    const reconnect = session.refresh();
+    await entered.promise;
+    stream.emit({
+      kind: "delete",
+      draftId: "d",
+      revision: 2,
+      storeSeq: 6,
+      hasBinaryPayload: false,
+    });
+    release.resolve();
+    await reconnect;
+    expect(sink.deletes).toEqual(["d"]);
+    expect(sink.upserts).toEqual([]);
+    expect(sink.synced).toEqual([{ draftId: "d", hostRevision: 2 }]);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("recovers once when the store changes again while confirming a reconnect", async () => {
+    const stream = createStreamHarness();
+    const third = crypto.randomUUID();
+    const confirming = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const list = vi
+      .fn<DraftsHostRpc["list"]>()
+      .mockResolvedValueOnce({
+        ...listResponse([], 1, []),
+        storeId: crypto.randomUUID(),
+      })
+      .mockResolvedValueOnce({
+        ...listResponse([], 5, []),
+        storeId: crypto.randomUUID(),
+      })
+      .mockImplementationOnce(async () => {
+        confirming.resolve();
+        await reply.promise;
+        return { ...listResponse([], 0, []), storeId: third };
+      })
+      .mockResolvedValue({ ...listResponse([], 0, []), storeId: third });
+    const sink = createSink({ dirty: new Set(), writes: [] });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      streamClient: stream.client,
+      sink,
+      timing: undefined,
+      now: undefined,
+      rpc: createRpc({
+        list,
+        upsert: () => Promise.reject(new Error("Unexpected write")),
+        delete: () => Promise.reject(new Error("Unexpected delete")),
+      }),
+    });
+    onTestFinished(() => session.close());
+    await session.refresh();
+    stream.emitStatus("open");
+    const reconnect = session.refresh();
+    await confirming.promise;
+    stream.emitStatus("open");
+    reply.resolve();
+    await reconnect;
+    stream.emit({
+      kind: "delete",
+      draftId: "d",
+      revision: 1,
+      storeSeq: 1,
+      hasBinaryPayload: false,
+    });
+    expect(sink.deletes).toEqual(["d"]);
+    expect(list).toHaveBeenCalledTimes(4);
   });
 
   it("keeps a live frame newer than a late reconnect listing, and acknowledges it once its install lands", async () => {

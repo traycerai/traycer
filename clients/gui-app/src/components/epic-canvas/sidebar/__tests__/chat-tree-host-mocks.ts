@@ -3,14 +3,19 @@
  * from `chat-tree-test-support` because a factory runs while the tree itself
  * is still importing, and must not import the tree back.
  */
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import type { HostKind } from "@traycer-clients/shared/host-client/host-directory";
 
 const USER_ID = "user-1";
 
-const EMPTY_CLOUD_LIST = { chats: [] as readonly CloudChatSummary[] };
-const cloudList = { current: EMPTY_CLOUD_LIST };
+interface MockCloudList {
+  readonly chats: readonly CloudChatSummaryV16[];
+  readonly sharingDefault?: "task" | "private";
+}
+
+const EMPTY_CLOUD_LIST: MockCloudList = { chats: [] };
+const cloudList: { current: MockCloudList } = { current: EMPTY_CLOUD_LIST };
 const ownerReachability: {
   status: HostReachabilityStatus;
   hostLabel: string;
@@ -31,8 +36,16 @@ export function setOwnerReachability(
  * The cloud chats `useCloudChatList` answers with. The answer keeps its
  * identity between renders, as a settled query's data does.
  */
-export function setCloudChats(chats: readonly CloudChatSummary[]): void {
+export function setCloudChats(chats: readonly CloudChatSummaryV16[]): void {
   cloudList.current = { chats };
+}
+
+/**
+ * The task's sharing default on that answer, which a list states only for a
+ * supported personal task. Call after `setCloudChats`, which clears it.
+ */
+export function setCloudSharingDefault(value: "task" | "private"): void {
+  cloudList.current = { ...cloudList.current, sharingDefault: value };
 }
 
 /** `vi.mock` factories for the host hooks the tree reads. */

@@ -62,7 +62,6 @@ import {
 import {
   HostOverviewTabs,
   HostOverviewTabSections,
-  HostOverrideCountBadge,
 } from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
@@ -96,7 +95,6 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
-import { countOverridesByHostTab } from "@/components/settings/hosts/hosts-page-model";
 import {
   HostOverviewMainTab,
   type HostVersionFallback,
@@ -2087,8 +2085,6 @@ export function HostOverviewPanel(props: {
     pageCtx !== null
       ? pageCtx.isTeamEnvironment
       : configSource.kind === "pool" && configSource.configuration === "team";
-  const overrideEntries = pageCtx?.overrideEntries ?? [];
-  const tabCounts = countOverridesByHostTab(overrideEntries);
 
   const overviewTab = (
     <HostOverviewMainTab
@@ -2100,22 +2096,12 @@ export function HostOverviewPanel(props: {
       connecting={connecting}
       shownFromRow={props.shownFromRow}
       hasPageContext={pageCtx !== null}
-      nameRow={
-        pageCtx === null
-          ? null
-          : {
-              shortId: pageCtx.duplicateShortId,
-              count: pageCtx.duplicateNameCount,
-              onRename:
-                canRename && !rename.isEditing ? rename.startEditing : null,
-            }
-      }
+      duplicateNameCount={pageCtx?.duplicateNameCount ?? 1}
       canEdit={canEdit}
       environmentId={effectiveEnvironmentId}
       environmentName={effectiveEnvironmentName}
       isTeamEnvironment={isTeamEnvironment}
       isLocalSettingsHost={isLocalSettingsHost}
-      overrideEntries={overrideEntries}
       retryInventory={retryInventory}
       answerCard={
         !usable
@@ -2175,6 +2161,7 @@ export function HostOverviewPanel(props: {
       providerId={providerId}
       segment={segment}
       focusKey={focusKey}
+      layout="menu"
       onSelect={selectProvider}
     />
   );
@@ -2338,18 +2325,6 @@ export function HostOverviewPanel(props: {
             overview: props.hasLocalBridge ? (
               <LocalPackageManagerUpgradeDot />
             ) : null,
-            providers: isLocalSettingsHost ? null : (
-              <HostOverrideCountBadge
-                count={tabCounts.providers}
-                testId="host-overview-providers-count"
-              />
-            ),
-            variables: isLocalSettingsHost ? null : (
-              <HostOverrideCountBadge
-                count={tabCounts.variables}
-                testId="host-overview-variables-count"
-              />
-            ),
             ports:
               portForwards.count === null ? null : (
                 <HostOverviewPortsCount count={portForwards.count} />

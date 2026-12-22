@@ -93,10 +93,12 @@ import {
   AnalyticsEvent,
   analyticsCountBucket,
 } from "@/lib/analytics";
+import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
 import { useNotificationFeedKeyboardNavigation } from "@/hooks/notifications/use-notification-feed-keyboard-navigation";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
@@ -105,6 +107,7 @@ import {
   type MergedNotificationRow,
   useAttentionNotificationIds,
   useCloudModeHostUnreadCount,
+  useLoadedHostAttentionCount,
   useMergedNotificationOccurrenceEntries,
   useMergedNotificationUnreadCount,
   useMergedNotificationsActions,
@@ -412,16 +415,36 @@ export function NotificationsPopover(
   } = props;
   const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
-  const needsYouItems = useNeedsYouItems(inbox ? "all" : null);
+  const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
+  const severities = useNotificationsPopoverStore((state) => state.severities);
+  const categories = useNotificationsPopoverStore((state) => state.categories);
+  const setUnreadOnly = useNotificationsPopoverStore(
+    (state) => state.setUnreadOnly,
+  );
+  const toggleSeverity = useNotificationsPopoverStore(
+    (state) => state.toggleSeverity,
+  );
+  const toggleCategory = useNotificationsPopoverStore(
+    (state) => state.toggleCategory,
+  );
+  const resetFilters = useNotificationsPopoverStore(
+    (state) => state.resetFilters,
+  );
+  const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
+  const allNeedsYouItems = useNeedsYouItems(inbox ? "all" : null);
+  const needsYouItems = useMemo(
+    () =>
+      filterNeedsYouItems(allNeedsYouItems, severities, categories, unreadOnly),
+    [allNeedsYouItems, severities, categories, unreadOnly],
+  );
   // No notification row stands for a skill request: its rows are placed by
   // time among a section's notifications, as one of them would be.
   const skillRows = useBellSkillReviewRows();
   // Unread waiting rows arrive in Recent activity, unless the switch keeps
   // them among Needs attention's rows (`WAITING_ROWS_IN_RECENT`).
   const skillRowTimes = useMemo(
-    () =>
-      WAITING_ROWS_IN_RECENT ? [] : skillRows.unread.map(skillReviewRowTime),
-    [skillRows.unread],
+    () => attentionSkillRowTimes(skillRows.unread, severities, categories),
+    [skillRows.unread, severities, categories],
   );
   const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
@@ -501,37 +524,22 @@ export function NotificationsPopover(
   // buttons are bound to, and `null` during a disconnect even though the
   // runtime binding is retained.
   const notificationHostId = useNotificationResolveHostId();
-  // Loaded HOST Attention rows (feed ids are `host:<id>`); app-local/global
-  // attention is locally actionable and already reflected in `unreadCount`.
-  const loadedHostAttentionCount = allAttentionIds.filter((feedId) =>
-    feedId.startsWith("host:"),
-  ).length;
+  // Unfiltered loaded HOST Attention rows (feed ids are `host:<id>`): Mark all
+  // acts on the whole feed whatever the filter hides.
+  const loadedHostAttentionCount = useLoadedHostAttentionCount();
   const { activate } = useNotificationActivation();
   const { openSettings } = useSystemTabModalActions();
-  const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
-  const categories = useNotificationsPopoverStore((state) => state.categories);
-  const skillNews = useSkillNewsInFeed(
-    skillChangeLines,
-    skillRows,
+  const skillNews = useSkillNewsInFeed(skillChangeLines, skillRows, {
+    severities,
     categories,
     unreadOnly,
-  );
+  });
   const relocatedIds = useRelocatedNotificationIds(attentionIds, recentIds);
   const recentItems = useRecentFeedItems(
     recentIds,
     skillNews.times,
     relocatedIds,
   );
-  const setUnreadOnly = useNotificationsPopoverStore(
-    (state) => state.setUnreadOnly,
-  );
-  const toggleCategory = useNotificationsPopoverStore(
-    (state) => state.toggleCategory,
-  );
-  const resetFilters = useNotificationsPopoverStore(
-    (state) => state.resetFilters,
-  );
-  const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
   const handleFilterPointerDownOutside = useCallback(
     (point: { readonly clientX: number; readonly clientY: number }) => {
       const shell = shellRef.current;
@@ -772,6 +780,17 @@ export function NotificationsPopover(
     [setUnreadOnly],
   );
 
+  const handleToggleSeverity = useCallback(
+    (severity: HostNotificationSeverity) => {
+      Analytics.getInstance().track(AnalyticsEvent.NotificationFilterChanged, {
+        filter: severity,
+        enabled: !severities.has(severity),
+      });
+      toggleSeverity(severity);
+    },
+    [severities, toggleSeverity],
+  );
+
   const handleToggleCategory = useCallback(
     (category: NotificationCategory) => {
       Analytics.getInstance().track(AnalyticsEvent.NotificationFilterChanged, {
@@ -892,8 +911,16 @@ export function NotificationsPopover(
     });
   }, [onNavigate, openSettings]);
 
-  const isFiltered =
-    unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
+  const isFiltered = isNotificationFilterActive(
+    unreadOnly,
+    severities,
+    categories,
+  );
+  const canLoadMoreAttention = attentionContinuationVisible(
+    actions.canLoadMoreAttention,
+    severities,
+    categories,
+  );
   const isEmpty = fullOccurrenceOrder.length === 0;
   const skillItemCount =
     skillRows.unread.length + skillRows.read.length + skillChangeLines.length;
@@ -943,8 +970,10 @@ export function NotificationsPopover(
           title={chrome.title}
           headingRef={headingRef}
           unreadOnly={unreadOnly}
+          severities={severities}
           categories={categories}
           onUnreadOnlyChange={handleUnreadOnlyChange}
+          onToggleSeverity={handleToggleSeverity}
           onToggleCategory={handleToggleCategory}
           onFilterMenuOpenChange={onFilterMenuOpenChange}
           onFilterPointerDownOutside={handleFilterPointerDownOutside}
@@ -1008,7 +1037,7 @@ export function NotificationsPopover(
               drawSkillRow={drawSkillRow}
               recentItems={recentItems}
               drawRecentOther={drawRecentOther}
-              canLoadMoreAttention={actions.canLoadMoreAttention}
+              canLoadMoreAttention={canLoadMoreAttention}
               isLoadingMoreAttention={actions.isLoadingMoreAttention}
               hasAttentionLoadError={actions.hasAttentionLoadError}
               isRecentFilteredEmpty={isRecentFilteredEmpty}
@@ -1143,8 +1172,10 @@ interface NotificationsPopoverHeaderProps {
   readonly title: string;
   readonly headingRef: RefObject<HTMLHeadingElement | null>;
   readonly unreadOnly: boolean;
+  readonly severities: ReadonlySet<HostNotificationSeverity>;
   readonly categories: ReadonlySet<NotificationCategory>;
   readonly onUnreadOnlyChange: (next: boolean) => void;
+  readonly onToggleSeverity: (severity: HostNotificationSeverity) => void;
   readonly onToggleCategory: (category: NotificationCategory) => void;
   readonly onFilterMenuOpenChange: (open: boolean) => void;
   readonly onFilterPointerDownOutside: (point: {
@@ -1168,8 +1199,10 @@ function NotificationsPopoverHeader({
   title,
   headingRef,
   unreadOnly,
+  severities,
   categories,
   onUnreadOnlyChange,
+  onToggleSeverity,
   onToggleCategory,
   onFilterMenuOpenChange,
   onFilterPointerDownOutside,
@@ -1197,8 +1230,10 @@ function NotificationsPopoverHeader({
         <div className="flex shrink-0 items-center gap-0.5">
           <NotificationFilterMenu
             unreadOnly={unreadOnly}
+            severities={severities}
             categories={categories}
             onUnreadOnlyChange={onUnreadOnlyChange}
+            onToggleSeverity={onToggleSeverity}
             onToggleCategory={onToggleCategory}
             onOpenChange={onFilterMenuOpenChange}
             onPointerDownOutside={onFilterPointerDownOutside}
@@ -1596,6 +1631,56 @@ function skillReviewRowTime(row: SkillReviewRow): TimedFeedRow {
   return { feedId: skillReviewRowFeedId(row), at: skillReviewRowAt(row) };
 }
 
+function filterNeedsYouItems(
+  items: ReadonlyArray<NeedsYouItemData>,
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+  unreadOnly: boolean,
+): ReadonlyArray<NeedsYouItemData> {
+  return items.filter(
+    (item) =>
+      severities.has(item.row.severity) &&
+      categories.has(item.row.category) &&
+      (!unreadOnly || item.row.readAt === null),
+  );
+}
+
+function attentionSkillRowTimes(
+  unreadRows: readonly SkillReviewRow[],
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+): readonly TimedFeedRow[] {
+  return WAITING_ROWS_IN_RECENT ||
+    !severities.has("needs_action") ||
+    !categories.has("collaboration")
+    ? []
+    : unreadRows.map(skillReviewRowTime);
+}
+
+function isNotificationFilterActive(
+  unreadOnly: boolean,
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+): boolean {
+  return (
+    unreadOnly ||
+    severities.size < ALL_NOTIFICATION_SEVERITIES.size ||
+    categories.size < ALL_NOTIFICATION_CATEGORIES.size
+  );
+}
+
+function attentionContinuationVisible(
+  canLoadMoreAttention: boolean,
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+): boolean {
+  return (
+    canLoadMoreAttention &&
+    categories.size > 0 &&
+    (severities.has("needs_action") || severities.has("failure"))
+  );
+}
+
 const NO_SKILL_ROWS: readonly SkillReviewRow[] = [];
 
 /**
@@ -1632,9 +1717,13 @@ function seenMovesLeft(
 function useSkillNewsInFeed(
   lines: readonly SkillChangeLine[],
   rows: BellSkillReviewRows,
-  categories: ReadonlySet<NotificationCategory>,
-  unreadOnly: boolean,
+  filters: {
+    readonly severities: ReadonlySet<HostNotificationSeverity>;
+    readonly categories: ReadonlySet<NotificationCategory>;
+    readonly unreadOnly: boolean;
+  },
 ): SkillNewsInFeed {
+  const { severities, categories, unreadOnly } = filters;
   const { userId } = useSkillStoreViewer();
   const { mutate: markLineSeen } = useSkillSeenMutation("bell-line");
   const { mutate: markWaitingSeen } = useSkillSeenMutation("bell-waiting");
@@ -1652,15 +1741,17 @@ function useSkillNewsInFeed(
     useIsMutatingOf({
       mutationKey: skillStoreMutationKeys.seen(userId, "bell-clear"),
     }) > 0;
-  // Skills changed by other people's bots, and changes waiting on skills,
-  // are collaboration news. A line is always unread, so of the filters only
-  // the category can hide it; Unread only also hides a read waiting row.
+  // Changed-without-approval lines are informational collaboration news;
+  // waiting rows are collaboration decisions (`needs_action`, matching
+  // `useBellState`). A line is always unread, so Unread only also hides a read
+  // waiting row.
   const collaboration = categories.has("collaboration");
-  const shown = collaboration ? lines : NO_CHANGE_LINES;
+  const shown =
+    collaboration && severities.has("info") ? lines : NO_CHANGE_LINES;
+  const needsAction = collaboration && severities.has("needs_action");
   const unreadRowsShown =
-    WAITING_ROWS_IN_RECENT && collaboration ? rows.unread : NO_SKILL_ROWS;
-  const readRowsShown =
-    collaboration && !unreadOnly ? rows.read : NO_SKILL_ROWS;
+    WAITING_ROWS_IN_RECENT && needsAction ? rows.unread : NO_SKILL_ROWS;
+  const readRowsShown = needsAction && !unreadOnly ? rows.read : NO_SKILL_ROWS;
   return useMemo(() => {
     // A move covers what it reads up to, not the whole environment: under the
     // one seen moment it reads every older line or row there, never a newer one.

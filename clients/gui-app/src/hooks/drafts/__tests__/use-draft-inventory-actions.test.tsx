@@ -8,7 +8,32 @@ import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-act
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  pendingSubmittedDraftDelete,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  CHECKED_STORE_ID,
+  negotiateDraftDeleteVersions,
+  OWNER_HOST_ID,
+  publishedDeleteWitness,
+  receiptRecords,
+  seedComposerRow,
+  SUPPORTED_DELETE_VERSIONS,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import * as inventoryActions from "@/lib/drafts/draft-inventory-actions";
+import { isMobileApp } from "@/lib/mobile-app";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
+import {
+  installFaultyIndexedDb,
+  type FaultyIndexedDb,
+} from "@/lib/persist/test-support/faulty-indexed-db";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
@@ -402,15 +427,18 @@ describe("useDraftInventoryActions", () => {
     });
     onTestFinished(installDraftStorageLock());
     const address = { epicId: "epic-undo-skip", chatId: "chat-undo-skip" };
-    useComposerDraftStore
-      .getState()
-      .setSnapshot(address, typed("original"), null);
+    negotiateDraftDeleteVersions(OWNER_HOST_ID, SUPPORTED_DELETE_VERSIONS);
+    onTestFinished(() => resetNegotiatedManifests());
+    seedComposerRow(address, "skip-undo", 1);
+    await withAccountStorageLock(() => undefined);
     const stored =
       useComposerDraftStore.getState().drafts[chatDraftKey(address)];
     if (stored === undefined || stored.draftId === null) {
       throw new Error("expected a draft id");
     }
     const row = chatRow({
+      ownerHostId: OWNER_HOST_ID,
+      deleteWitness: publishedDeleteWitness(OWNER_HOST_ID, address),
       id: stored.draftId,
       chatId: "chat-undo-skip",
       epicId: "epic-undo-skip",
@@ -480,4 +508,178 @@ describe("useDraftInventoryActions", () => {
 
     expect(trackSpy).not.toHaveBeenCalled();
   });
+});
+
+describe("browser composer deletion without Web Locks", () => {
+  const address = { epicId: "epic-web-delete", chatId: "chat-web-delete" };
+  const DRAFT_ID = "draft-web-delete";
+  let faulty: FaultyIndexedDb;
+  let webLocks: FakeWebLocks;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    installFreshIndexedDb();
+    faulty = installFaultyIndexedDb("turns");
+    webLocks = installFakeWebLocks();
+    webLocks.remove();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "web-owner", username: "web-owner" },
+    });
+  });
+
+  afterEach(() => {
+    resetNegotiatedManifests();
+    faulty.restore();
+    webLocks.restore();
+    useAuthStore.getState().setSignedOut();
+    useComposerDraftStore.setState({
+      drafts: {},
+      pendingSubmittedDraftDeletes: {},
+    });
+    window.localStorage.clear();
+  });
+
+  async function listedHostedRow() {
+    negotiateDraftDeleteVersions(OWNER_HOST_ID, SUPPORTED_DELETE_VERSIONS);
+    const key = seedComposerRow(address, DRAFT_ID, 1);
+    await withAccountStorageLock(() => undefined);
+    const stored = useComposerDraftStore.getState().drafts[key];
+    if (stored?.draftId !== DRAFT_ID) throw new Error("Missing hosted draft");
+    expect(isMobileApp()).toBe(false);
+    expect(navigator.locks).toBeUndefined();
+    return {
+      stored,
+      row: chatRow({
+        id: DRAFT_ID,
+        ...address,
+        content: stored.content,
+        lastTouchedAt: stored.lastTouchedAt,
+        ownerHostId: OWNER_HOST_ID,
+        // What the live list gives an own, synced row: the exact version.
+        deleteWitness: publishedDeleteWitness(OWNER_HOST_ID, address),
+      }),
+    };
+  }
+
+  function pressDelete(row: ChatRow) {
+    const deleting = vi.spyOn(inventoryActions, "deleteComposerDraftRow");
+    const trackSpy = vi
+      .spyOn(Analytics.getInstance(), "track")
+      .mockImplementation(() => true);
+    const { result } = renderHook(() =>
+      useDraftInventoryActions(null, "avatar_menu"),
+    );
+    act(() => {
+      result.current.deleteRow(row, "pointer");
+    });
+    // The hook's own continuation was queued on this same result first.
+    const call = deleting.mock.results.at(0);
+    const outcome: unknown = call?.type === "return" ? call.value : undefined;
+    return { deleting, trackSpy, outcome };
+  }
+
+  function deletedToast() {
+    const calls: readonly (readonly unknown[])[] = toastFn.mock.calls;
+    return calls.find(([title]) => title === "Deleted");
+  }
+
+  it("records the delete receipt and offers Undo", async () => {
+    const { row, stored } = await listedHostedRow();
+    const { trackSpy, outcome } = pressDelete(row);
+
+    expect(await outcome).toMatchObject({ deleted: true });
+    expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.DraftDeleted, {
+      surface: "avatar_menu",
+      draft_kind: "chat",
+      input: "pointer",
+      undo_offered: true,
+      draft_age: "under_1h",
+    });
+    expect(deletedToast()).toMatchObject([
+      "Deleted",
+      { action: { label: "Undo" } },
+    ]);
+    expect(pendingSubmittedDraftDelete(DRAFT_ID)).toMatchObject({
+      hostId: OWNER_HOST_ID,
+      retract: false,
+      checked: {
+        storeId: CHECKED_STORE_ID,
+        hostId: OWNER_HOST_ID,
+        draftId: DRAFT_ID,
+        expectedRevision: stored.hostRevision,
+      },
+    });
+    // The receipt is the reserved record, never an ID-only entry.
+    expect(receiptRecords(DRAFT_ID)).toEqual({ listed: 1, idOnly: 0 });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.draftId,
+    ).toBeNull();
+  });
+
+  it.each(["without a witness", "an unsupported host"])(
+    "refuses a browser press %s and records no receipt",
+    async (reason) => {
+      const { row, stored } = await listedHostedRow();
+      if (reason === "an unsupported host")
+        negotiateDraftDeleteVersions(OWNER_HOST_ID, {
+          list: { major: 2, minor: 1 },
+          checked: { major: 1, minor: 0 },
+        });
+      const pressed = pressDelete(
+        reason === "without a witness" ? { ...row, deleteWitness: null } : row,
+      );
+
+      expect(await pressed.outcome).toEqual({ deleted: false });
+      expect(pendingSubmittedDraftDelete(DRAFT_ID)).toBeNull();
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(address)],
+      ).toBe(stored);
+      expect(pressed.trackSpy).not.toHaveBeenCalledWith(
+        AnalyticsEvent.DraftDeleted,
+        expect.anything(),
+      );
+      expect(deletedToast()).toBeUndefined();
+      // The mounted hook says why, instead of failing silently.
+      expect(toastFn).toHaveBeenCalledWith(
+        "Couldn’t verify this draft. It wasn’t deleted.",
+      );
+      expect(receiptRecords(DRAFT_ID)).toEqual({ listed: 0, idOnly: 0 });
+    },
+  );
+
+  it.each(["aborted admission", "stale list"])(
+    "keeps the row and reports no success for %s",
+    async (reason) => {
+      const { row, stored } = await listedHostedRow();
+      if (reason === "aborted admission") faulty.arm(() => true);
+      else {
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(address, typed("typed after the list"), null);
+        await withAccountStorageLock(() => undefined);
+      }
+
+      const { deleting, trackSpy, outcome } = pressDelete(row);
+      const current = () =>
+        useComposerDraftStore.getState().drafts[chatDraftKey(address)];
+      if (reason === "aborted admission") {
+        expect(await outcome).toEqual({ deleted: false });
+        expect(faulty.writes()).toBeGreaterThan(0);
+        expect(current()).toBe(stored);
+      } else {
+        expect(deleting).not.toHaveBeenCalled();
+        expect(current()).toMatchObject({
+          draftId: DRAFT_ID,
+          content: typed("typed after the list"),
+        });
+      }
+      expect(trackSpy).not.toHaveBeenCalledWith(
+        AnalyticsEvent.DraftDeleted,
+        expect.anything(),
+      );
+      expect(deletedToast()).toBeUndefined();
+      expect(pendingSubmittedDraftDelete(DRAFT_ID)).toBeNull();
+    },
+  );
 });

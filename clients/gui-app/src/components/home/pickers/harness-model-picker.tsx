@@ -1075,8 +1075,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   function openProviderSettings(focusTab: string): void {
     focusProviderSettings(focusTab, false, activePanelProfileId);
   }
-  function signInBrowsedProfile(): void {
-    focusProviderSettings("usage", true, activePanelProfileId);
+  function signInProfile(profileId: string | null): void {
+    focusProviderSettings("usage", true, profileId);
   }
   function focusProviderSettings(
     focusTab: string,
@@ -1566,7 +1566,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
-        onSignInProfile={signInBrowsedProfile}
+        onSignInProfile={signInProfile}
         localSignIn={localSignIn}
         onRetryModels={retryModelsWhenReady(hostStarting, retryModels)}
         listRef={listRef}

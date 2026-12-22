@@ -133,6 +133,10 @@ import {
   type HostOverrideWriteFailure,
 } from "./host-env-segment";
 import type { HostLiveReadiness } from "./use-host-live-readiness";
+import {
+  HostValueSource,
+  UseDefaultButton,
+} from "@/components/settings/environment/host-value-source";
 
 const hostSkillValueSchema = z.strictObject({
   enabled: z.boolean(),
@@ -511,24 +515,52 @@ function EnvSkillHostCard(props: {
         </div>
       </div>
       {overrideRow !== null ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span data-host-override-only-tag="">
-            {props.providerName} on {props.hostDisplayName} only
-          </span>
-          {canEdit && isCloudHost ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={pending}
-              onClick={() => props.onReset(overrideRow.revision)}
-            >
-              Use {props.environmentName}&apos;s value
-            </Button>
-          ) : null}
-        </div>
+        <EnvSkillOverrideLine
+          skillName={name}
+          hostDisplayName={props.hostDisplayName}
+          environmentName={props.environmentName}
+          enabled={effectiveEnabled}
+          environmentEnabled={props.envEnabled ?? true}
+          canReset={canEdit ? isCloudHost : false}
+          pending={pending}
+          onReset={() => props.onReset(overrideRow.revision)}
+        />
       ) : null}
     </li>
+  );
+}
+
+function EnvSkillOverrideLine(props: {
+  readonly skillName: string;
+  readonly hostDisplayName: string;
+  readonly environmentName: string;
+  readonly enabled: boolean;
+  readonly environmentEnabled: boolean;
+  readonly canReset: boolean;
+  readonly pending: boolean;
+  readonly onReset: () => void;
+}): ReactNode {
+  const fallback = props.environmentEnabled ? "On" : "Off";
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <HostValueSource
+        kind="overridden"
+        environmentName={props.environmentName}
+        className={undefined}
+      />
+      {props.canReset ? (
+        <UseDefaultButton
+          hostName={props.hostDisplayName}
+          environmentName={props.environmentName}
+          settingName={props.skillName}
+          current={{ text: props.enabled ? "On" : "Off", mono: false }}
+          fallback={{ text: fallback, mono: false }}
+          confirmLabel={`Turn ${fallback.toLowerCase()} for ${props.hostDisplayName}`}
+          disabled={props.pending}
+          onConfirm={props.onReset}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -586,9 +618,11 @@ function AddedSkillHostCard(props: {
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <span data-host-override-only-tag="">
-          {props.providerName} on {props.hostDisplayName} only
-        </span>
+        <HostValueSource
+          kind="host-only"
+          environmentName=""
+          className={undefined}
+        />
         {canEdit && isCloudHost ? (
           <Button
             type="button"
@@ -637,7 +671,6 @@ function LocalFolderSkillHostCard(props: {
   readonly skill: ProviderSkill;
   readonly providerId: ProviderId;
   readonly providerName: string;
-  readonly hostDisplayName: string;
   readonly isCloudHost: boolean;
   readonly hostRunsEnvironments: boolean | null;
   readonly removeScopes: readonly ProviderNativeScope[];
@@ -645,7 +678,7 @@ function LocalFolderSkillHostCard(props: {
   readonly removePending: boolean;
   readonly onRequestRemove: (skill: ProviderSkill, isPersonal: boolean) => void;
 }): ReactNode {
-  const { skill, isCloudHost, providerName, hostDisplayName } = props;
+  const { skill, isCloudHost, providerName } = props;
   const { personal, canRemove: canRemoveHere } = useFolderSkillAccess(
     skill,
     props.providerId,
@@ -688,9 +721,11 @@ function LocalFolderSkillHostCard(props: {
       {isCloudHost || canRemoveHere ? (
         <div className="flex flex-wrap items-center gap-2">
           {isCloudHost ? (
-            <span data-host-override-only-tag="">
-              {providerName} on {hostDisplayName} only
-            </span>
+            <HostValueSource
+              kind="host-only"
+              environmentName=""
+              className={undefined}
+            />
           ) : null}
           {canRemoveHere ? (
             <FolderSkillRemoveAction
@@ -1065,6 +1100,20 @@ function HostSkillsCombinedList(props: {
             onRegisterRow={props.onRegisterRow}
             onToggle={(checked) => {
               if (environmentId === null || !canWrite()) return;
+              // Back at the environment's value, the host follows it again.
+              if (
+                overrideRow !== null &&
+                checked === (envToggle.enabled ?? true)
+              ) {
+                props.onDeleteOverride({
+                  environmentId,
+                  hostId,
+                  kind: "skill_provider_toggle",
+                  key: `${prefix}${suffix}`,
+                  revision: overrideRow.revision,
+                });
+                return;
+              }
               props.onPutOverride({
                 environmentId,
                 hostId,
@@ -1129,7 +1178,6 @@ function HostSkillsCombinedList(props: {
           skill={skill}
           providerId={props.providerId}
           providerName={props.providerName}
-          hostDisplayName={props.hostDisplayName}
           isCloudHost={props.isCloudHost}
           hostRunsEnvironments={props.hostRunsEnvironments}
           removeScopes={props.removeScopes}

@@ -77,7 +77,7 @@ function skillListFixture(): SkillList {
 }
 
 describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
-  it("maps every HostOverrideKind to Seam 4 tab, segment, and Overview label in provider/kind sort order", () => {
+  it("maps every HostOverrideKind to compact summary fields in provider and kind order", () => {
     const raw: readonly HostOverrideSummaryHostRead[] = [
       {
         hostId: "host-a",
@@ -137,156 +137,64 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       },
     ];
 
-    const mapped = hostOverrideSummaryOf(raw, {
-      connectorName: (id) => (id === "srv-1" ? "GitHub" : null),
-      skillName: (id) => (id === "skill-1" ? "Release Guide" : null),
-    });
+    const mapped = hostOverrideSummaryOf(raw);
 
     expect(mapped).toHaveLength(1);
     expect(mapped[0]?.entries).toEqual([
+      { kind: "shell", key: "shell", harnessId: null },
+      { kind: "host_variable", key: "LOCAL_PORT", harnessId: null },
+      { kind: "variable", key: "API_URL", harnessId: null },
+      { kind: "host_skill", key: "docs-search", harnessId: "codex" },
       {
-        kind: "host_env_override",
-        key: "EXTRA",
-        harnessId: "codex",
-        tab: "providers",
-        segment: "env",
-        label: "Codex · EXTRA · Added",
-      },
-      {
-        kind: "mcp_server_toggle",
-        key: "srv-1",
-        harnessId: "codex",
-        tab: "providers",
-        segment: "connectors",
-        label: "Codex · GitHub",
-      },
-      {
-        kind: "host_skill",
-        key: "docs-search",
-        harnessId: "codex",
-        tab: "providers",
-        segment: "skills",
-        label: "Codex · docs-search · Added",
-      },
-      {
-        kind: "cli_path",
-        key: "claude",
+        kind: "skill_provider_toggle",
+        key: "store:skill-1",
         harnessId: "claude",
-        tab: "providers",
-        segment: "cli",
-        label: "Claude Code · CLI path",
-      },
-      {
-        kind: "provider_options",
-        key: "claude",
-        harnessId: "claude",
-        tab: "providers",
-        segment: "cli",
-        label: "Claude Code · CLI & Args",
-      },
-      {
-        kind: "env_override",
-        key: "DEBUG",
-        harnessId: "claude",
-        tab: "providers",
-        segment: "env",
-        label: "Claude Code · DEBUG",
-      },
-      {
-        kind: "provider_auto_judge",
-        key: "claude",
-        harnessId: "claude",
-        tab: "providers",
-        segment: "permissions",
-        label: "Claude Code · Permissions",
       },
       {
         kind: "skill_provider_toggle",
         key: "builtin:code-review",
         harnessId: "claude",
-        tab: "providers",
-        segment: "skills",
-        label: "Claude Code · code-review",
       },
-      {
-        kind: "skill_provider_toggle",
-        key: "store:skill-1",
-        harnessId: "claude",
-        tab: "providers",
-        segment: "skills",
-        label: "Claude Code · Release Guide",
-      },
-      {
-        kind: "model_provider_config",
-        key: "openai",
-        harnessId: "opencode",
-        tab: "providers",
-        segment: "model-providers",
-        label: "OpenCode · openai",
-      },
-      {
-        kind: "host_mcp_server",
-        key: "local-db",
-        harnessId: "opencode",
-        tab: "providers",
-        segment: "connectors",
-        label: "OpenCode · local-db · Added",
-      },
-      {
-        kind: "variable",
-        key: "API_URL",
-        harnessId: null,
-        tab: "variables",
-        segment: null,
-        label: "API_URL",
-      },
-      {
-        kind: "host_variable",
-        key: "LOCAL_PORT",
-        harnessId: null,
-        tab: "variables",
-        segment: null,
-        label: "LOCAL_PORT · Added",
-      },
-      {
-        kind: "shell",
-        key: "shell",
-        harnessId: null,
-        tab: "variables",
-        segment: null,
-        label: "Shell",
-      },
+      { kind: "mcp_server_toggle", key: "srv-1", harnessId: "codex" },
+      { kind: "host_mcp_server", key: "local-db", harnessId: "opencode" },
+      { kind: "model_provider_config", key: "openai", harnessId: "opencode" },
+      { kind: "provider_auto_judge", key: "claude", harnessId: "claude" },
+      { kind: "host_env_override", key: "EXTRA", harnessId: "codex" },
+      { kind: "env_override", key: "DEBUG", harnessId: "claude" },
+      { kind: "provider_options", key: "claude", harnessId: "claude" },
+      { kind: "cli_path", key: "claude", harnessId: "claude" },
     ]);
 
     // Falls back to raw id/key when connector/skill names are unknown.
-    const fallback = hostOverrideSummaryOf(
-      [
-        {
-          hostId: "host-b",
-          overrideRevision: "1",
-          entries: [
-            {
-              kind: "mcp_server_toggle",
-              key: "codex:srv-missing",
-              effectiveEnvOs: null,
-            },
-            {
-              kind: "skill_provider_toggle",
-              key: "claude:store:skill-missing",
-              effectiveEnvOs: null,
-            },
-          ],
-        },
-      ],
-      { connectorName: () => null, skillName: () => null },
-    );
-    expect(fallback[0]?.entries.map((entry) => entry.label)).toEqual([
-      "Codex · srv-missing",
-      "Claude Code · skill-missing",
+    const fallback = hostOverrideSummaryOf([
+      {
+        hostId: "host-b",
+        overrideRevision: "1",
+        entries: [
+          {
+            kind: "mcp_server_toggle",
+            key: "codex:srv-missing",
+            effectiveEnvOs: null,
+          },
+          {
+            kind: "skill_provider_toggle",
+            key: "claude:store:skill-missing",
+            effectiveEnvOs: null,
+          },
+        ],
+      },
+    ]);
+    expect(fallback[0]?.entries).toEqual([
+      { kind: "mcp_server_toggle", key: "srv-missing", harnessId: "codex" },
+      {
+        kind: "skill_provider_toggle",
+        key: "store:skill-missing",
+        harnessId: "claude",
+      },
     ]);
   });
 
-  it("useHostOverridesSummaryQuery skips connector reads when summary has none, and resolves connector + store skill names when present", async () => {
+  it("useHostOverridesSummaryQuery skips connector and skill name reads", async () => {
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       "environment.list": () => teamEnvironments,
     });
@@ -322,17 +230,11 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
           kind: "cli_path",
           key: "claude",
           harnessId: "claude",
-          tab: "providers",
-          segment: "cli",
-          label: "Claude Code · CLI path",
         },
         {
           kind: "shell",
           key: "shell",
           harnessId: null,
-          tab: "variables",
-          segment: null,
-          label: "Shell",
         },
       ]);
     });
@@ -384,13 +286,6 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
           ],
         }),
     );
-    withRefs.cloudResponses.set(
-      "GET /api/v3/environments/env-a/mcp-servers",
-      () =>
-        jsonEnvironmentAnswer({
-          servers: [{ id: "srv-1", name: "GitHub" }],
-        }),
-    );
 
     const second = renderHook(
       () =>
@@ -404,22 +299,18 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
           kind: "mcp_server_toggle",
           key: "srv-1",
           harnessId: "codex",
-          tab: "providers",
-          segment: "connectors",
-          label: "Codex · GitHub",
         },
         {
           kind: "skill_provider_toggle",
           key: "store:skill-1",
           harnessId: "claude",
-          tab: "providers",
-          segment: "skills",
-          label: "Claude Code · Release Guide",
         },
       ]);
     });
     expect(
-      withRefs.cloudRequests.filter((req) => req.url.includes("/mcp-servers")),
-    ).toHaveLength(1);
+      withRefs.cloudRequests.filter((req) =>
+        /\/(mcp-servers|skills)(?:\?|$)/.test(req.url),
+      ),
+    ).toHaveLength(0);
   });
 });

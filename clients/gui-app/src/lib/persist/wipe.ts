@@ -2,10 +2,7 @@ import { v4 as uuid } from "uuid";
 import { phoneDraftLifetimeKey } from "./phone-draft-journal";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
-import {
-  requireAccountStorageLock,
-  supportsExclusiveDraftWrites,
-} from "./account-storage-lock";
+import { requireAccountStorageLock } from "./account-storage-lock";
 import { resetTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
   CANVAS_BROWSER_DB_NAME,
@@ -143,7 +140,13 @@ function deleteDatabaseAwaitable(
 // optional chain as unnecessary — but a non-Chromium / node runtime really can
 // lack it.
 function indexedDBFactory(): IDBFactory | undefined {
-  return globalThis.indexedDB;
+  try {
+    return globalThis.indexedDB;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SecurityError")
+      return undefined;
+    throw error;
+  }
 }
 
 // Renderer db partition names (landing-image, file-edit-recovery) are
@@ -263,9 +266,6 @@ async function clearSharedStores(args: {
     // that local app state was not cleared.
     throw new Error("", { cause: error });
   }
-  if (cleared === null && !supportsExclusiveDraftWrites()) {
-    throw new Error("This browser can't safely clear saved drafts.");
-  }
   // 3. The authoritative host clear when the RPC exists. On a shell
   //    without it (older preload) the drain above is the degraded
   //    fallback; in web mode `hostClear` is null.
@@ -283,7 +283,7 @@ async function clearSharedStores(args: {
   }
 
   const { localStorageCount, sessionStorageCount } =
-    await requireAccountStorageLock(async () => {
+    await requireAccountStorageLock(async (turn) => {
       applyDesktopClear(cleared);
 
       await resetTabRecoveryHistory();
@@ -295,16 +295,22 @@ async function clearSharedStores(args: {
       await fileEditRuntimeRegistry.teardown();
 
       // 4. Sweep before writers under the new clear revision take the lock.
-      const token = uuid();
-      if (cleared === null)
-        window.localStorage.setItem(phoneDraftLifetimeKey, "clearing:" + token);
-      const counts = {
-        localStorageCount: sweepStorage(window.localStorage),
-        sessionStorageCount: sweepStorage(window.sessionStorage),
+      const sweep = () => {
+        const token = uuid();
+        if (cleared === null)
+          window.localStorage.setItem(
+            phoneDraftLifetimeKey,
+            "clearing:" + token,
+          );
+        const counts = {
+          localStorageCount: sweepStorage(window.localStorage),
+          sessionStorageCount: sweepStorage(window.sessionStorage),
+        };
+        if (cleared === null)
+          window.localStorage.setItem(phoneDraftLifetimeKey, token);
+        return counts;
       };
-      if (cleared === null)
-        window.localStorage.setItem(phoneDraftLifetimeKey, token);
-      return counts;
+      return cleared === null ? turn("clear", sweep) : sweep();
     });
   appLogger.info("[persist] browser storage sweep complete", {
     localStorageCount,

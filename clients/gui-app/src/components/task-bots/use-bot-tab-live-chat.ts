@@ -57,6 +57,40 @@ export function useThreadTabStatus(
       store === null ? null : (states.get(tile.id) ?? null),
     sameThreadTabState,
   );
+  const target = useTabLiveChatTarget(tile, state);
+  const showsLiveStatus = useTabShowsOwnLiveChat(epicId, tile, target);
+  if (!showsLiveStatus) {
+    return { showsLiveStatus: false, rollup: null };
+  }
+  return {
+    showsLiveStatus: true,
+    rollup:
+      state === null
+        ? null
+        : {
+            activity: state.activity,
+            needsYou: state.needsYou,
+            failed: state.workerFailedHostIds.includes(tile.hostId),
+          },
+  };
+}
+
+/**
+ * The host and owner a chat tab's live status is read under: its row's
+ * sparse tab state where it has one, else the task's live, unarchived chat
+ * row, so an idle chat absent from the sparse map is still checked; `null`
+ * for a chat the task does not list live.
+ */
+export function useTabLiveChatTarget(
+  tile: EpicArtifactRef,
+  state: {
+    readonly hostId: string | null;
+    readonly ownerUserId: string | null;
+  } | null,
+): {
+  readonly hostId: string | null;
+  readonly ownerUserId: string | null;
+} | null {
   const rowPresent = useMaybeEpicStore(
     (epicState) => Object.hasOwn(epicState.chats.byId, tile.id),
     false,
@@ -81,30 +115,11 @@ export function useThreadTabStatus(
         : null,
     null,
   );
-  let target: {
-    readonly hostId: string | null;
-    readonly ownerUserId: string | null;
-  } | null = null;
-  if (state !== null) {
-    target = state;
-  } else if (rowPresent && !rowArchived) {
-    target = { hostId: rowHostId, ownerUserId: rowOwnerUserId };
+  if (state !== null) return state;
+  if (rowPresent && !rowArchived) {
+    return { hostId: rowHostId, ownerUserId: rowOwnerUserId };
   }
-  const showsLiveStatus = useTabShowsOwnLiveChat(epicId, tile, target);
-  if (!showsLiveStatus) {
-    return { showsLiveStatus: false, rollup: null };
-  }
-  return {
-    showsLiveStatus: true,
-    rollup:
-      state === null
-        ? null
-        : {
-            activity: state.activity,
-            needsYou: state.needsYou,
-            failed: state.workerFailedHostIds.includes(tile.hostId),
-          },
-  };
+  return null;
 }
 
 /**

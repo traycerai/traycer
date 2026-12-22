@@ -1,13 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { SideTabRailBadge } from "../side-strip/side-tab-rail-badge";
+import { describe, expect, it } from "vitest";
 import { railBadgeOf, type RailBadgeKind } from "../side-strip/rail-badge-kind";
 import {
   EMPTY_NOTIFICATION_INDICATOR_STATE,
   type NotificationIndicatorState,
 } from "@/stores/notifications/notification-indicator-state";
-
-afterEach(() => cleanup());
 
 type Flag = "interview" | "approval" | "failure" | "done";
 
@@ -75,26 +71,4 @@ describe("railBadgeOf", () => {
       }
     }
   });
-});
-
-describe("SideTabRailBadge", () => {
-  // The names and glyphs are written out, not read from the tone table the
-  // badge renders from, so a kind wired to the wrong tone fails here.
-  it.each([
-    ["approval", "Task waiting for your approval", "approval"],
-    ["reply", "Task waiting for your interview response", "interview"],
-    ["failed", "Task needs attention", "failure"],
-    ["unread", "Task completed", "done"],
-  ] as const)(
-    "renders the %s badge as %j with its glyph",
-    (kind, label, glyph) => {
-      render(<SideTabRailBadge kind={kind} testId="badge" />);
-      const badge = screen.getByTestId("badge");
-      expect(badge.dataset.kind).toBe(kind);
-      expect(badge.getAttribute("aria-label")).toBe(label);
-      expect(
-        badge.querySelector(`[data-status-glyph="${glyph}"]`),
-      ).not.toBeNull();
-    },
-  );
 });

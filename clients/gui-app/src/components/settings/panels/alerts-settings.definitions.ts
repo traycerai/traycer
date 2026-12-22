@@ -1,3 +1,4 @@
+import { NOTIFICATION_SEVERITY_LABELS } from "@/lib/notifications/notification-severity";
 import {
   alwaysAvailable,
   isAlertsSystemGroupAvailable,
@@ -47,7 +48,7 @@ export const ALERTS = defineSettingsSection("alerts", {
     kind: "row",
     group: "notifications",
     search: { anchor: "alerts-needs-action" },
-    label: "Needs action",
+    label: NOTIFICATION_SEVERITY_LABELS.needs_action,
     description: "Approvals and interviews.",
     availableWhen: alwaysAvailable,
     keywords: ["notify", "chime"],
@@ -56,7 +57,7 @@ export const ALERTS = defineSettingsSection("alerts", {
     kind: "row",
     group: "notifications",
     search: { anchor: "alerts-failure" },
-    label: "Failure",
+    label: NOTIFICATION_SEVERITY_LABELS.failure,
     description: "Errored turns, stalls, crashes, and rate limits.",
     availableWhen: alwaysAvailable,
     keywords: ["notify", "chime"],
@@ -65,7 +66,7 @@ export const ALERTS = defineSettingsSection("alerts", {
     kind: "row",
     group: "notifications",
     search: { anchor: "alerts-done" },
-    label: "Done",
+    label: NOTIFICATION_SEVERITY_LABELS.done,
     description: "Completed or intentionally stopped turns.",
     availableWhen: alwaysAvailable,
     keywords: ["notify", "chime"],
@@ -74,7 +75,7 @@ export const ALERTS = defineSettingsSection("alerts", {
     kind: "row",
     group: "notifications",
     search: { anchor: "alerts-info" },
-    label: "Info",
+    label: NOTIFICATION_SEVERITY_LABELS.info,
     description:
       "Sharing, comments, access changes, and other informational notifications.",
     availableWhen: alwaysAvailable,

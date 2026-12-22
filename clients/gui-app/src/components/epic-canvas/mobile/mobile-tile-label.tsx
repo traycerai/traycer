@@ -251,7 +251,6 @@ function MobileTileIcon(props: {
       thread={null}
       worker={props.worker}
       fallback={props.icon}
-      botStateTile={null}
     />
   );
 }

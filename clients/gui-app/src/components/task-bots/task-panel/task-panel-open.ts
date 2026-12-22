@@ -15,6 +15,7 @@ import {
   taskChatDropTileRef,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
+import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
@@ -140,11 +141,24 @@ export function droppedTaskChatTileRef(
   const { handle, state, chat } = live;
   const list = taskPanelChatList(state, chat.id);
   if (list !== "bots" && list !== "threads") return null;
-  if (chat.archivedAt !== null || chat.pendingMove) return null;
-  if (readChatPowers(handle, chat.id, chat.hostId) === "set-aside") {
+  if (!taskRowChatOpens(chat, readChatPowers(handle, chat.id, chat.hostId))) {
     return null;
   }
   return dropTileRef(dragged, live, list === "threads" ? "thread" : "bot");
+}
+
+/**
+ * Whether a task panel row's chat opens, with the powers its row reads: not
+ * archived, not still being converted by its host (`pendingMove`, which
+ * cannot be opened until the host is done), and not set aside.
+ */
+export function taskRowChatOpens(
+  chat: { readonly archivedAt: number | null; readonly pendingMove: boolean },
+  powers: ChatPowers,
+): boolean {
+  return (
+    chat.archivedAt === null && !chat.pendingMove && powers !== "set-aside"
+  );
 }
 
 interface LiveDraggedChat {

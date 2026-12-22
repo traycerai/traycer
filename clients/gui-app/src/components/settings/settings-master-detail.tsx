@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import {
   Select,
   SelectContent,
@@ -30,6 +31,8 @@ export function SettingsMasterDetail(props: {
   readonly rail: ReactNode;
   /** The same selection below `md`, usually a `SettingsMasterSelect`. */
   readonly mobileSelect: ReactNode;
+  /** Below `md`, hide the detail (kept mounted) while a list stands in for it. */
+  readonly phoneDetailHidden: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   return (
@@ -47,7 +50,12 @@ export function SettingsMasterDetail(props: {
       >
         {props.rail}
       </nav>
-      <div className="flex min-w-0 flex-1 flex-col px-5 pt-5 md:min-h-0">
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col px-5 pt-5 md:min-h-0",
+          props.phoneDetailHidden && "max-md:hidden",
+        )}
+      >
         {props.children}
       </div>
     </div>
@@ -69,16 +77,16 @@ export function SettingsDetailHeader(props: {
   readonly action: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex shrink-0 items-start justify-between gap-4">
-      <div className="min-w-0">
+    <div className="min-w-0 shrink-0">
+      <div className="flex items-start justify-between gap-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="font-medium text-foreground">{props.title}</div>
           {props.badge}
         </div>
-        <p className="text-ui-sm text-muted-foreground">{props.description}</p>
-        {props.footer}
+        {props.action}
       </div>
-      {props.action}
+      <p className="text-ui-sm text-muted-foreground">{props.description}</p>
+      {props.footer}
     </div>
   );
 }

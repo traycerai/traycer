@@ -9,10 +9,13 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { ChatRecordSummaryStreamV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   cloudChatListQueryKey,
   cloudChatViewerIdSnapshot,
+  invalidateCloudChatListOnRecordDelta,
   readCloudKnownChatIds,
 } from "@/lib/chats/cloud-chat-list-cache";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -257,5 +260,127 @@ describe("readCloudKnownChatIds", () => {
         taskId: "",
       }),
     ).toBeNull();
+  });
+});
+
+describe("invalidateCloudChatListOnRecordDelta", () => {
+  function record(
+    chatId: string,
+    ownerUserId: string,
+    visibility: "private" | "task",
+  ): ChatRecordSummaryStreamV112 {
+    return {
+      chatId,
+      ownerUserId,
+      originHostId: LOCAL_HOST,
+      title: chatId,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility,
+      origin: "foreign",
+      pendingMove: false,
+      publicId: null,
+      ownerEpoch: 0,
+    };
+  }
+
+  function upsert(
+    chatId: string,
+    ownerUserId: string,
+    visibility: "private" | "task",
+  ): ChatRecordDelta {
+    return {
+      kind: "upsert",
+      epicId: TASK_ID,
+      record: record(chatId, ownerUserId, visibility),
+    };
+  }
+
+  function remove(chatId: string, ownerUserId: string): ChatRecordDelta {
+    return {
+      kind: "remove",
+      epicId: TASK_ID,
+      chatId,
+      ownerUserId,
+      originHostId: LOCAL_HOST,
+      ownerEpoch: 0,
+      reason: "deleted",
+    };
+  }
+
+  // The list is mounted by the real hook; a delta that needs the list read
+  // again leaves its query fetching, and any other leaves it settled.
+  async function listWithTheirChat(): Promise<Harness> {
+    const harness = createHarness(() => [row("theirs", false, LOCAL_HOST)]);
+    await mountList(harness);
+    expect(harness.queryClient.isFetching()).toBe(0);
+    return harness;
+  }
+
+  function apply(harness: Harness, delta: ChatRecordDelta): boolean {
+    invalidateCloudChatListOnRecordDelta(
+      harness.queryClient,
+      {
+        hostId: mockLocalHostEntry.hostId,
+        viewerUserId: VIEWER,
+        taskId: TASK_ID,
+      },
+      delta,
+    );
+    return harness.queryClient.isFetching() > 0;
+  }
+
+  it.each([
+    {
+      why: "a collaborator's listed chat is removed",
+      delta: remove("theirs", "someone-else"),
+    },
+    {
+      why: "a collaborator's listed chat goes private",
+      delta: upsert("theirs", "someone-else", "private"),
+    },
+    {
+      why: "a collaborator shares a chat the list does not hold",
+      delta: upsert("newly-shared", "someone-else", "task"),
+    },
+  ])("reads the list again when $why", async ({ delta }) => {
+    const harness = await listWithTheirChat();
+
+    expect(apply(harness, delta)).toBe(true);
+  });
+
+  it.each([
+    {
+      why: "the viewer's own chat changes",
+      delta: upsert("theirs", VIEWER, "private"),
+    },
+    {
+      why: "the delta matches the list",
+      delta: upsert("theirs", "someone-else", "task"),
+    },
+    {
+      why: "a collaborator's unlisted chat is private",
+      delta: upsert("hidden", "someone-else", "private"),
+    },
+    {
+      why: "a collaborator's unlisted chat is removed",
+      delta: remove("never-listed", "someone-else"),
+    },
+  ])("leaves the list alone when $why", async ({ delta }) => {
+    const harness = await listWithTheirChat();
+
+    expect(apply(harness, delta)).toBe(false);
+  });
+
+  it("leaves a task with no cached list alone", () => {
+    const harness = createHarness(() => []);
+
+    expect(apply(harness, remove("theirs", "someone-else"))).toBe(false);
   });
 });

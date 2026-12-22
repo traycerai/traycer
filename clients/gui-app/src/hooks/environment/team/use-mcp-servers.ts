@@ -8,6 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   putConfigurationMcpServer,
   listConfigurationMcpServers,
+  readConnectorSecrets,
   disconnectConfigurationMcpServer,
   deleteConfigurationMcpServer,
   setConfigurationMcpServerEnabled,
@@ -60,6 +61,18 @@ import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { environmentMutationKeys } from "@/lib/query-keys";
+
+export function useConnectorSecrets(enabled: boolean, secretId: string | null) {
+  const source = useConfigurationSource();
+  const environmentId = source.kind === "pool" ? source.environmentId : "";
+  return useEnvironmentCloudOwnRead({
+    method: "environment.secrets.list",
+    params: { environmentId },
+    cacheKeyIdentity: ["connector", secretId],
+    enabled: enabled && source.kind === "pool",
+    read: (cloud) => readConnectorSecrets(cloud, environmentId, secretId),
+  });
+}
 
 export type EnvironmentMcpServer = ResponseOfMethod<
   HostRpcRegistry,

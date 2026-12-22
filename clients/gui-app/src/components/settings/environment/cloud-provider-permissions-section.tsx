@@ -32,7 +32,6 @@ import {
   usePutProviderEnvironmentItemMutation,
 } from "@/hooks/environment/use-provider-environment-items";
 import { cn } from "@/lib/utils";
-import type { HostPageReturn } from "@/stores/settings/hosts-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -40,7 +39,8 @@ import {
   typedWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
-import { DiffersOnLink } from "./environment-host-controls";
+import { UsedByHostsLabel } from "./environment-host-controls";
+import { HostValueSource, UseDefaultButton } from "./host-value-source";
 import {
   diffingHostIdsFor,
   providerHasNativeAutoJudge,
@@ -52,7 +52,6 @@ export type CloudProviderPermissionsMode =
       readonly kind: "environment";
       readonly hosts: readonly EnvironmentOverrideHost[];
       readonly summary: readonly HostOverrideSummaryHostRead[] | undefined;
-      readonly returnTo: HostPageReturn;
     }
   | {
       readonly kind: "host";
@@ -71,10 +70,19 @@ function resolveHostAutoJudgeValue(
   return parsed.success ? parsed.data.autoJudge : null;
 }
 
+function judgeName(
+  value: "traycer" | "provider",
+  providerName: string,
+): string {
+  return value === "traycer"
+    ? "Traycer’s judge"
+    : `${providerName}’s classifier`;
+}
+
 function NativeAutoJudgeControls(props: {
-  readonly providerId: ProviderId;
   readonly providerName: string;
   readonly value: "traycer" | "provider";
+  readonly environmentValue: "traycer" | "provider";
   readonly canEdit: boolean;
   readonly pending: boolean;
   readonly mode: CloudProviderPermissionsMode;
@@ -84,7 +92,6 @@ function NativeAutoJudgeControls(props: {
   readonly onResetHostOverride: () => void;
 }): ReactNode {
   const {
-    providerId,
     providerName,
     value,
     canEdit,
@@ -144,34 +151,35 @@ function NativeAutoJudgeControls(props: {
           ? "Faster and free, but your rules don't apply to it, and it replaces Traycer's judge for this provider's conversations."
           : "Uses Traycer's judge and your rules from Permissions."}
       </p>
-      {mode.kind === "environment" && diffingIds.length > 0 ? (
-        <DiffersOnLink
+      {mode.kind === "environment" ? (
+        <UsedByHostsLabel
           hosts={mode.hosts}
-          diffingHostIds={diffingIds}
-          tab="providers"
-          providerId={providerId}
-          segment="permissions"
-          focusKey="provider_auto_judge"
-          returnTo={mode.returnTo}
-          hostFilterLabel={`${providerName} · Permissions`}
+          diffingHostIds={mode.summary === undefined ? null : diffingIds}
+          row={null}
           className={undefined}
         />
       ) : null}
-      {mode.kind === "host" && isOverridden ? (
+      {mode.kind === "host" ? (
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <span data-host-override-only-tag="">
-            {providerName} on {mode.hostDisplayName} only
-          </span>
-          {canEdit ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
+          <HostValueSource
+            kind={isOverridden ? "overridden" : "inherited"}
+            environmentName={mode.environmentName}
+            className={undefined}
+          />
+          {canEdit && isOverridden ? (
+            <UseDefaultButton
+              hostName={mode.hostDisplayName}
+              environmentName={mode.environmentName}
+              settingName={judgeLabel}
+              current={{ text: judgeName(value, providerName), mono: false }}
+              fallback={{
+                text: judgeName(props.environmentValue, providerName),
+                mono: false,
+              }}
+              confirmLabel={null}
               disabled={pending}
-              onClick={props.onResetHostOverride}
-            >
-              Use {mode.environmentName}&apos;s value
-            </Button>
+              onConfirm={props.onResetHostOverride}
+            />
           ) : null}
         </div>
       ) : null}
@@ -245,6 +253,20 @@ export function CloudProviderPermissionsSection(props: {
       );
       return;
     }
+    // Back at the environment's reviewer, the host follows the environment again.
+    if (hostOverrideRow !== null && next === envRead.value) {
+      deleteHost.mutate(
+        {
+          environmentId,
+          hostId: mode.hostId,
+          kind: "provider_auto_judge",
+          key: harnessId,
+          revision: hostOverrideRow.revision,
+        },
+        hostFeedback,
+      );
+      return;
+    }
     putHost.mutate(
       {
         environmentId,
@@ -297,9 +319,9 @@ export function CloudProviderPermissionsSection(props: {
         </p>
       ) : (
         <NativeAutoJudgeControls
-          providerId={providerId}
           providerName={providerName}
           value={value}
+          environmentValue={envRead.value}
           canEdit={canEdit}
           pending={pending}
           mode={mode}

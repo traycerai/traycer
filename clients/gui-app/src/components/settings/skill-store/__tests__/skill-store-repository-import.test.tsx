@@ -1510,7 +1510,20 @@ describe("Connect GitHub from an unreadable private repository", () => {
   const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
   const verifierShape: unknown = expect.stringMatching(VERIFIER_SHAPE);
 
-  type Redemption = "connected" | "awaiting";
+  type Redemption = "connected" | "awaiting" | "mismatch";
+
+  /** What each redemption answers the claim with. */
+  const REDEEM_RESULTS = {
+    connected: githubConnectedResult(
+      githubAccount(1, { status: "connected", revision: 3 }),
+    ),
+    awaiting: GITHUB_AWAITING_RESULT,
+    mismatch: {
+      kind: "refused",
+      code: "github_identity_mismatch",
+      reason: null,
+    },
+  } as const;
 
   interface PrivateImport {
     readonly user: UserEvent;
@@ -1581,10 +1594,6 @@ describe("Connect GitHub from an unreadable private repository", () => {
     let accounts = [githubAccount(1, { status: "disconnected" })];
     let redemption: Redemption = "connected";
     let attemptId = "";
-    const committedAccount = githubAccount(1, {
-      status: "connected",
-      revision: 3,
-    });
     function envelope(request: EnvironmentTransportRequest, result: unknown) {
       return wireEnvelope(
         { provider: "github", attemptId, body: bodyOf(request.body) },
@@ -1610,13 +1619,7 @@ describe("Connect GitHub from an unreadable private repository", () => {
       attemptId = prepared;
       harness.cloudResponses.set(
         `POST ${returns}/${attemptId}/redeem`,
-        (call) =>
-          envelope(
-            call,
-            redemption === "connected"
-              ? githubConnectedResult(committedAccount)
-              : GITHUB_AWAITING_RESULT,
-          ),
+        (call) => envelope(call, REDEEM_RESULTS[redemption]),
       );
       harness.cloudResponses.set(
         `POST ${returns}/${attemptId}/status`,
@@ -1942,6 +1945,28 @@ describe("Connect GitHub from an unreadable private repository", () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it("shows the failed line for an identity mismatch without a login, and never offers Link my account in the dialog", async () => {
+    const page = await openPrivateImport("team", "admin");
+    page.setAccounts([]);
+    const from = page.harness.cloudRequests.length;
+    await page.press();
+    page.redeem("mismatch");
+
+    expect(page.deliver()).toBe(true);
+    await settled(page, from);
+
+    expect(
+      await within(page.dialog).findByText("Couldn't connect"),
+    ).toBeTruthy();
+    expect(
+      within(page.dialog).queryByRole("button", { name: "Link my account" }),
+    ).toBeNull();
+    expect(
+      page.steps(from).filter((step) => step.endsWith("github/prepare")),
+    ).toHaveLength(1);
+    expect(page.scans()).toBe(1);
   });
 });
 

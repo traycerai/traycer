@@ -189,6 +189,7 @@ export function SampleWorkspaceSidebar(): ReactNode {
               })}
               tint={tabAutoTint(SAMPLE_EPIC_ID)}
               tinted
+              unread={false}
             />
           }
           title={SAMPLE_TASK_TITLE}
@@ -384,6 +385,7 @@ function SampleAgentsBody(): ReactNode {
                   mutedClassName="text-muted-foreground/70"
                   testId="sample-sidebar-agent-icon"
                   defaultIcon={undefined}
+                  presentation="glyph"
                 />
               }
               nodeName={agent.title}

@@ -1,4 +1,15 @@
+import type { PendingSubmittedDraftDelete } from "@/stores/composer/composer-draft-store";
+import type { DraftsListResponseV22 } from "@traycer/protocol/host/drafts/schemas";
 import {
+  canCheckDraftDelete,
+  type DraftDeleteWitness,
+  type DraftDeleteSelection,
+  type CheckedDraftCommand,
+  type CheckedDeleteResult,
+} from "./checked-draft-delete";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
   currentDraftOwner,
   subscribeDraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
@@ -29,7 +40,6 @@ import {
   type DraftWrite,
   type DraftsDeleteResponse,
   type DraftsRetractResponse,
-  type DraftsListResponse,
   type DraftsSubscribeServerFrameV11,
   type DraftsUpsertResponse,
 } from "@traycer/protocol/host";
@@ -107,11 +117,24 @@ export interface DraftListing {
   rememberSynced(syncs: ReadonlyArray<DraftSync>): void;
 }
 
+export interface DraftDeleteDelivery {
+  send: () => Promise<DraftDeleteOutcome>;
+  sendChecked: (command: CheckedDraftCommand) => Promise<CheckedDeleteResult>;
+}
+
 export interface DraftMirrorSink {
+  rememberOwnComposer?(sync: DraftSync): void;
   heldDraftIds(): ReadonlySet<string>;
   isDirty(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
+  composerReceipt?(draftId: string): PendingSubmittedDraftDelete | null;
+  dispatchPendingDelete?(
+    draftId: string,
+    hostId: string,
+    current: () => boolean,
+    delivery: DraftDeleteDelivery,
+  ): Promise<DraftDeleteOutcome | "conflict">;
   /**
    * A pending delete retried by this session got an answer from `hostId`
    * (never `failed`). The sink decides what the answer means per store: a
@@ -176,8 +199,12 @@ export interface DraftMirrorSink {
 }
 
 export interface DraftsHostRpc {
-  list(draftIds: ReadonlySet<string> | null): Promise<DraftsListResponse>;
+  list(draftIds: ReadonlySet<string> | null): Promise<DraftsListResponseV22>;
   upsert(write: DraftWrite, signal: AbortSignal): Promise<DraftsUpsertResponse>;
+  deleteChecked?: (
+    command: CheckedDraftCommand,
+    signal: AbortSignal,
+  ) => Promise<CheckedDeleteResult>;
   delete(draftId: string, signal: AbortSignal): Promise<DraftsDeleteResponse>;
   retract(draftId: string, signal: AbortSignal): Promise<DraftsRetractResponse>;
 }
@@ -197,6 +224,7 @@ export interface DraftMirrorSessionOptions {
   readonly sink: DraftMirrorSink;
   readonly timing: Partial<DraftMirrorTiming> | undefined;
   readonly now: (() => number) | undefined;
+  readonly onListed?: () => void;
   readonly onStopped?: () => void;
   /** The authenticated account this session was opened for, when known. */
   readonly sessionOwner?: string | null;
@@ -205,6 +233,8 @@ export interface DraftMirrorSessionOptions {
 // The highest observed revision orders frames even when its install fails.
 // A pending install belongs to the write lifetime that admitted it.
 type HeldDraft = DraftHeldRevisionState & {
+  deleteWitness?: DraftDeleteWitness;
+  unlistedStoreId?: string;
   readonly storeSeq?: number;
   uninstalled?: AbortSignal | "refused";
 };
@@ -276,12 +306,99 @@ export class DraftMirrorSession {
     string,
     {
       readonly operation: "delete" | "retract";
+      readonly selection: PendingSubmittedDraftDelete | null;
       readonly promise: Promise<DraftDeleteOutcome>;
     }
   >();
   private readonly retiredDraftIds = new Set<string>();
 
   private snapshotSeq = 0;
+  private listedStoreId: string | null = null;
+
+  private listedOwnComposer(listed: DraftsListResponseV22, draftId: string) {
+    const rows = listed.drafts.filter((row) => row.draftId === draftId);
+    const row = rows[0];
+    if (
+      rows.length !== 1 ||
+      row.kind !== "chat-composer" ||
+      row.origin !== "own" ||
+      row.ownerHostId !== this.hostId ||
+      row.revision <= 0 ||
+      listed.tombstones.some(
+        (t) => t.draftId === draftId && t.revision >= row.revision,
+      )
+    )
+      return null;
+    return row;
+  }
+
+  listedDeleteWitness(
+    draftId: string,
+    revision: number,
+  ): DraftDeleteSelection | null {
+    const held = this.held.get(draftId);
+    const storeId = this.listedStoreId;
+    if (
+      !storeId ||
+      revision <= 0 ||
+      held?.kind !== "row" ||
+      held.revision !== revision ||
+      held.uninstalled !== undefined ||
+      !this.applyIsCurrent() ||
+      !canCheckDraftDelete(this.hostId, draftId)
+    )
+      return null;
+    const current = () =>
+      this.applyIsCurrent() &&
+      this.held.get(draftId) === held &&
+      this.listedStoreId === storeId &&
+      !this.writeIsRetired(draftId);
+    const proof = held.deleteWitness;
+    if (proof)
+      return proof.expectedRevision === revision &&
+        proof.storeId === storeId &&
+        draftOwnerLifetimeCurrent(proof.lifetime)
+        ? { ...proof, current }
+        : null;
+    if (held.unlistedStoreId !== storeId) return null;
+    const lifetime = captureDraftOwnerLifetime();
+    if (!lifetime || lifetime.owner !== this.sessionOwner) return null;
+    // An ACK or a frame proves a revision but carries no store identity.
+    // Read once on the press. Never refresh the editor into a different selection.
+    return {
+      verify: async () => {
+        const valid = () =>
+          current() &&
+          draftOwnerLifetimeCurrent(lifetime) &&
+          !this.sink.isDirty(draftId) &&
+          canCheckDraftDelete(this.hostId, draftId);
+        if (!valid()) return null;
+        try {
+          const listed = await this.rpc.list(new Set([draftId]));
+          if (
+            !valid() ||
+            listed.storeId !== storeId ||
+            (held.storeSeq !== undefined &&
+              listed.snapshotSeq < held.storeSeq) ||
+            this.listedOwnComposer(listed, draftId)?.revision !== revision
+          )
+            return null;
+          const witness = {
+            lifetime,
+            storeId,
+            draftId,
+            hostId: this.hostId,
+            expectedRevision: revision,
+          };
+          held.deleteWitness = witness;
+          this.onListed?.();
+          return valid() ? { ...witness, current } : null;
+        } catch {
+          return null;
+        }
+      },
+    };
+  }
   private listedScopeId: string | null = null;
   private readonly held = new Map<string, HeldDraft>();
   private readonly pending = new Map<string, PendingFlush>();
@@ -293,6 +410,7 @@ export class DraftMirrorSession {
   private capabilityMissing = false;
   /** See {@link hasStopped}. */
   private stopped = false;
+  private readonly onListed: (() => void) | undefined;
   private readonly onStopped: (() => void) | undefined;
   private bootGeneration = 0;
   private bootPromise: Promise<void> | null = null;
@@ -318,6 +436,7 @@ export class DraftMirrorSession {
       ...(options.timing ?? {}),
     };
     this.now = options.now ?? Date.now;
+    this.onListed = options.onListed;
     this.onStopped = options.onStopped;
     this.explicitSessionOwner = options.sessionOwner;
     this.sessionOwner =
@@ -343,7 +462,7 @@ export class DraftMirrorSession {
       this.close();
       return;
     }
-    void this.bootstrap();
+    void this.bootstrap("normal");
   }
 
   /** A read gate reopened while the session could have consumed a listing. */
@@ -351,7 +470,7 @@ export class DraftMirrorSession {
     const boot = this.bootPromise;
     if (boot !== null) await boot;
     if (this.isAbandoned() || this.sessionOwnerChanged()) return;
-    await this.bootstrap();
+    await this.bootstrap("normal");
   }
 
   /**
@@ -504,8 +623,10 @@ export class DraftMirrorSession {
     draftId: string,
     press: WritePress | null,
   ): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, "delete", () =>
-      this.runDeleteOnHost(draftId, null, press),
+    const selection =
+      press === null ? (this.sink.composerReceipt?.(draftId) ?? null) : null;
+    return this.removeOnHost(draftId, "delete", selection, () =>
+      this.runDeleteOnHost(draftId, null, press, selection),
     );
   }
 
@@ -517,10 +638,14 @@ export class DraftMirrorSession {
   ): Promise<DraftDeleteOutcome> {
     if (this.sessionOwner !== accountId || this.sessionOwnerChanged())
       return Promise.resolve("failed");
-    return this.removeOnHost(draftId, retract ? "retract" : "delete", () =>
-      retract
-        ? this.runRetractOnHost(draftId, accountId)
-        : this.runDeleteOnHost(draftId, accountId, null),
+    return this.removeOnHost(
+      draftId,
+      retract ? "retract" : "delete",
+      null,
+      () =>
+        retract
+          ? this.runRetractOnHost(draftId, accountId, null)
+          : this.runDeleteOnHost(draftId, accountId, null, null),
     );
   }
 
@@ -533,24 +658,62 @@ export class DraftMirrorSession {
    * the drafts capability itself is intact, so the session stays up.
    */
   async retractOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, "retract", () =>
-      this.runRetractOnHost(draftId, null),
+    const selection = this.sink.composerReceipt?.(draftId) ?? null;
+    return this.removeOnHost(draftId, "retract", selection, () =>
+      this.runRetractOnHost(draftId, null, selection),
     );
   }
 
   private removeOnHost(
     draftId: string,
     operation: "delete" | "retract",
+    selection: PendingSubmittedDraftDelete | null,
     run: () => Promise<DraftDeleteOutcome>,
   ): Promise<DraftDeleteOutcome> {
-    this.retiredDraftIds.add(draftId);
+    if (
+      selection &&
+      (selection.hostId !== this.hostId ||
+        selection.retract !== (operation === "retract"))
+    )
+      return Promise.resolve("failed");
+    const outstanding = this.deleteChain.get(draftId);
+    // Landing deletes and cloud retractions have independent obligations.
+    // Only composer receipts serialize a replacement across both kinds.
+    if (
+      outstanding &&
+      (outstanding.operation === operation ||
+        selection ||
+        outstanding.selection)
+    ) {
+      if (
+        outstanding.operation === operation &&
+        outstanding.selection === selection
+      )
+        return outstanding.promise;
+      if (selection === null || selection === outstanding.selection)
+        return Promise.resolve("failed");
+      // A replacement owns a distinct receipt. Join any intervening drive
+      // of that same selection, but never dispatch for a stale caller.
+      const signal = draftMirrorWriteSignal();
+      const resume = (): Promise<DraftDeleteOutcome> => {
+        if (
+          !this.isCurrentWrite(signal) ||
+          this.sink.composerReceipt?.(draftId) !== selection
+        )
+          return Promise.resolve("failed");
+        return this.removeOnHost(draftId, operation, selection, run);
+      };
+      return outstanding.promise.then(resume, resume);
+    }
+    // Another tab may release a conflicting checked selection. Its durable
+    // receipt and retirement, read through isDeletePending, control this
+    // line. Only unconditional deletes retire it for the session.
+    if (!selection?.checked) this.retiredDraftIds.add(draftId);
     this.clearTimer(draftId);
     const pending = this.sendChain.get(draftId);
     if (pending !== undefined) pending.next = null;
-    const outstanding = this.deleteChain.get(draftId);
-    if (outstanding?.operation === operation) return outstanding.promise;
     const removing = run();
-    const entry = { operation, promise: removing };
+    const entry = { operation, selection, promise: removing };
     const release = (): void => {
       if (this.deleteChain.get(draftId) === entry) {
         this.deleteChain.delete(draftId);
@@ -570,6 +733,7 @@ export class DraftMirrorSession {
   private async runRetractOnHost(
     draftId: string,
     deliveryAccountId: string | null,
+    selection: PendingSubmittedDraftDelete | null,
   ): Promise<DraftDeleteOutcome> {
     const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
@@ -577,7 +741,9 @@ export class DraftMirrorSession {
     if (
       !draftMirrorWriteIsCurrent(signal) ||
       this.closed ||
-      (deliveryAccountId !== null && this.sessionOwnerChanged())
+      (deliveryAccountId !== null && this.sessionOwnerChanged()) ||
+      (deliveryAccountId === null &&
+        (this.sink.composerReceipt?.(draftId) ?? null) !== selection)
     )
       return "failed";
     if (this.capabilityMissing) return "unsupported";
@@ -599,9 +765,11 @@ export class DraftMirrorSession {
     draftId: string,
     deliveryAccountId: string | null,
     press: WritePress | null,
+    selection: PendingSubmittedDraftDelete | null,
   ): Promise<DraftDeleteOutcome> {
     const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
+    const pendingDelete = deliveryAccountId === null && press === null;
     // An upsert may already have passed its send-time fence. Serialize the
     // tombstone behind it so the host can never observe create-after-delete.
     await this.sendChain.get(draftId)?.promise;
@@ -609,10 +777,96 @@ export class DraftMirrorSession {
       !draftMirrorWriteIsCurrent(signal) ||
       this.closed ||
       deletePressEnded(press) ||
+      (pendingDelete &&
+        (this.sink.composerReceipt?.(draftId) ?? null) !== selection) ||
       (deliveryAccountId !== null && this.sessionOwnerChanged())
     )
       return "failed";
     if (this.capabilityMissing) return "unsupported";
+    if (pendingDelete && this.sink.dispatchPendingDelete) {
+      const outcome = await this.sink.dispatchPendingDelete(
+        draftId,
+        this.hostId,
+        () =>
+          this.isCurrentWrite(signal) &&
+          (this.sink.composerReceipt?.(draftId) ?? null) === selection,
+        {
+          send: () => this.sendHostDelete(draftId, signal, null),
+          sendChecked: (command) => {
+            if (
+              this.listedStoreId !== command.storeId ||
+              this.hostId !== command.hostId ||
+              !this.rpc.deleteChecked
+            )
+              return Promise.resolve<CheckedDeleteResult>("failed");
+            return this.rpc.deleteChecked(command, signal);
+          },
+        },
+      );
+      if (outcome !== "conflict") return outcome;
+      await this.reconcileConflict(selection, signal);
+      return "failed";
+    }
+    return this.sendHostDelete(draftId, signal, press);
+  }
+
+  // The newer host frame may already have arrived while the receipt
+  // fenced its install. A conflict does not cause another stream event.
+  private async reconcileConflict(
+    selection: PendingSubmittedDraftDelete | null,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!selection?.checked) return;
+    const { draftId, storeId, expectedRevision } = selection.checked;
+    if ((await pendingPhoneDraftWrite(draftId)) === false) return;
+    const prior = this.held.get(draftId);
+    const current = () =>
+      this.isCurrentWrite(signal) &&
+      this.listedStoreId === storeId &&
+      this.held.get(draftId) === prior &&
+      !this.writeIsRetired(draftId) &&
+      !this.sink.isDirty(draftId);
+    if (!current()) return;
+    try {
+      const listed = await this.rpc.list(new Set([draftId]));
+      if (
+        !current() ||
+        listed.storeId !== storeId ||
+        listed.snapshotSeq < (prior?.storeSeq ?? this.snapshotSeq)
+      )
+        return;
+      const floor = Math.max(
+        expectedRevision + 1,
+        this.revisionOfHeld(draftId),
+      );
+      const row = this.listedOwnComposer(listed, draftId);
+      if (row) {
+        if (row.revision >= floor)
+          await this.applyStreamUpsert(row, listed.snapshotSeq, signal);
+        return;
+      }
+      // A prior delete frame advanced the session frontier while the
+      // selected composer was hidden. Its equal tombstone can now clear
+      // the restored row, without crediting our rejected command.
+      const deleted = listed.tombstones.find((t) => t.draftId === draftId);
+      if (
+        deleted &&
+        deleted.revision >= floor &&
+        !listed.drafts.some((d) => d.draftId === draftId)
+      )
+        this.applyTombstone(deleted, listed.snapshotSeq);
+    } catch (error: unknown) {
+      appLogger.warn("[draft-mirror] conflict refresh failed", {
+        error: describeLogError(error),
+      });
+    }
+  }
+
+  private async sendHostDelete(
+    draftId: string,
+    signal: AbortSignal,
+    press: WritePress | null,
+  ): Promise<DraftDeleteOutcome> {
     try {
       const response = await (press === null
         ? this.rpc.delete(draftId, signal)
@@ -643,7 +897,9 @@ export class DraftMirrorSession {
     }
   }
 
-  private async bootstrap(): Promise<void> {
+  private snapshotInvalidated = false;
+
+  private async bootstrap(reason: "normal" | "store-change"): Promise<void> {
     if (this.bootPromise !== null) return this.bootPromise;
     this.resumeOnClear?.();
     this.resumeOnClear = null;
@@ -667,12 +923,26 @@ export class DraftMirrorSession {
     forgetCloudDraftPayloadUnsupportedHost(this.hostId);
     const generation = this.bootGeneration;
     const signal = draftMirrorWriteSignal();
-    this.bootPromise = this.runBootstrap(generation, signal).finally(() => {
-      if (this.bootGeneration !== generation) return;
-      this.bootPromise = null;
-      if (!this.stopped && !draftMirrorWriteIsCurrent(signal))
-        this.resumeInterruptedBootstrap();
-    });
+    this.snapshotInvalidated = false;
+    this.bootPromise = this.runBootstrap(generation, signal)
+      .finally(() => {
+        if (this.bootGeneration !== generation) return;
+        this.bootPromise = null;
+        if (!this.stopped && !draftMirrorWriteIsCurrent(signal))
+          this.resumeInterruptedBootstrap();
+      })
+      .then(async () => {
+        // A reconnect can join a listing from the previous store. Recover
+        // once after releasing its promise, even if no further open arrives.
+        if (
+          this.bootGeneration === generation &&
+          reason === "normal" &&
+          this.snapshotInvalidated &&
+          !this.stopped &&
+          this.isCurrentWrite(signal)
+        )
+          await this.bootstrap("store-change");
+      });
     return this.bootPromise;
   }
 
@@ -686,17 +956,54 @@ export class DraftMirrorSession {
       );
       return;
     }
-    if (currentDraftOwner() === this.sessionOwner) void this.bootstrap();
+    if (currentDraftOwner() === this.sessionOwner)
+      void this.bootstrap("normal");
   }
 
-  private beginSnapshot(listed: DraftsListResponse): void {
+  private beginSnapshot(listed: DraftsListResponseV22): void {
     this.snapshotSeq = listed.snapshotSeq;
+    const storeId = listed.storeId ?? null;
+    // Sequence numbers only order events within one physical store.
+    if (storeId !== this.listedStoreId) this.held.clear();
+    this.listedStoreId = storeId;
     this.listedScopeId = listed.scopeId ?? null;
     // A reconnect keeps the stream live while the snapshot travels.
     for (const [id, held] of this.held) {
       if (held.storeSeq === undefined || held.storeSeq <= listed.snapshotSeq)
         this.held.delete(id);
     }
+  }
+
+  private sameSnapshotStore(listed: DraftsListResponseV22): boolean {
+    if ((listed.storeId ?? null) === this.listedStoreId) return true;
+    this.held.clear();
+    this.snapshotSeq = 0;
+    this.listedStoreId = listed.storeId ?? null;
+    this.listedScopeId = null;
+    this.snapshotInvalidated = true;
+    return false;
+  }
+
+  private async openSnapshot(stillCurrent: () => boolean) {
+    const heldAtStart = this.sink.heldDraftIds();
+    const named =
+      heldAtStart.size > DRAFTS_LIST_NAMED_IDS_MAX ? null : heldAtStart;
+
+    let listed = await this.rpc.list(named);
+    if (!stillCurrent()) return null;
+    if (
+      this.streamSession !== null &&
+      (listed.storeId ?? null) !== this.listedStoreId
+    ) {
+      // Frames crossing a store change carry no store identity. Establish
+      // the new sequence space, then list once more so a change already
+      // delivered on the replacement stream cannot be lost in the reset.
+      this.beginSnapshot(listed);
+      listed = await this.rpc.list(named);
+      if (!stillCurrent() || !this.sameSnapshotStore(listed)) return null;
+    }
+    this.beginSnapshot(listed);
+    return { named, listed };
   }
 
   private async runBootstrap(
@@ -721,12 +1028,9 @@ export class DraftMirrorSession {
       this.isCurrentWrite(signal);
     if (!stillCurrent()) return;
     try {
-      const heldAtStart = this.sink.heldDraftIds();
-      const named =
-        heldAtStart.size > DRAFTS_LIST_NAMED_IDS_MAX ? null : heldAtStart;
-      const listed = await this.rpc.list(named);
-      if (!stillCurrent()) return;
-      this.beginSnapshot(listed);
+      const snapshot = await this.openSnapshot(stillCurrent);
+      if (!snapshot || !stillCurrent()) return;
+      const { listed, named } = snapshot;
       const listedIds = new Set<string>();
       if (
         !(await this.applyListedRows(
@@ -770,6 +1074,9 @@ export class DraftMirrorSession {
       // in `listedIds` so they are not also dropped.
       this.held.forEach((_, draftId) => listedIds.add(draftId));
       this.sink.dropAbsentFromList(this.hostId, listedIds);
+      // An identical local row can acquire or lose a deletion witness without a store edit.
+      this.onListed?.();
+      if (!stillCurrent()) return;
       if (this.streamSession === null) this.openSubscribe();
       await this.retryPendingDeletes(signal);
       if (!stillCurrent()) return;
@@ -819,7 +1126,7 @@ export class DraftMirrorSession {
         this.sawSubscribeOpen = true;
         return;
       }
-      void this.bootstrap();
+      void this.bootstrap("normal");
     });
   }
 
@@ -869,9 +1176,12 @@ export class DraftMirrorSession {
     signal: AbortSignal,
   ): Promise<void> {
     const row = this.holdRow(document, storeSeq);
+    const storeId = this.listedStoreId;
     row.uninstalled = signal;
     const stillCurrent = () =>
-      this.isCurrentWrite(signal) && this.held.get(document.draftId) === row;
+      this.isCurrentWrite(signal) &&
+      this.listedStoreId === storeId &&
+      this.held.get(document.draftId) === row;
     let installed: boolean | void;
     try {
       installed = await this.sink.applyUpsert(
@@ -892,7 +1202,16 @@ export class DraftMirrorSession {
       return;
     }
     delete row.uninstalled;
+    if (
+      storeId &&
+      storeId === this.listedStoreId &&
+      document.kind === "chat-composer" &&
+      document.origin === "own" &&
+      document.ownerHostId === this.hostId
+    )
+      row.unlistedStoreId = storeId;
     this.rememberIncomingSynced(document);
+    if (row.unlistedStoreId) this.onListed?.();
   }
 
   private async applySubscribeFrame(
@@ -924,18 +1243,17 @@ export class DraftMirrorSession {
       await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal);
       return;
     }
-    this.held.set(frame.draftId, {
-      kind: "tombstone",
-      revision: frame.revision,
-      storeSeq: frame.storeSeq,
-    });
-    this.sink.applyDelete(frame.draftId, frame.revision, this.hostId);
-    this.sink.rememberSynced(
-      frame.draftId,
-      frame.revision,
-      Number.POSITIVE_INFINITY,
-      null,
-    );
+    this.applyTombstone(frame, frame.storeSeq);
+  }
+
+  private applyTombstone(
+    { draftId, revision }: DraftListTombstone,
+    storeSeq: number,
+  ): void {
+    this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
+    if (this.sink.isDirty(draftId)) return;
+    this.sink.applyDelete(draftId, revision, this.hostId);
+    this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
   }
 
   private schedule(draftId: string): void {
@@ -1176,9 +1494,10 @@ export class DraftMirrorSession {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     try {
+      const storeId = this.listedStoreId;
       const sent = await this.sendCurrent(entry, signal);
       if (sent === null || !this.isCurrentWrite(signal)) return;
-      await this.acceptUpsert(sent.ready, sent.response, signal);
+      await this.acceptUpsert(sent.ready, sent.response, signal, storeId);
     } catch (error: unknown) {
       if (!draftMirrorWriteIsCurrent(signal)) return;
       if (isDraftsCapabilityMissing(error)) {
@@ -1200,6 +1519,7 @@ export class DraftMirrorSession {
     ready: CollectedWrite,
     response: DraftsUpsertResponse,
     signal: AbortSignal,
+    storeId: string | null,
   ): Promise<void> {
     const draftId = ready.write.draftId;
     // A committed write still advances the host frontier after retirement.
@@ -1220,12 +1540,7 @@ export class DraftMirrorSession {
         return;
       }
     }
-    this.sink.rememberSynced(
-      response.draft.draftId,
-      response.draft.revision,
-      ready.generation,
-      response.draft.ownerHostId,
-    );
+    this.rememberUpsert(ready, response.draft, storeId);
     // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
     // this draft while the upsert was in flight, and a bare map delete
     // leaves that handle out of `clearAllTimers()`'s reach - it would then
@@ -1236,6 +1551,41 @@ export class DraftMirrorSession {
     }
   }
 
+  private rememberUpsert(
+    ready: CollectedWrite,
+    document: DraftDocument,
+    storeId: string | null,
+  ): void {
+    const draftId = ready.write.draftId;
+    const held = this.held.get(draftId);
+
+    if (
+      held?.kind === "row" &&
+      held.revision === document.revision &&
+      document.kind === "chat-composer" &&
+      document.origin === "own" &&
+      document.ownerHostId === this.hostId &&
+      document.draftId === draftId &&
+      document.revision > 0 &&
+      this.sink.rememberOwnComposer
+    ) {
+      if (storeId && storeId === this.listedStoreId)
+        held.unlistedStoreId = storeId;
+      this.sink.rememberOwnComposer({
+        draftId,
+        hostRevision: document.revision,
+        ownerHostId: document.ownerHostId,
+        collectedGeneration: ready.generation,
+      });
+      if (held.unlistedStoreId) this.onListed?.();
+    } else
+      this.sink.rememberSynced(
+        document.draftId,
+        document.revision,
+        ready.generation,
+        document.ownerHostId,
+      );
+  }
   private isCurrentWrite(signal: AbortSignal): boolean {
     return (
       draftMirrorWriteIsCurrent(signal) &&
@@ -1251,37 +1601,43 @@ export class DraftMirrorSession {
   }
 
   private async retryPendingDeletes(signal: AbortSignal): Promise<void> {
-    for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
+    // Snapshot the whole batch before the first wait. Replacing an intent
+    // with the same draft ID does not transfer authority to this bootstrap.
+    const batch = this.sink
+      .pendingDeletesForHost(this.hostId)
+      .map((pending) => ({
+        pending,
+        selection: this.sink.composerReceipt?.(pending.draftId) ?? null,
+      }));
+    for (const { pending, selection } of batch) {
       if (!this.isCurrentWrite(signal)) return;
+      const current = () =>
+        this.isCurrentWrite(signal) &&
+        (this.sink.composerReceipt?.(pending.draftId) ?? null) === selection &&
+        (selection !== null ||
+          this.sink
+            .pendingDeletesForHost(this.hostId)
+            .some(
+              (item) =>
+                item.draftId === pending.draftId &&
+                item.retract === pending.retract,
+            ));
+      const retry = async () => {
+        if (!current()) return;
+        const outcome = pending.retract
+          ? await this.retractOnHostOutcome(pending.draftId)
+          : await this.deleteOnHostOutcome(pending.draftId, null);
+        if (outcome !== "failed" && current())
+          this.sink.settleDelete(this.hostId, pending.draftId, outcome);
+      };
       const saving = pendingPhoneDraftWrite(pending.draftId);
       if (saving !== null && !(await saving)) {
         afterPhoneDraftSave(pending.draftId, () => {
-          void this.retryDelete(pending, signal, true);
+          void retry();
         });
         continue;
       }
-      if (!this.isCurrentWrite(signal)) return;
-      await this.retryDelete(pending, signal, saving !== null);
-    }
-  }
-
-  private async retryDelete(
-    captured: PendingHostDelete,
-    signal: AbortSignal,
-    recheck: boolean,
-  ): Promise<void> {
-    if (!this.isCurrentWrite(signal)) return;
-    const pending = recheck
-      ? this.sink
-          .pendingDeletesForHost(this.hostId)
-          .find((item) => item.draftId === captured.draftId)
-      : captured;
-    if (pending === undefined) return;
-    const outcome = pending.retract
-      ? await this.retractOnHostOutcome(pending.draftId)
-      : await this.deleteOnHostOutcome(pending.draftId, null);
-    if (outcome !== "failed" && this.isCurrentWrite(signal)) {
-      this.sink.settleDelete(this.hostId, pending.draftId, outcome);
+      await retry();
     }
   }
 
@@ -1435,6 +1791,33 @@ export class DraftMirrorSession {
           const sync = landed[index]
             ? this.incomingSync(document, allowed)
             : null;
+          if (
+            sync &&
+            this.listedStoreId &&
+            document.kind === "chat-composer" &&
+            document.origin === "own" &&
+            document.ownerHostId === this.hostId &&
+            document.revision > 0 &&
+            canCheckDraftDelete(this.hostId, document.draftId)
+          ) {
+            const held = this.held.get(document.draftId);
+            const lifetime = captureDraftOwnerLifetime();
+            if (
+              held?.kind === "row" &&
+              held.revision === document.revision &&
+              held.storeSeq === this.snapshotSeq &&
+              lifetime &&
+              lifetime.owner === bootOwner
+            ) {
+              held.deleteWitness = {
+                lifetime,
+                hostId: this.hostId,
+                draftId: document.draftId,
+                storeId: this.listedStoreId,
+                expectedRevision: document.revision,
+              };
+            }
+          }
           return sync === null ? [] : [sync];
         }),
       );
@@ -1467,7 +1850,7 @@ export class DraftMirrorSession {
     const extra = await this.rpc.list(
       gained.size > DRAFTS_LIST_NAMED_IDS_MAX ? null : gained,
     );
-    if (!input.stillCurrent()) return false;
+    if (!input.stillCurrent() || !this.sameSnapshotStore(extra)) return false;
     for (const draft of extra.drafts) {
       listedIds.add(draft.draftId);
     }
@@ -1523,19 +1906,7 @@ export class DraftMirrorSession {
       ) {
         continue;
       }
-      this.held.set(tombstone.draftId, {
-        kind: "tombstone",
-        revision: tombstone.revision,
-        storeSeq: snapshotSeq,
-      });
-      if (this.sink.isDirty(tombstone.draftId)) continue;
-      this.sink.applyDelete(tombstone.draftId, tombstone.revision, this.hostId);
-      this.sink.rememberSynced(
-        tombstone.draftId,
-        tombstone.revision,
-        Number.POSITIVE_INFINITY,
-        null,
-      );
+      this.applyTombstone(tombstone, snapshotSeq);
     }
   }
 

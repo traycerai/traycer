@@ -4369,6 +4369,7 @@ describe("<HarnessModelPicker />", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
 
     expect(useProvidersFocusStore.getState().focusHarnessId).toBe("openrouter");
+    expect(useProvidersFocusStore.getState().focusTab).toBe("account");
     expect(openSettingsMock).toHaveBeenCalledWith({
       section: "providers",
       resetToGeneral: false,
@@ -4536,6 +4537,48 @@ describe("<HarnessModelPicker />", () => {
 
     await openPickerByTriggerName("Select model, Work");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusHarnessId: "claude",
+      focusHostId: "host-b",
+      focusTargetHostId: "host-b",
+      focusProfileId: "work-profile",
+      startSignIn: true,
+    });
+    expect(openSettingsMock).toHaveBeenCalledWith({
+      section: "providers",
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
+  });
+
+  it("starts a listed account's sign-in in Settings from its row in the account list", async () => {
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown().map((profile) =>
+          profile.profileId === "work-profile"
+            ? {
+                ...profile,
+                auth: { ...profile.auth, status: "unauthenticated" },
+              }
+            : profile,
+        ),
+      }),
+    ];
+    renderPicker({
+      selection: {
+        harnessId: "claude",
+        modelSlug: "claude-opus-4-7",
+        profileId: null,
+      },
+      createProfileHostId: "host-b",
+    });
+
+    await openPickerByTriggerName(/^Claude Opus 4\.7/);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Work" }));
 
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "claude",

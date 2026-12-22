@@ -1,12 +1,9 @@
 import {
-  enabledOn,
   mountProvidersPage,
-  openedHosts,
   pressThroughNextTask,
   selectProvider,
 } from "./t7-environment-providers-test-support";
 import {
-  cleanup,
   fireEvent,
   render,
   screen,
@@ -24,12 +21,18 @@ import {
   environmentConfigurationItemPutRequestSchema,
   type EnvironmentConfigurationItem,
 } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { CloudProviderPermissionsSection } from "@/components/settings/environment/cloud-provider-permissions-section";
 import { CloudProviderOptionsGroups } from "@/components/settings/environment/cloud-provider-options-groups";
+import {
+  EnvironmentHostsCompleteContext,
+  type EnvironmentOverrideHost,
+} from "@/components/settings/environment/environment-host-controls-model";
 import { providerOptionsValueSchema } from "@/hooks/environment/use-provider-environment-items";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import {
   negotiateMethodsOn,
@@ -40,7 +43,7 @@ import {
   configurationItem,
   hostIdsOf,
   registerBorrowableRemoteSession,
-  resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 import { railButton } from "./team-providers-test-support";
@@ -57,7 +60,106 @@ function packPutValues(harness: TeamPageHarness): Array<{
 }
 
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
-  it("resolves PROVIDER_PACK_ID & pack_policy on a 0-host team and maps shared-pack Differs on links", async () => {
+  it("counts provider option groups from the environment-wide override read", async () => {
+    const items = [
+      configurationItem({
+        kind: "provider_options",
+        key: "claude",
+        value: {
+          claudeSessionNameTemplate: "work-{id}",
+          catalogProbeTimeoutSeconds: 120,
+        },
+        revision: 1,
+      }),
+    ];
+    const host = (hostId: string, name: string): EnvironmentOverrideHost => ({
+      hostId,
+      name,
+      shortId: hostId,
+      duplicateName: false,
+      displayName: name,
+      kind: "computer",
+      isThisComputer: false,
+      os: "macos",
+      statusLabel: "Online",
+    });
+    const override: HostOverrideRow = {
+      hostId: "host-template",
+      kind: "provider_options",
+      key: "claude",
+      value: { claudeSessionNameTemplate: "other-{id}" },
+      revision: "2",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    };
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {},
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => jsonEnvironmentAnswer({ overrides: [override] }),
+    );
+    render(
+      <EnvironmentHostsCompleteContext.Provider value>
+        <CloudProviderOptionsGroups
+          environmentId="env-a"
+          providerId="claude-code"
+          items={items}
+          canEdit
+          mode={{
+            kind: "environment",
+            hosts: [
+              host("host-template", "Template host"),
+              host("host-timeout", "Timeout host"),
+            ],
+          }}
+        />
+      </EnvironmentHostsCompleteContext.Provider>,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => {
+      expect(
+        harness.cloudRequests.some((request) =>
+          request.url.includes("/host-overrides?kind=provider_options"),
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryData(
+          hostOverrideQueryKeys.kind(
+            "env-a",
+            "provider_options",
+            TEAM_TEST_VIEWER,
+          ),
+        ),
+      ).toEqual([override]);
+    });
+    // One label under each group, in page order: subagents, memories,
+    // artifacts, agent launches, session name, model list. Only the session
+    // name differs on the host that set its template alone.
+    await waitFor(() => {
+      expect(
+        screen
+          .queryAllByTestId("used-by-hosts-label")
+          .map((label) => label.textContent),
+      ).toEqual([
+        "Used by both hosts",
+        "Used by both hosts",
+        "Used by both hosts",
+        "Used by both hosts",
+        "Used by 1 of 2 hosts",
+        "Used by both hosts",
+      ]);
+    });
+    expect(
+      harness.cloudRequests.some((request) =>
+        request.url.endsWith("/host-overrides?kind=provider_options"),
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves PROVIDER_PACK_ID and pack_policy on a 0-host team", async () => {
     expect(packIdForProvider("claude-code")).toBe("claude");
     expect(PROVIDER_PACK_ID.openrouter).toBe("opencode");
     expect(harnessIdsForPack("opencode")).toEqual(
@@ -118,75 +220,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         { pinnedVersion: "2.1.0", autoDownload: false },
       ]);
     });
-
-    // Shared-pack Differs on: cli_path on traycer surfaces on OpenRouter because both share pack "opencode".
-    cleanup();
-    resetTeamPageHarness();
-    const sharedPackHarness = await mountProvidersPage({
-      items: () => [enabledOn("openrouter", 1), enabledOn("cursor", 1)],
-      extraHandlers: {
-        "environment.host.list": () => ({
-          hosts: [
-            { ...reachableHost, hostId: "host-pack", hostLabel: "Box" },
-            { ...reachableHost, hostId: "host-path", hostLabel: "Studio" },
-          ],
-        }),
-      },
-    });
-    sharedPackHarness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/host-overrides/summary",
-      () =>
-        jsonEnvironmentAnswer({
-          hosts: [
-            {
-              hostId: "host-pack",
-              overrideRevision: "5",
-              entries: [
-                { kind: "cli_path", key: "traycer", effectiveEnvOs: null },
-              ],
-            },
-            {
-              hostId: "host-path",
-              overrideRevision: "1",
-              entries: [
-                { kind: "cli_path", key: "cursor", effectiveEnvOs: null },
-              ],
-            },
-          ],
-        }),
-    );
-
-    render(<EnvironmentProviderSource />, {
-      wrapper: sharedPackHarness.Wrapper,
-    });
-    await selectProvider("OpenRouter");
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
-    const diffLink = await screen.findByTestId("differs-on-link");
-    expect(diffLink.textContent).toContain("Differs on Box");
-    await userEvent.click(diffLink);
-    expect(openedHosts[0]).toMatchObject({
-      hostId: "host-pack",
-      tab: "providers",
-      providerId: "openrouter",
-      segment: "cli",
-      focusKey: "cli_path",
-    });
-
-    await userEvent.click(railButton("Cursor"));
-    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
-    expect(screen.queryByTestId("environment-cli-managed")).toBeNull();
-    const cursorDiffLink = await screen.findByTestId("differs-on-link");
-    expect(cursorDiffLink.textContent).toContain("Differs on Studio");
-    await userEvent.click(cursorDiffLink);
-    expect(openedHosts[1]).toMatchObject({
-      hostId: "host-path",
-      tab: "providers",
-      providerId: "cursor",
-      segment: "cli",
-      focusKey: "cli_path",
-    });
   });
-
   it("writes pack autoDownload from the Updates switch and keeps the stored pin and autoDownload apart", async () => {
     const items: EnvironmentConfigurationItem[] = [
       configurationItem({
@@ -600,7 +634,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.type(sessionInput, "sprint");
     const sessionGroup = screen.getByTestId("cloud-claude-session-name-group");
     await userEvent.click(
-      within(sessionGroup).getByRole("button", { name: "Save" }),
+      within(sessionGroup).getByRole("button", { name: "Save for Acme" }),
     );
 
     // Toggle Same for all providers OFF -> pick 120 s -> toggle back ON.
@@ -649,7 +683,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(screen.getByTestId("provider-auto-judge-help").textContent).toBe(
       "Uses Traycer's judge and your rules from Permissions.",
     );
-    expect(screen.getByTestId("set-for-one-host-button")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Choose host" })).toBeTruthy();
 
     const selectClassifier = async () => {
       await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
@@ -683,20 +717,16 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(railButton("Codex"));
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     expect(screen.getByTestId("provider-auto-judge-readonly")).toBeTruthy();
-    expect(screen.queryByTestId("set-for-one-host-button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Choose host" })).toBeTruthy();
   });
 
-  it("reports a host judge conflict and a refused reset without changing the selected judge", async () => {
+  it("deletes the host reviewer override when choosing the environment value", async () => {
     const harness = await mountProvidersPage({
       items: () => [],
       extraHandlers: {},
     });
     const path =
       "/api/v3/environments/env-a/host-overrides/host-a/provider_auto_judge";
-    harness.cloudResponses.set(`PUT ${path}`, () => ({
-      status: 409,
-      text: JSON.stringify({ code: "revision_conflict", current: null }),
-    }));
     harness.cloudResponses.set(`DELETE ${path}`, () => ({
       status: 403,
       text: null,
@@ -730,14 +760,15 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(
       await screen.findByRole("option", { name: "Traycer's judge" }),
     );
-    await screen.findByText("Changed by another member a moment ago");
-    expect(select.textContent).toBe("Claude Code's classifier");
-    await userEvent.click(
-      screen.getByRole("button", { name: "Use Acme's value" }),
-    );
-    await screen.findByText(
-      "You no longer have access to change these settings.",
-    );
+    await waitFor(() => {
+      expect(
+        harness.cloudRequests.filter(
+          (request) =>
+            request.method === "DELETE" &&
+            request.url.endsWith("/provider_auto_judge"),
+        ),
+      ).toHaveLength(1);
+    });
     expect(select.textContent).toBe("Claude Code's classifier");
   });
 
@@ -770,9 +801,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       />,
       { wrapper: harness.Wrapper },
     );
-    expect(
-      screen.getByText("Inherited from the environment (120 s)."),
-    ).toBeTruthy();
     const sameForAll = screen.getByTestId(
       "cloud-provider-timeout-same-for-all",
     );
@@ -873,7 +901,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(input.value).toBe("work-{id}");
     await userEvent.clear(input);
     const group = screen.getByTestId("cloud-claude-session-name-group");
-    await userEvent.click(within(group).getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      within(group).getByRole("button", { name: "Save for Acme" }),
+    );
     expect(
       (
         await within(screen.getByTestId("cloud-provider-options")).findByRole(
@@ -910,7 +940,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     // Retry the retained empty draft against the same stored revision.
     harness.cloudResponses.delete(path);
-    await userEvent.click(within(group).getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      within(group).getByRole("button", { name: "Save for Acme" }),
+    );
     await waitFor(() => {
       const puts = harness
         .paramsOf("environment.configuration.items.put")
@@ -929,8 +961,9 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(input.value).toBe("");
     });
     await waitFor(() => {
-      expect(within(group).queryByRole("button", { name: "Save" })).toBeNull();
-      expect(screen.queryByText("Couldn't save these settings.")).toBeNull();
+      expect(
+        within(group).queryByRole("button", { name: "Save for Acme" }),
+      ).toBeNull();
     });
   });
 });

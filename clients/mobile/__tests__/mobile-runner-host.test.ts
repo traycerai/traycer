@@ -48,10 +48,6 @@ import {
   scopedPersistKey,
 } from "@/lib/persist/keys";
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
-import {
-  installComposerWebLocks,
-  removeComposerWebLocks,
-} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   applyHostPqKeySignal,
@@ -1010,6 +1006,43 @@ describe("MobileRunnerHost", () => {
         method: "POST",
         body: JSON.stringify({ operationId }),
       },
+    ]);
+  });
+
+  it("sends force only for a manual suspend through the phone transport", async () => {
+    const host = runner(null);
+    const sandboxFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", sandboxFetch);
+
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "suspend",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "resume",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+
+    expect(
+      sandboxFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { answerOnceRecorded: true, force: true },
+      { answerOnceRecorded: true },
     ]);
   });
 
@@ -5083,12 +5116,7 @@ describe("MobileRunnerHost", () => {
         expect(touched).not.toContain(key);
         expect(window.localStorage.getItem(key)).toBe("remote-b");
       }
-      installComposerWebLocks();
-      try {
-        await clearAllPersistedStores({ hostClear: null });
-      } finally {
-        removeComposerWebLocks();
-      }
+      await clearAllPersistedStores({ hostClear: null });
       for (const key of keys) {
         expect(window.localStorage.getItem(key)).toBeNull();
       }

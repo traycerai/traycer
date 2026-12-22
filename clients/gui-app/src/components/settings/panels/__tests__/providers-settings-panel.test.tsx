@@ -1541,6 +1541,7 @@ import {
   McpServersSettingsPanel,
   ProvidersSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
+import { ProvidersLayout } from "@/components/settings/panels/providers-layout";
 import {
   PROVIDER_SETTINGS_RESET_CONSENT,
   PROVIDER_SETTINGS_RESET_LABEL,
@@ -1560,6 +1561,15 @@ import {
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { toast } from "sonner";
 import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
@@ -2303,19 +2313,39 @@ function desktopProviderNav(hidden: boolean): HTMLElement {
   return desktop;
 }
 
-function providerSelectRoot(): HTMLElement {
-  const trigger = screen.getByRole("combobox", { name: "Provider" });
-  const root = trigger.parentElement;
-  if (root === null) {
-    throw new Error("Provider select trigger has no parent");
+/**
+ * The phone's provider list, read after narrowing the window to a phone: the
+ * list is built only at a phone width. Narrowing keeps the open provider's
+ * detail in view, so Back opens the list.
+ */
+function phoneProviderLabelsAfterNarrowing(): readonly string[] {
+  const previousWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 390,
+  });
+  try {
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    fireEvent.click(screen.getByTestId("providers-phone-back"));
+    return Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        "[data-settings-provider-id]",
+      ),
+    )
+      .filter((button) => button.closest('[class*="md:hidden"]') !== null)
+      .map((button) => {
+        const title = button.querySelector(":scope > span > span");
+        return title instanceof HTMLElement ? visibleButtonText(title) : "";
+      })
+      .filter((label) => label.length > 0);
+  } finally {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: previousWidth,
+    });
   }
-  return root;
-}
-
-function providerSelectLabels(): readonly string[] {
-  return within(providerSelectRoot())
-    .getAllByRole("button")
-    .map((button) => visibleButtonText(button));
 }
 
 function isRailChrome(button: HTMLElement): boolean {
@@ -5401,7 +5431,7 @@ describe("<ProvidersSettingsPanel />", () => {
       "Kilo Code local sign-in",
       "Qwen Code local sign-in",
     ]);
-    expect(providerSelectLabels()).toEqual([
+    expect(phoneProviderLabelsAfterNarrowing()).toEqual([
       "Codex",
       "Claude Code",
       "OpenRouter",
@@ -5413,7 +5443,7 @@ describe("<ProvidersSettingsPanel />", () => {
     ]);
   });
 
-  it("narrows the rail to providers matching the search, keeping rail order", () => {
+  it("narrows only the desktop rail to providers matching the search", () => {
     render(
       <TooltipProvider>
         <ProvidersSettingsPanel />
@@ -5428,11 +5458,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(railProviderNames()).toEqual([
       "OpenCode local sign-in",
       "OpenRouter local sign-in",
-    ]);
-    expect(providerSelectLabels()).toEqual([
-      "OpenCode",
-      "Traycer",
-      "OpenRouter",
     ]);
     expect(
       within(desktopProviderNav(false)).queryByRole("button", {
@@ -6429,16 +6454,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       within(railProviderRow(/^Claude Code/, false)).getByText("local sign-in"),
     ).toBeDefined();
-    expect(providerSelectLabels()).toEqual([
-      "Codex",
-      "Claude Code",
-      "Traycer",
-      "OpenRouter",
-      "Cursor",
-      "Kimi",
-      "Qwen Code",
-    ]);
-
     expect(visibleButtonText(railProviderRow(/^Qwen Code/, false))).toBe(
       "Qwen Code not checked",
     );
@@ -6452,9 +6467,17 @@ describe("<ProvidersSettingsPanel />", () => {
       },
     );
     expect(railProviderNames()).toEqual(["Qwen Code not checked"]);
-    expect(providerSelectLabels()).toContain("Codex");
-    expect(providerSelectLabels()).toContain("Qwen Code");
     expect(screen.getByText("OpenAI's Codex CLI.")).toBeDefined();
+    // Search narrows only the desktop rail: a phone still lists every provider.
+    expect(phoneProviderLabelsAfterNarrowing()).toEqual([
+      "Codex",
+      "Claude Code",
+      "Traycer",
+      "OpenRouter",
+      "Cursor",
+      "Kimi",
+      "Qwen Code",
+    ]);
   });
 
   it("reads Profiles & Limits on every provider's usage tab, including one with no managed profiles", () => {
@@ -7566,7 +7589,7 @@ describe("<ProvidersSettingsPanel />", () => {
             });
             if (failureMode === "provider focus changed before commit") {
               expect(useProvidersFocusStore.getState().focusHarnessId).toBe(
-                "claude",
+                null,
               );
             } else {
               expect(scopeHosts).toEqual([]);
@@ -12331,7 +12354,7 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
     });
 
-    it("opens the MCP tab for a deep link to one provider's MCP tab", () => {
+    it("leaves a provider focus link armed outside the Providers view", () => {
       useProvidersFocusStore.getState().setFocusHarnessId("cursor");
       useProvidersFocusStore.getState().setFocusTab("mcp");
 
@@ -12345,8 +12368,8 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(
         screen.getByRole("tab", { name: "MCP" }).getAttribute("data-state"),
       ).toBe("active");
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
-      expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+      expect(useProvidersFocusStore.getState().focusHarnessId).toBe("cursor");
+      expect(useProvidersFocusStore.getState().focusTab).toBe("mcp");
     });
 
     it("says no provider supports MCP servers when none of them has the tab", () => {
@@ -12405,6 +12428,18 @@ describe("<ProvidersSettingsPanel />", () => {
 // rather than load-bearing, and is kept for that reason.)
 function openSectionPicker(): void {
   fireEvent.click(screen.getByRole("combobox", { name: "Section" }));
+}
+
+function phoneProviderButton(providerId: string): HTMLButtonElement {
+  const button = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      `[data-settings-provider-id="${providerId}"]`,
+    ),
+  ).find((candidate) => candidate.closest('[class*="md:hidden"]') !== null);
+  if (button === undefined) {
+    throw new Error(`Provider ${providerId} is missing from the phone list`);
+  }
+  return button;
 }
 
 /**
@@ -12525,17 +12560,198 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     });
   });
 
-  it("offers every supported section as a dropdown row, in the desktop order", () => {
+  it("reveals the already selected provider without invoking selection again", () => {
+    const onSelect = vi.fn();
+    const onReopen = vi.fn();
+    const view = render(
+      <ProvidersLayout
+        statusFilter
+        rows={[
+          { providerId: "claude-code", enabled: true, subtitle: null },
+          { providerId: "codex", enabled: true, subtitle: null },
+        ]}
+        providerId="claude-code"
+        onSelect={onSelect}
+        phone={{ kind: "list", revealKey: null, onReopen }}
+      >
+        <input aria-label="Provider detail draft" defaultValue="before" />
+      </ProvidersLayout>,
+    );
+
+    expect(screen.queryByTestId("providers-phone-back")).toBeNull();
+    fireEvent.click(phoneProviderButton("claude-code"));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("providers-phone-back")).toBeTruthy();
+    expect(screen.getByLabelText("Provider detail draft")).toHaveProperty(
+      "value",
+      "before",
+    );
+    fireEvent.click(screen.getByTestId("providers-phone-back"));
+    view.rerender(
+      <ProvidersLayout
+        statusFilter
+        rows={[
+          { providerId: "claude-code", enabled: true, subtitle: null },
+          { providerId: "codex", enabled: true, subtitle: null },
+        ]}
+        providerId="codex"
+        onSelect={onSelect}
+        phone={{ kind: "list", revealKey: 1, onReopen }}
+      >
+        <input aria-label="Provider detail draft" defaultValue="before" />
+      </ProvidersLayout>,
+    );
+    expect(screen.getByTestId("providers-phone-back")).toBeTruthy();
+  });
+
+  it("reopens the selected provider on desktop without changing its tab or draft", () => {
+    const onSelect = vi.fn();
+    const onReopen = vi.fn();
+    render(
+      <ProvidersLayout
+        statusFilter
+        rows={[
+          { providerId: "claude-code", enabled: true, subtitle: null },
+          { providerId: "codex", enabled: true, subtitle: null },
+        ]}
+        providerId="claude-code"
+        onSelect={onSelect}
+        phone={{ kind: "list", revealKey: 0, onReopen }}
+      >
+        <input aria-label="Provider detail draft" defaultValue="unsaved" />
+      </ProvidersLayout>,
+    );
+
+    fireEvent.click(railProviderRow(/^Claude Code/, false));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Provider detail draft")).toHaveProperty(
+      "value",
+      "unsaved",
+    );
+  });
+
+  it("reopens Local provider detail for a focus link after Back", async () => {
+    providerMocks.listResult.data = {
+      providers: [
+        pickerProviderState({
+          providerId: "claude-code",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+        pickerProviderState({
+          providerId: "codex",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+      ],
+    };
     render(
       <TooltipProvider>
         <ProvidersSettingsPanel />
       </TooltipProvider>,
     );
 
-    // The card grid this replaced was a `TabsPrimitive.List` of tab triggers,
-    // and it was the whole of the phone rail. Nothing renders one now.
-    expect(screen.queryByRole("tablist")).toBeNull();
-    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    fireEvent.click(phoneProviderButton("claude-code"));
+    fireEvent.click(screen.getByTestId("providers-phone-back"));
+    act(() => {
+      useProvidersFocusStore.setState({
+        focusHarnessId: "codex",
+        focusHostId: null,
+        focusTargetHostId: null,
+        focusProfileId: null,
+        startSignIn: false,
+        focusTab: "env",
+      });
+    });
+
+    expect(await screen.findByTestId("providers-phone-back")).toBeTruthy();
+    openSectionPicker();
+    expect(
+      sectionPicker()
+        .getByRole("button", { name: "Env" })
+        .getAttribute("data-state"),
+    ).toBe("checked");
+    expect(
+      within(screen.getByRole("navigation", { name: "Providers" }))
+        .getByRole("button", { name: /Codex/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+  });
+
+  it("returns the Local phone page to its provider list on a plain Providers open", async () => {
+    providerMocks.listResult.data = {
+      providers: [
+        pickerProviderState({
+          providerId: "claude-code",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+        pickerProviderState({
+          providerId: "codex",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+      ],
+    };
+    function OpenProvidersButton() {
+      const { openSettings } = useSystemTabModalActions();
+      return (
+        <button
+          onClick={() =>
+            openSettings({
+              section: "providers",
+              resetToGeneral: false,
+              tab: null,
+              draft: null,
+              hostId: null,
+            })
+          }
+        >
+          Open Providers
+        </button>
+      );
+    }
+    const rootRoute = createRootRoute({ component: () => <Outlet /> });
+    const providersRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings/providers",
+      component: () => (
+        <TooltipProvider>
+          <OpenProvidersButton />
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([providersRoute]),
+      history: createMemoryHistory({ initialEntries: ["/settings/providers"] }),
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole("button", { name: "Open Providers" });
+    await waitFor(() => expect(phoneProviderButton("codex")).toBeTruthy());
+
+    fireEvent.click(phoneProviderButton("codex"));
+    expect(screen.getByTestId("providers-phone-back")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open Providers" }));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("providers-phone-back")).toBeNull(),
+    );
+    expect(phoneProviderButton("codex")).toBeTruthy();
+  });
+
+  it("keeps the Section picker hidden until a phone provider is chosen", () => {
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    expect(phoneProviderButton("claude-code")).toBeDefined();
+    const hiddenSection = screen.getByRole("combobox", { name: "Section" });
+    expect(hiddenSection.closest('[class*="max-md:hidden"]')).not.toBeNull();
+
+    fireEvent.click(phoneProviderButton("claude-code"));
+    const section = screen.getByRole("combobox", { name: "Section" });
+    expect(section.closest('[class*="max-md:hidden"]')).toBeNull();
 
     openSectionPicker();
 
@@ -12567,6 +12783,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
       </TooltipProvider>,
     );
 
+    fireEvent.click(phoneProviderButton("claude-code"));
     // Radix points a pane's `aria-labelledby` at the trigger that selects it.
     // The dropdown replaces the whole `TabsList`, so that id names an element
     // that is not rendered - the phone arm labels the pane by its section

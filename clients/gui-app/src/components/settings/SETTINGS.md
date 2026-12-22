@@ -701,6 +701,11 @@ Supporting pieces, all viewport-agnostic where possible:
   (switches) stay inline while wide controls wrap below the label on narrow
   containers; `SETTINGS_ROW_STACK` raises that floor below `md` so the split
   lands in the right place on a phone.
+- Host Variables and provider Env rows put their actions on a separate row
+  beneath the inputs. Save labels may shrink and truncate; they stay reachable
+  without pushing the inputs off the row. On an overridden host shell, the
+  preset menu omits the Inherit/None item; **Use default** previews the
+  environment shell and removes the override after confirmation.
 - `settings-panel-shell.tsx` (and the inline shells in the Keybindings and
   Shell panels) step padding down below `sm`; the shell header wraps.
 - A row whose control wrapped still has to decide what to DO with its new
@@ -725,17 +730,15 @@ Supporting pieces, all viewport-agnostic where possible:
   slot holds a labelled button, so focus and screen-reader order would then
   reach Reset before the field it acts on (WCAG 2.4.3 / 1.3.2). No `order-*`
   on interactive content: source order is the only order.
-- Below `md` the Providers rail is one full-width `SettingsMasterSelect`
-  labelled **Provider**, listing every ordered provider. Search does not
-  narrow it. The detail pane's tab rail still
-  collapses into a `Select` (`provider-section-select.tsx`). Both tab arms
-  read the same `tabs` list and the same `PROVIDER_TAB_LABELS`; only the
-  container differs, and `Tabs` stays controlled by the panel, so exactly one
-  section body is mounted either way.
-  The phone arm has no tab TRIGGERS, so it labels each pane with `aria-label`
-  and clears the `aria-labelledby` Radix would otherwise point at a trigger
-  that is not rendered. `EnvOverrideEditor` rows restack onto two lines below
-  `sm` and hide the column header.
+- Below `md`, Providers and host Providers show the provider list first.
+  Picking one opens its detail with a Back bar that names the provider; a phone
+  that opens a named provider directly skips the list. Local Skills and
+  Connectors keep a Provider select. The provider detail stays mounted across
+  widths, so narrowing a window keeps the detail and any unsaved edit. Its
+  Section picker stays inside the hidden detail until a provider is chosen.
+  When shown, the Section dropdown names the active section and its panel names
+  itself while the tab triggers are hidden. `EnvOverrideEditor` rows restack
+  onto two lines below `sm` and hide the column header.
 - `settings-touch-targets.css` (imported by `settings-layout.tsx`, scoped
   under `[data-settings-touch-scope]`) enlarges the _hit areas_ of
   switch/button/select-trigger primitives to >=44px on coarse-pointer devices
@@ -808,9 +811,9 @@ name, endpoint route and active byte counters inline with wrapping rows.
   preserved across modal-to-tab promotion and reset on normal unmount.
 - `environment/environment-sidebar-switcher.tsx` &
   `environment/environment-pick-upkeep.tsx` The sidebar's `ENVIRONMENT` heading
-  (`← <Env> · This Mac` quick return button whenever the active pick differs
-  from this Mac's environment), the Environment switcher card opening
-  `section: "environments"`, and the mounted pick upkeep.
+  with **Manage** opening the directory, the searchable switcher and the
+  mounted pick upkeep. The quick return to this Mac's environment has its
+  own line below the card when the active pick differs.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
 - `src/components/layout-editor/layout-search.definitions.ts` The layout launch results,
@@ -941,6 +944,23 @@ teams, version pins and auto-download changes save to the environment's
 `pack_policy` item and hand over to the viewed computer, while viewers can
 still open the version menu read-only with write controls disabled. The header
 does not link to Secrets.
+In the Environment view, Providers and Variables and shells have a **Choose
+host** picker. It lists members for the selected OS; picking one opens that
+host on the same provider and its corresponding tab. A provider link clears a
+previous host choice so the link opens the Environment view. The host and
+provider selection survives the modal-to-tab handoff for the same viewer,
+environment and section, and clears when that Settings view unmounts.
+If a remembered host is awaiting or missing from the list, the page withholds
+its editor. It shows a loading indicator while the list is pending, the host
+load error if the list failed, and an unavailable message once the list is
+ready. Without a known host name, the picker says **Host** and the host-only
+scope hint stays hidden.
+Environment rows show **Used by all N**, **Used by both**, or **Used by K of N**
+once the host list is complete. OS rows count hosts with that OS; an `any` row
+skips hosts that have an OS-specific row. Host changes that match the
+environment or default value remove that override, except variables: a host
+variable saved equal to the environment's value stays the host's own. **Use default** previews
+the host's current value and the environment value before confirming.
 The rail reads **off** when the provider is off on the selected computer, and
 that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
 Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
@@ -967,7 +987,7 @@ metadata proves the address.
 The profile picker and the selected profile's config, actions and embedded rate
 limits (with its own Refresh usage limits control) share one **Profiles** card
 (matching the host panel), scoped only to the chosen profile. The provider
-header holds the viewing-host selector (`as reported by <host> · Use another
+header holds the viewing-host selector (`as reported by <host>` and `Change reporting
 host`) rather than a separate Rate limits box, and **Profiles & Limits** omits
 the next-run executable line (which lives on **CLI & Args**). The picker lists environment profiles first, with the names of the
 computers that use each account as their local sign-in. Other local sign-ins
@@ -1006,8 +1026,13 @@ Account; the rest is the app itself.
   the row; **Sign out everywhere** is on the list.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
-  Environment switcher card opening **Environments** (`environments`), followed
-  by Providers, Connectors (id `mcp-servers`), Skills, Permissions, Agents
+  Environment switcher. On desktop, the card switches directly between
+  Personal, teams and Local computers. It keeps the current section when
+  available and uses the same fallback as **Open settings** otherwise.
+  **Manage** opens the full **Environments** directory for previews, invitations
+  and moves. On a phone the card opens that directory directly. Hosts comes
+  first under the card, followed by Providers, Connectors (id `mcp-servers`),
+  Skills, Permissions, Agents
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
@@ -1189,7 +1214,9 @@ every host?" (`personalRemoveText`); a local entry's keeps its own config or dis
 text.
 
 Service-backed Variables and shells, on Personal and on a team
-(`EnvOverrideEditor`), keep a saved row as the name, the value, and Remove. The value is labelled
+(`EnvOverrideEditor`), show the name, Set or Unset, the value, and Remove.
+Unset hides an inherited variable from new processes. Set with a blank value
+passes an empty string. Remove restores inheritance. The value is labelled
 "Value for {name}" and commits on blur. Typing a new name and saving renames
 the variable in one step, keeping its value: one save that names the old row
 (`from`), refused with nothing written when the old row moved or the new name
@@ -1382,7 +1409,12 @@ navigation only.
 
 **One place per host verb.** Hosts (`hosts/hosts-page.tsx`) is that place.
 The list (`HostsListPane`, model in `hosts-page-model.ts`) is computers and
-sandboxes of the picked configuration, plus still-local computers. Search
+sandboxes of the picked configuration, plus still-local computers.
+Personal can open as soon as the directory answers. Settings reads host counts,
+team sizes and the viewer’s roles in one request. A team’s hosts load when
+selected, previewed or searched. Hosts requests summaries without
+per-item reports or setup attempts. The move retrospective reads full reports
+separately to identify computers that applied configuration. Search
 hosts is shown only when the list has more than eight rows
 (`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). **Differs** and **Still local** narrow
 it. A Differs heading counts only hosts that still differ; while the summary
@@ -1401,6 +1433,10 @@ opens the existing add-host dialog. The old "My Hosts" policy list is not a
 second page: per-host lifecycle stays on that host's Overview, and the fleet
 writes live on this list. Each of those writes takes `useWriteSlot` once per
 press.
+
+The host Overview has no Differs section. Its setting rows end with **Manage
+for <host>**, which opens that host's editor. The CLI row is **CLI paths and
+overrides**.
 
 **Removing a folder skill from Hosts.** In Providers → Skills the selected
 host lists its local folders alongside environment skills. A confirmation
@@ -6863,14 +6899,19 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  The permanent tabs (`HOST_OVERVIEW_TABS`) are Overview, Providers, Variables
-  & shell, Worktrees, Ports, Simulators, Data and Diagnostics. The page opens
-  on Overview (`DEFAULT_HOST_OVERVIEW_TAB`). Providers and Variables are
-  omitted when the host's settings are its own (no environment id), including
-  a Local row, so six tabs show; a host bound to an environment shows all
-  eight. Secrets and Costs are not tabs. A sandbox's secrets and costs, and a
-  connected computer's inventory, render inside Overview. Providers and
-  Variables are filled by T7; until then those tabs are stubs.
+  The six host tools are Overview, Worktrees, Ports, Simulators, Data and
+  Diagnostics. Overview opens first. A sandbox's secrets and costs and a
+  connected computer's inventory appear inside Overview.
+
+  For hosts bound to an environment, **Settings for {host}** links to
+  Providers and Variables & shells with that host selected. Opening either
+  page from the sidebar starts with **Environment**. **Choose host** opens
+  one computer's editor, and **Environment** returns to the shared values.
+  The selected provider follows the switch. An unavailable host shows no
+  editor. A change of environment or viewer clears the choice. Local pages
+  keep their own editors. Direct field links and filtered comparisons can
+  still open a host editor in place for Save and next.
+
   A sandbox host's Overview opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
   otherwise — idle policy including what a suspend keeps, last active,
@@ -6882,14 +6923,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
   computer starts those reads.
   A sandbox keeps its own panel even while its summary is pending. An unknown
   kind starts no inventory reads. On first visit to Secrets, the signed-in
-  viewer's environment host list must also identify the selected host as a
+  viewer's read of applied variable names must identify the selected host as a
   computer in the environment reported by its status and binding.
   Changing the selected configuration, viewer, owner or generation hides
   the old inventory. The selected team must match the bound environment.
   This computer's independent ownership read must also agree, including
   its environment and sharing generation when present. A fresh binding and
   membership answer must agree before a new names read. The tab joins the
-  host list and names requests started for this visit. Its names query is
+  variable and secret name requests started for this visit. Its names query is
   scoped to this computer and checks membership at dispatch, even when a
   revision invalidates both lists together. Losing membership confirmation
   unmounts the reader and stops its queued retry. A cancelled binding read
@@ -6926,6 +6967,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
     The two page states with NO header and no tabs are unchanged too - a host
     removed from the account while you look at it, and an account with no
     host but Traycer installed (`LocalRecoveryDangerZone`).
+  - **Tab layout.** Desktop host tools occupy one row. Phones and narrow
+    detail panes show a section selector with the same active tool.
   - **Tab state.** Every host opens on Overview
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
     changes. While the stored tab has no trigger on this host (Providers or

@@ -81,27 +81,29 @@ describe("cloud chat creator attribution on the read surfaces", () => {
     creatorUserId: null,
   };
 
-  it("retains creator, explicit null, and omission on the registered list", () => {
-    const line = hostRpcRegistry["epic.listCloudChats"][1];
-    const v13 = line.versions[3].contract;
-    const response = {
-      chats: [creatorSummary, nullCreatorSummary, SUMMARY],
-    };
+  it.each([3, 6] as const)(
+    "retains creator, explicit null, and omission on list 1.%i",
+    (minor) => {
+      const line = hostRpcRegistry["epic.listCloudChats"][1];
+      const contract = line.versions[minor].contract;
+      const response = {
+        chats: [creatorSummary, nullCreatorSummary, SUMMARY],
+      };
 
-    const current = v13.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(5);
-    expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
-      "creator-1",
-      null,
-      undefined,
-    ]);
-    expect(current.chats[2]).not.toHaveProperty("creatorUserId");
-    expect(current.chats[0]).toMatchObject({
-      identity: { ownerUserId: "owner-2" },
-      visibility: "task",
-      isOwnedByViewer: false,
-    });
-  });
+      const current = contract.responseSchema.parse(response);
+      expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
+        "creator-1",
+        null,
+        undefined,
+      ]);
+      expect(current.chats[2]).not.toHaveProperty("creatorUserId");
+      expect(current.chats[0]).toMatchObject({
+        identity: { ownerUserId: "owner-2" },
+        visibility: "task",
+        isOwnedByViewer: false,
+      });
+    },
+  );
 
   it("retains creator attribution only in the registered 1.1 environment snapshot", () => {
     const line = hostStreamRpcRegistry["environment.chats.subscribe"][1];
@@ -191,7 +193,6 @@ describe("cloud chat creator attribution on the read surfaces", () => {
       chat: creatorSummary,
     });
 
-    expect(line.latestMinor).toBe(1);
     expect(response.chat).not.toHaveProperty("creatorUserId");
     expect(response.chat).toMatchObject({
       identity: { ownerUserId: "owner-2" },

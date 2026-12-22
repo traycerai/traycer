@@ -5083,7 +5083,18 @@ export class AuthService
       (verb === "start" || verb === "resume") &&
       this.supportsCapacityWait();
     let result: SandboxLifecycleVerbFetchResult;
-    if (answerOnceRecorded === true)
+    if (
+      verb === "suspend" &&
+      typeof request === "object" &&
+      request?.force === true
+    )
+      result = await this.runnerHost.runSandboxVerb(
+        ...args,
+        false,
+        answerOnceRecorded,
+        true,
+      );
+    else if (answerOnceRecorded === true)
       result = await this.runnerHost.runSandboxVerb(...args, wait, true);
     else if (wait) result = await this.runnerHost.runSandboxVerb(...args, true);
     else result = await this.runnerHost.runSandboxVerb(...args);

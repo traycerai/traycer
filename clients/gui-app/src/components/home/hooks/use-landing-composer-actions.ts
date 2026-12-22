@@ -865,6 +865,14 @@ function supportsOpeningIntent(hostId: string): boolean {
   return create?.major === 1 && create.minor >= 7;
 }
 
+function usesOpeningProtocol(
+  hostId: string,
+  hasMessage: boolean,
+  browserWithoutLocks: boolean,
+): boolean {
+  return supportsOpeningIntent(hostId) && (hasMessage || browserWithoutLocks);
+}
+
 function syncLandedHandoffFromCreateResponse(input: {
   readonly response: CreateEpicResponseV17;
   readonly activeHostId: string;
@@ -920,7 +928,25 @@ interface StartedLandingArgs extends LandingComposerSubmitArgs {
   readonly introAtSend: LandingDraftIntro | null;
   readonly accountContext: AccountContext;
   readonly desktopAtPress: boolean;
+  readonly browserWithoutLocks: boolean;
   readonly originalEpoch: string | null | undefined;
+}
+
+// Choose before uploads. Losing a grant or the manager later must
+// leave a protected Send for Retry, never issue an ordinary create.
+function landingStorageAtPress(): Pick<
+  StartedLandingArgs,
+  "desktopAtPress" | "browserWithoutLocks"
+> {
+  const desktopAtPress =
+    desktopLandingSends() || accountPreferencesServedByMainProcess();
+  return {
+    desktopAtPress,
+    browserWithoutLocks:
+      !desktopAtPress &&
+      !desktopUndeliveredSends() &&
+      !supportsExclusiveDraftWrites(),
+  };
 }
 
 interface FinalizeLandingSubmissionInput {
@@ -1818,7 +1844,17 @@ export function useLandingComposerActions(
           return true;
         };
         const scope = { hostId: activeHostId, userId, epicId };
+        let negotiatedOpening = false;
         let intentOpening = false;
+        const releasePick = (): void => {
+          if (negotiatedOpening)
+            updateLandingOpeningPick(
+              workspaceContext,
+              clientActionId,
+              "release",
+            );
+          else clearConsumedLandingWorktreeIntent(workspaceContext);
+        };
         const keepUnanswered = (): void => {
           if (!finish()) return;
           if (sameSendingAccount() && !clearPassed())
@@ -1872,7 +1908,7 @@ export function useLandingComposerActions(
                 discardRetiredLandingEpic({ epicId, chatId });
               } else if (outcome === "landed") {
                 useFirstTaskGuideStore.getState().dismiss();
-                clearConsumedLandingWorktreeIntent(workspaceContext);
+                releasePick();
                 markEpicCreatedThisSession(epicId, activeHostId);
                 seedRecovery.run?.();
                 placeLandedEpic(settlement);
@@ -2003,8 +2039,12 @@ export function useLandingComposerActions(
               activeHostId,
             );
             taskEnvironmentAtDispatch = taskEnvironment;
-            intentOpening =
-              initialMessage !== null && supportsOpeningIntent(activeHostId);
+            negotiatedOpening = usesOpeningProtocol(
+              activeHostId,
+              initialMessage !== null,
+              args.browserWithoutLocks,
+            );
+            intentOpening = negotiatedOpening && !args.browserWithoutLocks;
             const stopUnissued = (notify: (() => void) | null): void => {
               const ownsOutcome = finish();
               try {
@@ -2024,11 +2064,35 @@ export function useLandingComposerActions(
                 draftRuntimeRegistry.complete(attempt);
               }
             };
+            const ordinarySendCurrent = (): boolean => {
+              const lifetime = workspaceContext.draftLifetime;
+              return (
+                lifetime?.owner === userId &&
+                draftOwnerLifetimeCurrent(lifetime) &&
+                unresolvedOpeningRefusal(attempt.draftId) === null &&
+                selectInitialChatHandoff(
+                  useInitialChatHandoffStore.getState(),
+                  scope,
+                )?.opening === undefined
+              );
+            };
             const prepareHandoff = (): boolean => {
-              if (!intentOpening)
+              if (!negotiatedOpening)
                 return savedInitialChatHandoff(taskEnvironment, undefined);
-              if (openingCanSettle(workspaceContext.draftLifetime, userId))
-                return true;
+              if (intentOpening) {
+                if (openingCanSettle(workspaceContext.draftLifetime, userId))
+                  return true;
+              } else if (
+                ordinarySendCurrent() &&
+                sendsAsQueueOwner(submitClient, userId) &&
+                updateLandingOpeningPick(
+                  workspaceContext,
+                  clientActionId,
+                  "bind",
+                )
+              ) {
+                return savedInitialChatHandoff(taskEnvironment, undefined);
+              }
               stopUnissued(reportMessageNotSaved);
               return false;
             };
@@ -2165,7 +2229,9 @@ export function useLandingComposerActions(
                 ? undefined
                 : currentStagedIssue;
             const currentOpeningPress = (): boolean =>
-              openingCanSettle(workspaceContext.draftLifetime, userId) &&
+              (intentOpening
+                ? openingCanSettle(workspaceContext.draftLifetime, userId)
+                : ordinarySendCurrent()) &&
               sameSendingAccount() &&
               sendsAsQueueOwner(submitClient, userId) &&
               !clearPassed() &&
@@ -2211,20 +2277,10 @@ export function useLandingComposerActions(
                   ).filter((hash) => !bare.has(hash));
                   const pick = workspaceContext.stagedPick;
                   if (
-                    pick !== null &&
-                    !(
-                      workspaceContext.lifetime.accountId !== null &&
-                      accountPreferencesServedByMainProcess()
-                    ) &&
-                    !updateOpeningPick(
-                      workspaceContext.lifetime,
-                      pick.key,
-                      pick.intent,
-                      {
-                        kind: "bind",
-                        revision: pick.revision,
-                        actionId: clientActionId,
-                      },
+                    !updateLandingOpeningPick(
+                      workspaceContext,
+                      clientActionId,
+                      "bind",
                     )
                   ) {
                     stopUnissued(reportMessageNotSaved);
@@ -2268,16 +2324,15 @@ export function useLandingComposerActions(
               deadline,
               deadlineOwnsOutcome: ownsDeadline,
               repairSignal,
-              issueCurrent: intentOpening
+              issueCurrent: negotiatedOpening
                 ? () => {
                     const live = selectInitialChatHandoff(
                       useInitialChatHandoffStore.getState(),
                       scope,
                     );
                     return (
-                      live?.opening !== undefined &&
-                      !live.opening.committed &&
-                      live.clientActionId === clientActionId &&
+                      live?.clientActionId === clientActionId &&
+                      (!intentOpening || live.opening?.committed === false) &&
                       live.hostId === activeHostId &&
                       currentOpeningPress()
                     );
@@ -2350,22 +2405,7 @@ export function useLandingComposerActions(
               // The server accepted the exact staged worktree intent. Failed
               // preparation and rejected create paths leave it intact for retry.
               useFirstTaskGuideStore.getState().dismiss();
-              if (intentOpening && workspaceContext.stagedPick !== null) {
-                const pick = workspaceContext.stagedPick;
-                if (
-                  !(
-                    workspaceContext.lifetime.accountId !== null &&
-                    accountPreferencesServedByMainProcess()
-                  )
-                )
-                  updateOpeningPick(
-                    workspaceContext.lifetime,
-                    pick.key,
-                    pick.intent,
-                    { kind: "release", actionId: clientActionId },
-                  );
-              } else if (!intentOpening)
-                clearConsumedLandingWorktreeIntent(workspaceContext);
+              releasePick();
               // Re-anchor the create-race window on COMPLETION - see the terminal
               // flow's copy for why. This flow needs it most: the tab is opened
               // below, INSIDE this handler, so a create slower than the window
@@ -2547,7 +2587,7 @@ export function useLandingComposerActions(
                       draftRuntimeRegistry.complete(attempt);
                       return;
                     }
-                    clearConsumedLandingWorktreeIntent(workspaceContext);
+                    releasePick();
                     // Re-anchored HERE rather than left at its submit-time stamp: the
                     // poll can run for a minute, and the marker's window is what
                     // keeps the opening session on the create host.
@@ -2987,8 +3027,7 @@ export function useLandingComposerActions(
         runtime.setSnapshot(editorContent, runtime.store.getState().selection);
       }
       let releaseAttemptUpload = (): void => {};
-      const desktopAtPress =
-        desktopLandingSends() || accountPreferencesServedByMainProcess();
+      const storage = landingStorageAtPress();
       const newBotDetailed = submittedBotDetailedView(draftId);
       const originalEpoch = draftOwnershipEpochAtPress(draftId);
       const attempt = runtime.startSubmission(
@@ -3011,7 +3050,7 @@ export function useLandingComposerActions(
         ...args,
         draftId,
         originalEpoch,
-        desktopAtPress,
+        ...storage,
         // Neither a sync nor a subscription picker change while images upload
         // may redirect the first message.
         introAtSend: introDraftMarker(draftId),
@@ -4380,6 +4419,26 @@ function rememberLandingWorktreeIntent(
       .getState()
       .setEpicIntent(epicId, workspaceContext.hostId, worktreeIntent, now);
   });
+}
+
+function updateLandingOpeningPick(
+  { lifetime, stagedPick }: LandingWorkspaceContext,
+  actionId: string,
+  kind: "bind" | "release",
+): boolean {
+  if (
+    stagedPick === null ||
+    (lifetime.accountId !== null && accountPreferencesServedByMainProcess())
+  )
+    return true;
+  return updateOpeningPick(
+    lifetime,
+    stagedPick.key,
+    stagedPick.intent,
+    kind === "bind"
+      ? { kind, revision: stagedPick.revision, actionId }
+      : { kind, actionId },
+  );
 }
 
 function clearConsumedLandingWorktreeIntent(

@@ -270,6 +270,13 @@ describe("composer draft store hydration", () => {
         hostId: "host-a",
         retract: false,
       });
+    const issued =
+      useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId];
+    expect(issued?.receiptId).toBeTypeOf("string");
+    expect(issued).toMatchObject({
+      hostId: "host-a",
+      retract: false,
+    });
     const receiptKey = phoneDraftRowKey(
       STORAGE_KEY,
       "user-hydration",
@@ -288,7 +295,7 @@ describe("composer draft store hydration", () => {
 
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
-    ).toEqual({ hostId: "host-a", retract: false });
+    ).toEqual(issued);
   });
 
   // The store persists whatever id a row carries on its next write, so a
@@ -463,7 +470,10 @@ describe("composer draft store: pending submitted draft retract entries", () => 
 
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
-    ).toEqual({ hostId: "host-a", retract: true });
+    ).toMatchObject({
+      hostId: "host-a",
+      retract: true,
+    });
   });
 
   it("offers a delete and a retract to their host only after persistence", async () => {

@@ -26,7 +26,7 @@ export interface UseComposerPickerItemsParams {
   readonly currentEpicId: string | null;
   /**
    * The chat this composer writes to, `null` where there is none yet. The
-   * @-menu leaves its own bot out of Bots (see `useMentionItems`).
+   * @-menu leaves the chat itself out (see `useMentionItems`).
    */
   readonly currentChatId: string | null;
   // Whether this composer is the active/focused one. Gates the eager

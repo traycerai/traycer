@@ -1,8 +1,5 @@
 /// <reference types="node" />
-import {
-  installFakeWebLocks,
-  type FakeWebLocks,
-} from "../test-support/fake-web-locks";
+import { installFakeWebLocks } from "../test-support/fake-web-locks";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -96,7 +93,6 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 }));
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
-import { setMobileApp } from "@/lib/mobile-app";
 import { persistKey, recordMapStorageKey } from "@/lib/persist/keys";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
@@ -244,10 +240,9 @@ function installIndexedDB(args: {
 let localStorageMock: Storage;
 let sessionStorageMock: Storage;
 let reloadSpy: Mock<() => void>;
-let webLocks: FakeWebLocks;
 
 beforeEach(() => {
-  webLocks = installFakeWebLocks();
+  const webLocks = installFakeWebLocks();
   onTestFinished(webLocks.restore);
   drainActiveDesktopPerWindowProjection.mockClear();
   drainDesktopTabsPersistence.mockClear();
@@ -287,9 +282,9 @@ afterEach(() => {
 });
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
-  it("clears the durable draft and reloads in the installed phone app without Web Locks", async () => {
-    setMobileApp(true);
-    onTestFinished(() => setMobileApp(false));
+  it("clears the durable draft and reloads when the browser has no Web Locks API", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
     const { phoneDraftLifetimeKey, availablePhoneDraftLifetime } =
       await import("../phone-draft-journal");
     const key = recordMapStorageKey(
@@ -297,7 +292,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
       "owner",
     );
     localStorageMock.setItem(key, "unsent");
-    webLocks.remove();
+    locks.remove();
     await clearAllPersistedStores({ hostClear: null });
     expect(localStorageMock.getItem(key)).toBeNull();
     expect(localStorageMock.getItem(phoneDraftLifetimeKey)).toEqual(
@@ -309,10 +304,10 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("queues a phone app save behind Clear without Web Locks", async () => {
-    setMobileApp(true);
-    onTestFinished(() => setMobileApp(false));
-    webLocks.remove();
+  it("keeps a save arriving during Clear behind its sweep without Web Locks", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    locks.remove();
     const { withAccountStorageLock } = await import("../account-storage-lock");
     const { phoneDraftLifetimeKey } = await import("../phone-draft-journal");
     const key = persistKey("composer-drafts-by-task");
@@ -341,12 +336,14 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
   it.each(["denied", "quota"])(
     "leaves the durable draft intact when Clear admission is %s",
     async (failure) => {
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
       const key = recordMapStorageKey(
         persistKey("composer-drafts-by-task"),
         "owner",
       );
       localStorageMock.setItem(key, "unsent");
-      if (failure === "denied") webLocks.refuseRequests();
+      if (failure === "denied") locks.refuseRequests();
       if (failure === "quota") {
         const write = localStorageMock.setItem.bind(localStorageMock);
         vi.spyOn(localStorageMock, "setItem").mockImplementation(
@@ -402,6 +399,8 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
   });
 
   it("keeps the pre-Clear writer out even when its pending lock request resumes after the sweep", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
     const { PhoneDraftJournal, phoneDraftChange, phoneDraftRowKey } =
       await import("../phone-draft-journal");
     const name = persistKey("composer-drafts-by-task");
@@ -563,20 +562,6 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     // Seven seeded prefix keys are swept; the resume clear also removes its
     // presence hint after the prefix sweep.
     expect(order.filter((e) => e.includes("removeItem")).length).toBe(8);
-  });
-
-  it("refuses a browser clear before touching host or local state without Web Locks", async () => {
-    webLocks.remove();
-    const hostClear = vi.fn(() => Promise.resolve());
-
-    await expect(clearAllPersistedStores({ hostClear })).rejects.toThrow(
-      "This browser can't safely clear saved drafts.",
-    );
-
-    expect(hostClear).not.toHaveBeenCalled();
-    expect(resetTabRecoveryHistory).not.toHaveBeenCalled();
-    expect(localStorageMock.getItem("traycer-gui-app:settings")).toBe("{}");
-    expect(reloadSpy).not.toHaveBeenCalled();
   });
 
   it("awaits `hostClear` BEFORE sweeping (a rejecting clear aborts the sweep + reload)", async () => {

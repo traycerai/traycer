@@ -194,7 +194,7 @@ export class PhoneDraftCommits {
     this.running = true;
     let inline = true;
     let refused: Error | undefined;
-    void requireAccountStorageLock(() => {
+    const commit = () => {
       try {
         this.commitGranted();
       } catch (error) {
@@ -212,7 +212,10 @@ export class PhoneDraftCommits {
               ? error
               : new Error("Draft write failed", { cause: error });
       }
-    }).catch(() => this.refuse());
+    };
+    void requireAccountStorageLock((turn) => turn("save", commit)).catch(() =>
+      this.refuse(),
+    );
     inline = false;
     if (refused !== undefined) throw refused;
   }

@@ -13,22 +13,25 @@ export interface OrderedFrameThread {
  * changes. Only deleting a thread moves the later numbers down. Where an anchor
  * sits in its page plays no part: the comment list orders by that.
  */
+export function orderFrameThreads(
+  threads: readonly CommentThreadWire[],
+): readonly OrderedFrameThread[] {
+  return [...threads]
+    .sort(byCreation)
+    .map((thread, index): OrderedFrameThread => ({
+      thread,
+      number: index + 1,
+    }));
+}
+
 export function useOrderedFrameThreads(
   epicId: string,
   artifactId: string,
   artifactType: "canvas" | "html",
-) {
+): readonly OrderedFrameThread[] | null {
   const threads = useFrameCommentThreads(epicId, artifactId, artifactType);
   return useMemo(
-    () =>
-      threads === null
-        ? null
-        : [...threads]
-            .sort(byCreation)
-            .map((thread, index): OrderedFrameThread => ({
-              thread,
-              number: index + 1,
-            })),
+    () => (threads === null ? null : orderFrameThreads(threads)),
     [threads],
   );
 }

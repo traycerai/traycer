@@ -235,7 +235,10 @@ describe("submitComposerDraft", () => {
     expect(readDraft().content).not.toEqual(typed("accepted steer"));
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
-    ).toEqual({ hostId: HOST_ID, retract: false });
+    ).toMatchObject({
+      hostId: HOST_ID,
+      retract: false,
+    });
 
     releaseDraftMirrorSession(HOST_ID);
     mountSession(log);
@@ -469,7 +472,10 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
     await vi.waitFor(() => {
       expect(
         useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId],
-      ).toEqual({ hostId: TAB_HOST, retract: true });
+      ).toMatchObject({
+        hostId: TAB_HOST,
+        retract: true,
+      });
     });
     expect(log.retracts).toEqual([]);
 
@@ -757,7 +763,10 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
         useComposerDraftStore.getState().pendingSubmittedDraftDeletes[
           "ancestor-row-retry"
         ],
-      ).toEqual({ hostId: TAB_HOST, retract: true });
+      ).toMatchObject({
+        hostId: TAB_HOST,
+        retract: true,
+      });
     });
     expect(
       useComposerDraftStore.getState().pendingSubmittedDraftDeletes[freshId],

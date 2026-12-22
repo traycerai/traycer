@@ -279,6 +279,33 @@ export function profileSignInReconnects(profile: ProviderProfile): boolean {
   );
 }
 
+export const profilePickerSections = [
+  "At limit",
+  "Needs sign-in",
+  "Disabled",
+] as const;
+export type ProfilePickerSection = (typeof profilePickerSections)[number];
+
+/** Where the model picker lists an account it cannot use as it is; null lists it with the usable ones. */
+export function profilePickerSection(
+  profile: ProviderProfile,
+): ProfilePickerSection | null {
+  if (!profile.enabled) return "Disabled";
+  if (profileSignInWithheld(profile)) return null;
+  if (profileSignInReconnects(profile)) return "Needs sign-in";
+  // A cap on one model family leaves the account usable on other models.
+  if (
+    profile.rateLimitStatus === "hard_limit" &&
+    (profile.rateLimitLimitedScopes === null ||
+      profile.rateLimitLimitedScopes.some(
+        (scope) => scope.severity === "hard_limit" && scope.family === null,
+      ))
+  ) {
+    return "At limit";
+  }
+  return null;
+}
+
 /** Semantic identity of a rendered inventory row, shared across both surfaces. */
 export function profileInventoryAttributes(profile: ProviderProfile) {
   return {

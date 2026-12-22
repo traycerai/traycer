@@ -47,16 +47,44 @@ const SPEC: ArtifactProjection = {
   status: null,
   createdManually: false,
 };
+const PROJECTED_ARTIFACTS: readonly ArtifactProjection[] = [
+  SPEC,
+  {
+    ...SPEC,
+    id: "artifact-html",
+    kind: "html",
+    folderName: "nested-html",
+    parentId: SPEC.id,
+  },
+  {
+    ...SPEC,
+    id: "artifact-canvas",
+    kind: "canvas",
+    folderName: "nested-canvas",
+    parentId: "artifact-html",
+  },
+  { ...SPEC, id: "child", folderName: "child", parentId: "artifact-html" },
+  { ...SPEC, id: "loose", layout: "file", relativePath: "notes/readme.md" },
+  { ...SPEC, id: "first", folderName: "duplicate", parentId: "artifact-html" },
+  { ...SPEC, id: "second", folderName: "duplicate", parentId: "artifact-html" },
+];
 const EPIC_HANDLE = {
+  epicId: OPEN_EPIC_ID,
   store: {
     getState: () => ({
-      artifacts: { byId: { [ARTIFACT_ID]: SPEC }, allIds: [ARTIFACT_ID] },
+      artifacts: {
+        byId: Object.fromEntries(
+          PROJECTED_ARTIFACTS.map((artifact) => [artifact.id, artifact]),
+        ),
+        allIds: PROJECTED_ARTIFACTS.map((artifact) => artifact.id),
+      },
     }),
     subscribe: vi.fn(),
   },
 };
 
 const mocks = vi.hoisted(() => ({
+  toast: vi.fn(),
   navigate: vi.fn(),
   workspaceRequest:
     vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
@@ -72,6 +100,8 @@ const mocks = vi.hoisted(() => ({
     (args: FetchWorkspaceFileExistsArgs) => Promise<boolean>
   >(() => Promise.resolve(true)),
 }));
+
+vi.mock("sonner", () => ({ toast: mocks.toast }));
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
@@ -123,6 +153,7 @@ function cloudServedScope(
 
 beforeEach(() => {
   window.localStorage.clear();
+  mocks.toast.mockReset();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useWorkspaceFileRevealStore.setState({ targetsByKey: {} }, true);
   mocks.navigate.mockReset();
@@ -188,15 +219,20 @@ function previewTileContentId(tabId: string): string | null {
 }
 
 describe("chat links in a chat read from Traycer cloud", () => {
-  it("opens an artifact link from the task's projection and asks the computer nothing, when the computer is unreachable", async () => {
-    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+  const root = `/repo/epics/${OPEN_EPIC_ID}/artifacts`;
+  const bundle = `${root}/some-spec/nested-html`;
+
+  function clickArtifactLink(path: string, offline: boolean): string {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab(OPEN_EPIC_ID, "Epic");
     renderProvider(
       tabId,
-      true,
+      offline,
       <LinkButton
         label="Open artifact"
         link={{
-          path: ARTIFACT_LINK_PATH,
+          path,
           line: null,
           col: null,
           isDirectory: false,
@@ -204,19 +240,57 @@ describe("chat links in a chat read from Traycer cloud", () => {
         }}
       />,
     );
-
     fireEvent.click(screen.getByRole("button", { name: "Open artifact" }));
+    return tabId;
+  }
 
-    await waitFor(() => {
-      expect(
-        mocks.openProjectedSidebarNodeInTabWhenAvailable,
-      ).toHaveBeenCalledTimes(1);
-    });
-    const openArgs =
-      mocks.openProjectedSidebarNodeInTabWhenAvailable.mock.calls[0][0];
-    expect(openArgs.nodeId).toBe(ARTIFACT_ID);
+  it.each([
+    [ARTIFACT_LINK_PATH, ARTIFACT_ID],
+    [`${bundle}/assets/app.js`, "artifact-html"],
+    [`${bundle}/nested-canvas/canvas.json`, "artifact-canvas"],
+    [`${bundle}/child/index.md`, "child"],
+    [`${root}/notes/readme.md`, "loose"],
+  ] as const)("opens the offline projection for %s", (path, expectedId) => {
+    const tabId = clickArtifactLink(path, true);
+    expect(
+      mocks.openProjectedSidebarNodeInTabWhenAvailable.mock.calls.map(
+        ([args]) => args.nodeId,
+      ),
+    ).toEqual([expectedId]);
+    expect(previewTileContentId(tabId)).toBeNull();
     expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
     expect(mocks.workspaceRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    `${root}/missing/index.md`,
+    "/repo/epics/epic-other/artifacts/some-spec/nested-html/assets/app.js",
+    `${bundle}/duplicate/index.md`,
+    `${bundle}/child/unowned.txt`,
+  ])(
+    "reports an offline path with no unique owner in this task (%s)",
+    (path) => {
+      const tabId = clickArtifactLink(path, true);
+      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
+      expect(previewTileContentId(tabId)).toBeNull();
+      expect(
+        mocks.openProjectedSidebarNodeInTabWhenAvailable,
+      ).not.toHaveBeenCalled();
+      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
+      expect(mocks.workspaceRequest).not.toHaveBeenCalled();
+    },
+  );
+
+  it("respects a denial even when the same path is projected", async () => {
+    mocks.resolveArtifactByPath.mockRejectedValue(new Error("denied"));
+    const tabId = clickArtifactLink(`${root}/some-spec/index.md`, false);
+    await waitFor(() => {
+      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
+    });
+    expect(previewTileContentId(tabId)).toBeNull();
+    expect(
+      mocks.openProjectedSidebarNodeInTabWhenAvailable,
+    ).not.toHaveBeenCalled();
   });
 
   it("opens a workspace file link's tile without probing the computer, when the computer is unreachable", async () => {

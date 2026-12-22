@@ -212,6 +212,8 @@ export function useDraftInventoryActions(
         if (!outcome.deleted) {
           if (outcome.busy === true) {
             toast("This draft is still saving. Delete it once it's done.");
+          } else if (row.kind === "chat") {
+            toast("Couldn’t verify this draft. It wasn’t deleted.");
           }
           return;
         }
@@ -238,16 +240,29 @@ export function useDraftInventoryActions(
                 expiry?.expire();
                 return;
               }
-              if (!undo(takeWritePress())) {
-                expiry?.expire();
-                toast("Undo skipped. You typed something new here.");
-                return;
-              }
-              expiry?.release();
-              Analytics.getInstance().track(AnalyticsEvent.DraftDeleteUndone, {
-                surface,
-                draft_kind,
-              });
+              const undoPress = takeWritePress();
+              const finishUndo = (restored: boolean) => {
+                if (!restored) {
+                  expiry?.expire();
+                  toast("Undo skipped. You typed something new here.");
+                  return;
+                }
+                expiry?.release();
+                Analytics.getInstance().track(
+                  AnalyticsEvent.DraftDeleteUndone,
+                  {
+                    surface,
+                    draft_kind,
+                  },
+                );
+              };
+              const restored = undo(undoPress);
+              if (restored instanceof Promise) {
+                void restored.then((saved) => {
+                  if (writePressEnded(undoPress)) expiry?.expire();
+                  else finishUndo(saved);
+                });
+              } else finishUndo(restored);
             },
           },
         });
@@ -307,6 +322,7 @@ function deleteDraftRow(
         draftId: row.id,
         ownerHostId: row.ownerHostId,
         foreign: row.foreign,
+        deleteWitness: row.deleteWitness ?? null,
       },
       ownerClient,
     );

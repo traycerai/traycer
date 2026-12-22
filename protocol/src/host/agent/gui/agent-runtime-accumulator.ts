@@ -1,3 +1,4 @@
+import { canCarryDeferredTrigger } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   InterviewErroredEvent,
   InterviewResolvedEvent,
@@ -863,6 +864,8 @@ export function accumulateEvent(
       const block = blocks[at];
       if (
         block === undefined ||
+        (block.type === "tool_call" &&
+          block.deferredTriggerProposal !== undefined) ||
         (block.type !== "tool_call" &&
           block.type !== "approval" &&
           block.type !== "file_change")
@@ -1027,6 +1030,7 @@ export function accumulateEvent(
     case "tool_call.started": {
       const startedAt = event.startedAt ?? event.timestamp;
       const existing = findBlockOfType(blocks, event.blockId, "tool_call");
+      if (existing?.deferredTriggerProposal !== undefined) return blocks;
       if (existing) {
         const updated = {
           ...existing,
@@ -1088,10 +1092,29 @@ export function accumulateEvent(
     }
 
     case "tool_call.completed": {
+      // Host-built events can reach the accumulator before wire validation.
+      const deferred =
+        event.deferredTriggerProposal !== undefined &&
+        canCarryDeferredTrigger(event)
+          ? event.deferredTriggerProposal
+          : undefined;
       const existing = findBlockOfType(blocks, event.blockId, "tool_call");
       if (existing) {
+        // A replay cannot turn an established card back into a waiting one.
+        if (
+          deferred !== undefined &&
+          (existing.error !== null || !canCarryDeferredTrigger(existing))
+        )
+          return blocks;
+        if (
+          existing.deferredTriggerProposal !== undefined &&
+          (existing.deferredTriggerProposal.state !== "waiting" ||
+            event.triggerProposal === undefined)
+        )
+          return blocks;
+        const { deferredTriggerProposal: _deferred, ...previous } = existing;
         const updated = {
-          ...existing,
+          ...previous,
           status: "completed" as const,
           parentBlockId: resolveParentBlockId(event, existing),
           timestamp: event.timestamp,
@@ -1126,6 +1149,9 @@ export function accumulateEvent(
           ...(event.triggerProposal === undefined
             ? {}
             : { triggerProposal: event.triggerProposal }),
+          ...(deferred === undefined
+            ? {}
+            : { deferredTriggerProposal: deferred }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1195,6 +1221,9 @@ export function accumulateEvent(
           ...(event.triggerProposal === undefined
             ? {}
             : { triggerProposal: event.triggerProposal }),
+          ...(deferred === undefined
+            ? {}
+            : { deferredTriggerProposal: deferred }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,
@@ -1217,6 +1246,7 @@ export function accumulateEvent(
 
     case "tool_call.errored": {
       const existing = findBlockOfType(blocks, event.blockId, "tool_call");
+      if (existing?.deferredTriggerProposal !== undefined) return blocks;
       if (existing) {
         const updated = {
           ...existing,

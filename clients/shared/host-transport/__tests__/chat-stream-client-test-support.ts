@@ -19,7 +19,11 @@ export class StubStreamSession implements IStreamSession {
 
   constructor(private readonly version: SchemaVersion | null) {}
 
-  sendClientFrame(): void {}
+  readonly sent: StreamFrameEnvelope[] = [];
+
+  sendClientFrame(frame: StreamFrameEnvelope): void {
+    this.sent.push(frame);
+  }
 
   onServerFrame(handler: ServerFrameHandler): void {
     this.serverFrameHandler = handler;

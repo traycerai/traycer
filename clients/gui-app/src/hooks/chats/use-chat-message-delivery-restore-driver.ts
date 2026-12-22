@@ -19,7 +19,10 @@ import {
   freezeWithdrawnOpening,
   refreshInitialHandoff,
   sameWithdrawnOpening,
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
   type InitialChatHandoff,
+  type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -82,6 +85,46 @@ interface ChatMessageDeliveryRestoreDriverOptions {
   readonly waitingForFollowUps: boolean;
 }
 
+// The persisted key omits the host. An incomplete identity cannot prove
+// that the withdrawal belongs to a different message.
+function identifiedHandoff(
+  row: InitialChatHandoff,
+  scope: InitialChatHandoffScope,
+): boolean {
+  return (
+    row.userId === scope.userId &&
+    row.hostId === scope.hostId &&
+    row.epicId === scope.epicId &&
+    Boolean(row.chatId) &&
+    typeof row.messageId === "string" &&
+    row.messageId.length > 0
+  );
+}
+
+// A receipt replay skips the merge. Re-read the durable handoff at every
+// admission and settlement check, including inside the document queue.
+function ordinaryWithdrawal(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  messageId: string,
+): boolean {
+  const held = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scope,
+  );
+  if (held?.opening && held.messageId === messageId) return false;
+  const row = refreshInitialHandoff(scope, false);
+  if (row === null) return true;
+  if (row === undefined || !identifiedHandoff(row, scope)) return false;
+  if (row.messageId !== messageId) return true;
+  const queued = row.followUps?.length;
+  return (
+    row.chatId === chatId &&
+    row.opening === undefined &&
+    (row.followUps === undefined || queued === 0)
+  );
+}
+
 export function useChatMessageDeliveryRestoreDriver(
   options: ChatMessageDeliveryRestoreDriverOptions,
 ): void {
@@ -124,14 +167,15 @@ export function useChatMessageDeliveryRestoreDriver(
     const scope = { hostId, epicId, userId: profileUserId };
     const { messageId, revision } = restoration;
     const desktop = desktopLandingSends();
+    const ordinary = !desktop && !supportsExclusiveDraftWrites();
     const ownsDraft = (): boolean =>
       desktop ||
-      (supportsExclusiveDraftWrites() &&
+      ((ordinary || supportsExclusiveDraftWrites()) &&
         lifetime?.owner === claim.accountId &&
         draftOwnerLifetimeCurrent(lifetime));
     if (!ownsDraft()) return;
     let active = true;
-    const current = (): boolean => {
+    const currentDelivery = (): boolean => {
       const live = handle.store.getState();
       const target = draftTarget.resolve();
       const delivery = live.messageDelivery;
@@ -151,8 +195,14 @@ export function useChatMessageDeliveryRestoreDriver(
         delivery.state.phase === "withdrawn"
       );
     };
+    const current = (): boolean => {
+      if (!currentDelivery()) return false;
+      if (!ordinary) return true;
+      return ordinaryWithdrawal(scope, chatId, messageId) && ownsDraft();
+    };
     let frozen: InitialChatHandoff | null | undefined;
     const merge = (draft: JsonContent): JsonContent | null => {
+      if (ordinary) return mergedIntoDraft(restoration.content, draft);
       frozen = freezeWithdrawnOpening(scope, chatId, messageId);
       if (frozen === undefined) return null;
       const queued = frozen?.followUps;
@@ -163,7 +213,7 @@ export function useChatMessageDeliveryRestoreDriver(
     };
     const settle = (result: ComposerDraftRestore): void => {
       if (result === "refused" || !current()) return;
-      const row = refreshInitialHandoff(scope, true);
+      const row = ordinary ? null : refreshInitialHandoff(scope, true);
       if (row === undefined) return;
       if (
         row?.opening &&
@@ -192,9 +242,12 @@ export function useChatMessageDeliveryRestoreDriver(
         });
     };
     if (!desktop) {
-      void restoreBrowserComposerDraft(address, merge, claim, current).then(
-        settle,
-      );
+      void restoreBrowserComposerDraft(
+        address,
+        merge,
+        claim,
+        ordinary ? { ordinaryDeliveryCurrent: current } : current,
+      ).then(settle);
       return () => {
         active = false;
       };
