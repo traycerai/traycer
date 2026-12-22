@@ -676,7 +676,7 @@ describe("organization dialogs", () => {
       return user;
     }
 
-    it("can still be recoloured: its name was free before Factory was listed as a system label", async () => {
+    it("allows a custom label named Factory", async () => {
       state.view.catalog = [
         label({ ownerId: "user-1", labelId: "factory", name: "Factory" }),
       ];
@@ -697,24 +697,20 @@ describe("organization dialogs", () => {
       });
     });
 
-    it("is refused to another label that is renamed to it", async () => {
+    it("allows another label to be renamed to Factory", async () => {
       state.view.catalog = [
         label({ ownerId: "user-1", labelId: "docs", name: "Docs" }),
       ];
       const user = await openLabelEditor("Docs");
 
       await user.clear(screen.getByLabelText("Name"));
-      await user.type(screen.getByLabelText("Name"), "factory");
-
-      expect(
-        screen.getByText(
-          "This name belongs to a system label. Choose another name.",
-        ),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
-      ).toBe(true);
-      expect(state.command).not.toHaveBeenCalled();
+      await user.type(screen.getByLabelText("Name"), "Factory");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+      expect(state.command.mock.calls[0]?.[0]).toMatchObject({
+        kind: "catalog",
+        command: { operation: "update", labelId: "docs", name: "Factory" },
+      });
     });
   });
 

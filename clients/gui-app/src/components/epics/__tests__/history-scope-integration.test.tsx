@@ -217,6 +217,7 @@ vi.mock("@/hooks/home/use-history-query", () => ({
         worktreesByEpicId: new Map(),
         completeness: testState.completeness,
         chatHostFilterUnsupported: testState.chatHostFilterUnsupported,
+        filterUnsupported: null,
         hostRequiresCloudToList: testState.hostRequiresCloudToList,
       },
       sort: params.search.sort,

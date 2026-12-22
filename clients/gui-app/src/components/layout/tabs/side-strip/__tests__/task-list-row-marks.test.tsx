@@ -174,8 +174,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 
 vi.mock("../use-task-list-environments", async () => {
   const { taskListEnvironments } = await import("../task-list-grouping");
+  const environments = taskListEnvironments([], []);
   return {
-    useTaskListEnvironments: () => taskListEnvironments([], []),
+    useTaskListEnvironments: () => environments,
+    useTaskListEnvironmentsRead: () => ({ environments, answered: true }),
   };
 });
 

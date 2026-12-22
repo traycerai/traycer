@@ -81,17 +81,24 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 // Keep that unrelated presentation branch inert at its host-query boundary so
 // these tests continue to cover the real menu guards without fabricating a
 // runtime provider for an unconnected host.
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
+  const emptyResult = () => ({
     tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set(),
+    homeAnsweredTaskIds: new Set(),
     localHomedTaskIds: new Set(),
     isFetching: false,
     isPending: false,
     error: null,
     refetch: () => Promise.resolve(),
     refetchBatches: [],
-  }),
-}));
+  });
+  return {
+    useEpicGetTaskContexts: emptyResult,
+    useEpicGetTaskContextsForClient: emptyResult,
+  };
+});
 
 // The appearance submenu reads the query client to look for task contexts the
 // tab strip already cached, so the menu needs the provider the app always has.

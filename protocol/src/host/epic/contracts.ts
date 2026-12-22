@@ -89,6 +89,7 @@ import {
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
   getTaskContextsResponseSchemaPre16,
+  getTaskContextsResponseSchemaPre17,
   listTasksRequestSchema,
   listTasksResponseSchema,
   listTasksResponseSchemaPre112,
@@ -387,9 +388,20 @@ export const epicGetTaskContextsV15 = defineRpcContract({
   responseSchema: getTaskContextsResponseSchemaPre16,
 });
 
+// `@1.6` adds the `ownerEnvironmentIdByTaskId` sibling map beside the frozen
+// `tasks` record so context-resolved tasks carry authoritative ownership.
 export const epicGetTaskContextsV16 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaPre17,
+});
+
+// `@1.7` adds `syncPendingTaskIds`: the found tasks whose first upload from the
+// answering computer has not finished.
+export const epicGetTaskContextsV17 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 7 } as const,
   requestSchema: getTaskContextsRequestSchema,
   responseSchema: getTaskContextsResponseSchema,
 });
@@ -400,6 +412,16 @@ export const epicGetTaskContextsUpgradeV15ToV16 = defineUpgradePath<
 >({
   from: epicGetTaskContextsV15.schemaVersion,
   to: epicGetTaskContextsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicGetTaskContextsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicGetTaskContextsV16,
+  typeof epicGetTaskContextsV17
+>({
+  from: epicGetTaskContextsV16.schemaVersion,
+  to: epicGetTaskContextsV17.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
