@@ -1,12 +1,15 @@
 import { useState, type FocusEvent, type KeyboardEvent } from "react";
 
-/** Focus on its way into the row's menu or a dialog it opened, or back out. */
-function isMenuOrDialog(target: EventTarget | null): boolean {
-  return (
-    target instanceof Element &&
-    target.closest('[role="menu"], [role="dialog"], [role="alertdialog"]') !==
-      null
-  );
+const LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"]';
+
+/**
+ * Whether focus is on its way into the row's menu or a dialog it opened, or
+ * back out. The drawer the row itself sits in is a dialog too, and not one.
+ */
+function isLayerOverRow(target: EventTarget | null, trigger: Element): boolean {
+  if (!(target instanceof Element)) return false;
+  const layer = target.closest(LAYER);
+  return layer !== null && layer !== trigger.closest(LAYER);
 }
 
 /**
@@ -38,13 +41,20 @@ export function useUndrawnRowMenuTrigger(menu: {
       },
       // Radix's trigger opens on a pointerdown, which such a click may lack.
       onClick: openMenu,
-      onFocus: ({ relatedTarget }: FocusEvent<HTMLButtonElement>): void => {
-        if (relatedTarget !== null && !isMenuOrDialog(relatedTarget)) {
+      onFocus: (event: FocusEvent<HTMLButtonElement>): void => {
+        const { relatedTarget, currentTarget } = event;
+        if (
+          relatedTarget !== null &&
+          !isLayerOverRow(relatedTarget, currentTarget)
+        ) {
           setRing(true);
         }
       },
-      onBlur: ({ relatedTarget }: FocusEvent<HTMLButtonElement>): void => {
-        if (!open && !isMenuOrDialog(relatedTarget)) setRing(true);
+      onBlur: (event: FocusEvent<HTMLButtonElement>): void => {
+        const { relatedTarget, currentTarget } = event;
+        if (!open && !isLayerOverRow(relatedTarget, currentTarget)) {
+          setRing(true);
+        }
       },
     },
   };

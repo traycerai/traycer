@@ -149,10 +149,12 @@ export function useRowMenuPress(args: {
     },
     onPointerUp: handlePointerEnd,
     onPointerCancel: handlePointerEnd,
-    // Cancels the mouse events and the click a browser makes of the touch.
+    // Cancels the mouse events and the click a browser makes of the touch. A
+    // second finger lifting first leaves the hold spent: the one that opened
+    // the menu may still be down.
     onTouchEnd: (event) => {
       if (!fromSpentHold(event) || !event.cancelable) return;
-      spentRef.current = false;
+      if (event.touches.length === 0) spentRef.current = false;
       event.preventDefault();
     },
     // The click of a pen that sends no touch events. A key or assistive

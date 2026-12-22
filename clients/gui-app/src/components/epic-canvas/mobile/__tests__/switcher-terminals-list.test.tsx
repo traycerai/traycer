@@ -436,7 +436,8 @@ describe("<SwitcherTerminalsList /> rows", () => {
       return subscriptions;
     };
 
-    expect(countFor(2)).toBe(countFor(12));
+    expect(countFor(2)).toBe(1);
+    expect(countFor(12)).toBe(1);
   });
 
   it("lists durable projections a raw terminal.list read cannot see", () => {

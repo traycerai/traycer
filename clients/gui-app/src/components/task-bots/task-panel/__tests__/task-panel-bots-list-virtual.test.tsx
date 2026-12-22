@@ -207,8 +207,9 @@ it("reads the coarse-pointer rule for the row menus once per list", () => {
     }
   };
 
-  // Each row's drag reads it once (`useDragSourceDisabled`); the menus add none.
-  expect(countFor(12) - countFor(2)).toBe(10);
+  // One list read plus one `useDragSourceDisabled` read per row: 3 and 13.
+  expect(countFor(2)).toBe(3);
+  expect(countFor(12)).toBe(13);
 });
 
 beforeEach(() => {

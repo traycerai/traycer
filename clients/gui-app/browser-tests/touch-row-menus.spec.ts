@@ -5,7 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
 interface TerminalRowsWindow extends Window {
   __terminalRowsProbe?: {
@@ -133,7 +133,7 @@ async function rowTapPoints(
 ): Promise<ReadonlyArray<{ readonly x: number; readonly y: number }>> {
   const box = await row.boundingBox();
   if (box === null) throw new Error("touch row has no box");
-  const rightEdge = Math.round(box.x + box.width - 3);
+  const rightEdge = Math.round(box.x + box.width - 1);
   let edgeX = rightEdge;
   if (rowCase.name === "artifact") {
     const add = page.getByTestId("epic-sidebar-add-task-panel-tabs-plan");
@@ -247,6 +247,7 @@ test.describe("coarse pointer rows", () => {
       test(`${rowCase.name}: a tap at the ${pointName} opens ${rowCase.openedId === null ? "nothing" : "its row"}`, async ({
         page,
       }) => {
+        await page.clock.install();
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(rowCase.url);
         const row = page.getByTestId(rowCase.rowTestId).first();
@@ -255,7 +256,16 @@ test.describe("coarse pointer rows", () => {
         const points = await rowTapPoints(page, rowCase, row);
         const point = points.at(pointIndex);
         if (point === undefined) throw new Error("tap point is missing");
-        await touchTapAt(page, point);
+        const pageNow = await page.evaluate(() => Date.now());
+        await page.clock.pauseAt(pageNow + 100);
+        const cdp = await touchStartAt(page, point);
+        await page.clock.runFor(600);
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+        await cdp.detach();
+        await page.clock.runFor(700);
         const { openedId } = rowCase;
         if (openedId === null) {
           expect(await openTileIds(page)).toEqual(before);
@@ -446,6 +456,49 @@ test.describe("coarse pointer rows", () => {
       await endTouch(heldCdp);
     });
 
+    test(`${rowCase.name}: a second finger tapping the row under its open menu never opens the row`, async ({
+      page,
+    }) => {
+      await page.clock.install();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(rowCase.url);
+      const row = page.getByTestId(rowCase.rowTestId).first();
+      await expect(row).toBeVisible();
+      const openedBefore = await openTileIds(page);
+      const box = await row.boundingBox();
+      if (box === null) throw new Error("row has no touch position");
+      const firstPoint = {
+        x: Math.round(box.x + box.width / 2),
+        y: Math.round(box.y + box.height / 2),
+      };
+      const secondPoint = { x: firstPoint.x + 16, y: firstPoint.y };
+      const cdp = await touchStartAt(page, firstPoint);
+      await page.clock.fastForward(700);
+      await expect(menu(page)).toHaveCount(1);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [
+          { ...firstPoint, id: 1 },
+          { ...secondPoint, id: 2 },
+        ],
+      });
+      await expect(menu(page)).toHaveCount(1);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [{ ...secondPoint, id: 2 }],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await cdp.detach();
+      await nextFrames(page, 2);
+      // The open menu takes the row's touches, so that tap is one outside the
+      // menu and may close it.
+      expect(await menu(page).count()).toBeLessThanOrEqual(1);
+      expect(await openTileIds(page)).toEqual(openedBefore);
+    });
+
     test(`${rowCase.name}: Tab and Enter opens its menu with the first item focused`, async ({
       page,
     }) => {
@@ -469,49 +522,139 @@ test.describe("coarse pointer rows", () => {
     });
   }
 
-  test("a touch-opened artifact menu stays ringless through Cancel; Tab restores the ring", async ({
+  for (const rowCase of [
+    {
+      name: "Release plan",
+      url: `${fixture("task-panel-tabs")}?drawer=1&sheet=1&view=artifacts&tree=1`,
+      rowTestId: "epic-sidebar-item-task-panel-tabs-plan",
+      triggerTestId: "epic-sidebar-more-task-panel-tabs-plan",
+    },
+    {
+      name: "Review thread",
+      url: `${fixture("task-panel-tabs")}?drawer=1&sheet=1&view=bots&thread=1&many=0`,
+      rowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
+      triggerTestId: "epic-sidebar-more-task-panel-tabs-thread",
+    },
+  ]) {
+    test(`${rowCase.name}: Cancel in the drawer restores its first Tab focus ring`, async ({
+      page,
+    }) => {
+      await page.clock.install();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(rowCase.url);
+      const sheet = page.getByTestId("mobile-task-panel-drawer");
+      const row = page.getByTestId(rowCase.rowTestId);
+      const trigger = page.getByTestId(rowCase.triggerTestId);
+      await expect(sheet).toBeVisible();
+      await expect(row).toBeVisible();
+      const cdp = await touchStart(page, row);
+      await page.clock.fastForward(700);
+      await expect(menu(page)).toBeVisible();
+      await endTouch(cdp);
+
+      const deleteItem = menu(page).getByRole("menuitem", { name: "Delete" });
+      const deleteBox = await deleteItem.boundingBox();
+      if (deleteBox === null) throw new Error("Delete has no touch position");
+      await touchTapAt(page, {
+        x: Math.round(deleteBox.x + deleteBox.width / 2),
+        y: Math.round(deleteBox.y + deleteBox.height / 2),
+      });
+      const cancel = page.getByRole("button", { name: "Cancel" });
+      await expect(cancel).toBeVisible();
+      const cancelBox = await cancel.boundingBox();
+      if (cancelBox === null) throw new Error("Cancel has no touch position");
+      await touchTapAt(page, {
+        x: Math.round(cancelBox.x + cancelBox.width / 2),
+        y: Math.round(cancelBox.y + cancelBox.height / 2),
+      });
+      await expect(cancel).toBeHidden();
+      expect(
+        await trigger.evaluate((node) =>
+          node.getAttribute("data-row-press-trigger"),
+        ),
+      ).toBe("no-ring");
+      expect(
+        await trigger.evaluate((node) => {
+          const host = node.closest<HTMLElement>(".touch-chrome");
+          if (host === null) throw new Error("row host is missing");
+          return getComputedStyle(host).outlineStyle;
+        }),
+      ).toBe("none");
+
+      let reached = false;
+      let previousFocusWasInsideSheet = false;
+      for (let index = 0; index < 150; index += 1) {
+        previousFocusWasInsideSheet = await sheet.evaluate((node) =>
+          node.contains(document.activeElement),
+        );
+        await page.keyboard.press("Tab");
+        reached = await trigger.evaluate(
+          (node) => node === document.activeElement,
+        );
+        if (reached) break;
+      }
+      expect(reached).toBe(true);
+      expect(previousFocusWasInsideSheet).toBe(true);
+      await expect(trigger).toBeFocused();
+      expect(
+        await trigger.evaluate((node) => node.matches(":focus-visible")),
+      ).toBe(true);
+      await expect(trigger).toHaveAttribute("data-row-press-trigger", "ring");
+      expect(
+        await trigger.evaluate((node) => {
+          const host = node.closest<HTMLElement>(".touch-chrome");
+          if (host === null) throw new Error("row host is missing");
+          const style = getComputedStyle(host);
+          return {
+            outlineStyle: style.outlineStyle,
+            outlineWidth: style.outlineWidth,
+          };
+        }),
+      ).toEqual({ outlineStyle: "solid", outlineWidth: "2px" });
+    });
+  }
+
+  test("a touch outside the menu in the drawer returns focus with no outline", async ({
     page,
   }) => {
     await page.clock.install();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(
-      `${fixture("task-panel-tabs")}?drawer=1&view=artifacts&tree=1`,
+      `${fixture("task-panel-tabs")}?drawer=1&sheet=1&view=artifacts&tree=1`,
     );
+    const sheet = page.getByTestId("mobile-task-panel-drawer");
     const row = page.getByTestId("epic-sidebar-item-task-panel-tabs-plan");
     const trigger = page.getByTestId("epic-sidebar-more-task-panel-tabs-plan");
+    await expect(sheet).toBeVisible();
     const cdp = await touchStart(page, row);
     await page.clock.fastForward(700);
     await expect(menu(page)).toBeVisible();
-    await menu(page).getByRole("menuitem", { name: "Delete" }).click();
-    const cancel = page.getByRole("button", { name: "Cancel" });
-    await expect(cancel).toBeVisible();
-    const cancelBox = await cancel.boundingBox();
-    if (cancelBox === null) throw new Error("Cancel has no touch position");
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [
-        {
-          x: Math.round(cancelBox.x + cancelBox.width / 2),
-          y: Math.round(cancelBox.y + cancelBox.height / 2),
-        },
-      ],
-    });
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
-    await cdp.detach();
-    await expect(page.getByRole("dialog")).toBeHidden();
-    await expect(trigger).toHaveAttribute("data-row-press-trigger", "no-ring");
+    await endTouch(cdp);
 
-    await trigger.focus();
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Shift+Tab");
-    await expect(trigger).toHaveAttribute("data-row-press-trigger", "ring");
+    const sheetBox = await sheet.boundingBox();
+    const menuBox = await menu(page).boundingBox();
+    if (sheetBox === null || menuBox === null)
+      throw new Error("sheet or menu has no touch position");
+    const outside = {
+      x: Math.round(sheetBox.x + sheetBox.width / 2),
+      y: Math.round(sheetBox.y + sheetBox.height - 20),
+    };
+    expect(
+      outside.x < menuBox.x ||
+        outside.x > menuBox.x + menuBox.width ||
+        outside.y < menuBox.y ||
+        outside.y > menuBox.y + menuBox.height,
+    ).toBe(true);
+    await touchTapAt(page, outside);
+    await expect(menu(page)).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect(
+      await trigger.evaluate((node) => {
+        const host = node.closest<HTMLElement>(".touch-chrome");
+        if (host === null) throw new Error("row host is missing");
+        return getComputedStyle(host).outlineStyle;
+      }),
+    ).toBe("none");
   });
 });
 
