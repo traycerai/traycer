@@ -964,6 +964,23 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
     ).toEqual(["Stopped after a failed wake"]);
   });
 
+  it("says only Stopped, by no one, for an awake sandbox a failure stopped", () => {
+    expect(
+      events(
+        [
+          entryOperation({
+            fromState: "awake",
+            state: "stopped",
+            cause: "verb",
+            outcomeCause: "failure",
+            untilAt: null,
+          }),
+        ],
+        {},
+      ),
+    ).toEqual([{ label: "Stopped", value: "resting from then" }]);
+  });
+
   it("names a stop whose node was deleted under an awake sandbox", () => {
     expect(
       events(

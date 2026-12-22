@@ -1171,6 +1171,8 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // A move's facts are read once per overview.
+  "epic.move.sourceFacts": { ...LATEST_SCHEDULING, poll: null },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.

@@ -2129,6 +2129,16 @@ async function expandDockSandboxes(): Promise<void> {
   );
 }
 
+/** Opens the transcript's line for the sandboxes its agent made to their tiles. */
+async function expandSandboxLine(): Promise<void> {
+  onTestFinished(() =>
+    useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId),
+  );
+  fireEvent.click(
+    within(await screen.findByTestId("sandbox-group-card")).getByRole("button"),
+  );
+}
+
 function testWorktreeBinding(): WorktreeBinding {
   return {
     entries: [
@@ -10725,6 +10735,7 @@ describe("<ChatTile />", () => {
           ? ["View usage for box-made", "Actions for box-made"]
           : ["View usage for box-made"];
       await expandDockSandboxes();
+      await expandSandboxLine();
       await waitFor(() => {
         for (const surface of ["sandbox-tile", "chat-sandboxes-row"]) {
           expect(
@@ -10854,6 +10865,7 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
     snapshotFor("owner");
     await expandDockSandboxes();
+    await expandSandboxLine();
     await waitFor(() => expectOffered(ownerActions));
 
     // A Suspend that fails leaves the owner its Retry and Details.
@@ -11018,6 +11030,7 @@ describe("<ChatTile />", () => {
     emitSandboxSnapshot("owner", false, { kind: "pending" });
     await waitForChatTileLoaded();
     await expandDockSandboxes();
+    await expandSandboxLine();
     await waitFor(() => expectSurfaces(["View usage for box-1"]));
 
     changeAccess({ kind: "allowed" });

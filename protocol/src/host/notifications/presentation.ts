@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV212,
+  type HostNotificationCloudEntryV213,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -43,7 +43,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -65,7 +65,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -331,6 +331,63 @@ export function formatKnownHostNotificationPresentation(
           "your team",
         ),
         body: "Open the review queue to approve or reject them",
+      };
+    case "task.move.requested":
+      return {
+        title: "A team wants to move a task to you",
+        body: "Accept within 7 days, or it stays with the team",
+      };
+    case "task.move.ended":
+      return taskMoveEndedPresentation(known);
+  }
+}
+
+function taskMoveEndedPresentation(
+  known: HostNotificationKnownPayload | null,
+): HostNotificationPresentation {
+  if (known?.kind !== "task_move_ended") {
+    return {
+      title: "Task move ended",
+      body: "Open the task to see where it is",
+    };
+  }
+  switch (known.endReason) {
+    case "moved":
+      if (known.readerLostAccess) {
+        return {
+          title: "Task moved",
+          body:
+            known.to === "team"
+              ? "It moved to another team"
+              : "It moved to another person",
+        };
+      }
+      return {
+        title: "Task moved",
+        body:
+          known.to === "team"
+            ? "It now belongs to the team. People outside the team no longer have access"
+            : "It's now a personal task. The team no longer has access",
+      };
+    case "cancelled":
+      return {
+        title: "Task move cancelled",
+        body: "The task stayed where it was",
+      };
+    case "declined":
+      return {
+        title: "Task move declined",
+        body: "The task stays with the team",
+      };
+    case "expired":
+      return {
+        title: "Task move request expired",
+        body: "No one answered within 7 days. The task stays with the team",
+      };
+    case "auto-cancelled":
+      return {
+        title: "Task move cancelled",
+        body: "It could not finish, so the task stayed where it was",
       };
   }
 }
@@ -917,6 +974,8 @@ export function hostOperationKnownCopy(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1068,6 +1127,8 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return null;
   }
 }
@@ -1117,6 +1178,8 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return null;
   }
 }
@@ -1166,6 +1229,8 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return null;
   }
 }
@@ -1220,6 +1285,8 @@ function knownStoppedReason(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return null;
   }
 }
@@ -1273,6 +1340,8 @@ function knownProviderId(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return null;
   }
 }
@@ -1345,6 +1414,8 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return false;
   }
 }
@@ -1400,6 +1471,8 @@ function knownAgentStoppedPending(
     case "collab_thread_deleted":
     case "a2a_review_decided":
     case "a2a_review_pending":
+    case "task_move_requested":
+    case "task_move_ended":
       return "none";
   }
 }

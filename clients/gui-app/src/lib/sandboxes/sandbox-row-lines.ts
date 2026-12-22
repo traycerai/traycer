@@ -41,6 +41,7 @@ import {
   idleClause,
   restingClause,
   sandboxAfterFailedWake,
+  sandboxStoppedFromAwakeByFailure,
   sandboxSizeLabel,
   sandboxStoppedUnexpectedly,
   sentenceCase,
@@ -1144,6 +1145,7 @@ function stoppedLead(
     sandboxWakeCancelled(summary)
   )
     return word;
+  if (sandboxStoppedFromAwakeByFailure(operation)) return word;
   if (operation.outcomeCause === "failure") return sandboxAfterFailedWake(word);
   if (operation.actor === null) return word;
   const who = facingMemberName(operation.actor, viewerUserId);
