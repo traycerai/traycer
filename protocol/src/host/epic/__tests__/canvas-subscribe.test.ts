@@ -6,12 +6,16 @@ import {
   canvasSubscribeOpenRequestSchemaV10,
   canvasSubscribeServerFrameSchemaV10,
   canvasSubscribeV10,
+  canvasSubscribeClientFrameSchemaV11,
+  canvasSubscribeOpenRequestSchemaV11,
+  canvasSubscribeServerFrameSchemaV11,
+  canvasSubscribeV11,
 } from "@traycer/protocol/host/epic/canvas-subscribe";
 
 describe("canvas.subscribe@1.0 contract", () => {
-  it("registers canvas.subscribe at v1.0 in hostStreamRpcRegistry", () => {
+  it("stays registered beside 1.1", () => {
     const line = hostStreamRpcRegistry[CANVAS_SUBSCRIBE_METHOD][1];
-    expect(line.latestMinor).toBe(0);
+    expect(line.latestMinor).toBe(1);
     expect(line.versions[0].contract).toBe(canvasSubscribeV10);
   });
 
@@ -171,5 +175,113 @@ describe("canvas.subscribe@1.0 contract", () => {
         noteIds: [],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("canvas.subscribe@1.1 contract", () => {
+  const edit = { editSeq: 1, editedAt: 5, basePosition: 0 };
+
+  it("is the latest minor", () => {
+    const line = hostStreamRpcRegistry[CANVAS_SUBSCRIBE_METHOD][1];
+    expect(line.versions[line.latestMinor].contract).toBe(canvasSubscribeV11);
+  });
+
+  it("numbers every frame that changes the canvas, and no other", () => {
+    const unnumbered = canvasSubscribeClientFrameSchemaV11.options
+      .filter((option) => !("editSeq" in option.shape))
+      .map((option) => option.shape.kind.value);
+    expect(unnumbered).toEqual([
+      "ping",
+      "undo",
+      "redo",
+      "presence.cursor",
+      "presence.cursor.clear",
+      "presence.drag",
+      "presence.drag.end",
+    ]);
+    expect(canvasSubscribeClientFrameSchemaV11.options).toHaveLength(
+      canvasSubscribeClientFrameSchemaV10.options.length,
+    );
+  });
+
+  it("takes a record id for a restore, and fields to clear", () => {
+    const head = { hasBinaryPayload: false, ...edit };
+    const recordId = "0b9f3a52-6f0e-4a57-9a35-6a1f9f0a7c11";
+    const patch = { x: 1, y: 2, w: 3, h: 4 };
+    for (const frame of [
+      { kind: "addPage", pageId: "p", name: "Page", pos: null, recordId },
+      { kind: "addNote", noteId: "n", note: { text: "x" }, recordId },
+      {
+        kind: "setBoardMetadata",
+        boardPath: "a.html",
+        patch,
+        clear: ["title", "radius"],
+      },
+      {
+        kind: "updateNote",
+        noteId: "n",
+        patch: {},
+        clear: ["color", "h", "x2"],
+        auto: false,
+      },
+    ]) {
+      const wire = { ...head, ...frame };
+      expect(canvasSubscribeClientFrameSchemaV11.parse(wire)).toEqual(wire);
+      if (frame.clear === undefined) continue;
+      expect(
+        canvasSubscribeClientFrameSchemaV11.safeParse({
+          ...wire,
+          clear: ["no-such-field"],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("requires the new fields", () => {
+    const title = { kind: "setTitle", hasBinaryPayload: false, title: "Plan" };
+    expect(
+      canvasSubscribeClientFrameSchemaV11.parse({ ...title, ...edit }),
+    ).toEqual({ ...title, ...edit });
+    for (const bad of [
+      {},
+      { ...edit, editSeq: 0 },
+      { ...edit, editedAt: 1.5 },
+    ]) {
+      expect(
+        canvasSubscribeClientFrameSchemaV11.safeParse({ ...title, ...bad })
+          .success,
+      ).toBe(false);
+    }
+    const ids = { epicId: "epic-1", artifactId: "canvas-1" };
+    expect(canvasSubscribeOpenRequestSchemaV11.safeParse(ids).success).toBe(
+      false,
+    );
+    expect(
+      canvasSubscribeOpenRequestSchemaV11.safeParse({ ...ids, seenPosition: 0 })
+        .success,
+    ).toBe(false);
+    for (const seen of [
+      { seenPosition: 0, restoreEpoch: null },
+      { seenPosition: 4, restoreEpoch: "epoch-1" },
+    ]) {
+      expect(
+        canvasSubscribeOpenRequestSchemaV11.parse({ ...ids, ...seen }),
+      ).toEqual({ ...ids, ...seen });
+    }
+    const refused = {
+      kind: "writeRefused",
+      hasBinaryPayload: false,
+      artifactId: "canvas-1",
+      reason: "tooLarge",
+      commandKind: "addNote",
+      auto: false,
+      message: "Too large",
+    };
+    expect(canvasSubscribeServerFrameSchemaV11.safeParse(refused).success).toBe(
+      false,
+    );
+    expect(
+      canvasSubscribeServerFrameSchemaV11.parse({ ...refused, editSeq: 2 }),
+    ).toEqual({ ...refused, editSeq: 2 });
   });
 });

@@ -72,22 +72,12 @@ vi.mock("@/lib/epic-selectors", async (original) => ({
   ...(await original<typeof import("@/lib/epic-selectors")>()),
   useArtifactById: () => (projections.available ? artifact : null),
 }));
-vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
-  useSurfaceHostStreamBinding: (hostId: string) =>
-    projections.layout === null
-      ? null
-      : {
-          hostId,
-          wsStreamClient: { subscribe: vi.fn() },
-          retain: () => () => undefined,
-        },
-}));
 vi.mock("../use-canvas-layout", async (original) => ({
   ...(await original<typeof import("../use-canvas-layout")>()),
   useRecordsCanvasLayout: () =>
     projections.layout === null
       ? null
-      : Object.assign(projections.layout, { hasOpenFailed: () => false }),
+      : { store: projections.layout, failure: null },
 }));
 vi.mock("@/providers/use-runner-host", async (original) => ({
   ...(await original<typeof import("@/providers/use-runner-host")>()),

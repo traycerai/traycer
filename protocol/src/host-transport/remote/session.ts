@@ -1669,7 +1669,6 @@ export class RemoteSession<
   private readonly availabilityRecoveredListeners = new Set<() => void>();
   private readonly readinessLostListeners = new Set<() => void>();
   private readonly hostAttachedListeners = new Set<() => void>();
-  private readonly hostDetachedListeners = new Set<() => void>();
   private readonly methodSupportListeners = new Set<() => void>();
   /**
    * Last readiness this session PUBLISHED, not last readiness it had.
@@ -2946,18 +2945,6 @@ export class RemoteSession<
       requiredSchemaVersion,
       qos: qosForStreamMethod(method),
       port: this,
-      hostAttachment: {
-        isHostAttached: () => this.isHostAttached(),
-        subscribeAttachmentChange: (listener) => {
-          if (this.isClosed()) return () => undefined;
-          const stopAttached = this.subscribeHostAttached(listener);
-          this.hostDetachedListeners.add(listener);
-          return () => {
-            stopAttached();
-            this.hostDetachedListeners.delete(listener);
-          };
-        },
-      },
     });
     this.subscriptions.set(streamId, stream);
     this.traffic?.register(streamId, method, "stream", null);
@@ -6507,15 +6494,6 @@ export class RemoteSession<
     // has been declared absent. The stall line would blame the streams.
     this.clearSilenceProbe();
     this.clearRestoreStallTimer();
-    // Consumers that cannot queue writes need the actual loss edge. Keep
-    // the mask and the normal stream status timing for everyone else.
-    for (const listener of [...this.hostDetachedListeners]) {
-      try {
-        listener();
-      } catch (error) {
-        console.error("[remote-session] host-detached listener threw", error);
-      }
-    }
   }
 
   /**
@@ -9457,7 +9435,6 @@ export class RemoteSession<
     this.availabilityRecoveredListeners.clear();
     this.readinessLostListeners.clear();
     this.hostAttachedListeners.clear();
-    this.hostDetachedListeners.clear();
     // Retired AFTER its last notification, not before: both terminal paths
     // (`close`, `goTerminalFatal`) run `teardownConnection` first, and that is
     // where the final `unknown` publish is delivered. A retired session can

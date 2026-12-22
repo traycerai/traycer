@@ -15,8 +15,16 @@ export type {
   SourceRange,
   SourceSplice,
 } from "./types";
-export { parseHtmlSource, hasCompleteHtmlTokens } from "./parse";
-export { locateElement, replaceRange, stampPositions } from "./source";
+export { HtmlSource } from "./html-source";
+export { hasCompleteHtmlTokens } from "./parse";
+export { parseHtmlSource } from "./source-tree";
+export {
+  elementsAt,
+  locateAmong,
+  locateElement,
+  replaceRange,
+  stampPositions,
+} from "./source";
 export { insertTid, setAttribute, setTextContent, setTextNode } from "./edits";
 export { setStyleDeclaration } from "./style";
 export { findLiteralText, textInSourceRange } from "./text";
