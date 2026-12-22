@@ -654,7 +654,7 @@ vi.mock(
 // suite's eager hover-card mock mounts that card on every agent row. Keep the
 // list empty because this fixture has no host binding for the real query.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: undefined }),
+  useSandboxRow: () => undefined,
 }));
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({

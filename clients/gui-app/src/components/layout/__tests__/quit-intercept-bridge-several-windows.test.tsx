@@ -2,19 +2,19 @@
  * The renderer's half of quitting (or closing) an app that has several windows.
  *
  * Each window runs its own `QuitInterceptBridge` over its own Open-Epic
- * registry, and main asks every window that holds words. These cases render
- * the real bridge over a real registry and real stores, with the preload's
- * `appLifecycle` faked at its edge.
+ * registry, and main asks the single target window (with aggregated rows when
+ * multiple windows hold words). These cases render the real bridge over a real
+ * registry and real stores, with the preload's `appLifecycle` faked at its edge.
  *
  * The edge's contract, as main presents it to a window:
- *  - `onQuitRequested` delivers `{ requestId, snapshot, kind? }`, `kind` being
- *    `"quit"` or `"close-window"`. A request with no `kind` keeps today's
- *    handling.
- *  - `onQuitRequestWithdrawn` delivers `{ requestId }` when the question is no
- *    longer open: another window vetoed the quit.
+ *  - `onQuitRequested` delivers `{ requestId, snapshot, kind?, aggregated? }`,
+ *    `kind` being `"quit"` or `"close-window"`. A request with no `kind` keeps
+ *    today's handling.
+ *  - `onQuitRequestWithdrawn` delivers `{ requestId }` when main closes the
+ *    question (for example, all windows cleared or the quit was superseded).
  *  - For a request with a `kind`, "Quit and discard" returns consent and
- *    leaves the registry intact; the words are dropped only by the teardown
- *    itself, once the exit commits.
+ *    leaves the registry intact so a later Host Quit cancellation keeps the
+ *    words; they are dropped only by the teardown itself once the exit commits.
  *
  * The cases assert what the person sees and keeps: the dialog, and the words.
  */
@@ -66,7 +66,6 @@ type Handler = (payload: unknown) => void;
 interface Edge {
   readonly respondToQuitRequest: Mock<(payload: unknown) => Promise<void>>;
   fresh(request: unknown): void;
-  release(fenceId: string): void;
   readonly snapshots: Mock<(answer: unknown) => Promise<void>>;
   ask(request: unknown): void;
   withdraw(requestId: string): void;
@@ -78,8 +77,7 @@ function installEdge(): Edge {
     fresh: Handler | null;
     quit: Handler | null;
     withdrawn: Handler | null;
-    release: Handler | null;
-  } = { quit: null, withdrawn: null, fresh: null, release: null };
+  } = { quit: null, withdrawn: null, fresh: null };
   const respondToQuitRequest = vi.fn((_payload: unknown) => Promise.resolve());
   const appLifecycle = {
     setUnsyncedEditsSnapshot: vi.fn(() => Promise.resolve()),
@@ -91,10 +89,6 @@ function installEdge(): Edge {
     },
     onQuitRequestWithdrawn: (handler: Handler) => {
       handlers.withdrawn = handler;
-      return { dispose: () => undefined };
-    },
-    onReleaseUnsyncedExitFence: (handler: Handler) => {
-      handlers.release = handler;
       return { dispose: () => undefined };
     },
     onGetFreshUnsyncedSnapshot: (handler: Handler) => {
@@ -113,7 +107,6 @@ function installEdge(): Edge {
       if (!handlers.fresh) throw new Error("no snapshot subscriber");
       handlers.fresh(request);
     },
-    release: (fenceId) => handlers.release?.(fenceId),
     ask: (request) => {
       if (handlers.quit === null) throw new Error("no quit-request subscriber");
       handlers.quit(request);
@@ -174,7 +167,7 @@ describe("QuitInterceptBridge in an app with several windows", () => {
     Reflect.deleteProperty(window, "runnerHost");
   });
 
-  it("withdraws the dialog, and discards nothing, when another window vetoes the quit", () => {
+  it("withdraws the dialog, and discards nothing, when main withdraws the quit question", () => {
     const edge = installEdge();
     openDirtyEpic("epic-words", "Words");
     render(<QuitInterceptBridge />);
@@ -214,7 +207,7 @@ describe("QuitInterceptBridge in an app with several windows", () => {
     },
   );
 
-  it("keeps the words of a window that chose Quit and discard when another window then cancels", () => {
+  it("keeps the words after Quit and discard when the quit is later withdrawn or Host Quit cancels", () => {
     const edge = installEdge();
     openDirtyEpic("epic-words", "Words");
     render(<QuitInterceptBridge />);
@@ -274,6 +267,37 @@ describe("QuitInterceptBridge in an app with several windows", () => {
     });
     expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
   });
+
+  it("an aggregated multi-window quit does not auto-proceed when local registry is empty, but still cancels on sign-out", () => {
+    const edge = installEdge();
+    render(<QuitInterceptBridge />);
+
+    act(() => {
+      edge.ask({
+        requestId: "req-agg",
+        snapshot: [ROW],
+        kind: "quit",
+        aggregated: true,
+      });
+    });
+
+    expect(edge.respondToQuitRequest).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("quit-intercept-dialog")).not.toBeNull();
+    expect(
+      screen.getByTestId("quit-intercept-epic-list").textContent,
+    ).toContain(ROW.title);
+
+    // Sign-out (disposeAll) unconditionally cancels even for aggregated requests.
+    act(() => {
+      __getOpenEpicRegistryForTests().disposeAll();
+    });
+    expect(edge.respondToQuitRequest).toHaveBeenCalledTimes(1);
+    expect(edge.respondToQuitRequest).toHaveBeenCalledWith({
+      requestId: "req-agg",
+      decision: "userCancelled",
+    });
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+  });
 });
 
 describe("words kept on the device at desktop exit", () => {
@@ -288,13 +312,13 @@ describe("words kept on the device at desktop exit", () => {
     try {
       await world.rig.type(world.edits.append(0, "later"));
       await waitFor(() => expect(pending.parked()).toBe(true));
-      expect(
-        registry.getUnsyncedExitSnapshot().map((row) => row.epicId),
-      ).toEqual([world.epicId]);
+      expect(registry.getUnsyncedEdits().map((row) => row.epicId)).toEqual([
+        world.epicId,
+      ]);
     } finally {
       pending.release();
     }
-    await waitFor(() => expect(registry.getUnsyncedExitSnapshot()).toEqual([]));
+    await waitFor(() => expect(registry.getUnsyncedEdits()).toEqual([]));
   });
 
   it("Quit and discard clears other work and keeps stored document words", async () => {
@@ -308,7 +332,7 @@ describe("words kept on the device at desktop exit", () => {
     const edge = installEdge();
     const view = render(<Bridge />);
     try {
-      const snapshot = registry.getUnsyncedExitSnapshot();
+      const snapshot = registry.getUnsyncedEdits();
       expect(snapshot.map((row) => row.epicId)).toEqual([world.epicId]);
       act(() => edge.ask({ requestId: "mixed", snapshot }));
       fireEvent.click(screen.getByTestId("quit-intercept-discard"));
@@ -328,7 +352,7 @@ describe("words kept on the device at desktop exit", () => {
     );
   });
 
-  it("keeps the device copy when Move to Applications releases its exit fence", async () => {
+  it("keeps the device copy through a reviewOnly snapshot query and restores on reopen", async () => {
     const options = { name: nextName(), userId: FIRST_ACCOUNT };
     const world = await startWorld(options);
     await typeAndNeverConfirm(world);
@@ -337,14 +361,13 @@ describe("words kept on the device at desktop exit", () => {
     const edge = installEdge();
     const view = render(<Bridge />);
     try {
-      const fenceId = "relocate";
-      edge.fresh({ requestId: "relocate-review", reviewOnly: true, fenceId });
+      edge.fresh({ requestId: "relocate-review", reviewOnly: true });
       await waitFor(() =>
-        expect(edge.snapshots).toHaveBeenCalledWith(
-          expect.objectContaining({ heldFenceId: fenceId, snapshot: [] }),
-        ),
+        expect(edge.snapshots).toHaveBeenCalledWith({
+          requestId: "relocate-review",
+          snapshot: [],
+        }),
       );
-      edge.release(fenceId);
     } finally {
       view.unmount();
       Reflect.deleteProperty(window, "runnerHost");
@@ -367,7 +390,7 @@ describe("words kept on the device at desktop exit", () => {
     try {
       const snapshot = world.registry
         .__getOpenEpicRegistryForTests()
-        .getUnsyncedExitSnapshot();
+        .getUnsyncedEdits();
       expect(snapshot).toEqual([]);
       act(() => edge.ask({ requestId: "kept", kind: "quit", snapshot }));
       expect(edge.respondToQuitRequest).toHaveBeenCalledWith({

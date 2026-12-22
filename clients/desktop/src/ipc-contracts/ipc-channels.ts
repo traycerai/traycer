@@ -580,7 +580,6 @@ export const RunnerHostEvent = {
     "runnerHost:event:notificationForegroundDisplay",
   trayEpicSelected: "runnerHost:event:trayEpicSelected",
   quitRequested: "runnerHost:event:quitRequested",
-  releaseUnsyncedExitFence: "runnerHost:event:releaseUnsyncedExitFence",
   quitRequestWithdrawn: "runnerHost:event:quitRequestWithdrawn",
   appUpdateInstallRequested: "runnerHost:event:appUpdateInstallRequested",
   getFreshUnsyncedSnapshot: "runnerHost:event:getFreshUnsyncedSnapshot",

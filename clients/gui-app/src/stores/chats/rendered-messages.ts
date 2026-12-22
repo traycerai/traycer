@@ -436,7 +436,10 @@ function externalReplyVersion(
 
 /** A request stamp lands, and settles, without a status change. */
 function requestStampVersion(
-  block: Extract<OpenContentBlock, { type: "approval" | "file_change" }>,
+  block: Extract<
+    OpenContentBlock,
+    { type: "tool_call" | "approval" | "file_change" }
+  >,
 ): number {
   // A record from before the stamp may hold no key at all.
   const stamp: unknown = block.request;
@@ -450,10 +453,12 @@ function requestStampVersion(
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. A setup proposal stamp lands the same way and is
- * hashed too. Dismissing a connector proposal flips `dismissed` on the same
- * block without a status change, so that stamp is hashed too. Every other
- * tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp,
+ * and an async request stamp (`block.request`, which opens and settles without
+ * a status change) land the same way and are included too. Dismissing a
+ * connector proposal flips `dismissed` on the same block without a status
+ * change, so that stamp is hashed too. Every other tool call keeps the cheap
+ * `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -464,6 +469,7 @@ function toolCallBlockContentVersion(
   const connectorProposal = block.connectorProposal;
   const triggerProposal =
     block.triggerProposal ?? block.deferredTriggerProposal;
+  const requestVersion = requestStampVersion(block);
   if (
     delivery === null &&
     receipt === null &&
@@ -471,7 +477,7 @@ function toolCallBlockContentVersion(
     connectorProposal === undefined &&
     triggerProposal === undefined
   ) {
-    return 0;
+    return requestVersion;
   }
   let hash = hashStringField(
     TURN_SIGNATURE_HASH_OFFSET,
@@ -486,6 +492,9 @@ function toolCallBlockContentVersion(
   }
   if (triggerProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(triggerProposal));
+  }
+  if (requestVersion !== 0) {
+    hash = hashNumberField(hash, requestVersion);
   }
   return hash;
 }

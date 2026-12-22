@@ -7,7 +7,7 @@ import {
   type TaskSandboxHost,
 } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -26,12 +26,15 @@ export function useChatSandboxState(
   reachable: boolean,
 ): ChatSandboxState {
   const task = useTaskSandboxHost(epicId, hostId);
-  const list = useSandboxList();
+  const sandbox = useSandboxRow(
+    "hostId",
+    task.kind === "ended" ? null : hostId,
+    true,
+  );
   const configurations = useSandboxConfigurations();
   const entry = useHostDirectoryEntry(hostId);
   if (hostId === null) return { kind: "none" };
   if (task.kind === "ended") return { kind: "destroyed", ended: task.ended };
-  const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
   if (sandbox === undefined) return unlistedHostState(task, entry);
   if (
     sandbox.state === "suspended" ||

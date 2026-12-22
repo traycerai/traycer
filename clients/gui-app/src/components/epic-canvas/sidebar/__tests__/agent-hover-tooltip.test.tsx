@@ -63,7 +63,7 @@ const h = vi.hoisted(() => {
     personalEnvironmentId: null,
   };
   const state: {
-    sandboxes: object[];
+    sandboxes: SandboxSummary[];
     taskHosts: object;
     cost: object[];
     busySessionCount: number | null;
@@ -120,7 +120,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: { sandboxes: h.sandboxes } }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+    h.sandboxes.find((row) => row[field] === id),
 }));
 vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
   useTaskHostsView: () => h.taskHosts,
