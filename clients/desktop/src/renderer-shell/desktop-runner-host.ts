@@ -24,6 +24,10 @@ import type {
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type {
+  TaskMoveCall,
+  TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
+import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
@@ -331,6 +335,7 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -1564,6 +1569,10 @@ export class DesktopRunnerHost implements IRunnerHost {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     return this.bridge.botConnectorSettings(bearerToken, request);
+  }
+
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult> {
+    return this.bridge.taskMove(bearerToken, call);
   }
 
   skillsRequest(

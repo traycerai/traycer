@@ -470,6 +470,7 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  closeDisabled = false,
   layout = "padded",
   onCloseAutoFocus,
   onFocusReturnComplete,
@@ -486,6 +487,8 @@ function DialogContent({
    */
   returnFocusTo?: HTMLElement | null;
   showCloseButton?: boolean;
+  /** The close button shown but not pressable, while closing would lose work in flight. */
+  closeDisabled?: boolean;
   /**
    * `padded` is one padded box - the dialog's own `p-4 gap-4`, with the footer
    * negative-margining out to the edges for its band.
@@ -585,6 +588,7 @@ function DialogContent({
               variant="ghost"
               className="absolute top-2 right-2"
               size="icon-sm"
+              disabled={closeDisabled}
             >
               <XIcon />
               <span className="sr-only">Close</span>

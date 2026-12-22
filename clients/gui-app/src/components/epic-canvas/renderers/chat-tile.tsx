@@ -9,9 +9,11 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import {
   ChatReadOnlyReasonContext,
-  closedInputFromAccessVerdict,
+  closedInputForTask,
   type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -703,6 +705,7 @@ function personWriteRefusalNotice(
   reason: ChatReadOnlyReason | null,
   chatKind: ChatTitleKind,
 ): string | null {
+  if (reason === "task-moving") return TASK_MOVING_MESSAGE;
   if (verdict.kind === "allowed") return null;
   if (verdict.kind === "pending")
     return "Checking access. Try again in a moment.";
@@ -4437,13 +4440,15 @@ function useChatTileSessionViewModel(
     handle.store,
     connectionChatAccessVerdict,
   );
+  // A moving task is read-only: the same closed input, with its own reason.
+  const taskMoving = useTaskMoveFreeze(currentEpicId) !== null;
   const closedInput = useMemo(
     () =>
-      closedInputFromAccessVerdict(accessVerdict, {
+      closedInputForTask(taskMoving, accessVerdict, {
         hostId: chatHostId,
         onLaneHost: chatHostId === laneHostId,
       }),
-    [accessVerdict, chatHostId, laneHostId],
+    [accessVerdict, chatHostId, laneHostId, taskMoving],
   );
   const readOnlyReason = closedInput.reason;
   const inputClosed = closedInput.closed;
@@ -4451,18 +4456,19 @@ function useChatTileSessionViewModel(
     const verdictNow = effectiveChatAccessVerdict(handle.store.getState());
     return {
       verdict: verdictNow,
-      decision: closedInputFromAccessVerdict(verdictNow, {
+      decision: closedInputForTask(taskMoving, verdictNow, {
         hostId: chatHostId,
         onLaneHost:
           openEpic !== null &&
           chatHostId === getEpicSessionHandleHostId(openEpic),
       }),
     };
-  }, [chatHostId, handle, openEpic]);
+  }, [chatHostId, handle, openEpic, taskMoving]);
   const personWriteBlockedNow = useCallback(
     (): boolean =>
+      taskMoving ||
       effectiveChatAccessVerdict(handle.store.getState()).kind !== "allowed",
-    [handle],
+    [handle, taskMoving],
   );
   const personWriteRefusal = useCallback((): string | null => {
     const current = closedInputNow();

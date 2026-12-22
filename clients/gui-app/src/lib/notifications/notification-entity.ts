@@ -1,7 +1,7 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { knownFeedPayload } from "./feed-payload";
 import type {
-  HostNotificationCloudEntryV212,
+  HostNotificationCloudEntryV213,
   HostNotificationsEntityRef,
   HostNotificationsPresenceEntity,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -15,7 +15,7 @@ import type {
  * only, whose payloads are renderer-typed.
  */
 export function notificationEntityFromHostEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV213,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
   if (entry.chatId === null) return { epicId: entry.epicId };

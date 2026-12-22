@@ -20,6 +20,11 @@ import {
   attachTaskEnvironmentViaHttp,
   type TaskEnvironmentAttachmentRequest,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import {
+  taskMoveCallSchema,
+  taskMoveViaHttp,
+  type TaskMoveCall,
+} from "@traycer-clients/shared/host-client/task-move";
 import { listEnvironmentsViaHttp } from "@traycer-clients/shared/host-client/environment-directory";
 import {
   botConnectorSettingsRequestSchema,
@@ -548,6 +553,15 @@ function botConnectorSettingsRequestOf(
   return parsed.data;
 }
 
+/** The renderer's task move call, checked against the wire before it is sent. */
+function taskMoveCallOf(value: unknown): TaskMoveCall {
+  const parsed = taskMoveCallSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error("taskMove.call is not a known call");
+  }
+  return parsed.data;
+}
+
 /** The renderer's mint request, checked field by field before it is sent. */
 function voiceSessionMintRequestOf(value: unknown): VoiceSessionMintRequest {
   if (typeof value !== "object" || value === null) {
@@ -765,6 +779,20 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         await iapProxyToken(),
         fetchEnvironmentTransport,
         botConnectorSettingsRequestOf(request),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.taskMove,
+    async (_event, bearerToken: unknown, call: unknown) => {
+      assertString(bearerToken, "taskMove.bearerToken");
+      return taskMoveViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        fetchEnvironmentTransport,
+        taskMoveCallOf(call),
       );
     },
   );

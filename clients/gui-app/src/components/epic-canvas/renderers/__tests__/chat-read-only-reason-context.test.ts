@@ -5,6 +5,7 @@ import type {
   ChatAccessVerdict,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import {
+  closedInputForTask,
   closedInputFromAccessVerdict,
   type ClosedInputDecision,
 } from "../chat-read-only-reason-context";
@@ -166,6 +167,20 @@ describe("closedInputFromAccessVerdict", () => {
     );
     expect(closedInputFromAccessVerdict(verdict, VIEW_OFF_LANE)).toEqual(
       expected,
+    );
+  });
+});
+
+describe("closedInputForTask", () => {
+  it("closes an allowed chat with the task-moving reason while its task moves, and opens it once the move ends", () => {
+    const allowed: ChatAccessVerdict = { kind: "allowed" };
+    expect(closedInputForTask(true, allowed, VIEW_ON_LANE)).toEqual({
+      closed: true,
+      agent: false,
+      reason: "task-moving",
+    });
+    expect(closedInputForTask(false, allowed, VIEW_ON_LANE)).toEqual(
+      OPEN_INPUT,
     );
   });
 });

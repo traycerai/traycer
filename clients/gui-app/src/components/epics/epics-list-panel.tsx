@@ -1,4 +1,7 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   servingPeerHostIdOf,
@@ -859,6 +862,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   // `epic.batchDelete` for the same id. Excluded here so the row action, the
   // bulk selection and the confirm re-filter all refuse it from one set.
   const pendingDeleteEpicIds = usePendingDeleteEpicIds();
+  // A moving task's row refuses delete (`useHistoryRowDeleteGate`), so the
+  // bulk selection and the confirm re-filter refuse it from the same set.
+  const movingTasks = useTaskMoveDialogStore((state) => state.frozenTasks);
   const queryClient = useQueryClient();
   const selectableItemIds = useMemo(
     () =>
@@ -866,10 +872,11 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
         .filter(
           (item) =>
             canDeleteHistoryItem(item, cloudAuthorized) &&
-            !pendingDeleteEpicIds.has(item.epicId),
+            !pendingDeleteEpicIds.has(item.epicId) &&
+            !movingTasks.has(item.epicId),
         )
         .map((item) => item.epicId),
-    [cloudAuthorized, items, pendingDeleteEpicIds],
+    [cloudAuthorized, items, movingTasks, pendingDeleteEpicIds],
   );
   const selectableIdSet = useMemo(
     () => new Set(selectableItemIds),
@@ -1111,6 +1118,8 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     );
     const ids = scope.ids.filter((id) => {
       if (pendingDeleteEpicIds.has(id)) return false;
+      // Read now: a move can start after the selection was made.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(id)) return false;
       const item = itemsByEpicId.get(id);
       if (item === undefined) return authorizedNow;
       return canDeleteHistoryItem(item, authorizedNow);
@@ -2143,9 +2152,12 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const canEditTitle = canEditHistoryItemTitle(item, cloudAuthorized);
+  // A moving task's title and labels wait for the move to end.
+  const moving = useTaskMoveFreeze(item.epicId) !== null;
+  const canEditTitle =
+    canEditHistoryItemTitle(item, cloudAuthorized) && !moving;
   const { isDeleteInFlight, canDeleteItem, deleteDisabledTooltip } =
-    useHistoryRowDeleteGate(item, cloudAuthorized);
+    useHistoryRowDeleteGate(item, cloudAuthorized, moving);
   const selectionDisabled = historySelectionDisabled(
     selectionMode,
     canDeleteItem,
@@ -2370,6 +2382,7 @@ function historySelectionDisabled(
 function useHistoryRowDeleteGate(
   item: HistoryItem,
   cloudAuthorized: boolean,
+  moving: boolean,
 ): {
   readonly isDeleteInFlight: boolean;
   readonly canDeleteItem: boolean;
@@ -2381,6 +2394,13 @@ function useHistoryRowDeleteGate(
       isDeleteInFlight,
       canDeleteItem: false,
       deleteDisabledTooltip: DELETE_IN_FLIGHT_TOOLTIP,
+    };
+  }
+  if (moving) {
+    return {
+      isDeleteInFlight,
+      canDeleteItem: false,
+      deleteDisabledTooltip: TASK_MOVING_REASON,
     };
   }
   return {

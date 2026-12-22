@@ -128,6 +128,8 @@ See `protocol/README.md`.
    to the returned host while a Give is pending. Only a server-authorized Give
    or Take moves authority. Reuse the matching destination tile if present,
    otherwise open a new one. Never retarget an existing tile.
+   A task move is an exception: a moved chat keeps its id, gets a new owner
+   and computer, and the app swaps its open tabs to that computer.
    Task-record tiles (artifacts and Deleted artifacts) follow the server that
    holds the task, a computer or Traycer cloud.
 
