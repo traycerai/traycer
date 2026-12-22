@@ -45,8 +45,13 @@ function isNoAttemptExport(name: string): boolean {
 function noAttemptBypass(source: string): boolean {
   const code = stripComments(source);
   // Every bypass below spells out a no-attempt name or re-exports the module,
-  // so a file with neither needs no parse.
-  if (!NO_ATTEMPT_NAME.test(code) && !code.includes("update-mutation"))
+  // so a file with neither needs no parse. A `\u` or `\x` escape can hide the
+  // spelling, so a file with one is parsed.
+  if (
+    !NO_ATTEMPT_NAME.test(code) &&
+    !code.includes("update-mutation") &&
+    !/\\[ux]/.test(code)
+  )
     return false;
   const file = ts.createSourceFile(
     "fixture.ts",
