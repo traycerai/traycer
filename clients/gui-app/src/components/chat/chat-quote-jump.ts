@@ -1,6 +1,7 @@
 import {
   createContext,
   use,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -32,9 +33,12 @@ export interface ChatQuoteJump {
   /** The chat's rows as one walk, built once per change of rows. */
   readonly index: () => ReplyQuoteIndex;
   readonly subscribe: (onChange: () => void) => () => void;
-  /** A member's name as the app knows it now, or `null`. */
-  readonly memberName: (memberId: string) => string | null;
+  /** Reads a member's name as the app knows it now, `null` for one it does
+   *  not; another function, told through `subscribe`, when the names change. */
+  readonly memberNames: () => MemberNameReader;
 }
+
+type MemberNameReader = (memberId: string) => string | null;
 
 /**
  * The tile's quote jump, in either view of a bot's chat or thread; `null` in
@@ -57,11 +61,10 @@ export function useChatQuoteJumpValue(input: {
   readonly jump: (target: ChatTranscriptJumpTarget) => void;
   readonly messages: ReadonlyArray<ChatMessage>;
   readonly transcriptWindow: TranscriptWindow | null;
-  readonly memberName: (memberId: string) => string | null;
+  readonly memberName: MemberNameReader;
 }): ChatQuoteJump | null {
   const { enabled, jump, memberName, messages, transcriptWindow } = input;
-  const latest = useRef({ jump, messages, transcriptWindow });
-  const latestMemberName = useRef(memberName);
+  const latest = useRef({ jump, memberName, messages, transcriptWindow });
   const listeners = useRef(new Set<() => void>());
   const built = useRef<{
     readonly messages: ReadonlyArray<ChatMessage>;
@@ -100,18 +103,19 @@ export function useChatQuoteJumpValue(input: {
           listeners.current.delete(onChange);
         };
       },
-      memberName: (memberId) => latestMemberName.current(memberId),
+      memberNames: () => latest.current.memberName,
     }),
     [],
   );
-  useLayoutEffect(() => {
-    latestMemberName.current = memberName;
-  }, [memberName]);
+  // Ahead of every layout effect of the commit: an open find reads the new rows
+  // in the transcript's own, which runs before this hook's.
+  useInsertionEffect(() => {
+    latest.current = { jump, memberName, messages, transcriptWindow };
+  }, [jump, memberName, messages, transcriptWindow]);
   // Before paint, so a quote never shows a frame of the rows before.
   useLayoutEffect(() => {
-    latest.current = { jump, messages, transcriptWindow };
     for (const onChange of listeners.current) onChange();
-  }, [jump, messages, transcriptWindow]);
+  }, [jump, memberName, messages, transcriptWindow]);
   return enabled ? value : null;
 }
 
@@ -169,6 +173,16 @@ export function useReplyQuoteAnsweredBy(
     quoteJump === null || messageId === null
       ? undefined
       : quoteJump.index().answeredBy.get(messageId),
+  );
+}
+
+/** `ChatQuoteJump.memberNames`, read again when the names change. */
+export function useReplyQuoteMemberNames(
+  quoteJump: ChatQuoteJump | null,
+): MemberNameReader | null {
+  return useSyncExternalStore(
+    quoteJump?.subscribe ?? subscribeToNothing,
+    () => quoteJump?.memberNames() ?? null,
   );
 }
 

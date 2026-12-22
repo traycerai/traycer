@@ -1,11 +1,13 @@
 import {
   cleanup,
+  act,
   fireEvent,
   render as rtlRender,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -37,13 +39,14 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { parseComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import type { MessageSegment } from "@/stores/composer/chat-store";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
-  settlement,
-  stampOf,
-} from "@/stores/chats/__tests__/request-test-support";
+  answerRow as deliveredAnswerRow,
+  askingRow as askingRequestRow,
+} from "@/components/chat/__tests__/request-answer-fixtures";
+import { settlement } from "@/stores/chats/__tests__/request-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 
@@ -64,57 +67,105 @@ afterEach(() => {
 const QUOTED = "\nThe deploy is green.\n\nRollback is ready if needed.";
 const TYPED = "Thanks, ship it.";
 const STRIP_NAME = /^Release helper: ?.*, go to message$/;
-
-function requestTool(
-  by: ChatRequestSettlement["by"],
-): Extract<MessageSegment, { kind: "tool" }> {
-  return {
-    id: "request-tool",
-    kind: "tool",
-    toolName: "traycer_request_input",
-    inputSummary: null,
-    inputDetail: null,
-    taskTodoItems: null,
-    error: null,
-    agentMessageSend: null,
-    managedCommand: null,
-    agentMessageReceipt: null,
-    agentMessageDelivery: null,
-    botSendReceipt: null,
-    status: "completed",
-    isStreaming: false,
-    endState: null,
-    stopped: false,
-    progress: null,
-    backgroundOutput: null,
-    backgroundTask: false,
-    imageResults: [],
-    artifact: null,
-    mcpApp: null,
-    feedbackDraft: null,
-    startedAt: 1_000,
-    durationMs: null,
-    parentId: null,
-    request: stampOf("request-1", null, settlement({ by })),
-  };
-}
-
-function answerMessage(): ChatMessageModel {
-  return {
-    ...makeMessage(2, "user"),
-    id: requestAnswerMessageId("request-1"),
-    senderUserId: "owner-1",
-    senderLabel: "Avery",
-  };
-}
+const NO_MEMBER_NAME = (_id: string): null => null;
 
 function requestRows(
   by: ChatRequestSettlement["by"],
 ): ReadonlyArray<ChatMessageModel> {
   return [
-    { ...makeMessage(1, "assistant"), segments: [requestTool(by)] },
-    answerMessage(),
+    askingRequestRow("question", "request-1", settlement({ by })),
+    { ...makeMessage(2, "assistant"), id: "between-question-and-answer" },
+    deliveredAnswerRow("request-1", 5_000),
   ];
+}
+
+function answerReply(): ChatMessageModel {
+  return replyRow({
+    structuredContent: docOf(
+      courierReplyQuoteNode({
+        author: "Teammate",
+        text: "I voted Tuesday.",
+        quoted: {
+          kind: "message",
+          messageId: requestAnswerMessageId("request-1"),
+        },
+      }),
+      paragraphOf(TYPED),
+    ),
+  });
+}
+
+function setBotOwner(session: OpenEpicStoreHandle, owner: string | null): void {
+  session.store.setState((state) => {
+    const chat = state.chats.byId[BOT_CHAT_ID];
+    return {
+      chats: {
+        ...state.chats,
+        byId: {
+          ...state.chats.byId,
+          [BOT_CHAT_ID]: { ...chat, userId: owner },
+        },
+      },
+    };
+  });
+}
+
+function renderDetailedAnswerQuote(input: {
+  readonly session: OpenEpicStoreHandle;
+  readonly message: ChatMessageModel;
+  readonly rows: ReadonlyArray<ChatMessageModel>;
+  readonly memberName: (id: string) => string | null;
+  readonly onRead: (quote: DrawnReplyQuote | null) => void;
+}) {
+  const jumped: ChatTranscriptJumpTarget[] = [];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const renderTree = (
+    rows: ReadonlyArray<ChatMessageModel>,
+    memberName: (id: string) => string | null,
+  ) => (
+    <QueryClientProvider client={queryClient}>
+      <PersonMembersContext
+        value={(id) =>
+          id === "owner-1" ? { displayName: "Avery", avatarUrl: null } : null
+        }
+      >
+        <ChatExpansionTestProviders tileInstanceId="reply-answer-quote-test">
+          <TabHostProvider hostId="host-1">
+            <TooltipProvider>
+              <CourierSkinContext value={false}>
+                <BotChat
+                  session={input.session}
+                  botName="Release helper"
+                  jump={(target) => jumped.push(target)}
+                  messages={rows}
+                  transcriptWindow={null}
+                  detailed
+                  memberName={memberName}
+                >
+                  <UserMessageBody actions={null} message={input.message} />
+                  <ReadReplyQuote
+                    message={input.message}
+                    rows={rows}
+                    onRead={input.onRead}
+                  />
+                </BotChat>
+              </CourierSkinContext>
+            </TooltipProvider>
+          </TabHostProvider>
+        </ChatExpansionTestProviders>
+      </PersonMembersContext>
+    </QueryClientProvider>
+  );
+  const view = rtlRender(renderTree(input.rows, input.memberName));
+  return {
+    jumped,
+    rerender: (
+      rows: ReadonlyArray<ChatMessageModel>,
+      memberName: (id: string) => string | null,
+    ) => view.rerender(renderTree(rows, memberName)),
+  };
 }
 
 function paragraphOf(text: string): JsonContent {
@@ -211,6 +262,7 @@ function renderMessage(input: {
                     {input.onReadReplyQuote === undefined ? null : (
                       <ReadReplyQuote
                         message={input.message}
+                        rows={input.rows}
                         onRead={input.onReadReplyQuote}
                       />
                     )}
@@ -228,10 +280,13 @@ function renderMessage(input: {
 
 function ReadReplyQuote(props: {
   readonly message: ChatMessageModel;
+  readonly rows: ReadonlyArray<ChatMessageModel>;
   readonly onRead: (quote: DrawnReplyQuote | null) => void;
 }): null {
   const reader = useDrawnReplyQuoteReader();
-  props.onRead(reader?.(props.message) ?? null);
+  useLayoutEffect(() => {
+    props.onRead(reader?.(props.message) ?? null);
+  });
   return null;
 }
 
@@ -630,6 +685,73 @@ describe("a reply quote drawn in Detailed", () => {
     },
   );
 
+  it("keeps the stored teammate name until the asking block loads, then resolves the loaded answer", () => {
+    useAuthStore.setState({
+      profile: {
+        userId: "owner-1",
+        userName: "Avery",
+        email: "owner@example.com",
+      },
+    });
+    const message = answerReply();
+    const read: Array<DrawnReplyQuote | null> = [];
+    const session = openBotSession("Release helper");
+    const rendered = renderDetailedAnswerQuote({
+      session,
+      message,
+      rows: [
+        { ...makeMessage(1, "assistant"), id: "between-question-and-answer" },
+        deliveredAnswerRow("request-1", 5_000),
+      ],
+      memberName: () => null,
+      onRead: (quote) => read.push(quote),
+    });
+
+    expect(strip().textContent).toContain("Teammate: I voted Tuesday.");
+    expect(read.at(-1)?.author).toBe("Teammate");
+
+    act(() => rendered.rerender(requestRows("member"), NO_MEMBER_NAME));
+    expect(strip().textContent).toContain("Teammate: I voted Tuesday.");
+    expect(read.at(-1)?.author).toBe("Teammate");
+
+    act(() => rendered.rerender(requestRows("owner"), NO_MEMBER_NAME));
+    expect(strip().textContent).toContain("You: I voted Tuesday.");
+    expect(read.at(-1)?.author).toBe("You");
+  });
+
+  it.each([
+    { name: "owner", owner: null, viewer: "member-2" },
+    { name: "viewer", owner: "owner-1", viewer: null },
+  ] as const)(
+    "keeps the stored teammate name when the $name is unknown",
+    ({ owner, viewer }) => {
+      useAuthStore.setState({
+        profile:
+          viewer === null
+            ? null
+            : {
+                userId: viewer,
+                userName: viewer,
+                email: `${viewer}@example.com`,
+              },
+      });
+      const message = answerReply();
+      const read: Array<DrawnReplyQuote | null> = [];
+      const session = openBotSession("Release helper");
+      if (owner === null) setBotOwner(session, null);
+      renderDetailedAnswerQuote({
+        session,
+        message,
+        rows: requestRows("owner"),
+        memberName: () => null,
+        onRead: (quote) => read.push(quote),
+      });
+
+      expect(strip().textContent).toContain("Teammate: I voted Tuesday.");
+      expect(read.at(-1)?.author).toBe("Teammate");
+    },
+  );
+
   it.each([
     {
       name: "a bot quote",
@@ -726,7 +848,16 @@ describe("a reply quote drawn in Detailed", () => {
     },
   ])(
     "find reads what the strip draws for $name",
-    ({ message, rows, expectedAuthor, expectedLine }) => {
+    ({ name, message, rows, expectedAuthor, expectedLine }) => {
+      if (name === "an answer quote") {
+        useAuthStore.setState({
+          profile: {
+            userId: "owner-1",
+            userName: "Avery",
+            email: "owner@example.com",
+          },
+        });
+      }
       const read: Array<DrawnReplyQuote | null> = [];
       renderMessage({
         message,

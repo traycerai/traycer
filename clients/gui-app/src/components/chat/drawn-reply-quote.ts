@@ -1,7 +1,10 @@
 import { useMemo } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
-import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
+import {
+  useChatQuoteJump,
+  useReplyQuoteMemberNames,
+} from "@/components/chat/chat-quote-jump";
 import {
   courierPersonName,
   courierReplyQuoteAuthor,
@@ -63,12 +66,24 @@ interface AnswerPeople {
   readonly ownerUserId: string | null;
 }
 
-/** {@link QuotedAnswerer} for an answer to a request settled `by` a role (`ReplyQuoteIndex.answeredBy`). */
+/**
+ * {@link QuotedAnswerer} for an answer to a request settled `by` a role
+ * (`ReplyQuoteIndex.answeredBy`). `none` too while the request, the viewer or
+ * the owner is not known: that says nothing of who answered, and the quote
+ * holds the name it was sent with.
+ */
 export function quotedAnswererOf(
   by: ChatRequestSettlement["by"] | null | undefined,
   people: AnswerPeople,
 ): QuotedAnswerer {
-  if (by === undefined) return NO_QUOTED_ANSWERER;
+  if (
+    by === undefined ||
+    by === null ||
+    people.viewerUserId === null ||
+    people.ownerUserId === null
+  ) {
+    return NO_QUOTED_ANSWERER;
+  }
   const memberId = otherAnswererOf(by, people);
   if (memberId === null) return { kind: "author", author: null };
   return memberId.length === 0
@@ -101,16 +116,17 @@ export function useDrawnReplyQuoteReader(): DrawnReplyQuoteReader | null {
   const quoteJump = useChatQuoteJump();
   const botName = useReplyQuoteBot()?.botName ?? null;
   const people = useQuotedAnswerPeople();
+  const memberName = useReplyQuoteMemberNames(quoteJump);
   return useMemo(() => {
-    if (quoteJump === null) return null;
+    if (quoteJump === null || memberName === null) return null;
     return (message) =>
       drawnReplyQuote(message, {
         botName,
         index: quoteJump.index(),
         people,
-        memberName: quoteJump.memberName,
+        memberName,
       });
-  }, [botName, people, quoteJump]);
+  }, [botName, memberName, people, quoteJump]);
 }
 
 function drawnReplyQuote(
