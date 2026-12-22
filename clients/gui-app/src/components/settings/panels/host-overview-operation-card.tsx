@@ -180,9 +180,9 @@ export function HostOverviewOperationCard(props: {
         operationCardTone(view),
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span
-          className="min-w-0 flex-1"
+          className="min-w-[min(100%,12rem)] flex-1"
           data-testid="host-overview-operation-phase"
         >
           {copy.primary}

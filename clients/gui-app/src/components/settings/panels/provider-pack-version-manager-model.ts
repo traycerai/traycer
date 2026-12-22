@@ -530,7 +530,7 @@ export function packVersionUseRefusalMessage(
     case "macos-ineligible":
       return `Needs macOS ${result.requiredMacos} or later. This Mac runs macOS ${result.runningMacos}.`;
     case "verification-failed":
-      return "Could not verify this install before switching — the pin was not kept";
+      return "Could not verify this install before switching — your choice was not saved";
     case "below-security-floor":
       return "Below the publisher's security minimum — cannot select";
     case "host-ineligible":

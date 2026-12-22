@@ -53,7 +53,11 @@ export function EditingScope(props: {
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
       {/* Too narrow for both, the host control takes its own line with its
           label rather than shrinking to an icon. */}
-      <ButtonGroup aria-label="Editing scope" className="max-w-full flex-wrap">
+      <ButtonGroup
+        aria-label="Editing scope"
+        frame="shared"
+        className="max-w-full flex-wrap"
+      >
         <Button
           size="sm"
           type="button"

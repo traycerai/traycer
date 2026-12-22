@@ -3,7 +3,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
-import { ProviderRowDetails } from "@/components/settings/details/provider-row-details";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
 import {
   ProviderPackVersionManagerPanel,
@@ -139,7 +138,6 @@ function environmentVersionMenuData(args: {
 function ManagedCliRow(props: {
   readonly providerName: string;
   readonly version: ReactNode;
-  readonly trailing: ReactNode;
   readonly radioDisabled: boolean;
 }): ReactNode {
   return (
@@ -162,10 +160,7 @@ function ManagedCliRow(props: {
           onChange={() => undefined}
         />
         <span className="font-medium text-foreground">Managed</span>
-        <div className="flex items-center justify-end gap-1.5">
-          {props.version}
-          {props.trailing}
-        </div>
+        <div className="flex items-center justify-end">{props.version}</div>
       </div>
     </div>
   );
@@ -298,14 +293,6 @@ function ManagedVersionMenu(props: {
             environmentPin={props.environmentPin}
           />
         )
-      }
-      trailing={
-        /* Which computers have not followed the pin, and why. */
-        <ProviderRowDetails
-          kind="pack_policy"
-          itemKey={props.packId}
-          title={`${props.providerName} CLI`}
-        />
       }
     />
   );

@@ -734,12 +734,7 @@ function resolveViewingComputer(
       : (computers.find((computer) => computer.hostId === viewingHostId) ??
         null);
   if (matched !== null && !matched.offline) return matched;
-  return (
-    computers.find((computer) => !computer.offline) ??
-    matched ??
-    computers.at(0) ??
-    null
-  );
+  return computers.find((computer) => !computer.offline) ?? matched;
 }
 
 function resolveViewingComputerClient(

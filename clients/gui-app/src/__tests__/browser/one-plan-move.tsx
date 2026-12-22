@@ -1,5 +1,12 @@
 import { createRoot } from "react-dom/client";
-import type { MoveReview } from "@/components/settings/move/one-plan/move-review-model";
+import type {
+  MoveRow,
+  MoveRowSettingKind,
+} from "@traycer/protocol/environment/move-plan";
+import {
+  buildMoveReview,
+  type MoveReview,
+} from "@/components/settings/move/one-plan/move-review-model";
 import {
   OnePlanMoveDialogFrame,
   OnePlanMoveReviewView,
@@ -7,7 +14,142 @@ import {
 import "@/lib/theme-applier";
 import "@/index.css";
 
-const review: MoveReview = {
+/**
+ * `?skills=1` shows a host with a long name and 30 skills, each held by five
+ * providers: 150 rows of the plan.
+ */
+const HOST_NAME =
+  "build-remote-vm.asia-south2-b.c.vivid-spot-418405.internal (staging)";
+const SKILL_NAMES = [
+  "animate",
+  "animation-vocabulary",
+  "apple-design",
+  "better-accessibility",
+  "better-colors",
+  "better-interface",
+  "better-layout",
+  "better-typography",
+  "better-ui",
+  "better-writing",
+  "break",
+  "break-ui",
+  "design-engineering",
+  "explain-interface",
+  "find-animation-opportunities",
+  "improve-animations",
+  "interface-review",
+  "mobile-native",
+  "pick-ui-library",
+  "prototype",
+  "review-animations",
+  "rex",
+  "sentry-cli",
+  "test-audit",
+  "variant",
+  "thermo-nuclear-code-quality-review",
+  "release-notes",
+  "incident-review",
+  "query-planner",
+  "write-changelog",
+];
+const SKILL_HOLDERS = ["claude", "codex", "copilot", "cursor", "opencode"];
+
+function planRow(
+  row: Pick<MoveRow, "category" | "label" | "harnessId"> & {
+    readonly settingKind: MoveRowSettingKind;
+    readonly before: string;
+    readonly after: string;
+  },
+): MoveRow {
+  const key = `${row.settingKind}:${row.harnessId ?? ""}:${row.label}`;
+  return {
+    ...row,
+    id: key,
+    key,
+    keys: [key],
+    os: null,
+    beforeDetail: null,
+    afterDetail: null,
+  };
+}
+
+function manySkillsReview(): MoveReview {
+  const stay = (
+    settingKind: MoveRowSettingKind,
+    label: string,
+    harnessId: string | null,
+  ): MoveRow =>
+    planRow({
+      category: "stay",
+      settingKind,
+      label,
+      harnessId,
+      before: "On",
+      after: "On",
+    });
+  return buildMoveReview({
+    hostName: HOST_NAME,
+    destination: { kind: "personal" },
+    plan: {
+      planId: "11111111-1111-4111-8111-111111111111",
+      planHash: "a".repeat(64),
+      direction: "local_to_personal",
+      targetEnvironmentId: "personal",
+      targetTeamId: null,
+      firstMoveToPersonal: false,
+      rows: [
+        planRow({
+          category: "replaced",
+          settingKind: "provider_enabled",
+          label: "OpenRouter",
+          harnessId: "openrouter",
+          before: "Off",
+          after: "On",
+        }),
+        ...[
+          "Codex · build@example.com, personal plus, pg, team@example.com",
+          "Cursor · API key",
+          "OpenRouter · API key",
+        ].map((label) =>
+          planRow({
+            category: "gain",
+            settingKind: "provider_account",
+            label,
+            harnessId: null,
+            before: "",
+            after: "On",
+          }),
+        ),
+        ...["openai", "opencode-go", "openrouter"].map((name) =>
+          stay("machine_model_provider", name, "opencode"),
+        ),
+        stay("machine_connector", "node_repl", "codex"),
+        ...SKILL_HOLDERS.flatMap((holder) =>
+          SKILL_NAMES.map((name) => stay("machine_skill", name, holder)),
+        ),
+      ],
+      summary: {
+        replacedCount: 1,
+        gainCount: 3,
+        stayCount: 154,
+        moveCount: 0,
+        keepCount: 0,
+        departCount: 0,
+        sameCount: 0,
+        hasRemoteAccessChange: false,
+        offlineWipePending: false,
+        requiresExecutableWrite: false,
+        footerNote: `You can move ${HOST_NAME} back to local later.`,
+      },
+      destRevision: "1",
+      overrideRevision: "0",
+      sharingGeneration: 0,
+      sourceSnapshotHash: null,
+    },
+  });
+}
+
+const longReview: MoveReview = {
   title: "Move Studio to Personal",
   subtitle: null,
   sections: [
@@ -29,6 +171,10 @@ const review: MoveReview = {
   footer: "Studio will restart once.",
   confirmLabel: "Move to Personal",
 };
+
+const review = new URLSearchParams(window.location.search).has("skills")
+  ? manySkillsReview()
+  : longReview;
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");

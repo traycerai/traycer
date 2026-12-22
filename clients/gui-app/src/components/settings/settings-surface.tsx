@@ -62,7 +62,7 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
           by each panel, so a bespoke panel cannot opt out of it. */}
       <div
         data-settings-panel-pane
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+        className="relative min-h-0 min-w-0 flex-1 overflow-y-auto"
       >
         {isMobile && section === null ? (
           <SettingsSidebar mode={{ kind: "route" }} variant="mobile-list" />

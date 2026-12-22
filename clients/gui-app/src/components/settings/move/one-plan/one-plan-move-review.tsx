@@ -22,6 +22,7 @@ import {
   type MoveReview,
   type MoveReviewDestination,
   type MoveReviewGroup,
+  type MoveReviewName,
   type MoveReviewReplacedRow,
   type MoveReviewSection,
 } from "@/components/settings/move/one-plan/move-review-model";
@@ -407,47 +408,71 @@ function ReplacedRowView(props: {
   );
 }
 
-function CollapsibleNameList(props: {
-  readonly names: readonly string[];
+/**
+ * A short list is written out. A longer one is a line of its first names until
+ * it is opened, and then scrolls inside its own card, so a host with a hundred
+ * skills never pushes the rest of the review out of reach.
+ */
+function NameList(props: {
+  readonly names: readonly MoveReviewName[];
 }): ReactNode {
   const { names } = props;
   const [expanded, setExpanded] = useState(false);
-  const collapsible = names.length > COLLAPSIBLE_LIST_PREVIEW;
-  if (!collapsible) {
-    return (
-      <span className="text-ui-xs leading-relaxed text-muted-foreground wrap-anywhere">
-        {names.join(", ")}
-      </span>
-    );
-  }
-  const hiddenCount = names.length - COLLAPSIBLE_LIST_PREVIEW;
-  const visible = expanded ? names : names.slice(0, COLLAPSIBLE_LIST_PREVIEW);
+  if (names.length <= COLLAPSIBLE_LIST_PREVIEW)
+    return <NameRows names={names} />;
+  const preview = names.slice(0, COLLAPSIBLE_LIST_PREVIEW);
   return (
     <div className="flex min-w-0 flex-col items-start gap-1.5">
-      <span className="text-ui-xs leading-relaxed text-muted-foreground wrap-anywhere">
-        {visible.join(", ")}
-        {expanded ? null : ` and ${String(hiddenCount)} more`}
-      </span>
+      {expanded ? (
+        <div className="max-h-[min(35dvh,16rem)] w-full overflow-y-auto">
+          <NameRows names={names} />
+        </div>
+      ) : (
+        <span className="text-ui-xs leading-relaxed text-muted-foreground wrap-anywhere">
+          {preview.map((entry) => entry.name).join(", ")}
+          {` and ${String(names.length - preview.length)} more`}
+        </span>
+      )}
       <Button
         type="button"
-        variant="ghost"
+        variant="outline"
         size="xs"
         aria-expanded={expanded}
         onClick={() => setExpanded((current) => !current)}
       >
+        {expanded ? "Hide list" : `Show all ${String(names.length)}`}
         {expanded ? (
-          <>
-            Hide list
-            <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
-          </>
+          <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
         ) : (
-          <>
-            {`Show all ${String(names.length)}`}
-            <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
-          </>
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
         )}
       </Button>
     </div>
+  );
+}
+
+function NameRows(props: {
+  readonly names: readonly MoveReviewName[];
+}): ReactNode {
+  return (
+    <ul className="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,10.5rem),1fr))] gap-x-4 gap-y-1.5 text-ui-xs">
+      {props.names.map((entry, index) => (
+        // Two accounts can carry one label, so the name alone is no key.
+        <li
+          key={`${String(index)}:${entry.name}`}
+          className="flex min-w-0 flex-col"
+        >
+          <span className="wrap-anywhere text-foreground/80 select-text">
+            {entry.name}
+          </span>
+          {entry.detail === null ? null : (
+            <span className="wrap-anywhere text-muted-foreground">
+              {entry.detail}
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -455,7 +480,7 @@ function SummaryNamesCard(props: {
   readonly testId: string;
   readonly icon: ReactNode;
   readonly title: string;
-  readonly names: readonly string[];
+  readonly names: readonly MoveReviewName[];
 }): ReactNode {
   return (
     <section
@@ -468,7 +493,7 @@ function SummaryNamesCard(props: {
           <span className="text-ui-sm font-medium text-foreground">
             {props.title}
           </span>
-          <CollapsibleNameList names={props.names} />
+          <NameList names={props.names} />
         </div>
       </div>
     </section>
@@ -484,9 +509,7 @@ function ReviewGroupRow(props: { readonly group: MoveReviewGroup }): ReactNode {
         <span className="text-ui-sm font-medium wrap-anywhere text-foreground select-text">
           {group.title}
         </span>
-        {group.names.length > 0 ? (
-          <CollapsibleNameList names={group.names} />
-        ) : null}
+        {group.names.length > 0 ? <NameList names={group.names} /> : null}
         {group.detail !== null ? (
           <span className="text-ui-xs text-muted-foreground select-text">
             {group.detail}

@@ -7,15 +7,22 @@ import { harnessLabel } from "@/components/settings/panels/fallback/fallback-har
 
 /**
  * The review as the move dialog draws it, built only from the rows authn
- * returned, in the prototype's section order. Provider prefixes distinguish
- * otherwise identical machine entries without changing the plan.
+ * returned, in the prototype's section order. A skill or connector that several
+ * providers hold a copy of is one entry, so the counts here can be lower than
+ * the plan's rows.
  */
+
+export interface MoveReviewName {
+  readonly name: string;
+  /** Where a host's own skill or connector is switched off, or that it is the host's own. */
+  readonly detail: string | null;
+}
 
 /** One line of a list card: a count with the names it stands for, or one setting. */
 export interface MoveReviewGroup {
   readonly id: string;
   readonly title: string;
-  readonly names: readonly string[];
+  readonly names: readonly MoveReviewName[];
   /** A detected version, under a CLI path. */
   readonly detail: string | null;
 }
@@ -44,7 +51,7 @@ export type MoveReviewSection =
   | {
       readonly kind: "gain" | "same";
       readonly title: string;
-      readonly names: readonly string[];
+      readonly names: readonly MoveReviewName[];
     }
   | {
       readonly kind: "stay";
@@ -174,29 +181,58 @@ const NOT_LISTED_AS_SAME: ReadonlySet<MoveRowSettingKind> = new Set([
   "provider_enabled",
 ]);
 
-/** Provider copies share a name even when only one is switched off. */
-function reviewNames(rows: readonly MoveRow[]): string[] {
-  const providers = new Map<string, Set<string>>();
-  const copies = rows.map((row) => {
-    if (
-      (row.category !== "stay" && row.category !== "keep") ||
-      (row.settingKind !== "machine_skill" &&
-        row.settingKind !== "machine_connector") ||
-      row.harnessId === null
-    )
-      return null;
-    const name =
-      row.before === "Off" ? row.label.replace(/ · Off$/u, "") : row.label;
-    const ids = providers.get(name) ?? new Set<string>();
-    ids.add(row.harnessId);
-    providers.set(name, ids);
-    return ids;
+function plainNames(rows: readonly MoveRow[]): readonly MoveReviewName[] {
+  return rows.map((row) => ({ name: row.label, detail: null }));
+}
+
+/** The provider holding this row's copy of a host's own skill or connector. */
+function copyHolder(row: MoveRow): string | null {
+  const copied =
+    (row.category === "stay" || row.category === "keep") &&
+    (row.settingKind === "machine_skill" ||
+      row.settingKind === "machine_connector");
+  return copied ? row.harnessId : null;
+}
+
+/** Whether each provider holding a copy has one switched on, by its label. */
+type ProviderCopies = Map<string, boolean>;
+
+function offLine(copies: ProviderCopies): string | null {
+  const off = [...copies].filter(([, on]) => !on).map(([label]) => label);
+  if (off.length === 0) return null;
+  return off.length === copies.size ? "Off" : `Off in ${off.join(", ")}`;
+}
+
+/** One entry per name for provider copies, and one per row for the rest. */
+function reviewNames(rows: readonly MoveRow[]): readonly MoveReviewName[] {
+  const entries: { name: string; copies: ProviderCopies | null }[] = [];
+  const copiesByName = new Map<string, ProviderCopies>();
+  const plain = new Set<string>();
+  for (const row of rows) {
+    const harnessId = copyHolder(row);
+    if (harnessId === null) {
+      entries.push({ name: row.label, copies: null });
+      plain.add(row.label);
+      continue;
+    }
+    const off = row.before === "Off";
+    const name = off ? row.label.replace(/ · Off$/u, "") : row.label;
+    let copies = copiesByName.get(name);
+    if (copies === undefined) {
+      copies = new Map();
+      copiesByName.set(name, copies);
+      entries.push({ name, copies });
+    }
+    const label = harnessLabel(harnessId);
+    copies.set(label, copies.get(label) === true || !off);
+  }
+  return entries.map(({ name, copies }) => {
+    if (copies === null) return { name, detail: null };
+    // A shared one can carry the same name; this is the host's own.
+    const own = plain.has(name) ? "Installed on this host" : null;
+    const parts = [own, offLine(copies)].filter((part) => part !== null);
+    return { name, detail: parts.length === 0 ? null : parts.join(" · ") };
   });
-  return rows.map((row, index) =>
-    row.harnessId !== null && (copies[index]?.size ?? 0) > 1
-      ? `${harnessLabel(row.harnessId)} · ${row.label}`
-      : row.label,
-  );
 }
 
 function groupsOf(
@@ -208,10 +244,11 @@ function groupsOf(
     const matched = rows.filter((row) => entry.kinds.includes(row.settingKind));
     if (matched.length === 0) continue;
     if ("one" in entry) {
+      const names = reviewNames(matched);
       groups.push({
         id: entry.kinds[0] ?? entry.one,
-        title: countWord(matched.length, entry.one, entry.many),
-        names: reviewNames(matched),
+        title: countWord(names.length, entry.one, entry.many),
+        names,
         detail: null,
       });
       continue;
@@ -225,6 +262,14 @@ function groupsOf(
       });
   }
   return groups;
+}
+
+/** What the groups show: each named entry, and each setting on its own line. */
+function shownCount(groups: readonly MoveReviewGroup[]): number {
+  return groups.reduce(
+    (total, group) => total + Math.max(group.names.length, 1),
+    0,
+  );
 }
 
 /** How many moves the review promised, as its subtitle counts them. */
@@ -360,7 +405,8 @@ export function buildMoveReview(input: {
 
   const replaced = rowsIn(plan, "replaced");
   const gains = rowsIn(plan, "gain");
-  const stays = rowsIn(plan, "stay");
+  const stays = groupsOf(rowsIn(plan, "stay"), OWN_ORDER);
+  const stayCount = shownCount(stays);
   const moves = rowsIn(plan, "move");
   const same = rowsIn(plan, "same").filter(
     (row) => !NOT_LISTED_AS_SAME.has(row.settingKind),
@@ -383,14 +429,14 @@ export function buildMoveReview(input: {
     sections.push({
       kind: "gain",
       title: `From ${dn} · ${String(gains.length)}`,
-      names: gains.map((row) => row.label),
+      names: plainNames(gains),
     });
   if (stays.length > 0)
     sections.push({
       kind: "stay",
-      heading: `Stays on this host only · ${countWord(stays.length, "item", "items")}`,
+      heading: `Stays on this host only · ${countWord(stayCount, "item", "items")}`,
       description: `These stay local to this host and aren't shared with ${dn}.`,
-      groups: groupsOf(stays, OWN_ORDER),
+      groups: stays,
     });
   if (moves.length > 0)
     sections.push({
@@ -403,14 +449,14 @@ export function buildMoveReview(input: {
     sections.push({
       kind: "same",
       title: `Already the same · ${String(same.length)}`,
-      names: same.map((row) => row.label),
+      names: plainNames(same),
     });
   return {
     ...base,
     subtitle: cloudReviewSubtitle({
       destinationKind: destination.kind,
       moveCount: moves.length,
-      stayCount: stays.length,
+      stayCount,
       replacedCount: replaced.length,
       sameCount: same.length,
     }),

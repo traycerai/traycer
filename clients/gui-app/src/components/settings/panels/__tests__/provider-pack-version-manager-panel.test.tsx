@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -701,7 +701,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     ).toBeNull();
   });
 
-  it("clears the pin by sending version: null when Use latest automatically is clicked", async () => {
+  it("puts Latest first, keeps Current only on a current chosen version, and sends version: null when Latest Use is clicked", async () => {
     const user = userEvent.setup();
     renderPanel({
       hostId: "host-1",
@@ -719,8 +719,22 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       managedOverrides: { pinnedVersion: "1.2.0", autoDownload: false },
     });
 
-    expect(screen.getByTestId("provider-pack-pinned-banner")).toBeTruthy();
-    const clear = screen.getByTestId("provider-pack-clear-pin");
+    expect(screen.queryByTestId("provider-pack-pinned-banner")).toBeNull();
+    expect(screen.queryByTestId("provider-pack-clear-pin")).toBeNull();
+    const latestRow = screen.getByTestId("provider-pack-latest-row");
+    expect(screen.getByRole("list").querySelector("li")).toBe(latestRow);
+    expect(
+      within(latestRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
+    const currentRow = screen.getByTestId("provider-pack-version-row-1.2.0");
+    expect(
+      within(currentRow).getByTestId("version-row-chip-current").textContent,
+    ).toBe("Current");
+    expect(
+      within(currentRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
+
+    const clear = screen.getByTestId("provider-pack-use-latest");
     await user.click(clear);
 
     expect(mocks.useMutate).toHaveBeenCalledTimes(1);
@@ -730,6 +744,62 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       version: null,
       policy: { pinnedVersion: null, autoDownload: false },
     });
+  });
+
+  it("marks Latest Selected when unpinned and moves Selected onto a non-current chosen version", () => {
+    renderPanel({
+      hostId: "host-1",
+      available: [
+        version({
+          version: "1.2.0",
+          current: true,
+          installState: { status: "installed" },
+        }),
+        version({
+          version: "1.3.0",
+          installState: { status: "installed" },
+        }),
+      ],
+      managedOverrides: { pinnedVersion: null, autoDownload: false },
+    });
+
+    const latestWhenUnpinned = screen.getByTestId("provider-pack-latest-row");
+    expect(
+      within(latestWhenUnpinned).getByTestId("version-row-chip-selected")
+        .textContent,
+    ).toBe("Selected");
+    expect(screen.queryByTestId("provider-pack-use-latest")).toBeNull();
+
+    cleanup();
+
+    renderPanel({
+      hostId: "host-1",
+      available: [
+        version({
+          version: "1.2.0",
+          current: true,
+          installState: { status: "installed" },
+        }),
+        version({
+          version: "1.3.0",
+          installState: { status: "installed" },
+        }),
+      ],
+      managedOverrides: { pinnedVersion: "1.3.0", autoDownload: false },
+    });
+
+    const currentRow = screen.getByTestId("provider-pack-version-row-1.2.0");
+    expect(
+      within(currentRow).getByTestId("version-row-chip-current").textContent,
+    ).toBe("Current");
+    expect(
+      within(currentRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
+    const chosenRow = screen.getByTestId("provider-pack-version-row-1.3.0");
+    expect(
+      within(chosenRow).getByTestId("version-row-chip-selected").textContent,
+    ).toBe("Selected");
+    expect(screen.getByTestId("provider-pack-use-latest")).toBeTruthy();
   });
 
   // The regression this exists for: a clear-pin refusal used to be reported
@@ -769,9 +839,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       },
     });
 
-    await user.click(screen.getByTestId("provider-pack-clear-pin"));
+    await user.click(screen.getByTestId("provider-pack-use-latest"));
 
-    const notice = screen.getByTestId("provider-pack-pin-notice");
+    const latestRow = screen.getByTestId("provider-pack-latest-row");
+    const notice = screen.getByTestId("provider-pack-latest-notice");
+    expect(latestRow.contains(notice)).toBe(true);
     // Mapped copy, not the raw host `detail` - operator strings are never the
     // primary sentence.
     expect(notice.textContent).toMatch(/security minimum/iu);
@@ -780,6 +852,73 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       screen.queryByTestId("provider-pack-update-available-banner"),
     ).toBeNull();
   });
+
+  it.each([
+    { surface: "computer" as const },
+    { surface: "environment" as const },
+  ])(
+    "renders a chosen version missing from available right after Latest with Selected and no actions ($surface page)",
+    ({ surface }) => {
+      const onSelectVersion = vi.fn();
+      const baseProps = {
+        client: null,
+        hostId: "host-1",
+        packId: "opencode",
+        packDisplayName: "OpenCode CLI",
+        managedVersions: managed(
+          [
+            version({
+              version: "1.2.0",
+              current: true,
+              installState: { status: "installed" },
+            }),
+          ],
+          {
+            pinnedVersion: surface === "computer" ? "9.9.9" : null,
+            autoDownload: false,
+          },
+        ),
+        refusedVersions: [],
+        runningMacos: null,
+      };
+      render(
+        <ProviderPackVersionManagerPanel
+          {...baseProps}
+          environmentPin={
+            surface === "computer"
+              ? null
+              : {
+                  pinnedVersion: "9.9.9",
+                  pending: null,
+                  onSelectVersion,
+                }
+          }
+        />,
+      );
+
+      const items = within(screen.getByRole("list")).getAllByRole("listitem");
+      expect(items.map((el) => el.getAttribute("data-testid"))).toEqual([
+        "provider-pack-latest-row",
+        "provider-pack-version-row-9.9.9",
+        "provider-pack-version-row-1.2.0",
+      ]);
+
+      const latestRow = screen.getByTestId("provider-pack-latest-row");
+      expect(
+        within(latestRow).getByTestId("provider-pack-use-latest"),
+      ).toBeTruthy();
+      expect(
+        within(latestRow).queryByTestId("version-row-chip-selected"),
+      ).toBeNull();
+
+      const missingRow = screen.getByTestId("provider-pack-version-row-9.9.9");
+      expect(within(missingRow).getByText("9.9.9")).toBeTruthy();
+      expect(
+        within(missingRow).getByTestId("version-row-chip-selected").textContent,
+      ).toBe("Selected");
+      expect(within(missingRow).queryAllByRole("button")).toHaveLength(0);
+    },
+  );
 
   it("composes uncertified + unverified without claiming still usable", () => {
     renderPanel({
@@ -936,7 +1075,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     },
     {
       code: "verification-failed" as const,
-      expectMatch: /verif/i,
+      expectMatch: /your choice was not saved$/u,
       forbid: /withdrawn/i,
     },
   ])(
@@ -2145,8 +2284,8 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
         </ConfigurationSourceContext.Provider>,
       );
 
-      expect(screen.getByTestId("provider-pack-pinned-banner")).toBeTruthy();
-      const clearPin = screen.getByTestId("provider-pack-clear-pin");
+      expect(screen.getByTestId("provider-pack-latest-row")).toBeTruthy();
+      const clearPin = screen.getByTestId("provider-pack-use-latest");
       const bannerDownload = screen.getByTestId(
         "provider-pack-update-download",
       );
