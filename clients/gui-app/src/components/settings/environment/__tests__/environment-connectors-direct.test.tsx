@@ -390,7 +390,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -422,7 +424,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     const { wire, runtime } = await mountConnectorReturns(harness, {});
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     const requestStart = harness.cloudRequests.length;
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
@@ -492,7 +496,9 @@ describe("Guarded catalogue writes from the combined list", () => {
       });
 
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await screen.findByRole("button", { name: "Remove Linear" });
+      await within(await rowFor("Linear")).findByRole("button", {
+        name: "Connect",
+      });
       await userEvent.click(
         within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
       );
@@ -549,7 +555,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -573,7 +581,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(screen.getByText(UNAVAILABLE_LINE)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
+    expect(screen.queryByText("Linear", { exact: true })).toBeNull();
     expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
 
     // After a successful read only the row keeps the line.
@@ -607,7 +615,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -615,7 +625,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     expect(reload.failures).toBe(2);
     expect(screen.getByText(UNAVAILABLE_LINE)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
+    expect(screen.queryByText("Linear", { exact: true })).toBeNull();
 
     const { token, profile } = harness.auth.getCurrentSessionSnapshot();
     if (token === null || profile === null)
@@ -684,7 +694,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -740,7 +752,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -810,7 +824,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -910,7 +926,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Linear" });
+    await within(await rowFor("Linear")).findByRole("button", {
+      name: "Connect",
+    });
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
@@ -983,19 +1001,16 @@ describe("Guarded catalogue writes from the combined list", () => {
     }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    // The listed row and the catalogue row beneath it each offer Connect.
+    const row = await waitFor(() => serverRow("Linear"));
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(
-        2,
-      ),
+      expect(
+        within(row).getByRole("button", { name: "Connect" }),
+      ).toHaveProperty("disabled", true),
     );
-
-    const listedRow = serverRow("Linear");
+    expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(1);
+    expect(within(row).queryByRole("switch")).toBeNull();
     expect(
-      within(listedRow).getByRole("button", { name: "Connect" }),
-    ).toHaveProperty("disabled", true);
-    expect(
-      within(listedRow).queryByRole("button", { name: "Remove Linear" }),
+      within(row).queryByRole("button", { name: "Remove Linear" }),
     ).toBeNull();
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),

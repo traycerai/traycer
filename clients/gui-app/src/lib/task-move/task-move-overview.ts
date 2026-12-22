@@ -456,14 +456,21 @@ function teamSource(inputs: MoveInputs): boolean {
   return inputs.direction !== "personal-to-team";
 }
 
+/** Mirrors `TaskMoveService.chatsOf` stored-parent trees per owner on the server. */
 function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
-  const byId = new Map(candidates.map((chat) => [chat.chatId, chat]));
+  const byOwner = new Map<string, Map<string, MoveChat>>();
+  for (const chat of candidates) {
+    const owned = byOwner.get(chat.ownerUserId) ?? new Map<string, MoveChat>();
+    owned.set(chat.chatId, chat);
+    byOwner.set(chat.ownerUserId, owned);
+  }
   const rootOf = (chat: MoveChat): MoveChat => {
+    const owned = byOwner.get(chat.ownerUserId);
     let current = chat;
     const seen = new Set<string>();
     while (current.parentChatId !== null && !seen.has(current.chatId)) {
       seen.add(current.chatId);
-      const parent = byId.get(current.parentChatId);
+      const parent = owned?.get(current.parentChatId);
       if (parent === undefined) break;
       current = parent;
     }
@@ -472,9 +479,10 @@ function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
   const trees = new Map<string, { root: MoveChat; members: MoveChat[] }>();
   for (const chat of candidates) {
     const root = rootOf(chat);
-    const tree = trees.get(root.chatId) ?? { root, members: [] };
+    const key = `${root.ownerUserId}\n${root.chatId}`;
+    const tree = trees.get(key) ?? { root, members: [] };
     tree.members.push(chat);
-    trees.set(root.chatId, tree);
+    trees.set(key, tree);
   }
   return [...trees.values()];
 }

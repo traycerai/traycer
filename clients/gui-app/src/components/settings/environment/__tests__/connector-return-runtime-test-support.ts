@@ -123,13 +123,13 @@ function recordingConnectorRunner(
           return { dispose: () => void handlers.delete(handler) };
         };
       if (property === "openExternalLink")
-        return (url: string): Promise<void> => {
+        return async (url: string): Promise<void> => {
           if (launch === "rejects")
             return Promise.reject(new Error("The browser did not open."));
           const launched = new URL(url);
           launchPaths.push(launched.pathname);
           opened.push(launched.hash.slice(1));
-          return Promise.resolve();
+          if (typeof launch === "function") await launch();
         };
       const value: unknown = Reflect.get(target, property, receiver);
       return value;
@@ -235,8 +235,8 @@ export interface ConnectorReturnWireOptions {
   readonly start: ((call: WireCall) => MaybeAnswer) | null;
   /** Answers a status read, preview, cancel, redeem or choose; null reports waiting, or cancelled. */
   readonly attempt: ((call: WireCall, operation: string) => MaybeAnswer) | null;
-  /** Whether the system browser opens the launcher or the open is rejected. */
-  readonly launch: "opens" | "rejects";
+  /** Whether the system browser opens the launcher, holds, or rejects. */
+  readonly launch: "opens" | "rejects" | (() => Promise<void>);
 }
 
 const WIRE_PROVIDERS = [
