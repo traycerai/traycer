@@ -640,6 +640,15 @@ describe("settings search", () => {
           );
         }
         for (const query of [
+          "version history",
+          "artifact history",
+          "retention",
+        ]) {
+          expect(landingsFor(query, context), query).not.toContain(
+            "host#host-overview-tab-data",
+          );
+        }
+        for (const query of [
           "snapshots",
           "import your work",
           "data migration",
@@ -670,7 +679,6 @@ describe("settings search", () => {
         ["port forward", "host-overview-tab-ports"],
         ["release candidate", "host-overview-tab-updates"],
         ["import", "host-overview-tab-data"],
-        ["version history", "host-overview-tab-data"],
         ["host id", "host-overview-tab-installation"],
       ] as const) {
         expect(landingsFor(query, DESKTOP), query).toContain(`host#${anchor}`);

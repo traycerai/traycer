@@ -398,10 +398,6 @@ function ArtifactVersionHistoryPanel(props: {
     props.hostId,
     "epic.artifactVersions.restore",
   );
-  const supportsSettings = useHostSupportsMethod(
-    props.hostId,
-    "epic.artifactVersionSettings.get",
-  );
   const permissionRole = useEpicPermissionRole();
   const canRestore =
     !props.readOnly && supportsRestore && isEditableRole(permissionRole);
@@ -433,13 +429,6 @@ function ArtifactVersionHistoryPanel(props: {
     },
     cacheKeyIdentity: undefined,
     options: { enabled: !props.readOnly },
-  });
-  const settings = useHostQuery({
-    client: props.client,
-    method: "epic.artifactVersionSettings.get",
-    params: {},
-    cacheKeyIdentity: undefined,
-    options: { enabled: !props.readOnly && supportsSettings },
   });
   const loadOlder = useHostScopedMutationForClient(props.client, {
     method: "epic.artifactVersions.list",
@@ -704,16 +693,6 @@ function ArtifactVersionHistoryPanel(props: {
               !showList && "hidden",
             )}
           >
-            {settings.data?.settings.enabled === false ? (
-              <div className="m-3 rounded-lg border border-info/30 bg-info/10 p-3 text-ui-sm">
-                <p className="font-medium">
-                  Version history is off — turn it on in Settings.
-                </p>
-                <p className="mt-1 text-muted-foreground">
-                  Existing versions remain available below.
-                </p>
-              </div>
-            ) : null}
             {history.isLoading ? (
               <p className="p-4 text-muted-foreground">Loading history…</p>
             ) : null}

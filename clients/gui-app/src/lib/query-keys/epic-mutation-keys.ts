@@ -45,12 +45,6 @@ export const epicMutationKeys = {
     ["epic.reviveDeletedObjectArtifact", hostId, epicId] as const,
   restoreKeptFile: () => ["epic.restoreKeptFile"] as const,
   removeKeptFile: () => ["epic.removeKeptFile"] as const,
-  setArtifactVersionCaptureEnabled: () =>
-    ["epic.setArtifactVersionCaptureEnabled"] as const,
-  setArtifactVersionRetentionPolicy: () =>
-    ["epic.setArtifactVersionRetentionPolicy"] as const,
-  clearArtifactVersionHistory: () =>
-    ["epic.clearArtifactVersionHistory"] as const,
   deleteArtifact: () => ["epic.deleteArtifact"] as const,
   deleteAgentSubtree: () => ["epic.deleteAgentSubtree"] as const,
 };
