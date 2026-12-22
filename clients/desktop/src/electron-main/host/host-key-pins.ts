@@ -249,7 +249,6 @@ export function installDesktopHostKeyPins(): void {
         !isCurrent() ||
         host === null ||
         host.hostId !== hostId ||
-        sameHostStaticKey(hostId, incumbent, host.publicKey) ||
         hostVerificationCode(
           hostId,
           host.publicKey,
@@ -259,7 +258,8 @@ export function installDesktopHostKeyPins(): void {
         return null;
       return host;
     };
-    if ((await matchingHost()) === null) return false;
+    const offered = await matchingHost();
+    if (offered === null) return false;
     if (pendingReplacements.has(hostId)) {
       const recovered = await serialize(async () => {
         await file.syncPendingStrict();
@@ -267,10 +267,6 @@ export function installDesktopHostKeyPins(): void {
         const key = disk.pins[hostId];
         const pq = disk.pqPins?.[hostId];
         if (!isCurrent() || current.pins[hostId] !== incumbent) return false;
-        if (key === incumbent) {
-          pendingReplacements.delete(hostId);
-          return null;
-        }
         if (
           key === undefined ||
           disk.pqPins === null ||
@@ -282,7 +278,13 @@ export function installDesktopHostKeyPins(): void {
           key,
           pq?.pqPublicKey ?? null,
         );
-        if (savedCode !== pendingReplacements.get(hostId)) return false;
+        // A later first-sight pin can already have published the approved
+        // pair in memory. Check the pair before testing for an unchanged key.
+        if (savedCode !== pendingReplacements.get(hostId)) {
+          if (key !== incumbent) return false;
+          pendingReplacements.delete(hostId);
+          return null;
+        }
         current.pins[hostId] = key;
         current.pqPins = disk.pqPins;
         pendingReplacements.delete(hostId);
@@ -290,6 +292,7 @@ export function installDesktopHostKeyPins(): void {
       });
       if (recovered !== null) return recovered;
     }
+    if (sameHostStaticKey(hostId, incumbent, offered.publicKey)) return false;
     const answer = await dialog.showMessageBox({
       type: "warning",
       buttons: ["Cancel", "Trust verified key"],

@@ -248,6 +248,28 @@ describe("desktop host key pins with the real JSON file store", () => {
     expect(writeFault.writes).toBe(writesAfterRename);
   });
 
+  it("recognizes the approved pair once when another computer's first pin completes the sync", async () => {
+    await applyHostKeyPins([original]);
+    writeFault.failSync = true;
+    await expect(verifyDesktopHostKey(request)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    writeFault.failSync = false;
+    expect(await applyHostKeyPins([other])).toEqual([other]);
+    expect(await installedStore.current?.read(changed.hostId)).toBe(
+      changed.publicKey,
+    );
+    const writes = writeFault.writes;
+    expect(await verifyDesktopHostKey(request)).toBe(true);
+    expect(await verifyDesktopHostKey(request)).toBe(false);
+    expect(await applyHostKeyPins([original, changed, other])).toEqual([
+      changed,
+      other,
+    ]);
+    expect(writeFault.writes).toBe(writes);
+    expect(electronState.prompt).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses to recover a different key pair from disk after a failed sync", async () => {
     await applyHostKeyPins([original]);
     writeFault.failSync = true;
