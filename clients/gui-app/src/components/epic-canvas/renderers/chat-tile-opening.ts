@@ -37,6 +37,8 @@ import type {
 } from "@/stores/chats/rendered-messages";
 import {
   selectOpeningHandoff,
+  selectSettledFollowUpIds,
+  selectUnsettledFollowUps,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type OpeningFollowUpDeliveryPolicy,
@@ -146,10 +148,12 @@ type OpeningFields = Pick<
   readonly messageId: string;
   readonly userId: string;
   readonly awaitingDispatch: boolean;
+  readonly settledFollowUpIds: ReadonlySet<string> | undefined;
 };
 
 function openingFieldsOf(
   handoff: InitialChatHandoff | null,
+  settledFollowUpIds: ReadonlySet<string> | undefined,
 ): OpeningFields | null {
   if (handoff === null || handoff.messageId === null || handoff.userId === null)
     return null;
@@ -162,6 +166,7 @@ function openingFieldsOf(
     settings: handoff.settings,
     createdAt: handoff.createdAt,
     followUps: handoff.followUps,
+    settledFollowUpIds,
   };
 }
 
@@ -175,13 +180,20 @@ export function useChatTileOpening(
   enabled: boolean,
 ): ChatTileOpening | null {
   const fields = useInitialChatHandoffStore(
-    useShallow((state) =>
-      enabled ? openingFieldsOf(selectOpeningHandoff(state, chat)) : null,
-    ),
+    useShallow((state) => {
+      if (!enabled) return null;
+      const handoff = selectOpeningHandoff(state, chat);
+      return openingFieldsOf(handoff, selectSettledFollowUpIds(state, handoff));
+    }),
   );
   return useMemo(() => {
     if (fields === null) return null;
     const sender = { type: "user", userId: fields.userId } as const;
+    const settled = fields.settledFollowUpIds;
+    const unsettled =
+      settled === undefined || fields.followUps === undefined
+        ? (fields.followUps ?? [])
+        : fields.followUps.filter((item) => !settled.has(item.clientActionId));
     return {
       awaitingDispatch: fields.awaitingDispatch,
       settings: fields.settings,
@@ -198,7 +210,7 @@ export function useChatTileOpening(
           sender,
         },
         // After the first message, in the order they were queued.
-        followUps: (fields.followUps ?? []).map((item, index) => ({
+        followUps: unsettled.map((item, index) => ({
           messageId: item.messageId,
           // The document the driver sends it as.
           content: { type: "doc", content: plainTextParagraphs(item.text) },
@@ -330,7 +342,7 @@ export function queueOpeningFollowUp(
     )
   )
     return false;
-  const previous = handoff.followUps ?? [];
+  const previous = selectUnsettledFollowUps(store, handoff);
   const deliveryPolicy: OpeningFollowUpDeliveryPolicy = steer
     ? "after_safe_point"
     : "after_turn";
@@ -370,6 +382,9 @@ export function queueOpeningFollowUp(
         accountContext: item.accountContext,
         worktreeIntent: null,
         deliveryPolicy,
+        ...(deliveryPolicy === "after_safe_point"
+          ? { fallbackDeliveryPolicy: "after_turn" }
+          : {}),
       },
     )
   )

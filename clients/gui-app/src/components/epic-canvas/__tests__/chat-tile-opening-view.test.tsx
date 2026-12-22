@@ -114,7 +114,7 @@ function installControlledOpeningStream(sent: ChatSubscribeClientFrame[]): {
 
 function emitOpeningSnapshot(
   callbacks: ChatStreamCallbacks,
-  delivery: ChatMessageDeliveryV142,
+  delivery: ChatMessageDeliveryV142 | null,
   turnRunning: boolean,
 ): void {
   hostState.turnRunning = turnRunning;
@@ -130,7 +130,7 @@ function emitOpeningSnapshot(
             chat: {
               ...frame.snapshot.chat,
               messages:
-                delivery.state.phase === "started"
+                delivery?.state.phase === "started"
                   ? [
                       {
                         role: "user",
@@ -365,4 +365,80 @@ describe("a new task's opening chat with no note of its bot", () => {
       ).toEqual([]);
     },
   );
+
+  it("preserves Focused-view steering when Enter is pressed during reconnect before the capable host reopens", async () => {
+    const sent: ChatSubscribeClientFrame[] = [];
+    const stream = installControlledOpeningStream(sent);
+    const epic = openStoreForTestAtHost(
+      {
+        epicId: EPIC_ID,
+        userId: "owner-1",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      },
+      CHAT_ARTIFACT.hostId,
+    );
+    onTestFinished(() => epic.dispose());
+    registerNewTaskOpening();
+    writeComposerDraft("Steer after reconnect");
+
+    renderChatTileOpening(
+      { chatId: CHAT_ARTIFACT.id, hostId: CHAT_ARTIFACT.hostId },
+      epic,
+    );
+    await waitFor(() => expect(stream.callbacks()).toBeDefined());
+
+    act(() => {
+      emitOpeningSnapshot(stream.callbacks(), null, false);
+    });
+    await settleLegendList();
+
+    // Reconnect retains snapshotLoaded and accessVerdict while dropping
+    // steerProtocolSupported back to false until the stream reopens.
+    act(() => {
+      stream.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    });
+    await settleLegendList();
+
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+
+    await waitFor(() =>
+      expect(
+        selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+          ?.followUps,
+      ).toHaveLength(1),
+    );
+    expect(sent).toEqual([]);
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+        ?.followUps?.[0]?.deliveryPolicy,
+    ).toBe("after_safe_point");
+
+    act(() => {
+      emitOpeningSnapshot(
+        stream.callbacks(),
+        {
+          messageId: "opening-message",
+          revision: 2,
+          worktreeIntent: null,
+          state: {
+            phase: "started",
+            turnId: "turn-opening",
+            assistantMessageId: "assistant-opening",
+          },
+        },
+        true,
+      );
+    });
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      kind: "send",
+      deliveryPolicy: "after_safe_point",
+    });
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+        ?.followUps,
+    ).toEqual([]);
+  });
 });

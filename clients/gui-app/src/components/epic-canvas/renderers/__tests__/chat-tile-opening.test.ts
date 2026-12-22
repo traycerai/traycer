@@ -391,6 +391,7 @@ describe("queueOpeningFollowUp", () => {
     expect(tracking.track.mock.calls[0]?.[3]).toMatchObject({
       clientActionId: queued[0]?.clientActionId,
       deliveryPolicy: "after_safe_point",
+      fallbackDeliveryPolicy: "after_turn",
     });
   });
 
@@ -533,6 +534,7 @@ describe("queueOpeningFollowUp", () => {
         clientActionId: queued[0]?.clientActionId,
         deliveryPolicy: "after_turn",
       });
+      expect(submission.fallbackDeliveryPolicy).toBeUndefined();
     });
 
     it("is not queued when the main process refuses the take, and the queue stays as it was", () => {
@@ -562,6 +564,10 @@ describe("queueOpeningFollowUp", () => {
 
 describe("waitsForOpeningSend", () => {
   const SENDER = { type: "user", userId: "user-1" } as const;
+
+  beforeEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
 
   function openingState(
     awaitingDispatch: boolean,
@@ -643,6 +649,57 @@ describe("waitsForOpeningSend", () => {
         [],
       ),
     ).toBe(true);
+  });
+
+  it("stops waiting once already-settled follow-ups are filtered out of useChatTileOpening", () => {
+    registerOpening(true, null);
+    useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
+    expect(
+      queueOpeningFollowUp(CHAT, submit(doc("Follow up"), undefined), true),
+    ).toBe(true);
+    const handoff = selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      SCOPE,
+    );
+    const followUp = handoff?.followUps?.[0];
+    if (handoff === null || followUp === undefined) {
+      throw new Error("expected queued follow-up");
+    }
+    const started: ChatMessageDeliveryV142 = {
+      messageId: "message-first",
+      revision: 2,
+      worktreeIntent: null,
+      state: {
+        phase: "started",
+        turnId: "turn-1",
+        assistantMessageId: "assistant-1",
+      },
+    };
+    const { result, rerender } = renderHook(() =>
+      useChatTileOpening(CHAT, true),
+    );
+    expect(result.current?.rows.followUps).toHaveLength(1);
+    expect(
+      waitsForOpeningSend(
+        result.current,
+        liveSession({ messageDelivery: started }),
+        [],
+      ),
+    ).toBe(true);
+
+    useInitialChatHandoffStore
+      .getState()
+      .markFollowUpsSettled(handoff, [followUp.clientActionId]);
+    rerender();
+
+    expect(result.current?.rows.followUps).toEqual([]);
+    expect(
+      waitsForOpeningSend(
+        result.current,
+        liveSession({ messageDelivery: started }),
+        [],
+      ),
+    ).toBe(false);
   });
 
   it("stops waiting once the opening message is already in the transcript with no follow-ups", () => {

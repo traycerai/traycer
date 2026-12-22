@@ -30,6 +30,7 @@ import {
   releaseRestoredFollowUps,
   restoreTaskFollowUps,
   selectInitialChatHandoff,
+  selectUnsettledFollowUps,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
@@ -478,7 +479,12 @@ function settleFollowUps(
   // one whose queue edit is open.
   const draftAddress = input.draftAddress;
   if (draftAddress === null || input.isQueueEditOpen()) return false;
-  return restoreFollowUps(input, draftAddress, items) !== "refused";
+  if (restoreFollowUps(input, draftAddress, items) === "refused") return false;
+  useInitialChatHandoffStore.getState().markFollowUpsSettled(
+    handoff,
+    items.map((item) => item.clientActionId),
+  );
+  return true;
 }
 
 /**
@@ -546,15 +552,26 @@ function deliverFollowUps(
       worktreeIntent: null,
       deliveryPolicy,
     });
-    if (sent !== null) continue;
+    if (sent !== null) {
+      useInitialChatHandoffStore
+        .getState()
+        .markFollowUpsSettled(handoff, [item.clientActionId]);
+      continue;
+    }
     // Kept off the composer while a queue edit is open, as a withdrawn
     // opening's are; closing the edit settles them again.
-    return (
-      (draftAddress !== null &&
-        !input.isQueueEditOpen() &&
-        restoreFollowUps(input, draftAddress, unsent) !== "refused") ||
-      keepUnsentFollowUps(input, handoff, unsent)
-    );
+    if (
+      draftAddress !== null &&
+      !input.isQueueEditOpen() &&
+      restoreFollowUps(input, draftAddress, unsent) !== "refused"
+    ) {
+      useInitialChatHandoffStore.getState().markFollowUpsSettled(
+        handoff,
+        unsent.map((entry) => entry.clientActionId),
+      );
+      return true;
+    }
+    return keepUnsentFollowUps(input, handoff, unsent);
   }
   return true;
 }
@@ -666,25 +683,26 @@ function consumeOpening(
   actionId: string | null,
 ): void {
   const handoff = input.handoff;
+  const store = useInitialChatHandoffStore.getState();
   // A press since this render can have attached a follow-up to this very
   // action. Leave the new record for its own driver pass.
   if (
     handoff === null ||
-    selectInitialChatHandoff(
-      useInitialChatHandoffStore.getState(),
-      input.scope,
-    ) !== handoff
+    selectInitialChatHandoff(store, input.scope) !== handoff
   )
     return;
   const followUps = handoff.followUps?.length ? handoff.followUps : null;
   if (input.holdOpeningConsume && followUps === null) return;
-  if (followUps !== null && !settleFollowUps(input, handoff, followUps)) return;
+  const unsettled =
+    followUps === null ? [] : selectUnsettledFollowUps(store, handoff);
+  if (unsettled.length > 0 && !settleFollowUps(input, handoff, unsettled))
+    return;
   const claim = followUps === null ? null : followUpsClaim(input);
   if (input.holdOpeningConsume) {
     clearHeldFollowUps(input, handoff, claim);
     return;
   }
-  useInitialChatHandoffStore.getState().consume(input.scope);
+  store.consume(input.scope);
   if (claim !== null) acknowledgeDesktopDraftRestore(claim);
   if (actionId !== null) input.state.ackAcceptedAction(actionId);
 }

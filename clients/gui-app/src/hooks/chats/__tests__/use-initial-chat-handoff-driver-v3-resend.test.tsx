@@ -12,6 +12,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -36,6 +37,7 @@ import {
   useInitialChatHandoffStore,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
+  selectUnsettledFollowUps,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -1491,7 +1493,7 @@ describe("initial-chat-handoff driver: follow-up delivery policy and unready tas
       hostId: HOST_ID,
       epicId: EPIC_ID,
       chatId: CHAT_ID,
-      userId: null,
+      userId: USER_ID,
       onAuthError: null,
       onProviderAuthError: null,
       wakeTransport: null,
@@ -1568,7 +1570,7 @@ describe("initial-chat-handoff driver: follow-up delivery policy and unready tas
     ]);
   });
 
-  it("downgrades Focused-view follow-ups to after_turn when the host does not support steering", async () => {
+  it("downgrades Focused-view follow-ups to after_turn on an allowed session reporting steerProtocolSupported: false", async () => {
     registerWaitingChatHandoff(textDoc("first message"));
     const store = useInitialChatHandoffStore.getState();
     store.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
@@ -1596,6 +1598,249 @@ describe("initial-chat-handoff driver: follow-up delivery policy and unready tas
       kind: "send",
       deliveryPolicy: "after_turn",
     });
+  });
+
+  it("preserves the access gate on a legacy 1.4 snapshot lacking personWriteRefusal and messageDelivery", () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    const store = useInitialChatHandoffStore.getState();
+    store.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    store.attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+      {
+        text: "steer requested pre-live",
+        messageId: "follow-steer",
+        clientActionId: "action-steer",
+        deliveryPolicy: "after_safe_point",
+      },
+    ]);
+    const sent: ChatSubscribeClientFrame[] = [];
+    const streamCallbacksRef: { current: ChatStreamCallbacks | null } = {
+      current: null,
+    };
+    const handle = createChatSessionStore({
+      environment: CHAT_STORE_TEST_ENVIRONMENT,
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      userId: USER_ID,
+      onAuthError: null,
+      onProviderAuthError: null,
+      wakeTransport: null,
+      streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+      streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
+        streamCallbacksRef.current = nextCallbacks;
+        return {
+          sendAction: (frame) => {
+            sent.push(frame);
+          },
+          sameTurnSteeringProtocolSupported: () => false,
+          accessPublicationProtocolSupported: () => false,
+          draftBlobBridgeSupported: () => false,
+          requestTranscriptRange: () => undefined,
+          requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
+          close: () => undefined,
+        };
+      },
+    });
+    handles.push(handle);
+    mountDriver(handle, () => false);
+
+    const streamCallbacks = streamCallbacksRef.current;
+    if (streamCallbacks === null) throw new Error("expected stream callbacks");
+    act(() => {
+      streamCallbacks.onConnectionStatus("open", null, null, null);
+      streamCallbacks.onSnapshot({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        snapshot: {
+          chat: {
+            id: CHAT_ID,
+            parentId: null,
+            userId: USER_ID,
+            hostId: HOST_ID,
+            title: "Legacy 1.4 Chat",
+            createdAt: 1,
+            updatedAt: 1,
+            isTitleEditedByUser: false,
+            settings: null,
+            activeSessionChain: null,
+            claudePendingWakes: [],
+            messages: [
+              {
+                role: "user",
+                messageId: "msg-1",
+                sender: { type: "user", userId: USER_ID },
+                message: {
+                  kind: "user",
+                  content: textDoc("first message"),
+                  browserAnnotations: [],
+                },
+                timestamp: 1,
+                sessionAnchor: null,
+              },
+            ],
+            events: [],
+            archivedAt: null,
+            pinnedUserProviderHandle: null,
+          },
+          access: { role: "owner", ownerUserId: USER_ID, canAct: true },
+          runStatus: "idle",
+          activeTurn: null,
+          queue: { status: "idle", items: [] },
+          pendingApprovals: [],
+          pendingInterviews: [],
+          pendingRequests: [],
+          worktreeBinding: null,
+          missingWorktreePaths: [],
+          pendingFileEditApprovals: [],
+          accumulatedFileChanges: [],
+          managedCommands: [],
+          heldUpdates: [],
+          portForwards: [],
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+        },
+      });
+    });
+
+    expect(connectionChatAccessVerdict(handle.store.getState())).toEqual({
+      kind: "unavailable",
+      reason: "missing-chat-facts",
+    });
+    expect(sent).toEqual([]);
+    expect(selectFollowUps().map((item) => item.messageId)).toEqual([
+      "follow-steer",
+    ]);
+  });
+
+  it("does not resend settled follow-ups when clearing held follow-ups fails and later retries clear or consumes on task readiness", async () => {
+    registerInitialChatHandoff({
+      ...SCOPE,
+      chatId: CHAT_ID,
+      content: textDoc("first message"),
+      settings: SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-1",
+      clientActionId: "cai-1",
+      createdAt: 1,
+    });
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        {
+          text: "steer before task snapshot",
+          messageId: "follow-steer",
+          clientActionId: "action-steer",
+          deliveryPolicy: "after_safe_point",
+        },
+      ]);
+    const realAttach = useInitialChatHandoffStore.getState().attachFollowUps;
+    let refusedClearCalls = 0;
+    const attachSpy = vi.fn<typeof realAttach>(
+      (scope, chatId, messageId, followUps) => {
+        if (followUps.length === 0) {
+          refusedClearCalls += 1;
+          return false;
+        }
+        return realAttach(scope, chatId, messageId, followUps);
+      },
+    );
+    useInitialChatHandoffStore.setState({ attachFollowUps: attachSpy });
+    try {
+      const sent: ChatSubscribeClientFrame[] = [];
+      const handle = buildRecordingHandle(sent, true);
+      handle.store.setState({
+        messageDelivery: openingDelivery(1, { phase: "pending" }),
+      });
+      const epicHandle = openStoreForTestAtHost(
+        {
+          epicId: EPIC_ID,
+          userId: USER_ID,
+          factories: silentLaneFactories(),
+          writeCommand: null,
+        },
+        HOST_ID,
+      );
+      const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
+      const getDraftBlobBridgeSupported = (): boolean => false;
+      renderHook(
+        () =>
+          useInitialChatHandoffDriver({
+            handle,
+            nodeId: CHAT_ID,
+            draftTarget,
+            scope: SCOPE,
+            profileUserId: USER_ID,
+            getDraftBlobBridgeSupported,
+            isQueueEditOpen: () => false,
+          }),
+        {
+          wrapper: (props: { readonly children: ReactNode }) => (
+            <EpicSessionContext value={epicHandle}>
+              {props.children}
+            </EpicSessionContext>
+          ),
+        },
+      );
+
+      act(() => {
+        handle.store.setState({
+          messageDelivery: openingDelivery(2, {
+            phase: "started",
+            turnId: "turn-1",
+            assistantMessageId: "assistant-1",
+          }),
+        });
+      });
+
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(refusedClearCalls).toBe(1);
+      const heldAfterFailure = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        SCOPE,
+      );
+      expect(
+        heldAfterFailure?.followUps?.map((item) => item.messageId),
+      ).toEqual(["follow-steer"]);
+      expect(
+        selectUnsettledFollowUps(
+          useInitialChatHandoffStore.getState(),
+          heldAfterFailure,
+        ),
+      ).toEqual([]);
+
+      // Another driver pass while the task snapshot is still unready retries
+      // only the clear without dispatching a duplicate frame.
+      act(() => {
+        handle.store.setState({ acceptedActions: {} });
+      });
+      await waitFor(() => expect(refusedClearCalls).toBe(2));
+      expect(sent).toHaveLength(1);
+
+      // Once taskReady flips true, the handoff is consumed with still one frame.
+      act(() => {
+        epicHandle.store.setState({ snapshotLoaded: true });
+      });
+      await waitFor(() =>
+        expect(
+          selectInitialChatHandoff(
+            useInitialChatHandoffStore.getState(),
+            SCOPE,
+          ),
+        ).toBeNull(),
+      );
+      expect(sent).toHaveLength(1);
+      expect(
+        useInitialChatHandoffStore.getState().settledFollowUpIds.size,
+      ).toBe(0);
+      epicHandle.dispose();
+    } finally {
+      useInitialChatHandoffStore.setState({ attachFollowUps: realAttach });
+    }
   });
 
   it("settles and clears follow-ups on started even while an unready task snapshot holds the opening record", async () => {

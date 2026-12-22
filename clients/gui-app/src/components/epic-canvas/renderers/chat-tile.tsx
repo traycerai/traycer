@@ -5901,7 +5901,9 @@ function useChatTileSessionViewModel(
           openingChat,
           input,
           steerByDefault &&
-            (!liveState.snapshotLoaded || liveState.steerProtocolSupported),
+            (liveState.connectionStatus !== "open" ||
+              !liveState.snapshotLoaded ||
+              liveState.steerProtocolSupported),
         );
       }
       const liveVerdict = effectiveChatAccessVerdict(liveState);
