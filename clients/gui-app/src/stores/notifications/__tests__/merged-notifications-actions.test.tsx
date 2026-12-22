@@ -4,7 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
@@ -404,9 +407,16 @@ function bindHostClient(): void {
         requirement.version.minor;
       if (negotiated < requirement.version.minor) {
         return Promise.reject(
-          new Error(
-            `host does not serve ${requirement.method}@${requirement.version.major}.${requirement.version.minor}`,
-          ),
+          new HostMethodVersionUnsatisfiedError({
+            requirement,
+            negotiated: {
+              major: requirement.version.major,
+              minor: negotiated,
+            },
+            requestId: "req-floor-refused",
+            method,
+            hostId: mockLocalHostEntry.hostId,
+          }),
         );
       }
       return hostRequestMock(method, params);
@@ -1254,6 +1264,16 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
         act(press);
         await waitFor(() =>
           expect(floorsRequested.calls).toEqual([floor, floor]),
+        );
+        // The main computer's refusal is told; the other computer's is not.
+        await waitFor(() =>
+          expect(vi.mocked(toast.error).mock.calls).toEqual([
+            [
+              gesture === "Mark all read"
+                ? "Couldn't mark notifications as read."
+                : "Couldn't clear notifications.",
+            ],
+          ]),
         );
         expect(
           hostRequestMock.mock.calls.filter(([name]) => name === method),

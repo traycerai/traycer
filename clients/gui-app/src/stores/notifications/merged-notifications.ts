@@ -2147,11 +2147,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
       },
       onError: (error, _variables, context) => {
-        if (
-          error instanceof NotificationFeedChangedError ||
-          error instanceof HostMethodVersionUnsatisfiedError
-        )
-          return;
+        if (error instanceof NotificationFeedChangedError) return;
         if (!isCurrentHostNotificationMutation(client, context)) return;
         toastFromHostError(error, "Couldn't mark notifications as read.");
       },
@@ -2187,11 +2183,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
       },
       onError: (error, _variables, context) => {
-        if (
-          error instanceof NotificationFeedChangedError ||
-          error instanceof HostMethodVersionUnsatisfiedError
-        )
-          return;
+        if (error instanceof NotificationFeedChangedError) return;
         if (!isCurrentHostNotificationMutation(client, context)) return;
         toastFromHostError(error, "Couldn't clear notifications.");
       },
