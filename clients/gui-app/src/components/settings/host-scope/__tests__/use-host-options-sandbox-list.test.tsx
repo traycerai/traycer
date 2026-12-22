@@ -10,10 +10,7 @@ import {
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import type {
-  HostListItem,
-  HostListResponse,
-} from "@traycer/protocol/host/host-status";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -37,10 +34,7 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 interface QueryStub<Data> {
   readonly data: Data | undefined;
   readonly isError: boolean;
-  readonly isPending: boolean;
   readonly isLoading: boolean;
-  readonly fetchStatus: "fetching" | "paused" | "idle";
-  readonly errorUpdateCount: number;
   readonly refetch: () => void;
 }
 
@@ -74,14 +68,12 @@ const queries = vi.hoisted<{
   readonly registryRefetch: Mock;
   readonly sandboxRefetch: Mock;
   sandboxList: QueryStub<SandboxListResponse> | null;
-  registryList: Omit<QueryStub<HostListResponse>, "refetch"> | null;
   registryHosts: readonly HostListItem[];
 }>(() => ({
   directoryRefetch: vi.fn(),
   registryRefetch: vi.fn(),
   sandboxRefetch: vi.fn(),
   sandboxList: null,
-  registryList: null,
   registryHosts: [],
 }));
 
@@ -95,23 +87,15 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
     data: [mockLocalHostEntry],
     isError: false,
-    isPending: false,
     isLoading: false,
-    fetchStatus: "idle" as const,
-    errorUpdateCount: 0,
     refetch: queries.directoryRefetch,
   }),
 }));
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({
-    ...(queries.registryList ?? {
-      data: { hosts: queries.registryHosts },
-      isError: false,
-      isPending: false,
-      isLoading: false,
-      fetchStatus: "idle" as const,
-      errorUpdateCount: 0,
-    }),
+    data: { hosts: queries.registryHosts },
+    isError: false,
+    isLoading: false,
     refetch: queries.registryRefetch,
   }),
 }));
@@ -139,15 +123,7 @@ function sandboxList(
   isError: boolean,
   isLoading: boolean,
 ): QueryStub<SandboxListResponse> {
-  return {
-    data,
-    isError,
-    isPending: data === undefined && !isError,
-    isLoading,
-    fetchStatus: isLoading ? "fetching" : "idle",
-    errorUpdateCount: isError ? 1 : 0,
-    refetch: queries.sandboxRefetch,
-  };
+  return { data, isError, isLoading, refetch: queries.sandboxRefetch };
 }
 
 function renderOptions() {
@@ -179,7 +155,6 @@ function renderOptions() {
 }
 
 beforeEach(() => {
-  queries.registryList = null;
   queries.registryHosts = [registryRow("sandbox")];
   queries.directoryRefetch.mockClear();
   queries.registryRefetch.mockClear();
@@ -204,9 +179,15 @@ describe("useHostOptions with a failed sandbox list", () => {
       result.current.retryLists();
     });
 
-    expect(queries.sandboxRefetch).toHaveBeenCalled();
-    expect(queries.directoryRefetch).toHaveBeenCalled();
-    expect(queries.registryRefetch).toHaveBeenCalled();
+    expect(queries.sandboxRefetch).toHaveBeenCalledWith({
+      cancelRefetch: false,
+    });
+    expect(queries.directoryRefetch).toHaveBeenCalledWith({
+      cancelRefetch: false,
+    });
+    expect(queries.registryRefetch).toHaveBeenCalledWith({
+      cancelRefetch: false,
+    });
   });
 
   it("does not report a failure while the first sandbox read is still loading", () => {
@@ -285,69 +266,5 @@ describe("useHostOptions while the sandbox list is on its first read", () => {
     expect(
       pickableHostOptions(result.current.hosts, null).map((h) => h.hostId),
     ).toContain(SANDBOX_HOST_ID);
-  });
-});
-
-describe("useHostOptions observer retry and fetch activity", () => {
-  it("keeps retrying false during a healthy cached refresh with historic errors while reporting fetching", () => {
-    queries.registryList = {
-      data: { hosts: [registryRow("personal")] },
-      isError: false,
-      isPending: false,
-      isLoading: false,
-      fetchStatus: "fetching",
-      errorUpdateCount: 2,
-    };
-    queries.sandboxList = sandboxList({ sandboxes: [] }, false, false);
-    const { result } = renderOptions();
-
-    expect(result.current.listSources.registry).toMatchObject({
-      hasData: true,
-      isError: false,
-      fetching: true,
-      retrying: false,
-      errorCount: 2,
-    });
-  });
-
-  it("reports retrying true for a genuine no-data retry with prior failures, false when paused, and skips in-flight siblings on retryLists", () => {
-    queries.registryList = {
-      data: undefined,
-      isError: false,
-      isPending: true,
-      isLoading: true,
-      fetchStatus: "fetching",
-      errorUpdateCount: 1,
-    };
-    queries.sandboxList = sandboxList({ sandboxes: [] }, false, false);
-    const { result, rerender } = renderOptions();
-
-    expect(result.current.listSources.registry).toMatchObject({
-      hasData: false,
-      isPending: true,
-      fetching: true,
-      retrying: true,
-      errorCount: 1,
-    });
-
-    act(() => {
-      result.current.retryLists();
-    });
-    expect(queries.directoryRefetch).toHaveBeenCalledTimes(1);
-    expect(queries.sandboxRefetch).toHaveBeenCalledTimes(1);
-    expect(queries.registryRefetch).not.toHaveBeenCalled();
-
-    queries.registryList = {
-      data: undefined,
-      isError: false,
-      isPending: true,
-      isLoading: false,
-      fetchStatus: "paused",
-      errorUpdateCount: 1,
-    };
-    rerender();
-
-    expect(result.current.listSources.registry.retrying).toBe(false);
-    expect(result.current.listSources.registry.fetching).toBe(false);
   });
 });

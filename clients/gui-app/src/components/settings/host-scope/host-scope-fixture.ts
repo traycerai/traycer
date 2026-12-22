@@ -233,9 +233,7 @@ export function hostOptionsFixture(
   const defaultSource: HostListSourceState = {
     hasData: listsResolved && !listsFailed,
     isError: listsFailed,
-    isPending: !listsResolved && !listsFailed,
     fetching: isLoading,
-    retrying: listsFailed && isLoading,
     errorCount: listsFailed ? 1 : 0,
     retry: retryLists,
   };

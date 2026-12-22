@@ -214,12 +214,15 @@ export function useHostScope(): SettingsHostScope {
     memberIds: membership.hosts.map((host) => host.hostId),
     options,
   });
-  const retryLists = (): void => {
-    if (entry.retryLists !== null) entry.retryLists();
-    else options.retryLists();
-    membership.retry();
-    entry.retry();
-  };
+  const retryLists = (): void =>
+    retryScopeLists({
+      pendingHostId,
+      pendingAct,
+      entryRetryLists: entry.retryLists,
+      entryRetry: entry.retry,
+      optionsRetryLists: options.retryLists,
+      membershipRetry: membership.retry,
+    });
   const mainOptions = personalWaitOptions(
     heldOptions(
       settingsMainOptions({
@@ -491,6 +494,28 @@ function personalWaitOptions(main: HostOptions, waiting: boolean): HostOptions {
     listsResolved: false,
     isLoading: main.isLoading || !main.listsFailed,
   };
+}
+
+function retryScopeLists(input: {
+  readonly pendingHostId: string | null;
+  readonly pendingAct: number;
+  readonly entryRetryLists: (() => void) | null;
+  readonly entryRetry: () => void;
+  readonly optionsRetryLists: () => void;
+  readonly membershipRetry: () => void;
+}): void {
+  const live = useSettingsHostScopeStore.getState();
+  const samePending =
+    input.pendingHostId !== null &&
+    live.pendingHostId === input.pendingHostId &&
+    live.pendingAct === input.pendingAct;
+  if (samePending && input.entryRetryLists !== null) {
+    input.entryRetryLists();
+  } else if (live.pendingHostId === null || samePending) {
+    input.optionsRetryLists();
+  }
+  input.membershipRetry();
+  if (samePending) input.entryRetry();
 }
 
 /** Main's lists: the members, and a wait while a named entry is pending. */

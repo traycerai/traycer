@@ -59,6 +59,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 vi.mock("@/components/settings/host-scope/use-settings-host-entry", () => ({
   useSettingsHostEntry: () => ({
     failed: false,
+    retryLists: null,
     retryStatus: facts.retryStatus,
     retry: () => undefined,
   }),

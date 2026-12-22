@@ -58,7 +58,11 @@ vi.mock(
   }),
 );
 vi.mock("@/components/settings/host-scope/use-settings-host-entry", () => ({
-  useSettingsHostEntry: () => ({ failed: false, retry: () => undefined }),
+  useSettingsHostEntry: () => ({
+    failed: false,
+    retryLists: null,
+    retry: () => undefined,
+  }),
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();

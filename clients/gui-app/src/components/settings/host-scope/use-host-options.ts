@@ -112,9 +112,7 @@ export type HostListSourceKey = "directory" | "registry" | "sandboxList";
 export interface HostListSourceState {
   readonly hasData: boolean;
   readonly isError: boolean;
-  readonly isPending: boolean;
   readonly fetching: boolean;
-  readonly retrying: boolean;
   readonly errorCount: number;
   readonly retry: () => void;
 }
@@ -474,29 +472,27 @@ function localHostReading(
 interface ListQueryObserverState {
   readonly data: unknown;
   readonly isError: boolean;
-  readonly isPending: boolean;
   readonly fetchStatus: "fetching" | "paused" | "idle";
   readonly errorUpdateCount: number;
-  readonly refetch: () => unknown;
-}
-
-function isFailedListQueryRetrying(query: ListQueryObserverState): boolean {
-  if (query.fetchStatus !== "fetching") return false;
-  return query.isError || (query.isPending && query.errorUpdateCount > 0);
+  readonly refetch: (options: { readonly cancelRefetch: boolean }) => unknown;
 }
 
 function observeListSource(query: ListQueryObserverState): HostListSourceState {
   return {
-    hasData: query.data !== undefined,
-    isError: query.isError,
-    isPending: query.isPending,
-    fetching: query.fetchStatus === "fetching",
-    retrying: isFailedListQueryRetrying(query),
-    errorCount: query.errorUpdateCount,
+    get hasData(): boolean {
+      return query.data !== undefined;
+    },
+    get isError(): boolean {
+      return query.isError;
+    },
+    get fetching(): boolean {
+      return query.fetchStatus === "fetching";
+    },
+    get errorCount(): number {
+      return query.errorUpdateCount;
+    },
     retry: () => {
-      if (query.fetchStatus !== "fetching") {
-        void query.refetch();
-      }
+      void query.refetch({ cancelRefetch: false });
     },
   };
 }

@@ -130,6 +130,7 @@ export function useSettingsHostEntry(): {
   );
   const { listSources } = options;
   const targetMissing = isTargetMissingFromSettledHostLists(
+    targetHostId,
     target,
     listSources,
   );
@@ -201,6 +202,9 @@ export function useSettingsHostEntry(): {
   };
   const failure = buildEntryFailureReading({
     targetHostId,
+    targetAct,
+    targetMissingAtRender: target === undefined,
+    readHosts: options.readHosts,
     bindings,
     placement,
     membership,
@@ -382,6 +386,7 @@ function resolveHostBindingPlacement(input: {
       ? { kind: "team", environmentId: binding.environment.environmentId }
       : { kind: "personal" };
   const awaitsSandboxFacts =
+    targetHostId !== null &&
     candidate.kind === "personal" &&
     awaitsOwnerPersonalSandboxFacts(target, viewerId, {
       registry: input.listSources.registry,
@@ -415,10 +420,12 @@ function isHostListPresenceSettled(source: HostListSourceState): boolean {
 }
 
 function isTargetMissingFromSettledHostLists(
+  targetHostId: string | null,
   target: HostScopeOption | undefined,
   listSources: HostOptionsListSources,
 ): boolean {
   return (
+    targetHostId !== null &&
     target === undefined &&
     isHostListPresenceSettled(listSources.directory) &&
     isHostListPresenceSettled(listSources.registry)
@@ -565,8 +572,54 @@ const LIST_SOURCE_KEYS: readonly HostListSourceKey[] = [
   "sandboxList",
 ];
 
+const ZERO_SOURCE_ERROR_COUNTS: Readonly<Record<HostListSourceKey, number>> = {
+  directory: 0,
+  registry: 0,
+  sandboxList: 0,
+};
+
+function isCurrentPendingEntry(
+  targetHostId: string | null,
+  targetAct: number,
+): targetHostId is string {
+  if (targetHostId === null) return false;
+  const store = useSettingsHostScopeStore.getState();
+  return store.pendingHostId === targetHostId && store.pendingAct === targetAct;
+}
+
+function retrySourcesAtPress(input: {
+  readonly targetHostId: string;
+  readonly targetMissingAtRender: boolean;
+  readonly readHosts: () => readonly HostScopeOption[];
+  readonly listBlocker: EntryListBlocker;
+}): readonly HostListSourceKey[] {
+  const liveRaw = input
+    .readHosts()
+    .find((host) => host.hostId === input.targetHostId);
+  const liveTarget =
+    liveRaw !== undefined && !isUnenrolledSandboxOption(liveRaw)
+      ? liveRaw
+      : undefined;
+  if (liveTarget !== undefined) {
+    return missingSandboxFactSources(liveTarget);
+  }
+  if (
+    !input.targetMissingAtRender ||
+    input.listBlocker.failedSources.length === 0
+  ) {
+    return input.listBlocker.requiredSources;
+  }
+  const lacksSummary = (liveRaw?.sandbox?.summary ?? null) === null;
+  return lacksSummary
+    ? [...input.listBlocker.failedSources, "sandboxList"]
+    : input.listBlocker.failedSources;
+}
+
 function buildEntryFailureReading(input: {
   readonly targetHostId: string | null;
+  readonly targetAct: number;
+  readonly targetMissingAtRender: boolean;
+  readonly readHosts: () => readonly HostScopeOption[];
   readonly bindings: HostEnvironmentBindings;
   readonly placement: HostBindingPlacement;
   readonly membership: HostsRunningConfiguration & {
@@ -607,23 +660,42 @@ function buildEntryFailureReading(input: {
       (bindingFailed || membershipFailed || listsEntryFailed),
     requiredListSources: listBlocker.requiredSources,
     failedListSources: listBlocker.failedSources,
-    idleErrorListSources: LIST_SOURCE_KEYS.filter((key) =>
-      isSourceFailedIdle(listSources[key]),
-    ),
-    sourceErrorCounts: {
-      directory: listSources.directory.errorCount,
-      registry: listSources.registry.errorCount,
-      sandboxList: listSources.sandboxList.errorCount,
+    get idleErrorListSources(): readonly HostListSourceKey[] {
+      if (!listBlocker.blocked || targetHostId === null) return [];
+      return LIST_SOURCE_KEYS.filter((key) =>
+        isSourceFailedIdle(listSources[key]),
+      );
+    },
+    get sourceErrorCounts(): Readonly<Record<HostListSourceKey, number>> {
+      if (targetHostId === null) return ZERO_SOURCE_ERROR_COUNTS;
+      return {
+        directory: listSources.directory.errorCount,
+        registry: listSources.registry.errorCount,
+        sandboxList: listSources.sandboxList.errorCount,
+      };
     },
     refusalCount: input.refusalCount,
     refusalIdentity:
       listBlocker.blocked && targetHostId !== null
         ? HOST_LISTS_BLOCKER_IDENTITY
         : input.refusalIdentity,
-    retryLists: listsEntryFailed
-      ? () => retryRequiredListSources(listSources, listBlocker.requiredSources)
-      : null,
+    retryLists:
+      listsEntryFailed && targetHostId !== null
+        ? () => {
+            if (!isCurrentPendingEntry(targetHostId, input.targetAct)) return;
+            retryRequiredListSources(
+              listSources,
+              retrySourcesAtPress({
+                targetHostId,
+                targetMissingAtRender: input.targetMissingAtRender,
+                readHosts: input.readHosts,
+                listBlocker,
+              }),
+            );
+          }
+        : null,
     retry: () => {
+      if (!isCurrentPendingEntry(targetHostId, input.targetAct)) return;
       if (bindingFailed) bindings.retryFailed();
       if (membershipFailed) membership.retry();
     },

@@ -1563,7 +1563,17 @@ describe("ProvidersDeepLink with missing sandbox summary and failed host lists",
         directoryRetryCalls += 1;
         return Promise.resolve(entries);
       });
-      fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
+      if (schedule === "precachedRefetchFailure" && outcome === "recovering") {
+        // Start a live fetch after render so the button's snapshot is stale at press.
+        act(() => {
+          void world.queryClient
+            .fetchQuery({ ...sandboxOpts, staleTime: 0 })
+            .catch(() => undefined);
+          fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
+        });
+      } else {
+        fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
+      }
 
       await waitFor(() => expect(sandboxCalls).toBe(3));
       expect(registryCalls).toBe(1);
