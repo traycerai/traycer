@@ -987,44 +987,45 @@ describe("BrowserTouchLayer bar put away", () => {
   });
 });
 
-describe("BrowserTouchLayer Android link and image sheet", () => {
+describe("BrowserTouchLayer Android link and image dialog", () => {
   it.each([
     ["link", LINK_MENU],
     ["image", IMAGE_MENU],
   ] as const)(
-    "wraps arrow-key focus through the %s sheet's items",
+    "wraps arrow-key focus through the %s dialog's items",
     (_target, menu) => {
       mount(menuOpen(menu), "android");
-      const sheet = screen.getByRole("dialog");
-      const items = within(sheet).getAllByRole("menuitem");
+      const dialog = screen.getByRole("dialog");
+      const items = within(dialog).getAllByRole("menuitem");
 
       expect(items).toContain(document.activeElement);
 
-      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+      fireEvent.keyDown(document.activeElement ?? dialog, { key: "ArrowDown" });
       expect(document.activeElement).toBe(items[1]);
 
-      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowUp" });
+      fireEvent.keyDown(document.activeElement ?? dialog, { key: "ArrowUp" });
       expect(document.activeElement).toBe(items[0]);
 
-      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowUp" });
+      fireEvent.keyDown(document.activeElement ?? dialog, { key: "ArrowUp" });
       expect(document.activeElement).toBe(items[items.length - 1]);
 
-      fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+      fireEvent.keyDown(document.activeElement ?? dialog, { key: "ArrowDown" });
       expect(document.activeElement).toBe(items[0]);
     },
   );
 
-  it("heads a link's sheet with its address and sends each item's action", () => {
+  it("heads a link's dialog with its text, shows its address, and sends each item's action", () => {
     const { calls } = mount(menuOpen(LINK_MENU), "android");
-    const sheet = screen.getByRole("dialog", { name: HREF });
+    const dialog = screen.getByRole("dialog", { name: "Docs" });
 
+    expect(within(dialog).getByText(HREF)).not.toBeNull();
     expect(screen.getByRole("menu", { name: HREF })).not.toBeNull();
     expect(menuLabels()).toEqual([
       "Open in new tab",
       "Copy link address",
       "Copy link text",
     ]);
-    for (const item of within(sheet).getAllByRole("menuitem")) {
+    for (const item of within(dialog).getAllByRole("menuitem")) {
       fireEvent.click(item);
     }
     expect(calls.onAction.mock.calls).toEqual([
@@ -1034,15 +1035,15 @@ describe("BrowserTouchLayer Android link and image sheet", () => {
     ]);
   });
 
-  it("heads an image's sheet with its source and sends each item's action", () => {
+  it("heads an image's dialog with its source and sends each item's action", () => {
     const { calls } = mount(menuOpen(IMAGE_MENU), "android");
-    const sheet = screen.getByRole("dialog", { name: SRC });
+    const dialog = screen.getByRole("dialog", { name: SRC });
 
     expect(menuLabels()).toEqual([
       "Open image in new tab",
       "Copy image address",
     ]);
-    for (const item of within(sheet).getAllByRole("menuitem")) {
+    for (const item of within(dialog).getAllByRole("menuitem")) {
       fireEvent.click(item);
     }
     expect(calls.onAction.mock.calls).toEqual([
@@ -1051,20 +1052,27 @@ describe("BrowserTouchLayer Android link and image sheet", () => {
     ]);
   });
 
-  it("closes the sheet on Escape", () => {
+  it("closes the dialog on Escape", () => {
     const { calls } = mount(menuOpen(LINK_MENU), "android");
 
-    fireEvent.keyDown(screen.getByRole("dialog", { name: HREF }), {
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Docs" }), {
       key: "Escape",
     });
 
     expect(calls.onDismissMenu).toHaveBeenCalledTimes(1);
   });
 
-  it("heads the sheet of a link with no address with its text", () => {
+  it("heads the dialog of a link with no address with its text", () => {
     mount(menuOpen({ ...LINK_MENU, href: null, linkText: "Docs" }), "android");
 
     expect(screen.getByRole("dialog", { name: "Docs" })).not.toBeNull();
+  });
+
+  it("heads the dialog of a link with no text with its address alone", () => {
+    mount(menuOpen({ ...LINK_MENU, linkText: null }), "android");
+
+    const dialog = screen.getByRole("dialog", { name: HREF });
+    expect(within(dialog).getByText(HREF)).not.toBeNull();
   });
 
   it("focuses the menu container on touch open, moves to the first item on ArrowDown, and dismisses on Escape", () => {
@@ -1073,19 +1081,19 @@ describe("BrowserTouchLayer Android link and image sheet", () => {
     fireEvent.pointerDown(window, { pointerType: "touch" });
     rerender(menuOpen(LINK_MENU));
 
-    const sheet = screen.getByRole("dialog");
-    const menu = within(sheet).getByRole("menu");
-    const items = within(sheet).getAllByRole("menuitem");
+    const dialog = screen.getByRole("dialog");
+    const menu = within(dialog).getByRole("menu");
+    const items = within(dialog).getAllByRole("menuitem");
 
     expect(document.activeElement).toBe(menu);
 
-    fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement ?? dialog, { key: "ArrowDown" });
     expect(document.activeElement).toBe(items[0]);
 
-    fireEvent.keyDown(document.activeElement ?? sheet, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement ?? dialog, { key: "ArrowDown" });
     expect(document.activeElement).toBe(items[1]);
 
-    fireEvent.keyDown(sheet, { key: "Escape" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
     expect(calls.onDismissMenu).toHaveBeenCalledTimes(1);
   });
 

@@ -555,7 +555,7 @@ async function updateScene(page: Page, scene: Scene): Promise<void> {
   }, scene);
 }
 
-test("Android's link sheet hides the row-0 focus ring on touch open until ArrowDown moves onto it", async ({
+test("Android's link dialog hides the row-0 focus ring on touch open until ArrowDown moves onto it", async ({
   page,
 }) => {
   await show(page, ANDROID_IDLE_SCENE);
@@ -589,7 +589,7 @@ test("Android's link sheet hides the row-0 focus ring on touch open until ArrowD
     .not.toBe("none");
 });
 
-test("Android's link sheet focuses row 0 with a visible focus ring when opened after keyboard input", async ({
+test("Android's link dialog focuses row 0 with a visible focus ring when opened after keyboard input", async ({
   page,
 }) => {
   await show(page, ANDROID_IDLE_SCENE);
@@ -607,4 +607,45 @@ test("Android's link sheet focuses row 0 with a visible focus ring when opened a
   await expect
     .poll(() => firstItem.evaluate((el) => getComputedStyle(el).boxShadow))
     .not.toBe("none");
+});
+
+test("Android's link dialog centres at 77% width and scrolls inside itself in short landscape", async ({
+  page,
+}) => {
+  const settledBox = async (locator: Locator): Promise<Box> => {
+    await expect(locator).toBeVisible();
+    await nextFrames(page, 2);
+    await locator.evaluate((el) =>
+      Promise.all(el.getAnimations().map((animation) => animation.finished)),
+    );
+    return boxOf(locator);
+  };
+
+  await page.setViewportSize({ width: 390, height: 600 });
+  await show(page, ANDROID_LINK_MENU_SCENE);
+
+  const dialog = page.getByRole("dialog", { name: "Docs" });
+  const portrait = await settledBox(dialog);
+
+  expect(Math.abs(portrait.width - 390 * 0.77)).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(portrait.x + portrait.width / 2 - 390 / 2),
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(portrait.y + portrait.height / 2 - 600 / 2),
+  ).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 667, height: 180 });
+  const landscape = await settledBox(dialog);
+
+  expectInside(
+    landscape,
+    { x: 0, y: 0, width: 667, height: 180 },
+    "landscape dialog",
+  );
+  const overflow = await dialog.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(overflow.scrollHeight).toBeGreaterThan(overflow.clientHeight);
 });

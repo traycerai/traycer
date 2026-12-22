@@ -2,17 +2,17 @@ import { useRef, type KeyboardEvent, type ReactElement } from "react";
 import { Compass, Copy, CopyPlus, Globe, Image } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import type {
   ScreencastTouchMenu,
   ScreencastTouchMenuAction,
@@ -75,10 +75,11 @@ function moveMenuFocus(event: KeyboardEvent<HTMLDivElement>): void {
 }
 
 /**
- * A pressed link's or image's menu: Android's bottom sheet headed by the
- * address, or iOS's menu beside what was pressed, kept within the tile.
- * Each is a real menu: it takes focus, answers Escape and the arrow keys,
- * and a press anywhere else closes it without reaching the page.
+ * A pressed link's or image's menu: Android's centred dialog headed by the
+ * link text and address (or address alone), or iOS's menu beside what was
+ * pressed, kept within the tile. Each is a real menu: it takes focus, answers
+ * Escape and the arrow keys, and a press anywhere else closes it without
+ * reaching the page.
  */
 export function BrowserTouchMenu(props: {
   readonly menu: ScreencastTouchMenu & { readonly target: "link" | "image" };
@@ -99,30 +100,38 @@ export function BrowserTouchMenu(props: {
   const labels = TOUCH_ACTION_LABELS[platform];
 
   if (platform === "android") {
+    const linkText =
+      menu.target === "link" ? (menu.linkText?.trim() ?? "") : "";
+    const hasLinkHeading =
+      menu.target === "link" &&
+      linkText.length > 0 &&
+      menu.href !== null &&
+      linkText !== menu.href;
+    const heading = hasLinkHeading ? linkText : address;
+    const subheading = hasLinkHeading ? menu.href : null;
     return (
-      <Sheet
+      <Dialog
         open
         onOpenChange={(open) => {
           if (!open) props.onDismiss();
         }}
       >
-        <SheetContent
-          side="bottom"
-          appearance="touch-sheet"
+        <DialogContent
+          layout="banded"
+          appearance="touch-menu"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="gap-0 pb-safe-bottom"
           onOpenAutoFocus={(event) => {
             if (!props.isTouchOpen()) return;
             event.preventDefault();
-            menuRef.current?.focus();
+            menuRef.current?.focus({ preventScroll: true });
           }}
         >
-          <SheetHeader>
+          <DialogHeader>
             <div className="flex min-w-0 items-center gap-3">
               <span
                 aria-hidden
-                className="flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-muted-foreground"
+                className="flex size-10 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-muted-foreground"
               >
                 {menu.target === "image" ? (
                   <Image className="size-4" />
@@ -130,17 +139,24 @@ export function BrowserTouchMenu(props: {
                   <Globe className="size-4" />
                 )}
               </span>
-              <SheetTitle className="min-w-0 flex-1 truncate">
-                {address}
-              </SheetTitle>
+              <div className="min-w-0 flex-1">
+                <DialogTitle size="sm" className="truncate">
+                  {heading}
+                </DialogTitle>
+                {subheading === null ? null : (
+                  <p className="truncate text-ui-xs text-muted-foreground">
+                    {subheading}
+                  </p>
+                )}
+              </div>
             </div>
-          </SheetHeader>
+          </DialogHeader>
           <div
             ref={menuRef}
             role="menu"
             tabIndex={-1}
             aria-label={address}
-            className="flex flex-col border-t border-border py-1 outline-none"
+            className="flex flex-col py-1 outline-none"
             onKeyDown={moveMenuFocus}
           >
             {items.map((item) => (
@@ -159,8 +175,8 @@ export function BrowserTouchMenu(props: {
               </Button>
             ))}
           </div>
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
     );
   }
   const placement = floatPlacement({
