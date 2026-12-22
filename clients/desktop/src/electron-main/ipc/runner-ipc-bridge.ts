@@ -840,7 +840,7 @@ function runnerIpcFaultLog(
 export interface WindowUnsyncedSnapshot {
   readonly record: IpcWindowRecord;
   readonly snapshot: UnsyncedEditsSnapshot;
-  readonly answeredSnapshot: UnsyncedEditsSnapshot | null;
+  readonly reviewedSyncable: ReadonlyMap<string, UnsyncedEditsSnapshotEntry>;
 }
 
 /**
@@ -1392,24 +1392,20 @@ export class RunnerIpcBridge {
       reviewOnly: true,
     }).then((results) =>
       aggregateUnsyncedSnapshots(
-        results.map(({ snapshot, answeredSnapshot }) => {
-          if (answeredSnapshot === snapshot) return snapshot;
-          const reviewedSyncable = new Map<
-            string,
-            UnsyncedEditsSnapshotEntry
-          >();
-          for (const entry of answeredSnapshot ?? []) {
-            if (!entry.unsyncable) reviewedSyncable.set(entry.epicId, entry);
-          }
-          return snapshot.map((entry) => {
+        results.map(({ snapshot, reviewedSyncable }) =>
+          snapshot.map((entry) => {
             if (entry.unsyncable || !entry.isDirty) return entry;
             const prior = reviewedSyncable.get(entry.epicId);
-            if (prior !== undefined && entry.queueSize <= prior.queueSize) {
+            if (
+              prior !== undefined &&
+              entry.queueSize <= prior.queueSize &&
+              !(prior.queueSize > 0 && entry.queueSize === 0)
+            ) {
               return entry;
             }
             return { ...entry, unsyncable: true };
-          });
-        }),
+          }),
+        ),
       ),
     );
   }
@@ -1440,19 +1436,51 @@ export class RunnerIpcBridge {
           (windowId === null || record.windowId === windowId) &&
           this.appLifecycleReadyWindowIds.has(record.windowId),
       );
-    const answeredSnapshots = new Map<string, UnsyncedEditsSnapshot>();
-    await Promise.all(
-      targets.map(async (record) => {
-        const answered = await this.requestWindowSnapshot(
-          record,
-          timeoutMs,
-          options,
+    const reviewedSyncableByWindow = new Map<
+      string,
+      Map<string, UnsyncedEditsSnapshotEntry>
+    >();
+    const unsubscribe = this.onUnsyncedSnapshotsChanged(() => {
+      for (const [winId, reviewed] of reviewedSyncableByWindow) {
+        const current = this.unsyncedEditsSnapshots.get(winId) ?? [];
+        const currentById = new Map(
+          current.map((entry) => [entry.epicId, entry] as const),
         );
-        if (answered !== null) {
-          answeredSnapshots.set(record.windowId, answered);
+        for (const [epicId, prior] of reviewed) {
+          const next = currentById.get(epicId);
+          if (
+            next === undefined ||
+            next.unsyncable ||
+            next.queueSize > prior.queueSize ||
+            (prior.queueSize > 0 && next.queueSize === 0)
+          ) {
+            reviewed.delete(epicId);
+          } else if (next.queueSize < prior.queueSize) {
+            reviewed.set(epicId, next);
+          }
         }
-      }),
-    );
+      }
+    });
+    try {
+      await Promise.all(
+        targets.map(async (record) => {
+          const answered = await this.requestWindowSnapshot(
+            record,
+            timeoutMs,
+            options,
+          );
+          if (answered !== null) {
+            const reviewed = new Map<string, UnsyncedEditsSnapshotEntry>();
+            for (const entry of answered) {
+              if (!entry.unsyncable) reviewed.set(entry.epicId, entry);
+            }
+            reviewedSyncableByWindow.set(record.windowId, reviewed);
+          }
+        }),
+      );
+    } finally {
+      unsubscribe();
+    }
     if (this.disposed) return [];
     return this.windowRegistry.records().flatMap((record) => {
       if (
@@ -1467,7 +1495,8 @@ export class RunnerIpcBridge {
         {
           record,
           snapshot,
-          answeredSnapshot: answeredSnapshots.get(record.windowId) ?? null,
+          reviewedSyncable:
+            reviewedSyncableByWindow.get(record.windowId) ?? new Map(),
         },
       ];
     });

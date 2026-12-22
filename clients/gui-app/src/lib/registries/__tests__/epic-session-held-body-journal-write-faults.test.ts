@@ -87,23 +87,19 @@ describe("failed and refused journal writes", () => {
     // 1. In-flight write: flush() waits until the held IndexedDB write commits,
     // and normal healthy typing does not mark the epic unsyncable.
     const pending = faults.holdNextWrite();
-    let flushed = false;
     let flushPromise: Promise<void> | null = null;
     try {
       await world.rig.type(world.edits.append(0, WORDS));
       await waitFor(() => expect(pending.parked()).toBe(true));
       expect(registry.unsyncableWork()).toEqual([]);
-      flushPromise = registry.flushHeldBodyJournal().then(() => {
-        flushed = true;
-      });
-      expect(flushed).toBe(false);
+      expect(registry.getUnsyncedEdits()).toHaveLength(1);
+      flushPromise = registry.flushHeldBodyJournal();
     } finally {
       pending.release();
     }
     await flushPromise;
-    expect(flushed).toBe(true);
-    expect(await journalKeys()).toHaveLength(1);
     expect(registry.getUnsyncedEdits()).toEqual([]);
+    expect(await journalKeys()).toHaveLength(1);
 
     // 2. Failed-idle drain: awaiting the active failing drain settles after
     // its initial attempt + one retry without committing MORE, marks the epic

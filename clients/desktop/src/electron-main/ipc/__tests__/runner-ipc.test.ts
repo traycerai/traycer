@@ -4372,10 +4372,9 @@ exit 1
         unsyncable: false,
       },
     ]);
-    const decision = bridge.unsyncedExitGate.run(
-      { kind: "quit", timeoutMs: 250 },
-      () => "authorized",
-    );
+    const decision = bridge.unsyncedExitGate
+      .createAttempt({ kind: "quit", timeoutMs: 250 })
+      .check();
     const questionFor = (window: CapturingWindow) =>
       window.sentMessages.find(
         (message) => message.channel === RunnerHostEvent.quitRequested,
@@ -4409,7 +4408,7 @@ exit 1
       requestId: readQuitRequestId(questionFor(windowB)),
       decision: "userConfirmedDiscard",
     });
-    await expect(decision).resolves.toBe("authorized");
+    await expect(decision).resolves.toBe(true);
     bridge.dispose();
   });
 
@@ -6481,6 +6480,74 @@ exit 1
           unsyncable: false,
         },
       ]);
+
+      // Dirty -> clean -> dirty for the same epicId during fan-out invalidates
+      // the earlier review evidence even when the new cut has queueSize 0 <= 1.
+      const cycleReviewPromise =
+        bridge.requestFreshUnsyncedSnapshotForReview(500);
+      const reqA3 = readQuitRequestId(windowA.sentMessages.at(-1));
+      const reqB3 = readQuitRequestId(windowB.sentMessages.at(-1));
+      await freshResponseHandler(senderA, {
+        requestId: reqA3,
+        snapshot: [
+          {
+            epicId: "epic-cycled",
+            title: "Cycled",
+            queueSize: 1,
+            isDirty: true,
+            unsyncable: false,
+          },
+          {
+            epicId: "epic-sibling",
+            title: "Sibling",
+            queueSize: 2,
+            isDirty: true,
+            unsyncable: false,
+          },
+        ],
+      });
+      await setSnapshotHandler(senderA, [
+        {
+          epicId: "epic-sibling",
+          title: "Sibling",
+          queueSize: 2,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
+      await setSnapshotHandler(senderA, [
+        {
+          epicId: "epic-cycled",
+          title: "Cycled",
+          queueSize: 0,
+          isDirty: true,
+          unsyncable: false,
+        },
+        {
+          epicId: "epic-sibling",
+          title: "Sibling",
+          queueSize: 2,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
+      await freshResponseHandler(senderB, { requestId: reqB3, snapshot: [] });
+      await expect(cycleReviewPromise).resolves.toEqual([
+        {
+          epicId: "epic-cycled",
+          title: "Cycled",
+          queueSize: 0,
+          isDirty: true,
+          unsyncable: true,
+        },
+        {
+          epicId: "epic-sibling",
+          title: "Sibling",
+          queueSize: 2,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
     } finally {
       bridge.dispose();
     }
@@ -6568,11 +6635,10 @@ exit 1
     replyFresh(windowA, 101, rowA);
     replyFresh(windowB, 202, rowB);
 
-    const outcome = await bridge.unsyncedExitGate.run(
-      { kind: "quit", timeoutMs: 250 },
-      () => "quit",
-    );
-    expect(outcome).toBe("quit");
+    const outcome = await bridge.unsyncedExitGate
+      .createAttempt({ kind: "quit", timeoutMs: 250 })
+      .check();
+    expect(outcome).toBe(true);
     expect(
       windowB.sentMessages.filter(
         ({ channel }) =>
@@ -6635,19 +6701,18 @@ exit 1
     };
 
     const askNatively = vi.fn(async () => true);
-    const closePromise = bridge.unsyncedExitGate.run(
-      {
+    const closePromise = bridge.unsyncedExitGate
+      .createAttempt({
         kind: "close-window",
         windowId: "window-a",
         timeoutMs: 250,
         askNatively,
-      },
-      () => "closed",
-    );
+      })
+      .check();
     await asked.promise;
     bridge.dispose();
 
-    await expect(closePromise).resolves.toBeUndefined();
+    await expect(closePromise).resolves.toBe("cancelled");
     expect(askNatively).not.toHaveBeenCalled();
     expect(dialog.showMessageBox).not.toHaveBeenCalled();
   });
@@ -6659,16 +6724,10 @@ exit 1
     bridge.install();
 
     try {
-      let proceeded = false;
-      const result = await bridge.unsyncedExitGate.run(
-        { kind: "quit", timeoutMs: 250 },
-        () => {
-          proceeded = true;
-          return "quit";
-        },
-      );
-      expect(result).toBe("quit");
-      expect(proceeded).toBe(true);
+      const result = await bridge.unsyncedExitGate
+        .createAttempt({ kind: "quit", timeoutMs: 250 })
+        .check();
+      expect(result).toBe(true);
       expect(
         window.sentMessages.filter(
           ({ channel }) => channel === RunnerHostEvent.getFreshUnsyncedSnapshot,
@@ -6681,8 +6740,8 @@ exit 1
   });
 
   it.each([
-    { label: "Close anyway", answer: true, expected: "close" },
-    { label: "Keep open", answer: false, expected: undefined },
+    { label: "Close anyway", answer: true, expected: "native-close" },
+    { label: "Keep open", answer: false, expected: "cancelled" },
   ])(
     "close-window: an unacknowledged dirty window asks only the close box ($label)",
     async ({ answer, expected }) => {
@@ -6723,15 +6782,14 @@ exit 1
       const askNatively = vi.fn(() => Promise.resolve(answer));
 
       try {
-        const close = bridge.unsyncedExitGate.run(
-          {
+        const close = bridge.unsyncedExitGate
+          .createAttempt({
             kind: "close-window",
             windowId: "primary",
             timeoutMs: 250,
             askNatively,
-          },
-          () => "close",
-        );
+          })
+          .check();
         await vi.advanceTimersByTimeAsync(10_000);
         await expect(close).resolves.toBe(expected);
         expect(askNatively).toHaveBeenCalledTimes(1);
@@ -6787,10 +6845,9 @@ exit 1
     bridge.appLifecycleReadyWindowIds.add("primary");
 
     try {
-      const quit = bridge.unsyncedExitGate.run(
-        { kind: "quit", timeoutMs: 250 },
-        () => "quit",
-      );
+      const quit = bridge.unsyncedExitGate
+        .createAttempt({ kind: "quit", timeoutMs: 250 })
+        .check();
       await vi.advanceTimersByTimeAsync(1_000);
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
       const options = vi.mocked(dialog.showMessageBox).mock.calls[0]?.[0];
@@ -6801,7 +6858,7 @@ exit 1
         cancelId: 1,
       });
       dialogResult.resolve({ response: 1, checkboxChecked: false });
-      await expect(quit).resolves.toBeUndefined();
+      await expect(quit).resolves.toBe(false);
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
     } finally {
       bridge.dispose();
@@ -6873,10 +6930,9 @@ exit 1
       throw new Error("quit decision IPC handler missing");
 
     try {
-      const quit = bridge.unsyncedExitGate.run(
-        { kind: "quit", timeoutMs: 250 },
-        () => "quit",
-      );
+      const quit = bridge.unsyncedExitGate
+        .createAttempt({ kind: "quit", timeoutMs: 250 })
+        .check();
       const question = await quitQuestion.promise;
       if (question === null || typeof question !== "object")
         throw new Error("quit request was malformed");
@@ -6900,7 +6956,7 @@ exit 1
         decision: "proceed",
       });
       nativeDialogResult.resolve({ response: 1, checkboxChecked: false });
-      await expect(quit).resolves.toBeUndefined();
+      await expect(quit).resolves.toBe(false);
     } finally {
       bridge.dispose();
       vi.useRealTimers();

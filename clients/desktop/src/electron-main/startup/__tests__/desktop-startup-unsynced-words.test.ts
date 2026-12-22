@@ -842,6 +842,30 @@ describe("quit with several windows", () => {
     },
   );
 
+  it("does not auto-quit when only window A started dirty, window B later reports unsyncable work, and window A drains", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], []);
+    a.answer = "hold";
+
+    shell.quit();
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
+    expect(a.quitAggregated).toEqual([true]);
+
+    // While A's Quit modal is open, sibling B becomes dirty with unsyncable work.
+    await b.push([UNSYNCABLE_WORDS]);
+    // Window A drains cleanly: Quit must NOT auto-proceed while B is dirty.
+    await a.push([]);
+    expect(shell.quitCompleted).toBe(0);
+    expect(a.withdrawnRequestIds).toEqual([]);
+
+    // Once sibling B also clears, main withdraws A's modal and quits.
+    await b.push([]);
+    expect(await quitOutcome()).toBe("app quit");
+    expect(a.withdrawnRequestIds).toHaveLength(1);
+    expect(shell.dialogCalls).toEqual([]);
+  });
+
   it("falls back to ambient snapshots on timeout with zero 'could not check' boxes", async () => {
     const { a, b } = await bootTwoWindows([WORDS], []);
     a.suppressFreshReply = true;

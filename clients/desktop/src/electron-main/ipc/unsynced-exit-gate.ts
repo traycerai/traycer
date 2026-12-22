@@ -25,8 +25,6 @@ type CustomScope = {
   readonly confirm: () => Promise<boolean>;
 };
 
-type UnsyncedExitScope = QuitScope | CloseWindowScope | CustomScope;
-
 export type CloseWindowOutcome = "proceed" | "native-close" | "cancelled";
 
 export interface QuitExitAttempt {
@@ -80,30 +78,14 @@ export class UnsyncedExitGate {
   constructor(private readonly bridge: RunnerIpcBridge) {}
 
   async run<T>(
-    scope: UnsyncedExitScope,
+    scope: CustomScope,
     proceed: () => T | Promise<T>,
   ): Promise<T | undefined> {
-    if (scope.kind === "custom") {
-      return this.runSerialized<T | undefined>(
-        scope.windowId,
-        async () => ((await scope.confirm()) ? await proceed() : undefined),
-        undefined,
-      );
-    }
-    if (scope.kind === "quit") {
-      const attempt = this.createQuitAttempt(scope);
-      if (!(await attempt.check())) {
-        attempt.restorePresentation();
-        return undefined;
-      }
-      return proceed();
-    }
-    const attempt = this.createCloseWindowAttempt(scope);
-    if ((await attempt.check()) === "cancelled") {
-      attempt.restorePresentation();
-      return undefined;
-    }
-    return proceed();
+    return this.runSerialized<T | undefined>(
+      scope.windowId,
+      async () => ((await scope.confirm()) ? await proceed() : undefined),
+      undefined,
+    );
   }
 
   createAttempt(scope: QuitScope): QuitExitAttempt;
@@ -140,10 +122,6 @@ export class UnsyncedExitGate {
               return rows.length === 0 ? [] : [{ record, rows }];
             });
             if (dirtyWindows.length === 0) return true;
-            if (dirtyWindows.length === 1) {
-              const only = dirtyWindows[0];
-              return this.askQuitWindow(only.record, only.rows, false);
-            }
             const dirtyById = new Map(
               dirtyWindows.map(
                 (entry) => [entry.record.windowId, entry] as const,
@@ -263,6 +241,9 @@ export class UnsyncedExitGate {
         rows,
         aggregated,
       );
+      if (decision === "proceed" && this.bridge.hasUnsyncedEdits()) {
+        return false;
+      }
       let proceed = false;
       applyQuitDecision(decision, {
         authorizeQuitAfterFlush: () => {
