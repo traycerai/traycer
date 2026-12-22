@@ -756,6 +756,7 @@ describe("auto-mode judge notices in the windowed transcript", () => {
             hideReasoning: false,
             queuePauseReasonProtocolSupported: null,
             splitLongTurns: true,
+            drawnReplyQuote: null,
           })[0]?.units,
         ).toEqual([]);
       }

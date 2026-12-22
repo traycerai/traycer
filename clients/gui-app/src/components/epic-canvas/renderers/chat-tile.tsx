@@ -31,6 +31,7 @@ import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-s
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
@@ -46,6 +47,7 @@ import {
   CourierBotDoingContext,
   CourierSkinContext,
   CourierWorkingContext,
+  botChatView,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import { courierBotDoing } from "@/components/courier/courier-bot-doing";
@@ -364,6 +366,7 @@ import {
   chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type BotChatView,
   type ChatTranscriptJumpRequest,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -2345,18 +2348,18 @@ type QuoteGlide = Pick<
 const NO_GLIDE: QuoteGlide = {};
 
 /**
- * The parked jump this view takes. A reply quote's jump belongs to the
- * conversation it was pressed in: another view of the chat never takes it,
- * and `retire` drops it there, so a switch while its row was being fetched
- * does not carry it across.
+ * The parked jump this view takes. A reply quote's jump belongs to the view of
+ * the chat it was pressed in: the other view never takes it, and `retire`
+ * drops it there, so a switch while its row was being fetched does not carry
+ * it across.
  */
 function useQuoteJumpForView(
   parked: ChatTranscriptJumpRequest | undefined,
-  courierSkin: boolean,
+  view: BotChatView,
   retire: (requestId: number) => void,
 ): ChatTranscriptJumpRequest | undefined {
   const foreignId =
-    parked !== undefined && parked.glide === true && !courierSkin
+    parked?.glide !== undefined && parked.glide !== view
       ? parked.requestId
       : null;
   const retireRef = useRef(retire);
@@ -2375,7 +2378,9 @@ function quoteGlideOf(
   request: ChatTranscriptJumpRequest,
   held: boolean,
 ): QuoteGlide {
-  return request.glide === true && !held ? { glide: true } : NO_GLIDE;
+  return request.glide === undefined || held
+    ? NO_GLIDE
+    : { glide: request.glide };
 }
 
 /**
@@ -2621,6 +2626,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightGeneration,
   );
   const courierSkin = useCourierChatSkin(view.node.id);
+  const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
@@ -2929,7 +2935,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   );
   const transcriptJump = useQuoteJumpForView(
     parkedTranscriptJump,
-    courierSkin,
+    quoteView,
     (requestId) => {
       consumeTranscriptJump(hostId, props.node.id, requestId);
       requestTranscriptOrdinal(null);
@@ -3302,25 +3308,42 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     view.viewTabId,
   ]);
 
-  // In a bot's chat or thread drawn as its conversation, a reply's quote
-  // takes the reader to the message it answers through this tile's own
-  // transcript jump, keyed as the tile consumes it, so the jump lands here and
-  // nowhere else the chat is open. The Detailed view draws quotes as written.
-  // The landing scrolls visibly there, so the reader sees which way they went.
+  // In a bot's chat or thread, in either view, a reply's quote takes the
+  // reader to the message it answers through this tile's own transcript jump,
+  // keyed as the tile consumes it, so the jump lands here and nowhere else the
+  // chat is open, and only in the view it was pressed in. The landing scrolls
+  // visibly, so the reader sees which way they went. Any other chat draws a
+  // quote as written.
   const requestTileGlideJump = useChatTranscriptJumpStore(
     (s) => s.requestTileGlideJump,
   );
   const quoteJumpTarget = useCallback(
     (target: ChatTranscriptJumpTarget) => {
-      requestTileGlideJump(hostId, view.node.id, view.node.instanceId, target);
+      requestTileGlideJump(hostId, view.node.id, view.node.instanceId, {
+        target,
+        view: quoteView,
+      });
     },
-    [hostId, requestTileGlideJump, view.node.id, view.node.instanceId],
+    [
+      hostId,
+      quoteView,
+      requestTileGlideJump,
+      view.node.id,
+      view.node.instanceId,
+    ],
+  );
+  const identifyPerson = usePersonIdentityResolver();
+  const memberName = useCallback(
+    (memberId: string): string | null =>
+      identifyPerson(memberId)?.displayName ?? null,
+    [identifyPerson],
   );
   const quoteJump = useChatQuoteJumpValue({
-    enabled: courierSkin,
+    enabled: courierChat,
     jump: quoteJumpTarget,
     messages: view.messages,
     transcriptWindow: view.transcriptWindow,
+    memberName,
   });
 
   // Where text typed while the window was starting can be delivered: this
@@ -7534,7 +7557,9 @@ export function ChatSessionMessagesSurface(
                     </CourierConversationScope>
                   </TileFindContext>
                 ) : (
-                  messagesView
+                  <DetailedBotScope chatId={props.node.id}>
+                    {messagesView}
+                  </DetailedBotScope>
                 )}
               </ChatMarkdownLinkProvider>
             </ThinkingTokensSourceContext.Provider>
