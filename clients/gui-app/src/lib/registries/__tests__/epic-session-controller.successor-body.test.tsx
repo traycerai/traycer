@@ -9,6 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup } from "@testing-library/react";
+import * as Y from "yjs";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -342,6 +343,145 @@ describe("the successor holds what the old server confirmed", () => {
       expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
       expect(next.received()).toHaveLength(1);
       expect(scenario.unsynced()).toBe(false);
+    });
+
+    describe("a computer names the edits its saved version holds", () => {
+      const typed = ["vb", "vc"].map((word) => ({ word, position: undefined }));
+
+      /** Repeats the batches `indexes` of what `server` took, saved at 12. */
+      function nameSaved(
+        server: ProofServer,
+        indexes: readonly number[],
+      ): void {
+        const stream = server.stream();
+        assertTestFixture(stream, "expected an open document stream");
+        const batches = server.received();
+        stream.docUpdate(
+          server.guid,
+          Y.mergeUpdates(indexes.map((index) => batches[index].update)),
+          { publishedSeq: 12 },
+        );
+      }
+
+      it("puts none of them back on the pool's copy after a merge rewrote the line", async () => {
+        const scenario = await open("named-all", [computer(5), pool(5)], 10);
+        await confirmWords(scenario, scenario.first, typed);
+        const shown = scenario.shown();
+        nameSaved(scenario.first, [0, 1]);
+        await scenario.settle();
+        expect(scenario.shown()).toEqual(shown);
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, [`${SEED} vq`], 7101),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+
+        expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+        expect(scenario.shown()).toEqual([`${SEED} vq`]);
+        expect(next.received()).toHaveLength(0);
+        expect(scenario.unsynced()).toBe(false);
+      });
+
+      it("still puts the edit after them back, once", async () => {
+        const scenario = await open("named-first", [computer(5), pool(5)], 10);
+        await confirmWords(scenario, scenario.first, typed);
+        nameSaved(scenario.first, [0]);
+        await scenario.settle();
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, [`${SEED} vb`], 7102),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+
+        expect(scenario.shown()).toEqual([`${SEED} vb vc`]);
+        expect(textOf(next.doc, scenario.artifactId)).toEqual([
+          `${SEED} vb vc`,
+        ]);
+        expect(next.received()).toHaveLength(1);
+      });
+
+      it("counts them again after the connection was lost", async () => {
+        const scenario = await open("named-back", [computer(5), pool(5)], 10);
+        await confirmWords(scenario, scenario.first, typed);
+        scenario.lose(scenario.first);
+        await scenario.settle();
+        scenario.reconnect(scenario.first);
+        await scenario.settle();
+        nameSaved(scenario.first, [0, 1]);
+        await scenario.settle();
+
+        await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, [`${SEED} vq`], 7103),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+        expect(scenario.shown()).toEqual([`${SEED} vq`]);
+      });
+
+      it("puts none back when the computer restarts, nor on the pool's copy after it", async () => {
+        const merged = [`${SEED} vq`];
+        const scenario = await openWithAppSessions(
+          "named-restart",
+          [computer(5), computer(5), pool(5)],
+          10,
+          new Map([[1, { seedPosition: 12, paragraphs: merged }]]),
+        );
+        await confirmWords(scenario, scenario.first, typed);
+        nameSaved(scenario.first, [0, 1]);
+        await scenario.settle();
+        scenario.restart(scenario.first, {
+          minor: 5,
+          seed: bodyDoc(scenario.artifactId, merged, 7105),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+        expect(scenario.shown()).toEqual(merged);
+        const restarted = scenario.servers()[1];
+        expect(restarted.received()).toHaveLength(0);
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, merged, 7106),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+        expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+        expect(scenario.shown()).toEqual(merged);
+        expect(next.received()).toHaveLength(0);
+      });
+
+      it.each(["named", "not named"] as const)(
+        "tells a deletion that was %s from one another writer's change lists",
+        async (answer) => {
+          const scenario = await open(
+            `named-delete-${answer === "named"}`,
+            [computer(5), pool(5)],
+            10,
+          );
+          const { first, artifactId } = scenario;
+          scenario.edit((fragment) =>
+            fragment.doc?.transact(() => replaceWord(fragment, "words", "")),
+          );
+          await scenario.settle();
+          expect(first.received()).toHaveLength(1);
+          if (answer === "named") nameSaved(first, [0]);
+          else
+            first.refresh((fragment) => typeAtEnd(fragment, "vz"), {
+              publishedSeq: 12,
+            });
+          await scenario.settle();
+
+          const next = await scenario.moveToNext({
+            seed: bodyDoc(artifactId, ["published words vz"], 7104),
+            seedPosition: 12,
+          });
+          await scenario.settle();
+          if (answer === "named")
+            expect(scenario.shown()).toEqual(["published words vz"]);
+          expect(next.received()).toHaveLength(answer === "named" ? 0 : 1);
+        },
+      );
     });
 
     it("a copy at an earlier position is behind, even with the same text, and holds once it reaches the position", async () => {

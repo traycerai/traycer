@@ -294,6 +294,13 @@ interface RendererCutCoverage {
   readonly proof: RendererCutProof;
 }
 
+/** An edit the server acknowledged without naming a version that holds it. */
+interface UnsavedCut {
+  readonly docGuid: string;
+  readonly binding: WriteBinding;
+  readonly offered: BodyBatchProof;
+}
+
 interface PendingBodyReplay {
   readonly binding?: WriteBinding | undefined;
   readonly docGuid: string;
@@ -316,6 +323,14 @@ function hasReplayCoverage(
   return coverage.kind === "update"
     ? snapshotContainsBodyUpdate(snapshot, coverage.update)
     : snapshotContainsSnapshot(snapshot, coverage.snapshot);
+}
+
+/** The edit's own bytes, or null when only the document they made is known. */
+function offeredBytes(proof: RendererCutProof): BodyBatchProof | null {
+  if (proof.kind === "ordinary") return proof.offered;
+  return proof.coverage.kind === "update"
+    ? readBodyBatchProof(proof.coverage.update)
+    : null;
 }
 
 export interface ArtifactBodyReplaySettlement {
@@ -728,6 +743,19 @@ export interface ArtifactBodyTier {
     publishedSeq: number,
   ): void;
   /**
+   * Tells the window which edits acknowledged without a position the version
+   * at `publishedSeq` holds. A computer acknowledges an edit once it is on its
+   * disk, and names it again when a version holding it is saved: `update` then
+   * repeats edits this document has. Call it before {@link applyUpdate}. An
+   * update that brings anything new says nothing about earlier edits.
+   */
+  noteSavedEdits(
+    artifactRoomId: string,
+    docGuid: string,
+    publishedSeq: number,
+    update: Uint8Array,
+  ): void;
+  /**
    * INBOUND presence, from the wire. Stamped `BIN_AWARENESS_REMOTE_ORIGIN`,
    * which is exactly what this room's own update handler skips - so applying a
    * frame here notifies local observers and sends NOTHING back out.
@@ -1016,6 +1044,12 @@ export function createArtifactBodyTier(
     string,
     { readonly docGuid: string; readonly binding: WriteBinding }
   >();
+  /**
+   * The bytes of each edit acknowledged without a position, by its sequence,
+   * until a saved version is known to hold it. Kept like
+   * {@link unpositionedAcks}, past a discarded or re-seeded room.
+   */
+  const unsavedCuts = new Map<string, Map<number, UnsavedCut>>();
   const pendingByRoom = new Map<string, Map<string, PendingBodyReplay>>();
   function enqueueReplay(
     room: string,
@@ -2746,6 +2780,8 @@ export function createArtifactBodyTier(
       if (!isCovered(cut, sequence)) continue;
       entry.rendererCutCoverage.delete(sequence);
       if (cut.binding === undefined) continue;
+      if (acknowledgement?.publishedSeq === undefined)
+        retainUnsavedCut(docKey, sequence, acknowledgement, cut);
       const sequences = byBinding.get(cut.binding) ?? [];
       sequences.push(sequence);
       byBinding.set(cut.binding, sequences);
@@ -2767,6 +2803,20 @@ export function createArtifactBodyTier(
         ...(acknowledgement === null ? {} : { acknowledgement }),
       });
     }
+  }
+
+  function retainUnsavedCut(
+    docKey: string,
+    sequence: number,
+    acknowledgement: BodyCutAcknowledgement | null,
+    { binding, proof }: RendererCutCoverage,
+  ): void {
+    const docGuid = acknowledgement?.docGuid ?? null;
+    const offered = offeredBytes(proof);
+    if (docGuid === null || binding === undefined || offered === null) return;
+    const cuts = unsavedCuts.get(docKey) ?? new Map<number, UnsavedCut>();
+    cuts.set(sequence, { docGuid, binding, offered });
+    unsavedCuts.set(docKey, cuts);
   }
 
   /**
@@ -4186,6 +4236,41 @@ export function createArtifactBodyTier(
       });
     },
 
+    noteSavedEdits(artifactRoomId, docGuid, publishedSeq, update) {
+      const cuts = unsavedCuts.get(artifactRoomId);
+      if (cuts === undefined) return;
+      const acknowledgement = docAckOf(artifactRoomId, docGuid, publishedSeq);
+      if (acknowledgement === null) return;
+      const covered = replicas.get(artifactRoomId)?.coveredDoc ?? null;
+      if (
+        covered !== null &&
+        !snapshotContainsBodyUpdate(Y.snapshot(covered), update)
+      )
+        return;
+      const saved = readBodyBatchProof(update);
+      const byBinding = new Map<WriteBinding, number[]>();
+      for (const [sequence, cut] of cuts) {
+        if (cut.docGuid !== docGuid) continue;
+        // Any update lists every deletion of its document. Without the document
+        // to compare with, only typed text shows that it repeats this edit.
+        if (covered === null && cut.offered.structs.size === 0) continue;
+        if (!bodyBatchContainsProof(saved, cut.offered)) continue;
+        cuts.delete(sequence);
+        const sequences = byBinding.get(cut.binding) ?? [];
+        sequences.push(sequence);
+        byBinding.set(cut.binding, sequences);
+      }
+      if (cuts.size === 0) unsavedCuts.delete(artifactRoomId);
+      for (const [binding, savedSequences] of byBinding)
+        sources.onBodyCutCoverage?.({
+          docKey: artifactRoomId,
+          binding,
+          sequences: [],
+          savedSequences,
+          acknowledgement,
+        });
+    },
+
     applyAwareness(artifactRoomId, awarenessBytes) {
       // Apply inbound awareness to the artifact-room-scoped Awareness instance,
       // NOT the root Epic awareness. CollaborationCaret bindings on
@@ -4482,6 +4567,7 @@ export function createArtifactBodyTier(
       docGuidByRoom.clear();
       attachmentByRoom.clear();
       unpositionedAcks.clear();
+      unsavedCuts.clear();
       for (const id of hotIds) {
         unchargeHot(id);
       }
