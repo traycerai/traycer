@@ -430,6 +430,7 @@ import {
   type HostReachability,
 } from "@/hooks/agent/use-host-reachability";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import {
   useChatEvictionServing,
@@ -636,6 +637,7 @@ import {
 import { toast } from "sonner";
 import type { ChatSurfaceNode } from "./chat-tile-types";
 import {
+  ChatOriginalComputerRetryButton,
   ChatOriginalComputerRetryRow,
   ChatTilePendingMove,
   ChatTileSetAside,
@@ -651,6 +653,7 @@ import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/
 import {
   canChangeOfflineHost,
   chatPreContentStrip,
+  type ChatOriginalComputerRetry,
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
 import { useChatTileLoadWait } from "./use-chat-tile-load-wait";
@@ -1299,6 +1302,117 @@ function useTriggerSession({
   };
 }
 
+function resolveLiveChatBanner(input: {
+  readonly hasSandboxLine: boolean;
+  readonly reachabilityStatus: HostReachability["status"];
+  readonly lease: HostLeaseSnapshot | null;
+  readonly hasReadySession: boolean;
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly chatId: string;
+  readonly tabHostId: string;
+  readonly liveCloneOwner: string | undefined;
+  readonly hostLabel: string | null;
+  readonly snapshotLoaded: boolean;
+  readonly originalComputerRetry: ChatOriginalComputerRetry | null;
+}): {
+  readonly banner: ReactNode;
+  readonly retryRowAction: ChatOriginalComputerRetry | null;
+} {
+  // A sandbox's one line is its only line: no offline or starting strip
+  // beside it, whatever the host reads.
+  const strip = input.hasSandboxLine
+    ? null
+    : chatPreContentStrip(
+        input.reachabilityStatus,
+        input.lease,
+        input.hasReadySession,
+      );
+  if (strip === "offline") {
+    const retryAction = input.snapshotLoaded
+      ? input.originalComputerRetry
+      : null;
+    return {
+      retryRowAction: null,
+      banner: (
+        <ChatDeadTileBannerContainer
+          epicId={input.epicId}
+          tabId={input.viewTabId}
+          chatId={input.chatId}
+          sourceHostId={input.tabHostId}
+          sourceOwnerUserId={input.liveCloneOwner}
+          hostLabel={input.hostLabel}
+          reason="host-offline"
+          // This mount's body is a load state or a cached live session -
+          // never a published copy the banner could truthfully point at.
+          showsPublishedCopy={false}
+          renderExtraActions={
+            retryAction !== null
+              ? (inBanner) =>
+                  inBanner ? (
+                    <ChatOriginalComputerRetryButton
+                      key={retryAction.hostId}
+                      action={retryAction}
+                      label="Retry"
+                      row={false}
+                    />
+                  ) : (
+                    <ChatOriginalComputerRetryRow action={retryAction} />
+                  )
+              : undefined
+          }
+          testId={`chat-dead-tile-${input.chatId}`}
+        />
+      ),
+    };
+  }
+  const retryRowAction = input.snapshotLoaded
+    ? input.originalComputerRetry
+    : null;
+  if (strip === "starting") {
+    // The bound host is coming back: this machine's host hasn't published
+    // yet (boot/ensure/wake), or the host's lease vouches for a restart it
+    // announced, remote hosts included. Never offer Clone here -
+    // cloning would fork a healthy thread.
+    return {
+      retryRowAction,
+      banner: (
+        <ChatHostStartingBanner
+          className={undefined}
+          testId={`chat-host-starting-${input.chatId}`}
+        />
+      ),
+    };
+  }
+  return { retryRowAction, banner: null };
+}
+
+function LiveChatIdentityMismatchNotice(props: {
+  readonly tileProps: ChatTileProps;
+  readonly servingHostId: string;
+  readonly hostLabel: string | null;
+  readonly chatKind: ChatTitleKind;
+}): ReactNode {
+  const outcome = {
+    kind: "ambiguous-identity",
+    resolvedOwnerUserId: null,
+  } as const;
+  return (
+    <>
+      <RestoredChatComposerTerminal
+        {...props.tileProps}
+        sourceHostId={props.servingHostId}
+      />
+      <PublishedChatNotice
+        state={{ kind: "refused", read: { chat: null, outcome } }}
+        ownerLabel={props.hostLabel ?? ""}
+        chatKind={props.chatKind}
+        refusal={describeCloudChatRefusal(outcome, props.chatKind)}
+      />
+    </>
+  );
+}
+
 function LiveChatTile(props: ChatTileProps) {
   const chipIdentityMismatch = useAgentChipIdentityMismatch(
     props.node.instanceId,
@@ -1505,46 +1619,20 @@ function LiveChatTile(props: ChatTileProps) {
   // reads the same answer: a lease that reads dead and offline draws the
   // offline strip and its recovery action while the directory still says the
   // host is reachable.
-  const deadTileBanner = (() => {
-    // A sandbox's one line is its only line: no offline or starting strip
-    // beside it, whatever the host reads.
-    if (sandbox.line !== null) return null;
-    const strip = chatPreContentStrip(
-      reachability.status,
-      lease,
-      hasReadySession,
-    );
-    if (strip === "offline") {
-      return (
-        <ChatDeadTileBannerContainer
-          epicId={epicId}
-          tabId={viewTabId}
-          chatId={node.id}
-          sourceHostId={tabHostId}
-          sourceOwnerUserId={liveCloneOwner}
-          hostLabel={hostLabel}
-          reason="host-offline"
-          // This mount's body is a load state or a cached live session -
-          // never a published copy the banner could truthfully point at.
-          showsPublishedCopy={false}
-          testId={`chat-dead-tile-${node.id}`}
-        />
-      );
-    }
-    if (strip === "starting") {
-      // The bound host is coming back: this machine's host hasn't published
-      // yet (boot/ensure/wake), or the host's lease vouches for a restart it
-      // announced, remote hosts included. Never offer Clone here -
-      // cloning would fork a healthy thread.
-      return (
-        <ChatHostStartingBanner
-          className={undefined}
-          testId={`chat-host-starting-${node.id}`}
-        />
-      );
-    }
-    return null;
-  })();
+  const { banner: deadTileBanner, retryRowAction } = resolveLiveChatBanner({
+    hasSandboxLine: sandbox.line !== null,
+    reachabilityStatus: reachability.status,
+    lease,
+    hasReadySession,
+    epicId,
+    viewTabId,
+    chatId: node.id,
+    tabHostId,
+    liveCloneOwner,
+    hostLabel,
+    snapshotLoaded,
+    originalComputerRetry,
+  });
 
   // The one line a sandbox's state says, in the composer's place once the
   // transcript is in and as the body before it.
@@ -1562,21 +1650,14 @@ function LiveChatTile(props: ChatTileProps) {
     ) : null,
   );
 
-  if (identityMismatch) {
-    const outcome = {
-      kind: "ambiguous-identity",
-      resolvedOwnerUserId: null,
-    } as const;
+  if (identityMismatch || chipIdentityMismatch) {
     return (
-      <>
-        <RestoredChatComposerTerminal {...props} sourceHostId={servingHostId} />
-        <PublishedChatNotice
-          state={{ kind: "refused", read: { chat: null, outcome } }}
-          ownerLabel={hostLabel ?? ""}
-          chatKind={chatKind}
-          refusal={describeCloudChatRefusal(outcome, chatKind)}
-        />
-      </>
+      <LiveChatIdentityMismatchNotice
+        tileProps={props}
+        servingHostId={servingHostId}
+        hostLabel={hostLabel}
+        chatKind={chatKind}
+      />
     );
   }
 
@@ -1614,18 +1695,11 @@ function LiveChatTile(props: ChatTileProps) {
       data-node-id={node.id}
     >
       {deadTileBanner}
-      {chipIdentityMismatch ? (
-        <p role="status" className="shrink-0 px-3 py-2 text-sm">
-          This is a different agent than the one you selected
-        </p>
-      ) : null}
       <ChatTileCatchingUpBanner
         chat={servingKey}
         sandboxSays={sandbox.line !== null}
       />
-      <ChatOriginalComputerRetryRow
-        action={snapshotLoaded ? originalComputerRetry : null}
-      />
+      <ChatOriginalComputerRetryRow action={retryRowAction} />
       <PendingSandboxSendForChat
         epicId={epicId}
         chatId={node.id}
@@ -1866,6 +1940,7 @@ interface ChatDeadTileBannerContainerProps {
    */
   readonly sourceOwnerUserId?: string;
   readonly publishedSourceListing?: CloudChatSummary | null;
+  readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
 }
 
 function useDeadTileSourceOwner(props: DeadTileOfferSource): string | null {
@@ -1961,6 +2036,72 @@ function useDeadTileCloneOffer(props: DeadTileOfferSource) {
   };
 }
 
+interface ChatDeadTileFallbackBannerProps {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly sourceTitle: string;
+  readonly hostLabel: string | null;
+  readonly reason: ChatDeadTileBannerReason;
+  readonly ownedByViewer: boolean;
+  readonly ownerName: string | null;
+  readonly cloneTargetLabel: string | null;
+  readonly environmentOwned: boolean;
+  readonly showsPublishedCopy: boolean;
+  readonly continues: boolean;
+  readonly moves: boolean;
+  readonly continueOffer: {
+    readonly targetLabel: string | null;
+    readonly continuing: boolean;
+    readonly continueHere: () => void;
+  };
+  readonly offer: ChatCloneOnHostSwitch;
+  readonly chatKind: ChatTitleKind;
+  readonly extraActions: ReactNode;
+  readonly testId: string;
+}
+
+function ChatDeadTileFallbackBanner(
+  props: ChatDeadTileFallbackBannerProps,
+): ReactNode {
+  const [choosingHost, setChoosingHost] = useState(false);
+  const { continues, moves, offer, continueOffer } = props;
+  return (
+    <>
+      <ChatDeadTileBanner
+        hostLabel={props.hostLabel}
+        reason={props.reason}
+        ownedByViewer={props.ownedByViewer}
+        ownerName={props.ownerName}
+        cloneTargetLabel={props.cloneTargetLabel}
+        environmentOwned={props.environmentOwned}
+        showsPublishedCopy={props.showsPublishedCopy}
+        continueTargetLabel={continueOffer.targetLabel}
+        chatKind={props.chatKind}
+        onAction={() => {
+          if (moves) setChoosingHost(true);
+          else if (continues) continueOffer.continueHere();
+          else if (!offer.readUnavailableOnPool()) offer.clone();
+        }}
+        actionUnavailable={!continues && !moves && offer.unavailableOnPool}
+        actionPending={offer.cloning || continueOffer.continuing}
+        extraActions={props.extraActions}
+        className={continues ? "order-last border-b-0 border-t" : undefined}
+        testId={props.testId}
+      />
+      {moves && choosingHost ? (
+        <OfflineChatMove
+          epicId={props.epicId}
+          chatId={props.chatId}
+          sourceHostId={props.sourceHostId}
+          name={props.sourceTitle}
+          onClose={() => setChoosingHost(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
 /** The dead-tile banner and its recovery action. */
 export function ChatDeadTileBannerContainer(
   props: ChatDeadTileBannerContainerProps,
@@ -1999,7 +2140,6 @@ export function ChatDeadTileBannerContainer(
     ownedByViewer,
     environmentOwned,
   });
-  const [choosingHost, setChoosingHost] = useState(false);
   const continues = continueOffer.eligible && props.reason === "host-offline";
   const reason = continues ? "sandbox-removed" : props.reason;
   const moves = canChangeOfflineHost(reason, {
@@ -2008,17 +2148,24 @@ export function ChatDeadTileBannerContainer(
   });
   const ownerName = useCollaboratorDisplayName(props.epicId, sourceOwnerUserId);
   const cloneTargetLabel = useChatCloneTargetLabel();
-  // A sandbox's footer under the chat says its state.
-  if (sandbox.line?.place === "footer") return null;
+  // A sandbox's footer under the chat says its state, while any recovery
+  // action or probe still mounts standalone so it is never dropped.
+  if (sandbox.line?.place === "footer") {
+    return props.renderExtraActions?.(false) ?? null;
+  }
   const stateLine = chatSandboxStateLine(
     sandbox.line,
     sandboxState.kind === "destroyed" ? (
       <SandboxEndActionButtons ended={sandboxState.ended} offer={offer} />
     ) : null,
   );
+  // A copy says the same line, with these same actions, in its own place;
+  // keep any recovery action or probe mounted standalone.
+  if (stateLine !== null && props.showsPublishedCopy) {
+    return props.renderExtraActions?.(false) ?? null;
+  }
+  const extraActions = props.renderExtraActions?.(true);
   if (stateLine !== null) {
-    // A copy says the same line, with these same actions, in its own place.
-    if (props.showsPublishedCopy) return null;
     return (
       <div
         role="status"
@@ -2026,42 +2173,32 @@ export function ChatDeadTileBannerContainer(
         className="order-last flex flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
       >
         <span className="min-w-0 flex-1">{stateLine.line}</span>
+        {extraActions}
         {stateLine.actions}
       </div>
     );
   }
   return (
-    <>
-      <ChatDeadTileBanner
-        hostLabel={props.hostLabel}
-        reason={reason}
-        ownedByViewer={ownedByViewer}
-        ownerName={ownerName}
-        cloneTargetLabel={cloneTargetLabel}
-        environmentOwned={environmentOwned}
-        showsPublishedCopy={props.showsPublishedCopy}
-        continueTargetLabel={continueOffer.targetLabel}
-        chatKind={chatKind}
-        onAction={() => {
-          if (moves) setChoosingHost(true);
-          else if (continues) continueOffer.continueHere();
-          else if (!offer.readUnavailableOnPool()) offer.clone();
-        }}
-        actionUnavailable={!continues && !moves && offer.unavailableOnPool}
-        actionPending={offer.cloning || continueOffer.continuing}
-        className={continues ? "order-last border-b-0 border-t" : undefined}
-        testId={props.testId}
-      />
-      {moves && choosingHost ? (
-        <OfflineChatMove
-          epicId={props.epicId}
-          chatId={props.chatId}
-          sourceHostId={props.sourceHostId}
-          name={sourceTitle}
-          onClose={() => setChoosingHost(false)}
-        />
-      ) : null}
-    </>
+    <ChatDeadTileFallbackBanner
+      epicId={props.epicId}
+      chatId={props.chatId}
+      sourceHostId={props.sourceHostId}
+      sourceTitle={sourceTitle}
+      hostLabel={props.hostLabel}
+      reason={reason}
+      ownedByViewer={ownedByViewer}
+      ownerName={ownerName}
+      cloneTargetLabel={cloneTargetLabel}
+      environmentOwned={environmentOwned}
+      showsPublishedCopy={props.showsPublishedCopy}
+      continues={continues}
+      moves={moves}
+      continueOffer={continueOffer}
+      offer={offer}
+      chatKind={chatKind}
+      extraActions={extraActions}
+      testId={props.testId}
+    />
   );
 }
 

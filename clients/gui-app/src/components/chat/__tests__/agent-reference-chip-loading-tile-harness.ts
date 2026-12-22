@@ -307,7 +307,8 @@ export const INSTANCE = "pending-instance";
 export const TITLE = "Pending agent";
 export const OTHER_OWNER = "other-owner";
 const SPEC = "pending-spec";
-export const MISMATCH = "This is a different agent than the one you selected";
+export const MISMATCH =
+  "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.";
 const settleSession = () => Promise.resolve("settled");
 const resolveRequest = vi.fn(() =>
   Promise.resolve({
