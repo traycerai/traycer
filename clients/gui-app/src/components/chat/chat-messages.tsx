@@ -33,6 +33,7 @@ import {
   sameReaderAnchorPlacements,
   type SavedCourierAnchorBodyInset,
 } from "@/components/chat/chat-reader-anchor";
+import { useDrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
 import {
@@ -110,7 +111,10 @@ import {
 } from "@/components/chat/chat-find-index";
 import { ChatFindIndexSource } from "@/components/chat/chat-find-index-source";
 import { ChatFindIndexReadSource } from "@/components/chat/chat-find-index-read-source";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  useChatTranscriptJumpStore,
+  type BotChatView,
+} from "@/stores/chats/chat-transcript-jump-store";
 import {
   CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
   chatBlockCenteredScrollTop,
@@ -275,6 +279,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
+  botChatView,
   useCourierJudgingApprovals,
   useCourierOldHistory,
   useCourierSkin,
@@ -768,10 +773,10 @@ export type ChatMessageScrollRequest =
       readonly requestId: number;
       /**
        * Scroll visibly to the row while motion is on, rather than landing in
-       * one frame (`QUOTE_GLIDE_NEAR_VIEWPORTS`). Only the conversation view
-       * takes it: another view of the chat drops it.
+       * one frame (`QUOTE_GLIDE_NEAR_VIEWPORTS`). Holds the view of the bot's
+       * chat it was asked for in: the other view drops it.
        */
-      readonly glide?: true;
+      readonly glide?: BotChatView;
     }
   | {
       readonly kind: "end";
@@ -949,16 +954,20 @@ function sideOf(offset: number): 1 | -1 {
 
 /** Whether a scroll request is a reply quote's (`ChatMessageScrollRequest`). */
 function isQuoteGlide(request: ChatMessageScrollRequest): boolean {
-  return request.kind === "message" && request.glide === true;
+  return request.kind === "message" && request.glide !== undefined;
 }
 
-/** Whether a reply quote's request reached a view other than the
- *  conversation it was pressed in (`courierSkin` false). */
+/** Whether a reply quote's request reached a view of the chat other than the
+ *  one it was pressed in. */
 function quoteGlideOutsideItsView(
   request: ChatMessageScrollRequest,
-  courierSkin: boolean,
+  view: BotChatView,
 ): boolean {
-  return !courierSkin && isQuoteGlide(request);
+  return (
+    request.kind === "message" &&
+    request.glide !== undefined &&
+    request.glide !== view
+  );
 }
 
 /** A landing's glide fields from its request. */
@@ -8412,6 +8421,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
 
+  const drawnReplyQuote = useDrawnReplyQuoteReader();
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
     scheduleMountedHighlightSync: scheduleChatFindMountedHighlightSync,
@@ -8426,6 +8436,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
+    drawnReplyQuote,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump: requestFindIndexJump,
@@ -8703,9 +8714,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       scrollRequestRef.current = null;
       return;
     }
-    if (quoteGlideOutsideItsView(request, courierSkin)) {
-      // A reply quote's jump belongs to the conversation it was pressed in.
-      // Another view of the chat, mounted by a switch while it was on its
+    if (quoteGlideOutsideItsView(request, botChatView(courierSkin))) {
+      // A reply quote's jump belongs to the view it was pressed in. The
+      // chat's other view, mounted by a switch while it was on its
       // way, keeps its own place and retires it: it was never this list's
       // pending landing, so the tile is told directly.
       reportScrollRequestCancelled(request.requestId);

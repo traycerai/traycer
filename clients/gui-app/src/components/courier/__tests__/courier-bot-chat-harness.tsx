@@ -4,6 +4,8 @@ import {
   useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
+import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
+import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import {
   BOT_CHAT_ID,
   EPIC_ID,
@@ -25,9 +27,12 @@ export function BotChat(props: {
   readonly jump: (target: ChatTranscriptJumpTarget) => void;
   readonly messages: ReadonlyArray<ChatMessage>;
   readonly transcriptWindow: TranscriptWindow | null;
+  readonly detailed?: boolean;
+  readonly memberName?: (memberId: string) => string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const quoteJump = useChatQuoteJumpValue({
+    memberName: props.memberName ?? noMemberName,
     enabled: true,
     jump: props.jump,
     messages: props.messages,
@@ -35,21 +40,65 @@ export function BotChat(props: {
   });
   return (
     <EpicSessionContext value={props.session}>
-      <CourierChatScopeContext
-        value={{
-          taskId: EPIC_ID,
-          chatId: BOT_CHAT_ID,
-          hostId: HOST_ID,
-          botChatId: BOT_CHAT_ID,
-          botName: props.botName,
-          botTitle: props.botName,
-          canCreateThread: false,
-        }}
-      >
+      {props.detailed ? (
+        <DetailedBotContext
+          value={{
+            chatId: BOT_CHAT_ID,
+            botChatId: BOT_CHAT_ID,
+            botName: props.botName,
+          }}
+        >
+          <ChatQuoteJumpContext value={quoteJump}>
+            {props.children}
+          </ChatQuoteJumpContext>
+        </DetailedBotContext>
+      ) : (
+        <CourierChatScopeContext
+          value={{
+            taskId: EPIC_ID,
+            chatId: BOT_CHAT_ID,
+            hostId: HOST_ID,
+            botChatId: BOT_CHAT_ID,
+            botName: props.botName,
+            botTitle: props.botName,
+            canCreateThread: false,
+          }}
+        >
+          <ChatQuoteJumpContext value={quoteJump}>
+            {props.children}
+          </ChatQuoteJumpContext>
+        </CourierChatScopeContext>
+      )}
+    </EpicSessionContext>
+  );
+}
+
+const noMemberName = (_memberId: string): null => null;
+
+/** A thread of a bot, with the same contexts its Detailed tile supplies. */
+export function DetailedBotThreadChat(props: {
+  readonly session: OpenEpicStoreHandle;
+  readonly threadChatId: string;
+  readonly jump: (target: ChatTranscriptJumpTarget) => void;
+  readonly messages: ReadonlyArray<ChatMessage>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly memberName?: (memberId: string) => string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const quoteJump = useChatQuoteJumpValue({
+    memberName: props.memberName ?? noMemberName,
+    enabled: true,
+    jump: props.jump,
+    messages: props.messages,
+    transcriptWindow: props.transcriptWindow,
+  });
+  return (
+    <EpicSessionContext value={props.session}>
+      <DetailedBotScope chatId={props.threadChatId}>
         <ChatQuoteJumpContext value={quoteJump}>
           {props.children}
         </ChatQuoteJumpContext>
-      </CourierChatScopeContext>
+      </DetailedBotScope>
     </EpicSessionContext>
   );
 }
