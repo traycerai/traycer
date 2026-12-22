@@ -845,8 +845,9 @@ export function accumulateEvent(
 ): OpenContentBlock[] {
   const next = reduceEvent(blocks, event);
   if (next === blocks) return blocks;
-  const held = new Set(blocks);
-  return next.map((block) => (held.has(block) ? block : inSchemaOrder(block)));
+  return next.map((block, index) =>
+    block === blocks[index] ? block : inSchemaOrder(block),
+  );
 }
 
 let schemaKeysByBlockType: ReadonlyMap<string, readonly string[]> | null = null;

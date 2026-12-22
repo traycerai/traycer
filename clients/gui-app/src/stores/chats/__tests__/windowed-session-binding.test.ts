@@ -2291,6 +2291,41 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       }
     });
 
+    it.each([
+      { name: "covering", fromOrdinal: 10, toOrdinal: 14 },
+      { name: "outside", fromOrdinal: 20, toOrdinal: 24 },
+    ])(
+      "keeps the refetched joined row when an older answer $name it lands last",
+      ({ fromOrdinal, toOrdinal }) => {
+        const { chat, harness } = openSteeredTurn(36);
+        try {
+          const older = readRows(harness, fromOrdinal, toOrdinal);
+          harness.callbacks().onIndexChanged(rewrittenFrame(chat, [12], []));
+          harness.handle.store
+            .getState()
+            .reportVisibleTranscriptRange({ fromOrdinal: 12, toOrdinal: 16 });
+          const refetch = harness.rangeRequests.at(-1);
+          if (refetch === undefined || refetch === older)
+            throw new Error("Expected the joined row to be asked for again");
+          answer(harness, steeredChat(40, joinedId(12)), refetch);
+          answer(harness, chat, older);
+
+          expect(seatedRowIds(harness)).toEqual(
+            expect.arrayContaining([
+              joinedId(12),
+              ...rowIdsBetween(chat, fromOrdinal, toOrdinal - 1),
+            ]),
+          );
+          expect(publishedMessage(harness, joinedId(12))).toMatchObject({
+            message: { content: EDITED_CONTENT },
+          });
+          expect(harness.rangeRequests).toHaveLength(2);
+        } finally {
+          harness.handle.dispose();
+        }
+      },
+    );
+
     it("still catches up a slice whose write was dropped in the same frame", () => {
       // No inline tail: nothing holds the turn, so the echoed write to row 11
       // has nowhere to land.

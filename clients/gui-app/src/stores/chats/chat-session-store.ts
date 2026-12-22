@@ -10278,27 +10278,22 @@ export function createChatSessionStoreWithNotificationDependencies(
      * Seat an answer that may predate the rewrite of a message that joined the
      * running turn.
      *
-     * Only that message's own row can be out of date, so the rest of the answer
-     * seats. A copy already held stays, since the answer may be the older of
-     * the two. The row is then asked for again unless a later serve has already
-     * seated it.
+     * Any row of the turn is served with every message that joined it, so an
+     * answer for other rows can carry the older copy too. A copy already held
+     * stays, since the answer may be the older of the two. The rewritten row,
+     * when the answer covers it, is then asked for again unless a later serve
+     * has already seated it.
      */
     const seatAroundJoinedRewrites = (
       response: OpenChatRangeResponse,
       sentUnderMark: HydrationRequestMark | undefined,
       seat: (response: OpenChatRangeResponse) => TranscriptWindow,
     ): TranscriptWindow => {
-      const rewritten = [...(sentUnderMark?.joinedRewrites ?? [])].filter(
-        (ordinal) =>
-          ordinal >= response.fromOrdinal &&
-          ordinal < response.fromOrdinal + response.rowIds.length,
-      );
+      const rewritten = [...(sentUnderMark?.joinedRewrites ?? [])];
       if (rewritten.length === 0) return seat(response);
       const before = get().transcriptWindow;
       const joinedIds = new Set(
-        rewritten.map(
-          (ordinal) => response.rowIds[ordinal - response.fromOrdinal],
-        ),
+        rewritten.map((ordinal) => before.skeleton[ordinal]?.rowId),
       );
       const seated = seat({
         ...response,
@@ -10310,7 +10305,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       });
       return retireRows(
         seated,
-        rewritten.filter((ordinal) => !isOrdinalSeated(before, ordinal)),
+        rewritten.filter(
+          (ordinal) =>
+            ordinal >= response.fromOrdinal &&
+            ordinal < response.fromOrdinal + response.rowIds.length &&
+            !isOrdinalSeated(before, ordinal),
+        ),
       );
     };
 
