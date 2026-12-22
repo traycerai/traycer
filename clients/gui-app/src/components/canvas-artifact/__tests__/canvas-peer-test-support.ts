@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/host-transport/stream-session";
 import type { CanvasSubscribeOpenRequestV11 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { CanvasRemoteCursor } from "../canvas-layout-store";
 import {
   RecordsCanvasLayoutStore,
   type CanvasStreamClient,
@@ -132,6 +133,28 @@ export class FakeOpen {
               savedEditSeq,
               restoreEpoch: this.restoreEpoch,
             }),
+      },
+      null,
+    );
+  }
+
+  /** The only cursor another person has on this canvas. */
+  cursor(cursor: Pick<CanvasRemoteCursor, "page" | "x" | "y" | "user">): void {
+    this.onFrame(
+      {
+        kind: "presence",
+        hasBinaryPayload: false,
+        artifactId: "canvas",
+        cursors: [
+          {
+            ...cursor,
+            hostId: "other",
+            local: false,
+            sessionId: "other",
+            updatedAtMs: 1,
+          },
+        ],
+        drags: [],
       },
       null,
     );
