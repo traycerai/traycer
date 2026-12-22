@@ -103,6 +103,11 @@ interface TestCanvasStore {
     viewTabId: string,
     args: TabStripMoveArgs,
   ) => null;
+  prepareSetActiveTileTabFocusTarget: (
+    viewTabId: string,
+    paneId: string,
+    tileTabId: string,
+  ) => null;
   splitPaneWithNode: (
     viewTabId: string,
     groupId: string,
@@ -171,6 +176,7 @@ const testState = vi.hoisted(() => ({
         return null;
       },
     ),
+    prepareSetActiveTileTabFocusTarget: vi.fn(() => null),
     splitPaneWithNode: vi.fn(),
     prepareSplitPaneWithNodeFocusTarget: vi.fn(
       (viewTabId, groupId, position, node) => {
@@ -1121,7 +1127,7 @@ describe("root dnd commits - tile source commit routing", () => {
     expect(testState.canvasStore.insertNodeOnTabStrip).not.toHaveBeenCalled();
   });
 
-  it("moves an already-open ref to the drop pane instead of focusing it", () => {
+  it("moves an already-open ref to the drop pane instead of focusing it where it was", () => {
     seedCanvasWithTerminalTile();
 
     commitResolvedCanvasDrop(
