@@ -19,13 +19,17 @@ export interface FloatPlacement {
   readonly anchor: FrameRegion;
   readonly side: "top" | "bottom";
   readonly sideOffset: number;
-  /** A bar below must clear Android's teardrop handles under the anchor. */
-  readonly clearBelow: boolean;
+  /** Handle clearance above the anchor in CSS px (iOS start knob). */
+  readonly clearAbove: number;
+  /** Handle clearance below the anchor in CSS px (Android teardrops, iOS end knob). */
+  readonly clearBelow: number;
 }
 
 /** Android's 44px handle hit box and 20px teardrop inside the painted frame. */
 const ANDROID_HANDLE_HIT_PX = 44;
 const ANDROID_HANDLE_DROP_PX = 20;
+/** iOS's 44px handle hit box around the caret stem. */
+const IOS_HANDLE_HIT_PX = 44;
 
 export interface AndroidHandlePlacement {
   /** The hit target's box inside the painted frame, in CSS px. */
@@ -130,21 +134,25 @@ export function visibleRegion(
 }
 
 /**
- * Above the anchor when the tile has room there, else below it (clearing
- * Android's handles), and the popper flips and shifts it within the tile.
- * When neither side has room, as with a selection or link card that fills
- * the tile, Android puts it inside the anchor at the anchor's top, and iOS
- * centres it on the anchor.
+ * Above the anchor when the tile has room there (clearing iOS's start knob),
+ * else below it (clearing Android's teardrops or iOS's end knob), and the
+ * popper flips and shifts it within the tile. When neither side has room, as
+ * with a selection or link card that fills the tile, Android puts it inside
+ * the anchor below a visible start handle's teardrop (or at the anchor's top
+ * when none is in view), and iOS centres it on the anchor.
  */
 export function floatPlacement(input: {
   readonly anchor: FrameRegion;
   readonly frameSize: ScreencastFrameSize;
   readonly layer: LayerSize;
   readonly floatHeight: number;
+  readonly clearAbove: number;
   readonly clearBelow: number;
+  readonly startHandle: FrameRegion | null;
   readonly platform: TouchUiPlatform;
 }): FloatPlacement {
-  const { anchor, frameSize, layer, floatHeight, clearBelow } = input;
+  const { anchor, frameSize, layer, floatHeight, clearAbove, clearBelow } =
+    input;
   const scale =
     frameSize.width > 0 && frameSize.height > 0
       ? Math.min(layer.width / frameSize.width, layer.height / frameSize.height)
@@ -153,19 +161,42 @@ export function floatPlacement(input: {
   const top = frameTop + anchor.y * scale;
   const bottom = frameTop + (anchor.y + anchor.height) * scale;
   const needed = floatHeight + FLOAT_GAP_PX;
-  const fitsAbove = top >= needed;
+  const fitsAbove = top - clearAbove >= needed;
   const fitsBelow = layer.height - bottom - clearBelow >= needed;
   if (fitsAbove || fitsBelow) {
     return {
       anchor,
       side: fitsAbove ? "top" : "bottom",
       sideOffset: FLOAT_GAP_PX,
-      clearBelow: clearBelow > 0,
+      clearAbove,
+      clearBelow,
     };
   }
   if (input.platform === "android") {
+    let desiredTop = top;
+    if (
+      scale > 0 &&
+      input.startHandle !== null &&
+      regionInFrame(input.startHandle, frameSize)
+    ) {
+      const frameHeight = frameSize.height * scale;
+      const startDropY = clamp(
+        (input.startHandle.y + input.startHandle.height) * scale,
+        0,
+        Math.max(0, frameHeight - ANDROID_HANDLE_DROP_PX),
+      );
+      const startDropTop = frameTop + startDropY;
+      const startDropBottom = startDropTop + ANDROID_HANDLE_DROP_PX;
+      const barAtTopBottom =
+        clamp(top, 0, Math.max(0, layer.height - needed)) + needed;
+      if (startDropTop < barAtTopBottom && startDropBottom > desiredTop) {
+        desiredTop = startDropBottom;
+      }
+    }
     const clampedTop =
-      scale > 0 ? clamp(top, 0, Math.max(0, layer.height - needed)) : top;
+      scale > 0
+        ? clamp(desiredTop, 0, Math.max(0, layer.height - needed))
+        : desiredTop;
     return {
       anchor: {
         ...anchor,
@@ -174,7 +205,8 @@ export function floatPlacement(input: {
       },
       side: "bottom",
       sideOffset: FLOAT_GAP_PX,
-      clearBelow: false,
+      clearAbove: 0,
+      clearBelow: 0,
     };
   }
   const fallbackY =
@@ -191,7 +223,8 @@ export function floatPlacement(input: {
     anchor: { ...anchor, y: fallbackY, height: 0 },
     side: "bottom",
     sideOffset: -floatHeight / 2,
-    clearBelow: false,
+    clearAbove: 0,
+    clearBelow: 0,
   };
 }
 
@@ -458,5 +491,198 @@ export function androidHandlePlacements(input: {
   return {
     start: rawStart !== null ? toAndroidPlacement(rawStart) : null,
     end: rawEnd !== null ? toAndroidPlacement(rawEnd) : null,
+  };
+}
+
+export interface IosHandlePlacement {
+  /** The hit target's box inside the painted frame, in CSS px. */
+  readonly box: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  /** The caret stem's position inside `box`, in CSS px (`left` is its centre). */
+  readonly stem: {
+    readonly left: number;
+    readonly top: number;
+    readonly height: number;
+  };
+  /**
+   * Polygon clip-path that splits only the shared vertical overlap band between
+   * start and end handles at the midpoint of the two carets, keeping full 44px
+   * reach above the line for `start` and below the line for `end`.
+   */
+  readonly clipPath: string | null;
+}
+
+interface RawIosHandle {
+  readonly cx: number;
+  readonly y: number;
+  readonly h: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+function rawIosHandle(
+  which: "start" | "end",
+  rect: FrameRegion,
+  scale: number,
+): RawIosHandle {
+  const cx = (rect.x + rect.width / 2) * scale;
+  const y = rect.y * scale;
+  const h = rect.height * scale;
+  const half = IOS_HANDLE_HIT_PX / 2;
+  return {
+    cx,
+    y,
+    h,
+    left: cx - half,
+    right: cx + half,
+    top: which === "start" ? y - IOS_HANDLE_HIT_PX : y,
+    bottom: which === "start" ? y + h : y + h + IOS_HANDLE_HIT_PX,
+  };
+}
+
+function px(value: number): string {
+  return `${String(value)}px`;
+}
+
+function notchClipPath(input: {
+  readonly raw: RawIosHandle;
+  readonly overlapTop: number;
+  readonly overlapBottom: number;
+  readonly splitX: number;
+  readonly keepSide: "left" | "right";
+}): string {
+  const { raw, overlapTop, overlapBottom, splitX, keepSide } = input;
+  const width = Math.max(0, raw.right - raw.left);
+  const height = Math.max(0, raw.bottom - raw.top);
+  const bandTop = clamp(overlapTop - raw.top, 0, height);
+  const bandBottom = clamp(overlapBottom - raw.top, bandTop, height);
+  const cutX = clamp(splitX - raw.left, 0, width);
+  const points: readonly (readonly [number, number])[] =
+    keepSide === "left"
+      ? [
+          [0, 0],
+          ...(bandTop > 0
+            ? ([
+                [width, 0],
+                [width, bandTop],
+                [cutX, bandTop],
+              ] as const)
+            : ([[cutX, 0]] as const)),
+          [cutX, bandBottom],
+          ...(bandBottom < height
+            ? ([
+                [width, bandBottom],
+                [width, height],
+              ] as const)
+            : ([] as const)),
+          [0, height],
+        ]
+      : [
+          [width, 0],
+          [width, height],
+          ...(bandBottom < height
+            ? ([
+                [0, height],
+                [0, bandBottom],
+                [cutX, bandBottom],
+              ] as const)
+            : ([[cutX, height]] as const)),
+          [cutX, bandTop],
+          ...(bandTop > 0
+            ? ([
+                [0, bandTop],
+                [0, 0],
+              ] as const)
+            : ([] as const)),
+        ];
+  return `polygon(${points.map(([x, y]) => `${px(x)} ${px(y)}`).join(", ")})`;
+}
+
+function toIosPlacement(
+  raw: RawIosHandle,
+  clipPath: string | null,
+): IosHandlePlacement {
+  return {
+    box: {
+      left: raw.left,
+      top: raw.top,
+      width: Math.max(0, raw.right - raw.left),
+      height: Math.max(0, raw.bottom - raw.top),
+    },
+    stem: {
+      left: raw.cx - raw.left,
+      top: raw.y - raw.top,
+      height: raw.h,
+    },
+    clipPath,
+  };
+}
+
+/**
+ * Places visible iOS handle hit boxes at full 44px width and clips only the
+ * shared vertical overlap band halfway between the two carets so neither
+ * handle covers the other on a very short selection while each dot keeps full
+ * reach outside the line band. Returns `null` before the layer is measured.
+ */
+export function iosHandlePlacements(input: {
+  readonly start: FrameRegion | null;
+  readonly end: FrameRegion | null;
+  readonly frameSize: ScreencastFrameSize;
+  readonly layer: LayerSize | null;
+}): {
+  readonly start: IosHandlePlacement | null;
+  readonly end: IosHandlePlacement | null;
+} | null {
+  const { start, end, frameSize, layer } = input;
+  if (
+    layer === null ||
+    layer.width <= 0 ||
+    layer.height <= 0 ||
+    frameSize.width <= 0 ||
+    frameSize.height <= 0
+  ) {
+    return null;
+  }
+  const scale = Math.min(
+    layer.width / frameSize.width,
+    layer.height / frameSize.height,
+  );
+  const rawStart = start !== null ? rawIosHandle("start", start, scale) : null;
+  const rawEnd = end !== null ? rawIosHandle("end", end, scale) : null;
+  let startClip: string | null = null;
+  let endClip: string | null = null;
+  if (rawStart !== null && rawEnd !== null) {
+    const overlapLeft = Math.max(rawStart.left, rawEnd.left);
+    const overlapRight = Math.min(rawStart.right, rawEnd.right);
+    const overlapTop = Math.max(rawStart.top, rawEnd.top);
+    const overlapBottom = Math.min(rawStart.bottom, rawEnd.bottom);
+    if (overlapLeft < overlapRight && overlapTop < overlapBottom) {
+      const splitX = (rawStart.cx + rawEnd.cx) / 2;
+      const startLeft = rawStart.cx <= rawEnd.cx;
+      startClip = notchClipPath({
+        raw: rawStart,
+        overlapTop,
+        overlapBottom,
+        splitX,
+        keepSide: startLeft ? "left" : "right",
+      });
+      endClip = notchClipPath({
+        raw: rawEnd,
+        overlapTop,
+        overlapBottom,
+        splitX,
+        keepSide: startLeft ? "right" : "left",
+      });
+    }
+  }
+  return {
+    start: rawStart !== null ? toIosPlacement(rawStart, startClip) : null,
+    end: rawEnd !== null ? toIosPlacement(rawEnd, endClip) : null,
   };
 }

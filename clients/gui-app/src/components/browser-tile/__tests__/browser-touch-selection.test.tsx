@@ -525,7 +525,9 @@ describe("BrowserTouchLayer handles", () => {
       frameSize: { width: 520, height: 220 },
       layer: { width: 390, height: 220 },
       floatHeight: 140,
+      clearAbove: 0,
       clearBelow: 0,
+      startHandle: null,
       platform: "ios",
     });
 

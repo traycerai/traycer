@@ -720,3 +720,156 @@ test("iOS link menu and selection bar stay clear of a bottom safe-area inset whi
     .soft(barBox.x, "selection bar left")
     .toBeGreaterThanOrEqual(barLayer.x + 8 - 0.5);
 });
+
+test("iOS selection bar clears start knob above and end knob below", async ({
+  page,
+}) => {
+  await show(
+    page,
+    selectionScene(
+      "ios",
+      { x: 180, y: 280, width: 2, height: 20 },
+      { x: 280, y: 280, width: 2, height: 20 },
+    ),
+  );
+  const aboveBar = page.getByRole("toolbar");
+  const aboveLayer = await placed(page, aboveBar);
+  const aboveBarBox = await boxOf(aboveBar);
+  const startKnobBox = await boxOf(
+    page.locator('[data-selection-handle="start"] > div > div'),
+  );
+
+  expectInside(aboveBarBox, aboveLayer, "iOS bar above");
+  expect(aboveBarBox.y + aboveBarBox.height).toBeLessThanOrEqual(
+    startKnobBox.y - 4,
+  );
+
+  await show(
+    page,
+    selectionScene(
+      "ios",
+      { x: 180, y: 10, width: 2, height: 20 },
+      { x: 280, y: 10, width: 2, height: 20 },
+    ),
+  );
+  const belowBar = page.getByRole("toolbar");
+  const belowLayer = await placed(page, belowBar);
+  const belowBarBox = await boxOf(belowBar);
+  const endKnobBox = await boxOf(
+    page.locator('[data-selection-handle="end"] > div > div'),
+  );
+
+  expectInside(belowBarBox, belowLayer, "iOS bar below");
+  expect(belowBarBox.y).toBeGreaterThanOrEqual(
+    endKnobBox.y + endKnobBox.height + 4,
+  );
+});
+
+test("Android Select all on a long page with visible start handle places the bar below the start handle's teardrop", async ({
+  page,
+}) => {
+  await show(
+    page,
+    selectionScene(
+      "android",
+      { x: 20, y: 10, width: 2, height: 20 },
+      { x: 510, y: 3980, width: 2, height: 20 },
+    ),
+  );
+  const bar = page.getByRole("toolbar");
+  const layer = await placed(page, bar);
+  const barBox = await boxOf(bar);
+  const startDropBox = await boxOf(
+    page.locator('[data-selection-handle="start"] > div'),
+  );
+
+  expectInside(barBox, layer, "bar");
+  expect(barBox.y).toBeGreaterThanOrEqual(startDropBox.y + startDropBox.height);
+});
+
+test("iOS very short selection at the top edge splits overlapping handle hit areas so pressing the visible start area hits start", async ({
+  page,
+}) => {
+  await show(
+    page,
+    selectionScene(
+      "ios",
+      { x: 200, y: 0, width: 2, height: 20 },
+      { x: 210, y: 0, width: 2, height: 20 },
+    ),
+  );
+  await placed(page, page.getByRole("toolbar"));
+
+  const startStemBox = await boxOf(
+    page.locator('[data-selection-handle="start"] > div'),
+  );
+  const endStemBox = await boxOf(
+    page.locator('[data-selection-handle="end"] > div'),
+  );
+
+  await page.mouse.move(
+    startStemBox.x + startStemBox.width / 2,
+    startStemBox.y + startStemBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.up();
+  const startBegins = await page.evaluate(
+    () => window.__touchBarHandleBegins ?? [],
+  );
+  expect(startBegins.at(-1)?.which).toBe("start");
+
+  await page.mouse.move(
+    endStemBox.x + endStemBox.width / 2,
+    endStemBox.y + endStemBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.up();
+  const endBegins = await page.evaluate(
+    () => window.__touchBarHandleBegins ?? [],
+  );
+  expect(endBegins.at(-1)?.which).toBe("end");
+});
+
+test("iOS short mid-page selection keeps full dot hit reach on both handles", async ({
+  page,
+}) => {
+  // At 0.75 scale, 12 frame px = 9 CSS px between carets.
+  await show(
+    page,
+    selectionScene(
+      "ios",
+      { x: 200, y: 280, width: 2, height: 20 },
+      { x: 212, y: 280, width: 2, height: 20 },
+    ),
+  );
+  await placed(page, page.getByRole("toolbar"));
+
+  const startKnobBox = await boxOf(
+    page.locator('[data-selection-handle="start"] > div > div'),
+  );
+  const endKnobBox = await boxOf(
+    page.locator('[data-selection-handle="end"] > div > div'),
+  );
+
+  await page.mouse.move(
+    startKnobBox.x + startKnobBox.width / 2 + 6,
+    startKnobBox.y + startKnobBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.up();
+  const startBegins = await page.evaluate(
+    () => window.__touchBarHandleBegins ?? [],
+  );
+  expect(startBegins.at(-1)?.which).toBe("start");
+
+  await page.mouse.move(
+    endKnobBox.x + endKnobBox.width / 2 - 6,
+    endKnobBox.y + endKnobBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.up();
+  const endBegins = await page.evaluate(
+    () => window.__touchBarHandleBegins ?? [],
+  );
+  expect(endBegins.at(-1)?.which).toBe("end");
+});

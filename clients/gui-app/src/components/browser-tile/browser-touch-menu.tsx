@@ -187,7 +187,9 @@ export function BrowserTouchMenu(props: {
     frameSize,
     layer: props.layer,
     floatHeight: items.length * MENU_ROW_PX + 12,
+    clearAbove: 0,
     clearBelow: 0,
+    startHandle: null,
     platform,
   });
   return (

@@ -43,12 +43,14 @@ import {
   androidHandlePlacements,
   boxAt,
   floatPlacement,
+  iosHandlePlacements,
   placeAt,
   regionInFrame,
   touchFloatCollisionPadding,
   visibleRegion,
   type AndroidHandlePlacement,
   type FloatPlacement,
+  type IosHandlePlacement,
   type LayerSize,
 } from "./browser-touch-placement";
 
@@ -62,6 +64,33 @@ const ANDROID_BAR_HEIGHT_PX = 44;
 const IOS_BAR_HEIGHT_PX = 52;
 /** Android's teardrops hang this far below the caret; a bar below clears them. */
 const TEARDROP_PX = 24;
+/** iOS's 14px knob stands this far past the start/end caret (`-top-3`/`-bottom-3`). */
+const IOS_KNOB_PX = 12;
+
+function selectionBarPlacement(input: {
+  readonly anchor: FrameRegion;
+  readonly frameSize: ScreencastFrameSize;
+  readonly layer: LayerSize;
+  readonly selection: ScreencastTouchSelection | null;
+  readonly platform: TouchUiPlatform;
+}): FloatPlacement {
+  const { anchor, frameSize, layer, selection, platform } = input;
+  const android = platform === "android";
+  let clearBelow = 0;
+  if (selection !== null) {
+    clearBelow = android ? TEARDROP_PX : IOS_KNOB_PX;
+  }
+  return floatPlacement({
+    anchor,
+    frameSize,
+    layer,
+    floatHeight: android ? ANDROID_BAR_HEIGHT_PX : IOS_BAR_HEIGHT_PX,
+    clearAbove: !android && selection !== null ? IOS_KNOB_PX : 0,
+    clearBelow,
+    startHandle: android && selection !== null ? selection.start : null,
+    platform,
+  });
+}
 
 /**
  * The selection bar's items, in the platform's order: Cut and Paste only
@@ -153,16 +182,11 @@ export function BrowserTouchLayer(props: {
         )}
         {bar === null || size === null ? null : (
           <SelectionBar
-            placement={floatPlacement({
+            placement={selectionBarPlacement({
               anchor: visibleRegion(bar.anchor, frameSize),
               frameSize,
               layer: size,
-              floatHeight:
-                platform === "android"
-                  ? ANDROID_BAR_HEIGHT_PX
-                  : IOS_BAR_HEIGHT_PX,
-              clearBelow:
-                platform === "android" && selection !== null ? TEARDROP_PX : 0,
+              selection,
               platform,
             })}
             frameSize={frameSize}
@@ -526,7 +550,7 @@ function keepFocus(event: ReactMouseEvent): void {
 
 /**
  * Renders the selection's visible handles, omitting any endpoint scrolled
- * completely offscreen and partitioning overlapping Android edge hit boxes.
+ * completely offscreen and partitioning overlapping handle hit boxes.
  */
 function SelectionHandles(props: {
   readonly selection: ScreencastTouchSelection;
@@ -551,6 +575,15 @@ function SelectionHandles(props: {
           layer,
         })
       : null;
+  const iosPlaced =
+    platform === "ios"
+      ? iosHandlePlacements({
+          start: startRect,
+          end: endRect,
+          frameSize,
+          layer,
+        })
+      : null;
   return (
     <>
       {startRect === null ? null : (
@@ -559,6 +592,7 @@ function SelectionHandles(props: {
           rect={startRect}
           frameSize={frameSize}
           androidPlaced={placed?.start ?? null}
+          iosPlaced={iosPlaced?.start ?? null}
           platform={platform}
           held={held}
         />
@@ -569,6 +603,7 @@ function SelectionHandles(props: {
           rect={endRect}
           frameSize={frameSize}
           androidPlaced={placed?.end ?? null}
+          iosPlaced={iosPlaced?.end ?? null}
           platform={platform}
           held={held}
         />
@@ -589,10 +624,11 @@ function SelectionHandle(props: {
   readonly rect: FrameRegion;
   readonly frameSize: ScreencastFrameSize;
   readonly androidPlaced: AndroidHandlePlacement | null;
+  readonly iosPlaced: IosHandlePlacement | null;
   readonly platform: TouchUiPlatform;
   readonly held: HeldHandle;
 }): ReactElement {
-  const { rect, frameSize, androidPlaced, which, held } = props;
+  const { rect, frameSize, androidPlaced, iosPlaced, which, held } = props;
   const { releaseFor } = held;
   const start = which === "start";
   useEffect(
@@ -633,6 +669,40 @@ function SelectionHandle(props: {
     onMouseDown: keepFocus,
   };
   if (props.platform === "ios") {
+    if (iosPlaced !== null) {
+      return (
+        <div
+          aria-hidden
+          data-selection-handle={which}
+          data-text-entry-popup=""
+          className="pointer-events-auto absolute touch-none"
+          style={{
+            left: iosPlaced.box.left,
+            top: iosPlaced.box.top,
+            width: iosPlaced.box.width,
+            height: iosPlaced.box.height,
+            clipPath: iosPlaced.clipPath ?? undefined,
+          }}
+          {...handlers}
+        >
+          <div
+            className="pointer-events-none absolute w-0.5 -translate-x-1/2 rounded-full bg-info"
+            style={{
+              left: iosPlaced.stem.left,
+              top: iosPlaced.stem.top,
+              height: iosPlaced.stem.height,
+            }}
+          >
+            <div
+              className={cn(
+                "absolute left-1/2 size-3.5 -translate-x-1/2 rounded-full bg-info shadow-xs",
+                start ? "-top-3" : "-bottom-3",
+              )}
+            />
+          </div>
+        </div>
+      );
+    }
     return (
       <div
         aria-hidden
@@ -743,9 +813,19 @@ function SelectionBar(props: {
           data-touch-bar-anchor=""
           className={cn(
             "pointer-events-none absolute",
-            placement.clearBelow ? "box-content pb-6" : null,
+            placement.clearAbove > 0 || placement.clearBelow > 0
+              ? "box-content"
+              : null,
           )}
-          style={boxAt(props.frameSize, placement.anchor)}
+          style={{
+            ...boxAt(props.frameSize, placement.anchor),
+            marginTop:
+              placement.clearAbove > 0 ? -placement.clearAbove : undefined,
+            paddingTop:
+              placement.clearAbove > 0 ? placement.clearAbove : undefined,
+            paddingBottom:
+              placement.clearBelow > 0 ? placement.clearBelow : undefined,
+          }}
         />
       </PopoverAnchor>
       <PopoverContent
