@@ -6714,11 +6714,6 @@ export class AuthService
     );
   }
 
-  /**
-   * Refresh only the session authority supplied by the caller. This is used by
-   * the session-list repair so a late response for account A cannot rotate or
-   * clear the credential that account B installed in the meantime.
-   */
   private releaseStaleQueuedForceRefresh(): void {
     if (
       this.currentForceRefresh === null ||
@@ -6744,6 +6739,11 @@ export class AuthService
     }
   }
 
+  /**
+   * Refresh only the session authority supplied by the caller. This is used by
+   * the session-list repair so a late response for account A cannot rotate or
+   * clear the credential that account B installed in the meantime.
+   */
   private async forceRefreshExpectedSession(
     expected: LiveSessionAuthority,
     signal: AbortSignal | null,
