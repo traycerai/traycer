@@ -268,7 +268,7 @@ describe("a bot's bubble with no thread of the person's at its message", () => {
 describe("dragging a thread's chip", () => {
   it("carries the thread its press opens, and opens nothing itself", () => {
     const tabId = renderBubble([threadOfBot("thread-1", {})]);
-    const threadChip = screen.getByTestId("courier-thread-chip");
+    const threadChip = screen.getByRole("button", { name: /thread-1/ });
 
     dragWithMouse(threadChip, document.body);
 
@@ -292,7 +292,7 @@ describe("dragging a thread's chip", () => {
 
   it("does not drag a thread being moved", () => {
     renderBubble([threadOfBot("thread-1", { pendingMove: true })]);
-    const threadChip = screen.getByTestId("courier-thread-chip");
+    const threadChip = screen.getByRole("button", { name: /thread-1/ });
 
     dragWithMouse(threadChip, document.body);
 
