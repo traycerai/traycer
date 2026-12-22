@@ -109,7 +109,7 @@ const TASK_MOVE_CHAT_STATES = [
  * - `PLAN_REQUIRED`: the target team has no paid plan.
  * - `CO_OWNER_OUTSIDE_TEAM`: a co-owner is not in the target team.
  * - `TASK_MOVING`: another move of this task is running.
- * - `TASK_LOCAL_ONLY`: the task is not in Traycer cloud yet.
+ * - `TASK_LOCAL_ONLY`: the task is not in Traycer cloud yet; opening it brings it there.
  * - `TARGET_HOST_INVALID`: the chosen computer cannot take the task.
  * - `CANCEL_NOT_ALLOWED`: the owner already changed, or the caller may not
  *   cancel this move.
