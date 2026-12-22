@@ -1772,6 +1772,25 @@ describe("words that change while the host question is open", () => {
     shell.pendingDialogs[0].resolve({ response: 0 });
     await expectNextQuitAsks(a, [WORDS.epicId]);
   });
+
+  it("does not quit over words typed after the question closed because all was saved", async () => {
+    const a = await bootOneWindow([UNSYNCABLE_WORDS]);
+    a.answer = "hold";
+    shell.quitMode = "ask";
+    shell.hostRunning = true;
+    shell.dialogDeferred = true;
+    shell.quit();
+    await vi.waitFor(() => {
+      expect(a.quitQuestions).toHaveLength(1);
+    }, UNTIL_SETTLED);
+    await a.push([]);
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
+    await a.push([UNSYNCABLE_WORDS]);
+    shell.pendingDialogs[0].resolve({ response: 0 });
+    await expectNextQuitAsks(a, [WORDS.epicId]);
+  });
 });
 
 it(
