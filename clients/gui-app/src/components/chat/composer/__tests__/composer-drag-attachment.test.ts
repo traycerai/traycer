@@ -3,7 +3,7 @@ import {
   ACTIVE_AGENT_DND_TYPE,
   ARTIFACT_TAB_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
   TERMINAL_TILE_DND_TYPE,
@@ -26,6 +26,7 @@ import {
 import type { MentionAttachment } from "@/lib/composer/types";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
+import type { GitDiffTileRef } from "@/stores/epics/canvas/types";
 import {
   chatMentionRefusal,
   isOwnChatTab,
@@ -77,10 +78,15 @@ const NO_CHATS = { allIds: [], byId: {} };
 
 const SCOPE = { epicId: "epic-1", viewTabId: "view-1" } as const;
 const TARGET_HOST_ID = "host-1";
-const TARGET: ComposerMentionDropBox = { hostId: TARGET_HOST_ID, chatId: null };
+const TARGET: ComposerMentionDropBox = {
+  hostId: TARGET_HOST_ID,
+  chatId: null,
+  mentionRoots: [],
+};
 const OTHER_HOST_TARGET: ComposerMentionDropBox = {
   hostId: "host-2",
   chatId: null,
+  mentionRoots: [],
 };
 
 beforeEach(() => {
@@ -456,29 +462,31 @@ describe("mentionAttachmentFromDragSource", () => {
   });
 
   it("accepts individual Git files but rejects bundles and terminal sessions", () => {
-    const gitFileSource: EpicCanvasDragSourceData = {
-      kind: GIT_DIFF_TILE_DND_TYPE,
-      ...SCOPE,
-      tile: {
-        id: "git-file",
-        instanceId: "git-file-instance",
-        type: "git-diff",
-        name: "app.ts · Changes",
-        hostId: "host-1",
-        repositoryContext: null,
-        diff: {
-          kind: "file",
-          runningDir: "/repo",
-          filePath: "src/app.ts",
-          stage: "unstaged",
-        },
-        view: { collapsedFilePaths: [] },
+    const gitFileTile: GitDiffTileRef = {
+      id: "git-file",
+      instanceId: "git-file-instance",
+      type: "git-diff",
+      name: "app.ts · Changes",
+      hostId: "host-1",
+      repositoryContext: null,
+      diff: {
+        kind: "file",
+        runningDir: "/repo",
+        filePath: "src/app.ts",
+        stage: "unstaged",
       },
+      view: { collapsedFilePaths: [] },
+    };
+    const gitFileSource: EpicCanvasDragSourceData = {
+      kind: DIFF_TILE_DND_TYPE,
+      ...SCOPE,
+      tile: gitFileTile,
     };
     const bundleSource: EpicCanvasDragSourceData = {
-      ...gitFileSource,
+      kind: DIFF_TILE_DND_TYPE,
+      ...SCOPE,
       tile: {
-        ...gitFileSource.tile,
+        ...gitFileTile,
         diff: {
           kind: "bundle",
           runningDir: "/repo",
@@ -589,6 +597,7 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
         chatMentionRefusal(PANEL_SOURCE, {
           hostId: TARGET_HOST_ID,
           chatId: "bot-1",
+          mentionRoots: [],
         }),
       ).toBeNull();
     },
@@ -788,6 +797,7 @@ describe("mentionAttachmentFromDragSource for a canvas tab", () => {
       mentionAttachmentFromDragSource(TAB_SOURCE, {
         hostId: TARGET_HOST_ID,
         chatId: "bot-1",
+        mentionRoots: [],
       }),
     ).toBeNull();
   });
@@ -827,7 +837,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
   }
 
   function boxOf(chatId: string | null): ComposerMentionDropBox {
-    return { hostId: TARGET_HOST_ID, chatId };
+    return { hostId: TARGET_HOST_ID, chatId, mentionRoots: [] };
   }
 
   function menuEntries() {
@@ -1053,19 +1063,31 @@ describe("isOwnChatTab", () => {
   it("is true for the tab of the box's own chat", () => {
     holdTab(CHAT_TAB);
     expect(
-      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-1" }),
+      isOwnChatTab(TAB_SOURCE, {
+        hostId: TARGET_HOST_ID,
+        chatId: "bot-1",
+        mentionRoots: [],
+      }),
     ).toBe(true);
   });
 
   it("is false for another chat's tab, a box with no chat, a non-chat tab and a row", () => {
     holdTab(CHAT_TAB);
     expect(
-      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-2" }),
+      isOwnChatTab(TAB_SOURCE, {
+        hostId: TARGET_HOST_ID,
+        chatId: "bot-2",
+        mentionRoots: [],
+      }),
     ).toBe(false);
     expect(isOwnChatTab(TAB_SOURCE, TARGET)).toBe(false);
     holdTab({ ...CHAT_TAB, type: "ticket" });
     expect(
-      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-1" }),
+      isOwnChatTab(TAB_SOURCE, {
+        hostId: TARGET_HOST_ID,
+        chatId: "bot-1",
+        mentionRoots: [],
+      }),
     ).toBe(false);
     expect(
       isOwnChatTab(
@@ -1080,7 +1102,7 @@ describe("isOwnChatTab", () => {
           title: null,
           mentionOnly: true,
         },
-        { hostId: TARGET_HOST_ID, chatId: "bot-1" },
+        { hostId: TARGET_HOST_ID, chatId: "bot-1", mentionRoots: [] },
       ),
     ).toBe(false);
   });

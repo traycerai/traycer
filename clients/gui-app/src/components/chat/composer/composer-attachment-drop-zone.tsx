@@ -6,6 +6,7 @@ import {
   chatMentionRefusal,
   isOwnChatTab,
   mentionAttachmentFromDragSource,
+  type ComposerMentionDropBox,
 } from "@/components/chat/composer/composer-drag-attachment";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import {
@@ -26,6 +27,7 @@ export function ComposerAttachmentDropZone(props: {
   readonly hostId: string;
   /** The box's own chat, which a drop never mentions in it. */
   readonly chatId: string | null;
+  readonly mentionRoots: ReadonlyArray<string>;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly children: ReactNode;
 }) {
@@ -33,10 +35,17 @@ export function ComposerAttachmentDropZone(props: {
   // would sit under the pointer beside the box the person sees. It takes no
   // drop while hidden.
   const bodyVisible = useTileBodyVisible();
+  const box = useMemo<ComposerMentionDropBox>(
+    () => ({
+      hostId: props.hostId,
+      chatId: props.chatId,
+      mentionRoots: props.mentionRoots,
+    }),
+    [props.chatId, props.hostId, props.mentionRoots],
+  );
   const target = useMemo<ComposerAttachmentDropTargetData | null>(() => {
     if (props.viewTabId === null || !bodyVisible) return null;
     const viewTabId = props.viewTabId;
-    const box = { hostId: props.hostId, chatId: props.chatId };
     return {
       kind: COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
       viewTabId,
@@ -54,13 +63,7 @@ export function ComposerAttachmentDropZone(props: {
         props.editorRef.current?.insertMentionAttachment(mention, "caret");
       },
     };
-  }, [
-    bodyVisible,
-    props.chatId,
-    props.editorRef,
-    props.hostId,
-    props.viewTabId,
-  ]);
+  }, [bodyVisible, box, props.editorRef, props.viewTabId]);
   const occurrenceId = useId();
   const { setNodeRef, isOver } = useDroppable({
     id: `composer-attachment:${occurrenceId}`,
@@ -74,10 +77,7 @@ export function ComposerAttachmentDropZone(props: {
   const accepting = over && target.accepts(activeSource);
   const refusal =
     over && activeSource.viewTabId === target.viewTabId
-      ? chatMentionRefusal(activeSource, {
-          hostId: props.hostId,
-          chatId: props.chatId,
-        })
+      ? chatMentionRefusal(activeSource, box)
       : null;
 
   return (

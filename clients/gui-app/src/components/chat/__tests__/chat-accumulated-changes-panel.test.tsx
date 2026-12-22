@@ -56,9 +56,21 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       ],
       activeTurnStatus: null,
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle,
       },
     });
@@ -79,10 +91,15 @@ describe("<ChatAccumulatedChangesPanel />", () => {
     // it can resolve neither - the tile it opened could only ever say
     // source-unavailable. The edit's `file_change` blocks ARE hydrated (the row
     // is on screen because they are), so it opens on those instead.
-    const segment = vi.fn(() => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }));
+    const segment = vi.fn(() => ({
+      onClick: vi.fn(),
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const cumulative = vi.fn(() => ({
       onClick: vi.fn(),
       onDoubleClick: vi.fn(),
+      dragData: null,
     }));
 
     renderPanel({
@@ -91,7 +108,11 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: {
         segment,
         cumulative,
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle: vi.fn(() => vi.fn()),
       },
     });
@@ -110,10 +131,15 @@ describe("<ChatAccumulatedChangesPanel />", () => {
     // The other side of the same branch: a row a host version names resolves
     // through the cumulative surface, which is the only one that can show the
     // whole-chat before→after the panel is about.
-    const segment = vi.fn(() => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }));
+    const segment = vi.fn(() => ({
+      onClick: vi.fn(),
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const cumulative = vi.fn(() => ({
       onClick: vi.fn(),
       onDoubleClick: vi.fn(),
+      dragData: null,
     }));
 
     renderPanel({
@@ -122,7 +148,11 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: {
         segment,
         cumulative,
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle: vi.fn(() => vi.fn()),
       },
     });
@@ -151,9 +181,21 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       changes: [fileChange("/repo/src/app.ts")],
       activeTurnStatus: "running",
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle,
       },
     });
@@ -280,9 +322,21 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
       changes: [fileChange("/repo/src/app.ts")],
       activeTurnStatus: null,
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle: vi.fn(() => vi.fn()),
       },
       undeliveredChangeCount: 0,
@@ -298,9 +352,21 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
       changes: [fileChange("/repo/src/app.ts")],
       activeTurnStatus: null,
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle: vi.fn(() => vi.fn()),
       },
       undeliveredChangeCount: 0,

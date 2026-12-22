@@ -1,14 +1,16 @@
 import { createContext, use } from "react";
+import type { EpicCanvasDiffTileDragData } from "@/components/epic-canvas/dnd/dnd";
 import type { SnapshotSourceBlockIds } from "@/lib/chat/snapshot-source-block-ids";
 
 /**
- * Canvas-neutral click handlers for chat file-change rows. The chat package
- * owns the interaction contract; canvas renderers decide what those clicks
- * actually open.
+ * What a chat file-change row opens, clicked or dragged. The chat package owns
+ * the interaction contract; canvas renderers decide which tile that is.
  */
-export interface DiffRowClickHandlers {
+export interface DiffRowTarget {
   readonly onClick: () => void;
   readonly onDoubleClick: () => void;
+  /** `null` in a sample of a chat, whose rows open nothing. */
+  readonly dragData: EpicCanvasDiffTileDragData | null;
 }
 
 export interface ChatSnapshotSegmentDiffRequest {
@@ -43,18 +45,16 @@ export interface ChatSnapshotHashDiffRequest {
 
 export interface ChatSnapshotDiffOpener {
   /** Open one tool-call edit's before->after, keyed by source block ids. */
-  readonly segment: (
-    request: ChatSnapshotSegmentDiffRequest,
-  ) => DiffRowClickHandlers;
+  readonly segment: (request: ChatSnapshotSegmentDiffRequest) => DiffRowTarget;
   /** Open the chat-level cumulative change for a file. */
-  readonly cumulative: (filePath: string) => DiffRowClickHandlers;
+  readonly cumulative: (filePath: string) => DiffRowTarget;
   /** Open all currently-listed chat-level cumulative changes. */
   readonly cumulativeBundle: (filePaths: ReadonlyArray<string>) => () => void;
   /**
    * Open a diff addressed directly by a before/after hash pair (artifact
    * `index.md` edits, which have no `file_change` block to resolve from).
    */
-  readonly hash: (request: ChatSnapshotHashDiffRequest) => DiffRowClickHandlers;
+  readonly hash: (request: ChatSnapshotHashDiffRequest) => DiffRowTarget;
 }
 
 export const ChatDiffTargetContext =
@@ -62,7 +62,8 @@ export const ChatDiffTargetContext =
 
 /**
  * Returns openers that mirror the Git file list's interaction: single-click
- * opens a preview tab, double-click pins it. `null` when there is no chat
+ * opens a preview tab, double-click pins it, and a drag opens it where it is
+ * dropped. `null` when there is no chat
  * target in context (isolated render / tests) - callers then render the row as
  * non-interactive.
  */

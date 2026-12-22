@@ -15,8 +15,8 @@ import {
   ARTIFACT_TAB_DND_TYPE,
   BROWSER_TILE_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   EPIC_CANVAS_DND_SOURCE_TYPES,
-  GIT_DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   railDragCarry,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
@@ -121,7 +121,7 @@ export function canDropOnHeaderStrip(
       | typeof TERMINAL_TILE_DND_TYPE
       | typeof BROWSER_TILE_DND_TYPE
       | typeof SIMULATOR_TILE_DND_TYPE
-      | typeof GIT_DIFF_TILE_DND_TYPE
+      | typeof DIFF_TILE_DND_TYPE
       | typeof WORKSPACE_FILE_DND_TYPE
       | typeof CHAT_ARTIFACT_DND_TYPE
       | typeof ACTIVE_AGENT_DND_TYPE
@@ -174,7 +174,7 @@ export function sourceToTileRef(
   if (source.kind === TERMINAL_TILE_DND_TYPE) return source.tile;
   if (source.kind === BROWSER_TILE_DND_TYPE) return source.tile;
   if (source.kind === SIMULATOR_TILE_DND_TYPE) return source.tile;
-  if (source.kind === GIT_DIFF_TILE_DND_TYPE) return source.tile;
+  if (source.kind === DIFF_TILE_DND_TYPE) return source.tile;
   // The ref was minted at the menu row; the drop dedupes on its content id
   // (the command id), so an already-open output window moves rather than
   // doubling.

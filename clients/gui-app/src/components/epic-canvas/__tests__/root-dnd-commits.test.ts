@@ -1351,7 +1351,7 @@ describe("root dnd commits - header strip", () => {
 
     const result = commitHeaderStripDrop(
       {
-        kind: "git-diff-tile",
+        kind: "diff-tile",
         epicId: EPIC_ID,
         viewTabId: VIEW_TAB_ID,
         tile: GIT_DIFF_TILE,
