@@ -113,6 +113,7 @@ const NOTHING_PENDING: ServedTitlesPending = {
   awaitsTeammates: false,
   awaitedOwn: [],
 };
+const NO_RESULTS: TaskSearchResults = { inBots: [], other: [] };
 
 /** The panel lists bots and threads, so its titles are searched in those. */
 const TITLE_ROLES: ReadonlyArray<TaskChatRole> = ["bot", "thread"];
@@ -153,7 +154,8 @@ const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "any" };
  * Titles are asked of the session host where it answers title searches: its
  * bots and threads, unarchived ones and then, while archived ones show,
  * archived ones, in the host's order. Elsewhere the panel matches the titles
- * it holds, its teammates' included.
+ * it holds, its teammates' included, and waits while the task is still
+ * reading a wider list than it holds.
  */
 export function useTaskBotsSearch(input: {
   readonly epicId: string;
@@ -218,6 +220,12 @@ export function useTaskBotsSearch(input: {
   const readsUnheld = useEpicStore(
     (state) => state.chatListCoverage !== "whole",
   );
+  // While the task waits for a list wider than the one it holds, what it
+  // holds is not a list it can match titles in: archived chats held from
+  // before may be gone, and the rest are yet to come.
+  const coverageSettling = useEpicStore(
+    (state) => state.requestedChatListCoverage !== state.chatListCoverage,
+  );
   const ownMatches = readyMatches(ownWords.status);
   // A hit in a chat the task does not hold, such as one in an archived
   // thread, is read by id, and draws once held, as a held chat's hit does.
@@ -274,6 +282,9 @@ export function useTaskBotsSearch(input: {
   );
   const { results, pending } = useMemo(() => {
     if (titles.kind === "unserved") {
+      if (coverageSettling) {
+        return { results: NO_RESULTS, pending: NOTHING_PENDING };
+      }
       return {
         results: taskSearchResults(index, {
           query,
@@ -312,6 +323,7 @@ export function useTaskBotsSearch(input: {
   }, [
     anchored,
     chats,
+    coverageSettling,
     deleted,
     epicId,
     index,
@@ -348,7 +360,10 @@ export function useTaskBotsSearch(input: {
   return {
     results,
     titles,
-    titlesPending: (pending.awaitsTeammates && teammatesLate) || ownWaiting,
+    titlesPending:
+      (pending.awaitsTeammates && teammatesLate) ||
+      ownWaiting ||
+      (!served && coverageSettling),
     titlesUnshown: ownWaitOver,
     messages,
     expansionBases: { "own-words": expansionBaseOf(ownWords.status) },

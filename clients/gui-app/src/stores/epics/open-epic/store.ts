@@ -693,8 +693,45 @@ export interface OpenEpicState extends ScopedChatRecordApplication {
    * unarchived chats only. Under `whole` a chat the answered list does not
    * hold is gone; under `unarchived` it may only be archived, so nothing but a
    * removal fact says it is gone (`chatRemovalFact`). Main-thread.
+   *
+   * What the held rows prove, which can lag
+   * {@link OpenEpicState.requestedChatListCoverage}: narrowing to `unarchived`
+   * moves it at once, widening to `whole` only once a whole snapshot asked
+   * under the current {@link OpenEpicState.chatListCoverageEpoch} is in the
+   * projection ({@link OpenEpicState.confirmWholeChatListCoverage}).
    */
   readonly chatListCoverage: ChatListCoverage;
+  /** The coverage the session's list read asks for. Main-thread. */
+  readonly requestedChatListCoverage: ChatListCoverage;
+  /**
+   * Moves whenever the requested coverage or its serving host changes. A list
+   * answer asked under another epoch is applied nowhere.
+   */
+  readonly chatListCoverageEpoch: number;
+  /**
+   * Asks for `coverage` from `hostId`. A change drops the unarchived stamp and
+   * moves the epoch; narrowing also moves
+   * {@link OpenEpicState.chatListCoverage}, since `unarchived` claims less than
+   * any held list.
+   */
+  readonly requestChatListCoverage: (
+    coverage: ChatListCoverage,
+    hostId: string,
+  ) => void;
+  /**
+   * Moves {@link OpenEpicState.chatListCoverage} to `whole` once the whole
+   * snapshot just passed to {@link OpenEpicState.applyChatRecords} is in the
+   * projection and was taken whole, if `whole` is still asked for under
+   * `epoch` by the same viewer. Taken whole: no apply since the snapshot's
+   * dispatch moved `chatSnapshotIncompleteSeq` from
+   * `snapshotIncompleteSeqAtDispatch`, so no row a write since its dispatch
+   * holds (an answer read before it, applied after) was kept over it.
+   * Resolves whether the list is proven whole.
+   */
+  readonly confirmWholeChatListCoverage: (
+    epoch: number,
+    snapshotIncompleteSeqAtDispatch: number | null,
+  ) => Promise<boolean>;
   /**
    * Chats a read by id answered `absent`: no visible row in a complete,
    * successful answer. As strong as absence from the answered whole list, and
@@ -2198,6 +2235,8 @@ export function createOpenEpicStore(
    * {@link PendingChatCreationsRead.isCurrent}.
    */
   let chatCreationInputSeq = 0;
+  /** The host the requested chat list coverage was asked of. */
+  let chatListCoverageHostId: string | null = null;
   const callOrNullOnTeardown = async <T>(
     call: () => Promise<T>,
   ): Promise<T | null> => {
@@ -6217,6 +6256,69 @@ export function createOpenEpicStore(
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatListCoverage: "whole",
+          requestedChatListCoverage: "whole",
+          chatListCoverageEpoch: 0,
+          requestChatListCoverage: (coverage, hostId) => {
+            const current = get();
+            const hostChanged =
+              chatListCoverageHostId !== null &&
+              chatListCoverageHostId !== hostId;
+            chatListCoverageHostId = hostId;
+            // The first host asked of is no change: nothing was asked before.
+            if (
+              current.requestedChatListCoverage === coverage &&
+              !hostChanged
+            ) {
+              return;
+            }
+            set({
+              requestedChatListCoverage: coverage,
+              chatListCoverageEpoch: current.chatListCoverageEpoch + 1,
+              scopedChatListStamp: null,
+              ...(coverage === "unarchived"
+                ? { chatListCoverage: "unarchived" as const }
+                : {}),
+            });
+          },
+          confirmWholeChatListCoverage: async (
+            epoch,
+            snapshotIncompleteSeqAtDispatch,
+          ) => {
+            const isAsked = (state: OpenEpicState): boolean =>
+              !state.writeSessionEnded &&
+              state.chatListCoverage !== "whole" &&
+              state.requestedChatListCoverage === "whole" &&
+              state.chatListCoverageEpoch === epoch;
+            const start = get();
+            if (!isAsked(start) || snapshotIncompleteSeqAtDispatch === null) {
+              return start.chatListCoverage === "whole";
+            }
+            const viewerGeneration = start.chatRecordRefs.viewerGeneration;
+            // A call answers after every command posted before it is applied
+            // and published, so the snapshot's rows are in the projection by
+            // the time this one does.
+            const answer = await callOrNullOnTeardown(() =>
+              runtime.port.call("chat-creations/read", {}, NO_TRANSFER),
+            ).catch((cause: unknown) => {
+              appLogger.error(
+                "[open-epic] could not confirm the whole chat list",
+                { epicId: options.epicId },
+                cause,
+              );
+              return null;
+            });
+            const current = get();
+            if (
+              answer !== null &&
+              isAsked(current) &&
+              current.chatRecordRefs.viewerGeneration === viewerGeneration &&
+              current.chatSnapshotIncompleteSeq ===
+                snapshotIncompleteSeqAtDispatch
+            ) {
+              set({ chatListCoverage: "whole" });
+            }
+            return get().chatListCoverage === "whole";
+          },
           absentIds: EMPTY_ABSENT_CHAT_IDS,
           absentIdsGeneration: 0,
           recordAbsentChatIds: (ids, generation) => {

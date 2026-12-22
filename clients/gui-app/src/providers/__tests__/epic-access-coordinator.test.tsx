@@ -268,6 +268,24 @@ function chatRecordsSearchQueryKey(epicId: string) {
   ] as const;
 }
 
+/** The epic's unarchived rows, read in place of the whole list. */
+function chatRecordsUnarchivedQueryKey(epicId: string) {
+  return [
+    ...hostQueryKeys.method<HostRpcRegistry, "epic.listChatRecords">(
+      TEST_HOST_ID,
+      "epic.listChatRecords",
+      {
+        epicId,
+        hasDocReplica: false,
+        knownRevision: null,
+        select: { kind: "unarchived", knownRevision: null },
+      },
+    ),
+    "user-1",
+    1,
+  ] as const;
+}
+
 /** A read by id of the epic's chats, cached beside the whole read. */
 function chatRecordsIdsQueryKey(epicId: string) {
   return [
@@ -3117,6 +3135,33 @@ describe("EpicAccessCoordinator", () => {
       await act(async () => {
         await Promise.resolve();
       });
+      expect(requestFreshSnapshotSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-opens the session once when the epic's unarchived read succeeds after failing", async () => {
+      const { queryClient, requestFreshSnapshotSpy } = await openForbiddenEpic({
+        isDirty: false,
+        unsyncedQueueSize: 0,
+      });
+
+      await act(async () => {
+        await expect(
+          queryClient.fetchQuery({
+            queryKey: chatRecordsUnarchivedQueryKey("epic-1"),
+            queryFn: () => Promise.reject(new Error("host unreachable")),
+            retry: false,
+          }),
+        ).rejects.toThrow("host unreachable");
+      });
+      expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
+      await act(async () => {
+        await queryClient.fetchQuery({
+          queryKey: chatRecordsUnarchivedQueryKey("epic-1"),
+          queryFn: () => Promise.resolve([]),
+          retry: false,
+        });
+      });
+
       expect(requestFreshSnapshotSpy).toHaveBeenCalledTimes(1);
     });
 

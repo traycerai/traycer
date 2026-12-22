@@ -9,7 +9,7 @@ import {
 } from "@/hooks/chats/use-epic-chat-records";
 import { useChatTitleSearch } from "@/hooks/chats/use-chat-title-search";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { hostQueryKeys, isWholeChatRecordsRead } from "@/lib/query-keys";
+import { hostQueryKeys, isPrimaryChatRecordsRead } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   chatRow,
@@ -137,6 +137,24 @@ function seedSelectedRead(): readonly unknown[] {
   return key;
 }
 
+/** An archive page, with the select the archive browser sends, cached under the key of a whole read, fence and all. */
+function seedArchivedPageRead(): readonly unknown[] {
+  const key = [
+    ...hostQueryKeys.method<HostRpcRegistry, "epic.listChatRecords">(
+      TITLE_SEARCH_HOST_ID,
+      "epic.listChatRecords",
+      {
+        ...WHOLE_PARAMS,
+        select: { kind: "archived", after: null, limit: 5 },
+      },
+    ),
+    TITLE_SEARCH_VIEWER_ID,
+    FENCE,
+  ];
+  host.queryClient.setQueryData(key, []);
+  return key;
+}
+
 /** A read by id cached under the key of a whole read, fence and all. */
 function seedIdsRead(): readonly unknown[] {
   const key = [
@@ -152,12 +170,30 @@ function seedIdsRead(): readonly unknown[] {
   return key;
 }
 
+/** The unarchived read of a task, cached under the key of a whole read, fence and all. */
+function seedUnarchivedRead(): readonly unknown[] {
+  const key = [
+    ...hostQueryKeys.method<HostRpcRegistry, "epic.listChatRecords">(
+      TITLE_SEARCH_HOST_ID,
+      "epic.listChatRecords",
+      {
+        ...WHOLE_PARAMS,
+        select: { kind: "unarchived", knownRevision: null },
+      },
+    ),
+    TITLE_SEARCH_VIEWER_ID,
+    FENCE,
+  ];
+  host.queryClient.setQueryData(key, { kind: "unarchivedSnapshot" });
+  return key;
+}
+
 function wholeKeys(): readonly (readonly unknown[])[] {
   return host.queryClient
     .getQueryCache()
     .findAll({ queryKey: ["host"] })
     .map((query) => query.queryKey)
-    .filter((key) => isWholeChatRecordsRead(key));
+    .filter((key) => isPrimaryChatRecordsRead(key));
 }
 
 describe("list-wide chat record invalidation", () => {
@@ -171,7 +207,7 @@ describe("list-wide chat record invalidation", () => {
       .findAll({ queryKey: ["host"] })
       .map((query) => query.queryKey);
     expect(wholeKeys()).toHaveLength(1);
-    expect(keys.filter((key) => !isWholeChatRecordsRead(key))).toContainEqual(
+    expect(keys.filter((key) => !isPrimaryChatRecordsRead(key))).toContainEqual(
       selectedKey,
     );
     expect(keys.length).toBeGreaterThan(2);
@@ -229,8 +265,8 @@ describe("list-wide chat record invalidation", () => {
   it("tells a read by id from a whole read, and leaves it alone when a task's or a host's lists are invalidated", () => {
     const wholeKey = seedWholeRead();
     const idsKey = seedIdsRead();
-    expect(isWholeChatRecordsRead(wholeKey)).toBe(true);
-    expect(isWholeChatRecordsRead(idsKey)).toBe(false);
+    expect(isPrimaryChatRecordsRead(wholeKey)).toBe(true);
+    expect(isPrimaryChatRecordsRead(idsKey)).toBe(false);
 
     act(() => {
       invalidateTaskChatRecords(host.queryClient, TITLE_SEARCH_HOST_ID, FENCE);
@@ -253,5 +289,47 @@ describe("list-wide chat record invalidation", () => {
     expect(host.queryClient.getQueryState(selectedKey)?.isInvalidated).toBe(
       false,
     );
+  });
+});
+
+describe("the task's unarchived read, which stands for its list", () => {
+  it("is invalidated with a host's lists and with its task's, and a search, an archive page and a read by id beside it are not", () => {
+    const unarchivedKey = seedUnarchivedRead();
+    const selectedKey = seedSelectedRead();
+    const archivedKey = seedArchivedPageRead();
+    const idsKey = seedIdsRead();
+
+    act(() => {
+      invalidateEpicChatRecords(host.queryClient, TITLE_SEARCH_HOST_ID);
+    });
+
+    expect(host.queryClient.getQueryState(unarchivedKey)?.isInvalidated).toBe(
+      true,
+    );
+    expect(host.queryClient.getQueryState(selectedKey)?.isInvalidated).toBe(
+      false,
+    );
+    expect(host.queryClient.getQueryState(archivedKey)?.isInvalidated).toBe(
+      false,
+    );
+    expect(host.queryClient.getQueryState(idsKey)?.isInvalidated).toBe(false);
+
+    act(() => {
+      host.queryClient.setQueryData(unarchivedKey, {
+        kind: "unarchivedSnapshot",
+      });
+      invalidateTaskChatRecords(host.queryClient, TITLE_SEARCH_HOST_ID, FENCE);
+    });
+
+    expect(host.queryClient.getQueryState(unarchivedKey)?.isInvalidated).toBe(
+      true,
+    );
+    expect(host.queryClient.getQueryState(selectedKey)?.isInvalidated).toBe(
+      false,
+    );
+    expect(host.queryClient.getQueryState(archivedKey)?.isInvalidated).toBe(
+      false,
+    );
+    expect(host.queryClient.getQueryState(idsKey)?.isInvalidated).toBe(false);
   });
 });
