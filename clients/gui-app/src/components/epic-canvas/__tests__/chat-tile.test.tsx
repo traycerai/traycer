@@ -3549,6 +3549,7 @@ async function renderCloudOnlyThreadTile(input: {
   readonly cloudThreadRow: boolean;
   readonly openByAddress?: boolean;
 }): Promise<void> {
+  directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
   harness.teardown();
   chatHarness.teardown();
   harness.install(null, "editor");
@@ -13280,6 +13281,7 @@ describe("<ChatTile />", () => {
   ])(
     "forks $chatId under its projected operational parent and keeps itself as the source",
     async ({ chatId, parentChatId, threadOf }) => {
+      directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
       setCourierDetailedView(chatId, true);
       harness.teardown();
       harness.install(
@@ -14378,6 +14380,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows resolved Q&A fork actions while the assistant turn continues", async () => {
+    directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 

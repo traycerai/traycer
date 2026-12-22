@@ -77,7 +77,7 @@ export function TeamMessageReview(): ReactNode {
     return (
       <SettingsPanelShell
         title="Message review"
-        description="Choose a team environment to review messages."
+        description="Choose a team to review its messages."
       >
         {null}
       </SettingsPanelShell>
