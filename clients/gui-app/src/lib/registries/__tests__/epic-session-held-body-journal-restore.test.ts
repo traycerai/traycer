@@ -40,6 +40,7 @@ async function storeMarkerForNextOpen(name: string): Promise<void> {
   const unsubscribe = journal.heldBodyJournal.observe({
     writerReleased: (_account, _epic) => undefined,
     stored: () => stored.resolve(),
+    faulted: () => undefined,
     cleared: () => undefined,
   });
   try {
@@ -326,6 +327,7 @@ describe("words kept on the device and restored where they were typed", () => {
     const stopObservingLaterStore = currentJournal.heldBodyJournal.observe({
       writerReleased: (_account, _epic) => undefined,
       stored: () => laterStored.resolve(),
+      faulted: () => undefined,
       cleared: () => undefined,
     });
 

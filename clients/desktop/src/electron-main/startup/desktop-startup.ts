@@ -903,7 +903,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     }
     if (shellQuitState.isQuitting()) return;
     if (bridge.windowCloseAttempts.has(windowId)) {
-      bridge.quitDecisions.retryTimedDecision(windowId);
+      bridge.quitDecisions.retryAcknowledgedDecision(windowId);
       return;
     }
     const completion = Promise.withResolvers<void>();
@@ -2193,20 +2193,26 @@ function wireAppLifecycle(
     // way.
     // A relocation relaunch runs the same sequence: its pending check reads
     // the same relaunch intent, which a move that did not happen lowers.
-    runUpdateInstallSequence: (hooks) =>
-      runUpdateInstallQuitSequence({
+    runUpdateInstallSequence: (hooks) => {
+      const alreadyDrained =
+        services.bridge.consumeUpdateInstallRendererDrained() &&
+        isInstallingUpdate();
+      return runUpdateInstallQuitSequence({
         drainHostMutation: () =>
           services.hostController.awaitMutationLaneIdle(
             QUIT_HOST_MUTATION_DRAIN_TIMEOUT_MS,
           ),
         isInstallPending: isRelaunchIntendedQuit,
         drainRendererProjection: () =>
-          services.bridge.requestFreshUnsyncedSnapshot(
-            QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-          ),
+          alreadyDrained
+            ? Promise.resolve([])
+            : services.bridge.requestFreshUnsyncedSnapshot(
+                QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+              ),
         authorizeQuitAfterFlush: hooks.authorizeQuit,
         stayOpen: hooks.stayOpen,
-      }),
+      });
+    },
     authorizeQuitAfterFlush,
     authorizeQuitNow: () => {
       quitGate.release();

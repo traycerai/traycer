@@ -1392,26 +1392,53 @@ export class RunnerIpcBridge {
     );
   }
 
-  requestWindowUnsyncedSnapshots(
+  private updateInstallRendererDrained = false;
+
+  markUpdateInstallRendererDrained(): void {
+    this.updateInstallRendererDrained = true;
+  }
+
+  consumeUpdateInstallRendererDrained(): boolean {
+    const drained = this.updateInstallRendererDrained;
+    this.updateInstallRendererDrained = false;
+    return drained;
+  }
+
+  async requestWindowUnsyncedSnapshots(
     windowId: string | null,
     timeoutMs: number,
     options: {
       readonly reviewOnly: boolean;
     },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
-    const records = this.windowRegistry
+    const targets = this.windowRegistry
       .records()
-      .filter((record) => windowId === null || record.windowId === windowId);
-    return Promise.all(
-      records.flatMap((record) => {
-        if (!this.appLifecycleReadyWindowIds.has(record.windowId)) return [];
-        return [
-          this.requestWindowSnapshot(record, timeoutMs, options).then(
-            (snapshot) => ({ record, snapshot }),
-          ),
-        ];
-      }),
+      .filter(
+        (record) =>
+          (windowId === null || record.windowId === windowId) &&
+          this.appLifecycleReadyWindowIds.has(record.windowId),
+      );
+    await Promise.all(
+      targets.map((record) =>
+        this.requestWindowSnapshot(record, timeoutMs, options),
+      ),
     );
+    if (this.disposed) return [];
+    return this.windowRegistry.records().flatMap((record) => {
+      if (
+        (windowId !== null && record.windowId !== windowId) ||
+        record.window.isDestroyed() ||
+        !this.appLifecycleReadyWindowIds.has(record.windowId)
+      ) {
+        return [];
+      }
+      return [
+        {
+          record,
+          snapshot: this.unsyncedEditsSnapshots.get(record.windowId) ?? [],
+        },
+      ];
+    });
   }
 
   /**
@@ -1530,8 +1557,9 @@ export class RunnerIpcBridge {
   }
 
   /**
-   * Counts the renderer resets of a window. A fence is held by one renderer:
-   * a changed count means the renderer that answered is gone.
+   * Clears cached lifecycle state, visibility, pending exit decisions, and
+   * in-flight snapshot queries for a window whose renderer crashed or navigated
+   * away.
    */
   markRendererUnavailable(windowId: string): void {
     this.sandboxArtifacts.dropWindow(windowId);
@@ -1564,13 +1592,17 @@ export class RunnerIpcBridge {
     aggregated: boolean,
   ): Promise<QuitDecision> {
     let requestId: string | undefined;
-    const contents = kind === "quit" ? target?.window.webContents : undefined;
+    const contents = target?.window.webContents;
     const onUnresponsive = () => {
       if (target !== null && requestId !== undefined) {
         this.quitDecisions.rejectRequest(
           target.windowId,
           requestId,
-          new Error("Window became unresponsive during quit"),
+          new Error(
+            kind === "close-window"
+              ? "Window became unresponsive during close"
+              : "Window became unresponsive during quit",
+          ),
         );
       }
     };
@@ -1591,9 +1623,7 @@ export class RunnerIpcBridge {
             } satisfies QuitRequest,
           );
         },
-        kind === "close-window"
-          ? { requireReady: true, answerTimeoutMs: 30_000 }
-          : { requireReady: true },
+        { requireReady: true, retryable: kind === "close-window" },
       )
       .finally(() =>
         contents?.removeListener?.("unresponsive", onUnresponsive),
@@ -1620,7 +1650,7 @@ export class RunnerIpcBridge {
           RunnerHostEvent.hostQuitRequest,
           hostQuitDecisionRequestFor(requestId, prompt),
         ),
-      { requireReady: true },
+      { requireReady: true, retryable: false },
     );
   }
 
@@ -1639,6 +1669,7 @@ export class RunnerIpcBridge {
 
   dispose(): void {
     this.disposed = true;
+    this.updateInstallRendererDrained = false;
     this.unsyncedEditsSnapshots.clear();
     this.appLifecycleReadyWindowIds.clear();
     this.unsyncedSnapshotListeners.clear();
@@ -1792,9 +1823,8 @@ export class RunnerIpcBridge {
   }
 
   /**
-   * `fresh` distinguishes "this window answered" from "this window did not,
-   * and the cached ambient row stood in for it". Both resolve with a usable
-   * snapshot; only the first is evidence about the window's CURRENT state.
+   * Queries one ready window for a fresh snapshot and falls back to its cached
+   * ambient snapshot if the timeout expires or the renderer becomes unavailable.
    */
   private requestWindowSnapshot(
     record: IpcWindowRecord,

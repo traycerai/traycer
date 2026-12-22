@@ -27,13 +27,13 @@ export function useUnsyncedWindowReload() {
   }, []);
 
   const requestReload = useCallback((reload: () => void): void => {
+    if (inFlightRef.current) return;
     const registry = getOpenEpicRegistry();
     if (registry.getUnsyncedEdits().length === 0) {
       setPendingReload(null);
       reload();
       return;
     }
-    if (inFlightRef.current) return;
     inFlightRef.current = true;
     void boundedFlushHeldBodyJournal(registry, RELOAD_JOURNAL_FLUSH_TIMEOUT_MS)
       .then(() => {

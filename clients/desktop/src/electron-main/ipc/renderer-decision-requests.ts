@@ -11,8 +11,9 @@ export interface RendererDecisionWaiter<TDecision> {
   readonly resolve: (decision: TDecision) => void;
   readonly reject: (error: Error) => void;
   timer: NodeJS.Timeout | undefined;
-  acknowledgedAtMs: number | undefined;
-  readonly answerTimeoutMs: number | undefined;
+  acknowledged: boolean;
+  retryReady: boolean;
+  readonly retryable: boolean;
   sent: boolean;
 }
 
@@ -99,7 +100,7 @@ export class RendererDecisionRequests<TDecision> {
     send: (windowId: string, requestId: string) => boolean,
     options: {
       readonly requireReady: boolean;
-      readonly answerTimeoutMs?: number;
+      readonly retryable: boolean;
     },
   ): Promise<TDecision> {
     if (target === null) {
@@ -128,8 +129,9 @@ export class RendererDecisionRequests<TDecision> {
         resolve,
         reject,
         timer: serviceTimer,
-        acknowledgedAtMs: undefined,
-        answerTimeoutMs: options.answerTimeoutMs,
+        acknowledged: false,
+        retryReady: false,
+        retryable: options.retryable,
         sent: false,
       };
       this.waiters.push(waiter);
@@ -149,8 +151,9 @@ export class RendererDecisionRequests<TDecision> {
   }
 
   /**
-   * The window started servicing `requestId`: the ack timer stops, and the
-   * optional answer timer starts. Duplicate acknowledgements cannot extend it.
+   * The window started servicing `requestId`: the ack timer stops, and a
+   * retryable prompt becomes eligible for explicit retry after the ack grace
+   * window without ever timing out on a responsive user.
    */
   acknowledge(windowId: string, requestId: string): boolean {
     const waiter = this.waiters.find(
@@ -159,20 +162,15 @@ export class RendererDecisionRequests<TDecision> {
     if (waiter === undefined) {
       return false;
     }
-    if (waiter.acknowledgedAtMs !== undefined) return true;
-    waiter.acknowledgedAtMs = Date.now();
+    if (waiter.acknowledged) return true;
+    waiter.acknowledged = true;
     clearTimeout(waiter.timer);
-    waiter.timer =
-      waiter.answerTimeoutMs === undefined
-        ? undefined
-        : setTimeout(() => {
-            const expired = this.remove(requestId);
-            if (expired === null) return;
-            this.onAbandoned?.(expired);
-            expired.reject(
-              new Error("Renderer did not answer the window close question"),
-            );
-          }, waiter.answerTimeoutMs);
+    waiter.timer = waiter.retryable
+      ? setTimeout(() => {
+          waiter.retryReady = true;
+          waiter.timer = undefined;
+        }, this.serviceAckTimeoutMs)
+      : undefined;
     return true;
   }
 
@@ -239,13 +237,10 @@ export class RendererDecisionRequests<TDecision> {
     );
   }
 
-  retryTimedDecision(windowId: string): void {
+  retryAcknowledgedDecision(windowId: string): void {
     this.rejectWhere(
       (waiter) =>
-        waiter.windowId === windowId &&
-        waiter.answerTimeoutMs !== undefined &&
-        waiter.acknowledgedAtMs !== undefined &&
-        Date.now() - waiter.acknowledgedAtMs >= this.serviceAckTimeoutMs,
+        waiter.windowId === windowId && waiter.retryable && waiter.retryReady,
       new Error("Window close requested again"),
     );
   }

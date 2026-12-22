@@ -107,8 +107,7 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
       const waiter = bridge.quitDecisions.take(windowId, parsed.requestId);
       if (waiter !== null) {
         const close =
-          parsed.decision === "userCancelled" &&
-          waiter.answerTimeoutMs !== undefined
+          parsed.decision === "userCancelled" && waiter.retryable
             ? bridge.windowCloseAttempts.get(windowId)
             : undefined;
         waiter.resolve(parsed.decision);

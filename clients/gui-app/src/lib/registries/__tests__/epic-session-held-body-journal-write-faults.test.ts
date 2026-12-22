@@ -78,32 +78,50 @@ describe("failed and refused journal writes", () => {
     });
   }, 20_000);
 
-  it("heldBodyJournal.flush() awaits an in-flight write and resolves immediately after a failed-idle drain", async () => {
+  it("heldBodyJournal.flush() awaits an in-flight write, resolves on failed-idle without re-triggering, and marks failed writes unsyncable", async () => {
     const name = nextName();
     const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
     const world = await startWorld({ name, userId: FIRST_ACCOUNT });
     const registry = world.registry.__getOpenEpicRegistryForTests();
 
-    // 1. In-flight write: flush() waits until the held IndexedDB write commits.
+    // 1. In-flight write: flush() waits until the held IndexedDB write commits,
+    // and normal healthy typing does not mark the epic unsyncable.
     const pending = faults.holdNextWrite();
     let flushed = false;
-    await world.rig.type(world.edits.append(0, WORDS));
-    await waitFor(() => expect(pending.parked()).toBe(true));
-    const flushPromise = registry.flushHeldBodyJournal().then(() => {
-      flushed = true;
-    });
-    await Promise.resolve();
-    expect(flushed).toBe(false);
-    pending.release();
+    let flushPromise: Promise<void> | null = null;
+    try {
+      await world.rig.type(world.edits.append(0, WORDS));
+      await waitFor(() => expect(pending.parked()).toBe(true));
+      expect(registry.unsyncableWork()).toEqual([]);
+      flushPromise = registry.flushHeldBodyJournal().then(() => {
+        flushed = true;
+      });
+      expect(flushed).toBe(false);
+    } finally {
+      pending.release();
+    }
     await flushPromise;
     expect(flushed).toBe(true);
     expect(await journalKeys()).toHaveLength(1);
+    expect(registry.getUnsyncedEdits()).toEqual([]);
 
-    // 2. Failed-idle drain: flush() resolves without rejecting or re-triggering broken writes.
+    // 2. Failed-idle drain: awaiting the active failing drain settles after
+    // its initial attempt + one retry without committing MORE, marks the epic
+    // unsyncable, and a second flush does not re-trigger broken writes.
     faults.arm(() => true);
     await world.rig.type(world.edits.append(0, MORE));
-    await waitFor(() => expect(faults.writes()).toBeGreaterThan(0));
+    await expect(registry.flushHeldBodyJournal()).resolves.toBeUndefined();
     const writesAfterFailure = faults.writes();
+    expect(writesAfterFailure).toBe(2);
+    expect(await journalKeys()).toHaveLength(1);
+    expect(registry.unsyncableWork()).toEqual([
+      expect.objectContaining({
+        epicId: world.epicId,
+        isDirty: true,
+        unsyncable: true,
+      }),
+    ]);
+
     await expect(registry.flushHeldBodyJournal()).resolves.toBeUndefined();
     expect(faults.writes()).toBe(writesAfterFailure);
   }, 20_000);

@@ -2,19 +2,19 @@
  * The renderer's half of quitting (or closing) an app that has several windows.
  *
  * Each window runs its own `QuitInterceptBridge` over its own Open-Epic
- * registry, and main asks every window that holds words. These cases render
- * the real bridge over a real registry and real stores, with the preload's
- * `appLifecycle` faked at its edge.
+ * registry, and main asks the single target window (with aggregated rows when
+ * multiple windows hold words). These cases render the real bridge over a real
+ * registry and real stores, with the preload's `appLifecycle` faked at its edge.
  *
  * The edge's contract, as main presents it to a window:
- *  - `onQuitRequested` delivers `{ requestId, snapshot, kind? }`, `kind` being
- *    `"quit"` or `"close-window"`. A request with no `kind` keeps today's
- *    handling.
- *  - `onQuitRequestWithdrawn` delivers `{ requestId }` when the question is no
- *    longer open: another window vetoed the quit.
+ *  - `onQuitRequested` delivers `{ requestId, snapshot, kind?, aggregated? }`,
+ *    `kind` being `"quit"` or `"close-window"`. A request with no `kind` keeps
+ *    today's handling.
+ *  - `onQuitRequestWithdrawn` delivers `{ requestId }` when main closes the
+ *    question (for example, all windows cleared or the quit was superseded).
  *  - For a request with a `kind`, "Quit and discard" returns consent and
- *    leaves the registry intact; the words are dropped only by the teardown
- *    itself, once the exit commits.
+ *    leaves the registry intact so a later Host Quit cancellation keeps the
+ *    words; they are dropped only by the teardown itself once the exit commits.
  *
  * The cases assert what the person sees and keeps: the dialog, and the words.
  */
@@ -167,7 +167,7 @@ describe("QuitInterceptBridge in an app with several windows", () => {
     Reflect.deleteProperty(window, "runnerHost");
   });
 
-  it("withdraws the dialog, and discards nothing, when another window vetoes the quit", () => {
+  it("withdraws the dialog, and discards nothing, when main withdraws the quit question", () => {
     const edge = installEdge();
     openDirtyEpic("epic-words", "Words");
     render(<QuitInterceptBridge />);
@@ -207,7 +207,7 @@ describe("QuitInterceptBridge in an app with several windows", () => {
     },
   );
 
-  it("keeps the words of a window that chose Quit and discard when another window then cancels", () => {
+  it("keeps the words after Quit and discard when the quit is later withdrawn or Host Quit cancels", () => {
     const edge = installEdge();
     openDirtyEpic("epic-words", "Words");
     render(<QuitInterceptBridge />);

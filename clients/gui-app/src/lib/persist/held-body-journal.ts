@@ -39,6 +39,7 @@ interface StoredBatch {
 interface Batch {
   readonly key: JournalKey;
   storedCount: number;
+  writeFailed: boolean;
   readonly data: StoredBatch;
   readonly clearRevision: number;
   readonly generation: number;
@@ -60,6 +61,7 @@ export interface ClaimedBody {
 interface JournalObserver {
   writerReleased(account: string, epic: string): void;
   stored(): void;
+  faulted(): void;
   cleared(): void;
 }
 
@@ -67,6 +69,7 @@ export interface HeldBodyJournal {
   /** Keep `cut` on the device: the registry owes it from this turn. */
   hold(accountSubject: string, epicId: string, cut: RendererBodyCutRef): void;
   isStored(cut: RendererBodyCutRef): boolean;
+  isWriteFailed(cut: RendererBodyCutRef): boolean;
   /** A server covered `cut`, or the person discarded it. */
   release(cut: RendererBodyCutRef): void;
   releaseEpic(accountSubject: string, epicId: string): void;
@@ -445,6 +448,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
     for (const { batch, key, count } of saved) {
       batch.storedCount = key === null ? 0 : count;
+      batch.writeFailed = false;
       if (key === null && !dirty.has(batch)) {
         batches.delete(JSON.stringify(batch.key));
         const path = JSON.stringify(batch.key.slice(0, 3));
@@ -452,6 +456,19 @@ function createHeldBodyJournal(): HeldBodyJournal {
       }
     }
     for (const listener of listeners) listener.stored();
+  }
+
+  function markWriteFailed(failedBatches: readonly Batch[]): void {
+    let newlyFailed = false;
+    for (const batch of failedBatches) {
+      if (!batch.writeFailed) {
+        batch.writeFailed = true;
+        newlyFailed = true;
+      }
+    }
+    if (newlyFailed) {
+      for (const listener of listeners) listener.faulted();
+    }
   }
 
   function scheduleDrain(): void {
@@ -473,11 +490,14 @@ function createHeldBodyJournal(): HeldBodyJournal {
               name:
                 error instanceof DOMException ? error.name : "storage error",
             });
-            for (const batch of changed.filter(
+            const failedBatches = changed.filter(
               (b) => b.generation === generation,
-            ))
-              dirty.add(batch);
-            if (!retry && started === wake) break;
+            );
+            for (const batch of failedBatches) dirty.add(batch);
+            if (!retry && started === wake) {
+              markWriteFailed(failedBatches);
+              break;
+            }
             retry = started !== wake;
           }
         }
@@ -580,6 +600,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         batch = {
           key: [account, epic, cut.artifactId, writerId, cut.cutId],
           storedCount: 0,
+          writeFailed: false,
           clearRevision: currentClearRevision(),
           generation,
           data: {
@@ -613,6 +634,15 @@ function createHeldBodyJournal(): HeldBodyJournal {
         ref.index < ref.batch.storedCount &&
         ref.batch.data.edits[ref.index].pending &&
         !dirty.has(ref.batch)
+      );
+    },
+
+    isWriteFailed(cut) {
+      const ref = entries.get(cut);
+      return (
+        !!ref &&
+        ref.batch.data.edits[ref.index].pending &&
+        ref.batch.writeFailed
       );
     },
 
@@ -727,6 +757,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
                 key,
                 data,
                 storedCount: data.edits.length,
+                writeFailed: false,
                 clearRevision: currentClearRevision(),
                 generation,
                 custody: "claimed",

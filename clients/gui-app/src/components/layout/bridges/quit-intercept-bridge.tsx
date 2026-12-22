@@ -171,7 +171,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       const reply = (): Promise<void> =>
         respond({
           requestId: request.requestId,
-          snapshot: registry.getUnsyncedEdits(),
+          snapshot: registry.getUnsyncedEditsAfterFlush(),
         });
       if (request.reviewOnly === true) {
         void boundedFlushHeldBodyJournal(

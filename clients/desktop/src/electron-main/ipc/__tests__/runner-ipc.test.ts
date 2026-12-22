@@ -4263,7 +4263,7 @@ exit 1
     bridge.dispose();
   });
 
-  it("aggregates unsynced snapshots and asks each window about its own work", async () => {
+  it("aggregates unsynced snapshots across windows and prompts the MRU dirty window once", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
@@ -4615,6 +4615,7 @@ exit 1
   });
 
   it("falls back to cached ambient rows when a window misses its update-check deadline", async () => {
+    vi.useFakeTimers();
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
@@ -4622,40 +4623,26 @@ exit 1
     registry.add("window-b", 202, buildWindow());
     const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
     bridge.install();
-    const setSnapshotHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.setUnsyncedEditsSnapshot,
-    );
-    const unsyncableHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.unsyncableWorkAcrossWindows,
-    );
-    const freshResponseHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.freshUnsyncedSnapshotResponse,
-    );
-    if (
-      setSnapshotHandler === undefined ||
-      unsyncableHandler === undefined ||
-      freshResponseHandler === undefined
-    ) {
-      throw new Error("appLifecycle handlers missing");
-    }
+    try {
+      const setSnapshotHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.setUnsyncedEditsSnapshot,
+      );
+      const unsyncableHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.unsyncableWorkAcrossWindows,
+      );
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      if (
+        setSnapshotHandler === undefined ||
+        unsyncableHandler === undefined ||
+        freshResponseHandler === undefined
+      ) {
+        throw new Error("appLifecycle handlers missing");
+      }
 
-    await setSnapshotHandler(sender(101), []);
-    await setSnapshotHandler(sender(202), [
-      {
-        epicId: "epic-cached",
-        title: "Cached retained buffer",
-        queueSize: 1,
-        isDirty: true,
-        unsyncable: true,
-      },
-    ]);
-
-    const answered = unsyncableHandler(sender(101));
-    // Only window-a replies; window-b times out and falls back to its ambient cache.
-    await replyFreshSnapshot(freshResponseHandler, windowA, 101, []);
-
-    await expect(answered).resolves.toEqual({
-      epics: [
+      await setSnapshotHandler(sender(101), []);
+      await setSnapshotHandler(sender(202), [
         {
           epicId: "epic-cached",
           title: "Cached retained buffer",
@@ -4663,9 +4650,125 @@ exit 1
           isDirty: true,
           unsyncable: true,
         },
-      ],
-    });
-    bridge.dispose();
+      ]);
+
+      const answered = unsyncableHandler(sender(101));
+      // Only window-a replies; window-b times out and falls back to its ambient cache.
+      await replyFreshSnapshot(freshResponseHandler, windowA, 101, []);
+      await vi.advanceTimersByTimeAsync(500);
+
+      await expect(answered).resolves.toEqual({
+        epics: [
+          {
+            epicId: "epic-cached",
+            title: "Cached retained buffer",
+            queueSize: 1,
+            isDirty: true,
+            unsyncable: true,
+          },
+        ],
+      });
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains a newer dirty push from window A while window B's poll is still in flight", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+    bridge.install();
+    try {
+      const setSnapshotHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.setUnsyncedEditsSnapshot,
+      );
+      const unsyncableHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.unsyncableWorkAcrossWindows,
+      );
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      if (
+        setSnapshotHandler === undefined ||
+        unsyncableHandler === undefined ||
+        freshResponseHandler === undefined
+      ) {
+        throw new Error("appLifecycle handlers missing");
+      }
+      await setSnapshotHandler(sender(101), []);
+      await setSnapshotHandler(sender(202), []);
+
+      const answered = unsyncableHandler(sender(101));
+      // Window A replies clean first, then immediately pushes an active paste while B is still held.
+      await replyFreshSnapshot(freshResponseHandler, windowA, 101, []);
+      const pasteRow: UnsyncedEditsSnapshotEntry = {
+        epicId: "epic-late-paste",
+        title: "Pasted while B answered",
+        queueSize: 0,
+        isDirty: true,
+        unsyncable: true,
+      };
+      await setSnapshotHandler(sender(101), [pasteRow]);
+      await replyFreshSnapshot(freshResponseHandler, windowB, 202, []);
+
+      await expect(answered).resolves.toEqual({ epics: [pasteRow] });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("drops window A's dirty reply if window A resets while window B's poll is still in flight", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+    bridge.install();
+    try {
+      const setSnapshotHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.setUnsyncedEditsSnapshot,
+      );
+      const unsyncableHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.unsyncableWorkAcrossWindows,
+      );
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      if (
+        setSnapshotHandler === undefined ||
+        unsyncableHandler === undefined ||
+        freshResponseHandler === undefined
+      ) {
+        throw new Error("appLifecycle handlers missing");
+      }
+      await setSnapshotHandler(sender(101), []);
+      await setSnapshotHandler(sender(202), []);
+
+      const answered = unsyncableHandler(sender(101));
+      await replyFreshSnapshot(freshResponseHandler, windowA, 101, [
+        {
+          epicId: "epic-reset-mid-poll",
+          title: "Lost on crash",
+          queueSize: 1,
+          isDirty: true,
+          unsyncable: true,
+        },
+      ]);
+      // Window A resets before B answers: its old reply must not trigger a phantom prompt.
+      bridge.markRendererUnavailable("window-a");
+      await replyFreshSnapshot(freshResponseHandler, windowB, 202, []);
+
+      await expect(answered).resolves.toEqual({ epics: [] });
+    } finally {
+      bridge.dispose();
+    }
   });
 
   it("does not ask a window that never mounted the lifecycle bridge", async () => {
@@ -6040,9 +6143,7 @@ exit 1
       reviewOnly: true,
     });
     senderA.sender.emit("did-fail-load", {}, -105, "ERR_NAME", "app://x", true);
-    await expect(inFlight).resolves.toEqual([
-      expect.objectContaining({ snapshot: [] }),
-    ]);
+    await expect(inFlight).resolves.toEqual([]);
     expect(bridge.appLifecycleReadyWindowIds.has("window-a")).toBe(false);
     expect(bridge.unsyncedEditsSnapshots.has("window-a")).toBe(false);
     expect(snapshotChanges).toBe(3);

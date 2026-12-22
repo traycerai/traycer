@@ -23,6 +23,8 @@ import { log } from "../app/logger";
 import { readCrossWindowUnsyncableReport } from "./lifecycle-ipc";
 import type { IpcWindowRecord, RunnerIpcBridge } from "./runner-ipc-bridge";
 
+const UPDATE_TEARDOWN_DRAIN_TIMEOUT_MS = 300;
+
 export function registerAppUpdateIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(RunnerHostInvoke.appUpdateGetSnapshot, () =>
     getAppUpdateSnapshot(),
@@ -54,7 +56,25 @@ export function registerAppUpdateIpc(bridge: RunnerIpcBridge): void {
               response.resolve(getAppUpdateSnapshot());
             }),
         },
-        installDownloadedUpdate,
+        async () => {
+          if (isInstallingUpdate()) return getAppUpdateSnapshot();
+          // Squirrel.Mac closes all windows before emitting `before-quit`, so
+          // drain the renderers once here while they are still alive.
+          await bridge
+            .requestFreshUnsyncedSnapshot(UPDATE_TEARDOWN_DRAIN_TIMEOUT_MS)
+            .catch((error: unknown) => {
+              log.warn(
+                "[updater] pre-install renderer drain failed - installing anyway",
+                error,
+              );
+            });
+          bridge.markUpdateInstallRendererDrained();
+          const snapshot = installDownloadedUpdate();
+          if (!isInstallingUpdate()) {
+            bridge.consumeUpdateInstallRendererDrained();
+          }
+          return snapshot;
+        },
       )
       .then(
         (snapshot) => response.resolve(snapshot ?? getAppUpdateSnapshot()),
@@ -129,7 +149,7 @@ async function confirmInstall(
         return sent;
       },
       // The update dialog host can answer on the sign-in surface as well.
-      { requireReady: false },
+      { requireReady: false, retryable: false },
     );
     return decision === "userConfirmedDiscard";
   } catch {

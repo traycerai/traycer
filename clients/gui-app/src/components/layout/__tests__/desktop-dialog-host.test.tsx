@@ -1364,7 +1364,6 @@ describe("<DesktopDialogHost />", () => {
       expect(dialog.textContent).toContain("Alpha");
 
       fireEvent.click(screen.getByTestId("confirm-action"));
-      await flushDialogEffects();
 
       expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
       expect(useDesktopDialogStore.getState().activeDialog).toBeNull();

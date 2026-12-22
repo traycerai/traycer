@@ -25,6 +25,7 @@ import {
   type ArtifactBodyHold,
 } from "@/lib/epic-replica-reads";
 import { useEpicArtifactRecords, useOpenEpicId } from "@/lib/epic-selectors";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -61,6 +62,7 @@ export type AddToArtifactImageSource =
  * down. The body stays held until `write` settles.
  */
 async function writeToMountedBody(
+  epicId: string,
   handle: OpenEpicStoreHandle,
   artifactId: string,
   write: (fragment: Y.XmlFragment) => Promise<void>,
@@ -95,9 +97,11 @@ async function writeToMountedBody(
     }
     const mounted = registry.peek(handle.epicId) ?? session;
     if (mounted === session) {
+      const releaseOwedWrite = getEpicSessionController().holdOwedWrite(epicId);
       try {
         await write(body.fragment);
       } finally {
+        releaseOwedWrite();
         body.release();
       }
       return;
@@ -158,7 +162,7 @@ export function AddImageToArtifactButton(props: {
               prepare(() => operations.prepareBytes(client, bytes)),
             );
       operationId = prepared.operationId;
-      await writeToMountedBody(handle, artifactId, async (fragment) => {
+      await writeToMountedBody(epicId, handle, artifactId, async (fragment) => {
         // The image joins the shared body only while the press's sign-in holds.
         if (writePressEnded(write))
           throw pressEndedError(

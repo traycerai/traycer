@@ -2958,6 +2958,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         const unsubscribe = heldBodyJournal.observe({
           writerReleased: () => undefined,
           cleared: () => undefined,
+          faulted: () => undefined,
           stored: () => stored.resolve(),
         });
         try {

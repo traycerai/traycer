@@ -7,7 +7,6 @@ import type {
   QuitDecision,
   UnsyncedEditsSnapshot,
 } from "../../../ipc-contracts/app-lifecycle-types";
-import type { HostQuitDecision } from "../../../ipc-contracts/host-quit-types";
 import type { CloseToTrayManagedWindow } from "../../windows/close-to-tray";
 
 /** What a native `close` listener receives. */
@@ -356,43 +355,6 @@ export class FakeRenderer {
         return;
       }
       await this.respond(requestId, this.answer);
-    });
-  }
-}
-
-/** What the host quit modal shows the person, and how they answer it. */
-export class FakeHostQuitModal {
-  readonly requests: string[] = [];
-
-  constructor(
-    readonly window: BootWindow,
-    private readonly invoke: Invoke,
-  ) {
-    window.onSend((message) => {
-      if (message.channel !== RunnerHostEvent.hostQuitRequest) return;
-      const payload = message.payload;
-      if (payload === null || typeof payload !== "object") return;
-      const requestId: unknown = Reflect.get(payload, "requestId");
-      if (typeof requestId !== "string") return;
-      this.requests.push(requestId);
-      void Promise.resolve().then(() =>
-        this.invoke(RunnerHostInvoke.hostQuitAcknowledge, window, requestId),
-      );
-    });
-  }
-
-  /** The modal reports its subscription; main may now ask this window. */
-  listen(): Promise<unknown> {
-    return this.invoke(RunnerHostInvoke.hostQuitListening, this.window, true);
-  }
-
-  /** The person's answer to the question still on screen. */
-  answer(decision: HostQuitDecision): Promise<unknown> {
-    const requestId = this.requests.at(-1);
-    if (requestId === undefined) throw new Error("no host quit question");
-    return this.invoke(RunnerHostInvoke.hostQuitRespond, this.window, {
-      requestId,
-      decision,
     });
   }
 }

@@ -51,6 +51,7 @@ const shell = vi.hoisted(() => ({
   quitRequests: 0,
   connectorAttemptRegistrations: 0,
   installing: false,
+  closeWindowsBeforeUpdateQuit: false,
   relocationMoves: 0,
   quitStayedOpen: 0,
   // Native dialogs: answered at once with `dialogResponse`, or held open until
@@ -324,6 +325,11 @@ vi.mock("../../app/updater", async () => {
     setAllowPrereleaseUpdates: () => Promise.resolve({}),
     installDownloadedUpdate: () => {
       shell.installing = true;
+      if (shell.closeWindowsBeforeUpdateQuit) {
+        for (const window of [...(shell.windows as BootWindow[])]) {
+          if (!window.isDestroyed()) window.close();
+        }
+      }
       app.quit();
       return {};
     },
@@ -664,6 +670,7 @@ beforeEach(() => {
   shell.connectorAttemptRegistrations = 0;
   shell.quitStayedOpen = 0;
   shell.installing = false;
+  shell.closeWindowsBeforeUpdateQuit = false;
   shell.relocationMoves = 0;
   shell.dialogResponse = 0;
   shell.dialogDeferred = false;
@@ -1236,6 +1243,73 @@ describe("a relaunch", () => {
     expect(teardownDrains).toHaveLength(1);
   });
 
+  it("drains renderers once before native macOS quitAndInstall closes windows ahead of before-quit", async () => {
+    const { a, b } = await bootTwoWindows([], []);
+    shell.closeWindowsBeforeUpdateQuit = true;
+    let aDestroyedAtDrain: boolean | null = null;
+    let bDestroyedAtDrain: boolean | null = null;
+    a.window.onSend((message) => {
+      if (
+        message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot &&
+        message.payload !== null &&
+        typeof message.payload === "object" &&
+        Reflect.get(message.payload, "reviewOnly") !== true
+      ) {
+        aDestroyedAtDrain = a.window.isDestroyed();
+      }
+    });
+    b.window.onSend((message) => {
+      if (
+        message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot &&
+        message.payload !== null &&
+        typeof message.payload === "object" &&
+        Reflect.get(message.payload, "reviewOnly") !== true
+      ) {
+        bDestroyedAtDrain = b.window.isDestroyed();
+      }
+    });
+
+    await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.installing).toBe(true);
+    expect(a.window.isDestroyed()).toBe(true);
+    expect(b.window.isDestroyed()).toBe(true);
+    expect(aDestroyedAtDrain).toBe(false);
+    expect(bDestroyedAtDrain).toBe(false);
+    expect(a.freshReads.filter((read) => !read.reviewOnly)).toHaveLength(1);
+    expect(b.freshReads.filter((read) => !read.reviewOnly)).toHaveLength(1);
+  });
+
+  it("prompts on both Restart and Move when a post-flush review reply surfaces an unstored cut that was non-unsyncable in ambient cache", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], []);
+    // Ambient cache holds only syncable WORDS (as during an in-flight stalled
+    // IDB write); the post-flush review reply promotes it to UNSYNCABLE_WORDS.
+    a.rows = [UNSYNCABLE_WORDS];
+    b.installAnswer = "userCancelled";
+
+    await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+    expect(b.installPrompts).toEqual([{ epics: [UNSYNCABLE_WORDS] }]);
+    expect(shell.installing).toBe(false);
+
+    // Move to Applications sees the same post-flush unsyncable row and prompts.
+    shell.dialogDeferred = true;
+    const movePromise = acceptMoveToApplications();
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(1);
+    }, UNTIL_SETTLED);
+    shell.pendingDialogs[0].resolve({ response: 0 });
+    await vi.waitFor(() => {
+      expect(shell.pendingDialogs).toHaveLength(2);
+    }, UNTIL_SETTLED);
+    expect(shell.dialogCalls[1]).toMatchObject({
+      message: "Move to Applications and discard unsaved work?",
+    });
+    shell.pendingDialogs[1].resolve({ response: 0 });
+    await movePromise;
+    expect(shell.relocationMoves).toBe(0);
+  });
+
   it.each(["render-process-gone", "did-navigate"] as const)(
     "installUpdate ignores a dirty window that emitted %s and installs without prompting",
     async (event) => {
@@ -1277,6 +1351,43 @@ describe("a relaunch", () => {
 });
 
 describe("a renderer that acknowledges the close question and then wedges", () => {
+  it("does not pop a second native prompt while a responsive user reads past 30s", async () => {
+    const { a } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    a.answer = "hold";
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    a.window.close();
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(shell.dialogCalls).toEqual([]);
+    expect(a.heldCount).toBe(1);
+    expect(a.window.isDestroyed()).toBe(false);
+
+    await a.answerHeld("userCancelled");
+    expect(shell.dialogCalls).toEqual([]);
+    expect(a.window.isDestroyed()).toBe(false);
+  });
+
+  it("falls back to one native prompt if the window becomes unresponsive after acknowledging Close", async () => {
+    const { a } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    a.answer = "hold";
+    shell.dialogResponse = 1;
+
+    a.window.close();
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
+
+    a.window.emitWebContents("unresponsive");
+    await vi.waitFor(() => {
+      expect(shell.dialogCalls).toHaveLength(1);
+    }, UNTIL_SETTLED);
+    expect(a.window.isDestroyed()).toBe(false);
+  });
+
   it("does not leave the close stuck: a repeat close still reaches the person, and the window is never closed silently", async () => {
     const { a } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
     a.answer = "hold";
@@ -1288,8 +1399,10 @@ describe("a renderer that acknowledges the close question and then wedges", () =
     await vi.waitFor(() => {
       expect(a.heldCount).toBe(1);
     }, UNTIL_SETTLED);
-    // The renderer is alive but never answers. Give main five minutes.
+    // The renderer is alive but never answers. Give main five minutes; no
+    // unprompted native box fires while waiting.
     await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(shell.dialogCalls).toEqual([]);
     const askedBefore = a.quitQuestions.length + shell.dialogCalls.length;
 
     a.window.close();
@@ -1299,6 +1412,7 @@ describe("a renderer that acknowledges the close question and then wedges", () =
         askedBefore,
       );
     }, UNTIL_SETTLED);
+    expect(shell.dialogCalls).toHaveLength(1);
     expect(a.window.isDestroyed()).toBe(false);
   });
 });

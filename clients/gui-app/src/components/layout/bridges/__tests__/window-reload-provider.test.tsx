@@ -275,4 +275,45 @@ describe("WindowReloadProvider", () => {
       expect(screen.queryByText("You have unsynced changes.")).toBeNull();
     },
   );
+
+  it("ignores a second error-screen Refresh click while the first journal flush is pending even after dirty work clears", async () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const mutable = buildMutableDirtyHandle("epic-error-double");
+    registry.acquire("epic-error-double", () => mutable.handle);
+    mutable.setDirty(true);
+
+    const flushDeferred = Promise.withResolvers<void>();
+    vi.spyOn(registry, "flushHeldBodyJournal").mockImplementation(
+      () => flushDeferred.promise,
+    );
+    const onRefresh = vi.fn();
+    render(
+      <AppErrorScreen
+        error={new Error("render failed")}
+        capture={null}
+        onRefresh={onRefresh}
+        onReturnHome={() => undefined}
+      />,
+    );
+
+    const refreshButton = screen.getByRole("button", {
+      name: /refresh window/i,
+    });
+    // First click starts the bounded journal flush.
+    fireEvent.click(refreshButton);
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // Dirty work clears while the first flush is still pending; a second click
+    // must not trigger an immediate reload followed by a second reload on settle.
+    act(() => mutable.setDirty(false));
+    fireEvent.click(refreshButton);
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    await act(async () => {
+      flushDeferred.resolve();
+      await flushDeferred.promise;
+    });
+
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,5 +1,5 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FIRST_ACCOUNT,
   line,
@@ -21,7 +21,7 @@ interface QuitLifecyclePort {
   readonly emitFresh: (requestId: string) => void;
   readonly emitQuit: (requestId: string, snapshot: readonly unknown[]) => void;
   readonly decisions: readonly unknown[];
-  readonly freshResponses: unknown[];
+  readonly ambientPushes: readonly unknown[];
   readonly freshReply: Promise<{
     readonly requestId: string;
     readonly snapshot: readonly unknown[];
@@ -32,13 +32,16 @@ function installQuitLifecyclePort(): QuitLifecyclePort {
   let freshHandler: ((request: unknown) => void) | null = null;
   let quitHandler: ((request: unknown) => void) | null = null;
   const decisions: unknown[] = [];
-  const freshResponses: unknown[] = [];
+  const ambientPushes: unknown[] = [];
   const freshReply = Promise.withResolvers<{
     readonly requestId: string;
     readonly snapshot: readonly unknown[];
   }>();
   const appLifecycle = {
-    setUnsyncedEditsSnapshot: () => Promise.resolve(),
+    setUnsyncedEditsSnapshot: (snapshot: unknown) => {
+      ambientPushes.push(snapshot);
+      return Promise.resolve();
+    },
     onQuitRequested: (handler: (request: unknown) => void) => {
       quitHandler = handler;
       return { dispose: () => undefined };
@@ -56,7 +59,6 @@ function installQuitLifecyclePort(): QuitLifecyclePort {
     respondFreshUnsyncedSnapshot: (reply: unknown) => {
       if (reply === null || typeof reply !== "object")
         throw new Error("invalid fresh snapshot reply");
-      freshResponses.push(reply);
       const requestId: unknown = Reflect.get(reply, "requestId");
       const snapshot: unknown = Reflect.get(reply, "snapshot");
       if (typeof requestId !== "string" || !Array.isArray(snapshot))
@@ -78,13 +80,14 @@ function installQuitLifecyclePort(): QuitLifecyclePort {
       quitHandler({ requestId, kind: "quit", snapshot });
     },
     decisions,
-    freshResponses,
+    ambientPushes,
     freshReply: freshReply.promise,
   };
 }
 
 describe("ordinary quit and stored artifact-body edits", () => {
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
     Reflect.deleteProperty(window, "runnerHost");
   });
@@ -119,7 +122,7 @@ describe("ordinary quit and stored artifact-body edits", () => {
     expect(reopened.rig.snapshot().shown).toEqual(line(WORDS));
   }, 20_000);
 
-  it("replies promptly with the dirty row when IndexedDB exceeds the 150ms flush bound so the protective modal fires", async () => {
+  it("replies at the exact 150ms flush bound with an unsyncable dirty row when IndexedDB stalls, without triggering per-key ambient IPC", async () => {
     const name = nextName();
     const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
     const world = await startWorld({ name, userId: FIRST_ACCOUNT });
@@ -127,16 +130,36 @@ describe("ordinary quit and stored artifact-body edits", () => {
     const { QuitInterceptBridge } =
       await import("@/components/layout/bridges/quit-intercept-bridge");
     render(<QuitInterceptBridge />);
+    const pushesAfterMount = port.ambientPushes.length;
 
     const pending = faults.holdNextWrite();
     try {
       await world.rig.type(world.edits.append(0, WORDS));
+      await waitFor(() => expect(pending.parked()).toBe(true));
+      // Normal in-flight typing stays non-unsyncable so it never triggers an
+      // immediate leading-edge ambient IPC push on every keystroke.
+      expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
+      expect(port.ambientPushes).toHaveLength(pushesAfterMount);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let replied = false;
+      void port.freshReply.then(() => {
+        replied = true;
+      });
       act(() => port.emitFresh("review-slow-idb"));
+      await vi.advanceTimersByTimeAsync(149);
+      expect(replied).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
       const fresh = await port.freshReply;
       expect(fresh).toEqual({
         requestId: "review-slow-idb",
         snapshot: [
-          expect.objectContaining({ epicId: world.epicId, isDirty: true }),
+          expect.objectContaining({
+            epicId: world.epicId,
+            isDirty: true,
+            unsyncable: true,
+          }),
         ],
       });
 
@@ -144,6 +167,7 @@ describe("ordinary quit and stored artifact-body edits", () => {
       expect(screen.queryByTestId("quit-intercept-dialog")).not.toBeNull();
       expect(port.decisions).toEqual([]);
     } finally {
+      vi.useRealTimers();
       pending.release();
     }
 
@@ -155,7 +179,7 @@ describe("ordinary quit and stored artifact-body edits", () => {
     expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
   }, 20_000);
 
-  it("replies promptly with the dirty row when IndexedDB throws a storage fault so the protective modal fires", async () => {
+  it("replies promptly with an unsyncable dirty row when IndexedDB throws a storage fault so Quit and relaunch gates prompt", async () => {
     const name = nextName();
     const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
     const world = await startWorld({ name, userId: FIRST_ACCOUNT });
@@ -172,7 +196,11 @@ describe("ordinary quit and stored artifact-body edits", () => {
     expect(fresh).toEqual({
       requestId: "review-faulty-idb",
       snapshot: [
-        expect.objectContaining({ epicId: world.epicId, isDirty: true }),
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
       ],
     });
     expect(await journalKeys()).toEqual([]);
