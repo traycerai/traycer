@@ -34,6 +34,11 @@ interface ViewportEntry {
   confirmed: BrowserViewElectronViewport | null;
   unconfirmedAfterFailure: boolean;
   confirmedZoom: number | null;
+  /**
+   * The dpr `confirmed` was asked for. Its geometry holds the dpr that
+   * landed, which is the monitor's own when that is the higher one.
+   */
+  requestedDpr: number | null;
   densityScale: number;
   densityDpr: number | null;
   densityLease: BrowserDebugLease | null;
@@ -238,7 +243,10 @@ export class BrowserViewViewport {
       ) {
         continue;
       }
-      const nextScale = this.phoneDensityScaleFor(entry, confirmed);
+      const nextScale = this.phoneDensityScaleFor(
+        entry,
+        this.asRequested(state) ?? confirmed,
+      );
       if (Math.abs(nextScale - state.densityScale) <= DENSITY_EPSILON) {
         continue;
       }
@@ -254,20 +262,32 @@ export class BrowserViewViewport {
         ) {
           return;
         }
-        const currentScale = this.phoneDensityScaleFor(entry, state.confirmed);
+        const requested = this.asRequested(state) ?? state.confirmed;
+        const currentScale = this.phoneDensityScaleFor(entry, requested);
         if (Math.abs(currentScale - state.densityScale) <= DENSITY_EPSILON) {
           return;
         }
-        const next = {
-          ...state.confirmed,
-          revision: state.latest.revision,
-        };
-        const geometry = await this.land(entry, state, next);
-        if (state.confirmed.touch === true) {
-          await this.syncGuestTouchZoomLimits(entry, state, true);
+        try {
+          const geometry = await this.land(entry, state, {
+            ...requested,
+            revision: state.latest.revision,
+          });
+          if (state.confirmed.touch === true) {
+            await this.syncGuestTouchZoomLimits(entry, state, true);
+          }
+          this.releaseUnusedDensityLease(state);
+          state.confirmed = { ...state.confirmed, geometry };
+        } catch (error) {
+          // `land` moved the density before it failed, and there is no earlier
+          // scale to go back to on this display. Left as after a failed
+          // rollback: no density, and the next request lands in full.
+          log.warn("[browser-view] phone density refresh failed", {
+            error: describeLogError(error),
+          });
+          await this.teardownDensityState(entry, state);
+          state.confirmed = null;
+          state.unconfirmedAfterFailure = true;
         }
-        this.releaseUnusedDensityLease(state);
-        state.confirmed = { ...state.confirmed, geometry };
       });
       state.work = refreshWork.then(
         () => undefined,
@@ -285,6 +305,7 @@ export class BrowserViewViewport {
       confirmed: null,
       unconfirmedAfterFailure: false,
       confirmedZoom: null,
+      requestedDpr: null,
       densityScale: 1,
       densityDpr: null,
       densityLease: null,
@@ -312,7 +333,7 @@ export class BrowserViewViewport {
         await this.annotations.preserveBeforeViewportChange(entry);
       }
       this.requireCurrent(entry, state, input);
-      const before = state.confirmed ?? {
+      const before = this.asRequested(state) ?? {
         ...input,
         intent: { mode: "fit" as const },
         geometry: await this.readCurrentGeometry(entry, state),
@@ -340,6 +361,7 @@ export class BrowserViewViewport {
         this.releaseUnusedDensityLease(state);
         this.requireCurrent(entry, state, input);
         state.confirmed = { ...input, geometry, touch: appliedTouch };
+        state.requestedDpr = input.geometry.dpr;
         state.unconfirmedAfterFailure = false;
         state.confirmedZoom = entry.webContents.getZoomFactor();
         return geometry;
@@ -477,7 +499,7 @@ export class BrowserViewViewport {
                 DPR_READBACK_TOLERANCE));
     const geometry = needsResize
       ? await this.land(entry, state, {
-          ...confirmed,
+          ...(this.asRequested(state) ?? confirmed),
           revision: state.latest.revision,
         })
       : current;
@@ -566,6 +588,18 @@ export class BrowserViewViewport {
     const lease = state.densityLease;
     state.densityLease = null;
     lease?.release();
+  }
+
+  /** `confirmed` with the dpr it was asked for, not the one that landed. */
+  private asRequested(
+    state: ViewportEntry,
+  ): BrowserViewElectronViewport | null {
+    const confirmed = state.confirmed;
+    if (confirmed === null || state.requestedDpr === null) return confirmed;
+    return {
+      ...confirmed,
+      geometry: { ...confirmed.geometry, dpr: state.requestedDpr },
+    };
   }
 
   private readDisplayScale(entry: BrowserViewEntry): number {
