@@ -700,9 +700,14 @@ function useHostsSelectionAndDetailScope(input: {
   useEffect(() => {
     if (inventory.isLocalPick || activeStillLocalRow !== null) return;
     if (candidateRows.length === 0) return;
-    // A saved computer that left this configuration or still awaits its own
-    // status keeps its choice until the person forgets it or picks another.
-    if (scope.vanishedSelection !== null || scope.waitingPersonalHost) return;
+    // An explicit open can still be waiting on an account row even when
+    // Personal has no saved choice. Auto-selecting would cancel that request.
+    if (
+      scope.shownFromRow ||
+      scope.vanishedSelection !== null ||
+      scope.waitingPersonalHost
+    )
+      return;
     const currentInCandidates =
       scope.hostId !== null &&
       candidateRows.some((row) => row.hostId === scope.hostId);
