@@ -10,8 +10,14 @@ export interface RoutingModelPickerProps {
   /** Add and Change offer both tabs; Test a model offers one model only. */
   readonly tabs: "model-and-pattern" | "model-only";
   readonly value: TierCandidate | null;
-  readonly onCommit: (candidate: TierCandidate) => void;
+  /**
+   * `"again"` replaces what this same opening already committed: in Add mode
+   * a second pick replaces the model the first one added.
+   */
+  readonly onCommit: (candidate: TierCandidate, commit: PickerCommit) => void;
 }
+
+export type PickerCommit = "first" | "again";
 
 export function RoutingModelPicker(props: RoutingModelPickerProps) {
   return props.trigger;
