@@ -766,13 +766,13 @@ function loadingDetail(evidence: ChatPreContentEvidence, host: string): string {
       return `Still connecting to ${host}. ${KEEPS_RETRYING}`;
     case "reconnecting":
       return `Reconnecting to ${host}. ${KEEPS_RETRYING}`;
-    // No handle yet: there is no connection to describe, only the wait.
-    // `refused` and `stalled-closed` never reach this arm; both escalate
+    // No handle yet: there is no connection to describe, only the wait on the
+    // host. `refused` and `stalled-closed` never reach this arm; both escalate
     // while the host is up.
     case "no-handle":
     case "refused":
     case "stalled-closed":
-      return "Taking longer than usual.";
+      return `Taking longer than usual. Waiting for ${host}.`;
   }
 }
 

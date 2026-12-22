@@ -516,10 +516,24 @@ describe("<ChatTilePreContent />: the calm waits", () => {
       vi.advanceTimersByTime(15_000);
     });
     expect(arm()).toBe("loading");
+    expect(screen.getByText("Loading conversation…")).toBeTruthy();
+    expect(body().textContent).not.toContain(LABEL);
     expect(screen.queryByRole("button")).toBeNull();
 
     act(() => {
-      vi.advanceTimersByTime(CHAT_LOAD_DEADLINE_MS - 15_000);
+      vi.advanceTimersByTime(STALLED_CHAT_LOAD_ELAPSED_MS - 15_000);
+    });
+    expect(arm()).toBe("loading");
+    expect(screen.getByText("Loading conversation…")).toBeTruthy();
+    expect(
+      screen.getByText(`Taking longer than usual. Waiting for "${LABEL}".`),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(
+        CHAT_LOAD_DEADLINE_MS - STALLED_CHAT_LOAD_ELAPSED_MS,
+      );
     });
     expect(arm()).toBe("taking-too-long");
     expect(screen.getByText(`"${LABEL}" hasn't answered.`)).toBeTruthy();

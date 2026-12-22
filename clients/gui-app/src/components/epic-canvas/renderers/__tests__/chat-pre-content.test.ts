@@ -1142,7 +1142,11 @@ describe("arm 6: loading", () => {
       stream("reconnecting", 1),
       `Reconnecting to "${LABEL}". ${KEEPS_RETRYING}`,
     ],
-    ["no handle yet", null, "Taking longer than usual."],
+    [
+      "no handle yet",
+      null,
+      `Taking longer than usual. Waiting for "${LABEL}".`,
+    ],
   ])("adds the right line from 20 s for %s", (_label, session, detail) => {
     const view = describeChatPreContent(input({ session, elapsed: "slow" }));
     expect(view.kind).toBe("loading");
@@ -1158,6 +1162,11 @@ describe("arm 6: loading", () => {
     expect(view.detail).toBe(
       "Taking longer than usual. It will appear here as soon as the host sends it.",
     );
+    expect(
+      describeChatPreContent(
+        input({ session: null, hostLabel: null, elapsed: "slow" }),
+      ).detail,
+    ).toBe("Taking longer than usual. Waiting for the host.");
   });
 });
 
@@ -1208,7 +1217,7 @@ describe("the headline names the chat by its kind", () => {
     },
   );
 
-  it.each(nouns)(
+  it.each(["bot", "thread", "agent"] as const)(
     "keeps the loading headline neutral for %s without naming the kind or host",
     (chatKind) => {
       const view = describeChatPreContent(input({ chatKind }));
