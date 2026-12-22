@@ -4359,6 +4359,78 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     view.unmount();
   });
 
+  // The first read of a converted task: its host announces every chat as new
+  // while the list is still being read. Cancelling cannot recall an answer the
+  // host already wrote, so a read per announcement queues whole lists there.
+  it("chats introduced while a snapshot is being read share one further read", async () => {
+    const listed = [chatRow({ chatId: "chat-seed" })];
+    const release: (() => void)[] = [];
+    fixture.chatHandler.impl = () => {
+      const answer = {
+        kind: "snapshot" as const,
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [...listed],
+      };
+      if (release.length === 0 && listed.length === 1) return answer;
+      return new Promise((resolve) => {
+        release.push(() => resolve(answer));
+      });
+    };
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toContain(
+        "chat-seed",
+      );
+    });
+
+    const introduce = async (chatId: string): Promise<void> => {
+      const row = chatRow({ chatId, revision: 9, docResident: false });
+      listed.push(row);
+      const { docResident: _home, ...streamRow } = row;
+      fixture.handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      });
+      await waitForRecordEvent(() => {
+        expect(fixture.handle.store.getState().chats.allIds).toContain(chatId);
+      });
+    };
+    await introduce("chat-0");
+    await waitForRecordEvent(() => {
+      expect(release).toHaveLength(1);
+    });
+    for (const chatId of ["chat-1", "chat-2", "chat-3", "chat-4"]) {
+      await introduce(chatId);
+    }
+    expect(chatCalls(fixture.messenger)).toHaveLength(2);
+
+    release[0]();
+    await waitForRecordEvent(() => {
+      expect(release).toHaveLength(2);
+    });
+    release[1]();
+    await waitForRecordEvent(() => {
+      const { byId } = fixture.handle.store.getState().chats;
+      expect(listed.map(({ chatId }) => byId[chatId]?.docResident)).toEqual(
+        listed.map(() => false),
+      );
+    });
+    expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    expect(
+      fixture.messenger.calls.filter(
+        (call) =>
+          call.method === "epic.listChatRecords" &&
+          call.authority.abortSignal.aborted,
+      ),
+    ).toHaveLength(0);
+
+    view.unmount();
+  });
+
   // A session's FIRST observed counter is its baseline, not a move. A tab can
   // render before its epic session exists (counter `null`); when the store
   // arrives already carrying a non-zero counter, the null -> N step is the
