@@ -1,152 +1,96 @@
 ---
 title: "Model routing"
-description: "Choose what Traycer tries when a rate limit or another provider problem blocks an agent: another account, an equivalent model, waiting for the limit to reset, or notifying you."
-keywords: ['model routing', 'fallback', 'failover', 'rate limit', 'usage limit', 'switch account', 'switch model', 'equivalent models', 'tiers', 'wait for reset', 'overrides']
+description: "Choose what Traycer tries when a rate limit or another provider problem stops an agent: another account, the next model in a tier, waiting for the limit to reset, or notifying you."
+keywords: ['model routing', 'fallback', 'failover', 'rate limit', 'usage limit', 'switch account', 'switch model', 'tiers', 'test a model', 'wait for reset']
 ---
 
-**Model routing** settings decide what Traycer does when a rate limit or another provider problem blocks an agent's turn. The page sits in the **Host** group of Settings.
+**Model routing** settings decide what Traycer does when a rate limit or another provider problem stops an agent's turn. The page is in the **Environment** group of Settings.
 
 For what routing looks like in a conversation, including the switch countdown and switching back, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
 
-## Which Host and Agents It Covers
+## Which Agents It Covers
 
-Model routing settings belong to one host, and to your account on that host. Choose the host with the [host picker](/settings#host-picker) at the top of the Settings sidebar. The page description names the host it applies to: "Applies to your agents using the message interface on _host name_."
+The environment you pick at the top of the Settings sidebar decides whose settings you see.
 
-- Routing runs on the host, so it also covers agents you don't have open.
-- The gear on an agent's [routing card](/agents-and-models/usage-limits-and-routing#the-routing-card) opens this page for that agent's host.
-- Your changes save as you make them. A tier name saves when you leave the field or press Enter.
+| Environment | What the settings apply to |
+| --- | --- |
+| **Personal** | Your agents on every computer and sandbox running Personal. |
+| **A team** | The team's own routing. People who can't change the team's settings can only read it. |
+| **A local computer** | Your agents on that computer. |
 
-To keep one agent on its current provider, account and model, right-click its tab and choose **On a usage limit or error → Wait it out here**. That agent can wait for a usage-limit reset even when **Route automatically** is off, within this host’s longest-wait limit. See [Per-agent routing](/agents-and-models/usage-limits-and-routing#keep-one-agent-on-its-account).
+- Routing covers agents that use the message interface, including ones you don't have open.
+- The gear on an agent's [routing card](/agents-and-models/usage-limits-and-routing#the-routing-card) opens this page.
+- Changes save as you make them. A tier name saves when you leave the field or press Enter.
 
-## Route Automatically
+To keep one agent on its current provider, account and model, right-click its tab and choose **On a usage limit or error → Wait it out here**. See [Per-agent routing](/agents-and-models/usage-limits-and-routing#keep-one-agent-on-its-account).
 
-**Route automatically** is the switch at the top of the page. It is **on** by default, and a host that already has saved routing settings keeps them. A switch to another account or model uses that account's plan or credits.
+## Turn It On or Off
 
-For agents set to **Follow the device routing**, turning this on lets Traycer work through your [plan](#plan) when a turn is blocked, until a step works or it reaches **Notify me**. With it off, those agents stop with an error and you choose what to do. An agent set to **Wait it out here** can still wait for a usage-limit reset and retry on its current account while the switch is off.
+The **Model routing** switch at the top of the page is on by default. A switch to another account or model uses that account's plan or credits.
 
-Turning it off stops new switches and waits for agents that follow device routing. It does not stop an agent set to **Wait it out here** from starting a wait. Agents that are already switching or waiting carry on; stop those from the card in the conversation. While any are in progress, the row shows how many, for example "2 in progress right now."
+Turning it off stops new switches and waits, except for agents set to **Wait it out here**. Agents already switching or waiting carry on; stop them from their chats.
 
-The switch covers only Traycer's routing. Your coding agent's own retries are separate and keep working either way.
+Your coding agent's own retries are separate and keep working either way.
 
-While the switch is off, you can still edit everything below it. Agents following device routing use your plan once you turn it on. **Wait it out here** still uses the host’s cancellation countdown and longest-wait limit while the switch is off.
+## One Order for Every Problem
 
-The rest of the page has three tabs: **Plan**, **Equivalent models** and **Overrides**.
+Traycer follows the same order of steps for every problem. If you had turned switching off for one kind of problem, or given it its own steps, that no longer applies: Traycer switches for that problem again, in the order on this page.
 
-## Plan
+## Tiers
 
-### Steps
+A tier is a list of models you're happy to use in place of one another. When an agent's model is stopped, Traycer tries the others in its tier, from the top. If the model is in more than one tier, the first tier in the list is used.
 
-Under **Try these in order**, the page lists the steps Traycer can take. It tries them from the top and stops at the first one that works.
+Traycer starts you with three tiers, **Frontier**, **Flagship** and **Standard**, using Claude Code, Codex, Antigravity and Grok models. Traycer Inference isn't in them because it uses your Traycer credits; you can add it yourself.
+
+- **New tier** starts a tier. It's saved once it has a name and a model.
+- **Add model** adds **One model**, or a **Pattern** such as `*opus*` that covers every matching model. `*` stands for any text. Choose the reasoning effort with the slider.
+- Drag tiers or models to reorder them, or hold <kbd>Opt</kbd> / <kbd>Alt</kbd> and press the up or down arrow.
+- Deleting a tier or a model offers **Undo** for a few seconds.
+- With more than eight tiers, a search box appears.
+
+A model row tells you when its pattern matches nothing, when no account for its provider is signed in, or when the provider is turned off.
+
+Under the list, **If a model isn't in any tier, use** chooses the tier for every other model. **Flagship** is the default. Choose **no tier, skip this step** to leave those models where they are.
+
+## When to Switch
+
+Under **Try these in order**, Traycer takes the steps from the top and stops at the first one that works.
 
 | Step | What it does |
 | --- | --- |
-| **Another account on the same provider** | Switches to a different account you're signed in to on the same provider. Traycer checks that account's usage first and skips an account that is already at its limit. |
-| **An equivalent model on another provider** | Tries a backup model from the [Equivalent models](#equivalent-models) tab. |
-| **Wait for the limit to reset** | If the provider gives a reset time within your [longest wait](#behavior), Traycer waits until then and retries the message. |
-| **Notify me** | Traycer notifies you and stops trying. Later steps won't run. |
+| **Another account on the same provider** | Switches to another account you're signed in to for that provider, skipping one that's at its limit. |
+| **The next model in the tier** | Switches to the next model in the [tier](#tiers). |
+| **Wait for the limit to reset** | If the provider says when, and it's within your longest wait, waits and retries. The longest wait is 1 hour to 7 days, 6 hours by default. |
+| **Notify me** | Tells you and stops. It's always last. |
 
-By default all four steps are on, in this order.
+All steps are on by default, in that order. Turn one off with its switch, or move it with the arrows.
 
-- Turn a step on or off with its switch. **Notify me** has no switch: it always runs when nothing else worked, and shows **Always**.
-- Reorder steps with the up and down arrows, or drag a step by its handle. **Notify me** stays last.
-- Turning a step off leaves it where it is. When you reopen the page, steps that are still off appear just above **Notify me**.
+Steps that can't fix the problem are skipped:
 
-Switching accounts or models starts a new agent session using the agent's history, and retries the blocked message there. Messages waiting to run use the new account or model too.
-
-<Note>
-  **Another account on the same provider** needs a second account. Claude Code,
-  Codex, Grok and Antigravity support more than one account through managed profiles; see
-  [Agents & Models](/agents-and-models/coding-agents). If you have none, the
-  step says "No other accounts to switch to yet." with a link to add one in
-  [Providers](/settings/providers).
-</Note>
-
-If your tiers give the model you last used nowhere to go, the equivalent-model step says so: "No other model is set up for _provider · model_ — the model you last started a conversation with on this host." Add that model to a tier, or choose a tier for [models not in any tier](#models-not-in-any-tier).
-
-### Behavior
-
-| Setting | What it controls | Options | Default |
-| --- | --- | --- | --- |
-| **Time to cancel a switch** | How long Traycer waits before switching, so you can cancel from the conversation. Opening the model picker from the card pauses the countdown. | 10 to 15 seconds | 15 seconds |
-| **Longest wait for a usage limit to reset** | If the limit resets later than this, Traycer skips waiting and moves on to the next step. | 1 hour, 3 hours, 6 hours, 12 hours, 1 day, 3 days, 7 days | 6 hours |
-| **When the original provider's limit resets** | What happens once the account or model the agent started on can be used again. | **Ask me**, **Switch back automatically**, **Stay where it switched to** | **Ask me** |
-
-Switching back also starts a new agent session using the agent's history. With **Switch back automatically**, messages waiting to run move back to the original account or model too.
-
-### Danger Zone
-
-**Reset model routing** puts every setting on this page back to its default. Click **Reset**, then confirm.
-
-A reset turns **Route automatically** off, restores the default steps, timings and equivalent models, and clears any per-problem overrides. It applies only to your agents using the message interface on the selected host.
-
-Agents that are already waiting or switching keep the steps and timings they started with. If they still need another model, they use the restored default tiers.
-
-## Equivalent Models
-
-This tab lists the models you are happy to use in place of one another. Models that can stand in for each other go in the same **tier**. When one is blocked, Traycer tries the others in its tier, top to bottom.
-
-Traycer switches only between models in the same tier. A model that isn't in any tier uses the tier you choose under [For a model not in any tier](#models-not-in-any-tier).
-
-### Default Tiers
-
-Traycer starts you with three tiers, **frontier**, **flagship** and **standard**, filled with Claude Code, Codex and Grok models. **flagship** is also the tier used for models not in any tier.
-
-Traycer Inference isn't in the default tiers, because it uses your Traycer credits. You can add it to a tier yourself.
-
-**Restore the default tiers** replaces your tiers with the defaults and sets the tier for other models back to **flagship**. Traycer asks you to confirm, and a restore can't be undone. If you delete every tier, the tab says the equivalent-model step has nothing to switch to, and offers the same button.
-
-### Rows
-
-Each row in a tier has three parts:
-
-| Column | What it holds |
+| Problem | What Traycer can try |
 | --- | --- |
-| **Provider** | The coding agent that runs the model. |
-| **Model or pattern** | One model, or a pattern that covers several. |
-| **Effort** | The reasoning effort to use after the switch, or **Any effort**. |
+| Rate limit reached | Another account, the next model, waiting |
+| Signed out | Another account, the next model |
+| Billing issue | Another account, the next model. You're notified even when a switch works. |
+| Temporarily unavailable | The next model, after a brief retry |
+| Model unavailable | The next model |
+| Connection failed | Notifies you after a brief retry |
+| Other problems, such as a context limit | Nothing. They need your attention. |
 
-In **Model or pattern**, pick a model from the list, or type a pattern:
+Using another account needs a second one signed in. Add it in [Providers](/settings/providers).
 
-- `*` matches any run of characters. `*opus*` covers every model whose ID or name contains "opus". Matching ignores case.
-- Typing a word of three or more letters offers **Any model containing "…"**.
-- `*` on its own covers every model from that provider, shown as **Any _provider_ model**.
-- Text without `*` names one model exactly.
+Before a switch or a wait, you have 15 seconds to stop it from the conversation. Switching starts a new agent session from the agent's history and retries the message there. Messages waiting to run move with it.
 
-Under each row, a line lists the models it would try, in order, for example "Tries A → B", and marks any that Traycer would skip.
+### When the First Model Is Available Again
 
-A model can be in only one tier. In the picker, a model that another tier already covers is marked **in _tier_** and can't be picked. If your saved tiers overlap anyway, both rows show the conflict, and the tier listed first handles the model until you fix it with **Edit pattern** or **Change model**.
+Choose **Ask me** (the default), **Switch back**, or **Stay where it is**. Switching back also starts a new agent session from the agent's history.
 
-Use **Add model or pattern** to add a row, **Add tier** to add a tier, and **Delete tier** to remove one. Order within a tier matters, so each row has up and down arrows. Deleting a tier or a row shows a message with **Undo**.
+### Reset
 
-### Models Not in Any Tier
+**Reset model routing** turns model routing off and puts the original tiers and steps back. Click **Reset** to confirm.
 
-**For a model not in any tier** chooses the tier Traycer tries when the blocked model isn't in any tier. Choose **None - skip this step** to skip model switching for those models only.
+## Test a Model
 
-### Test a Model
+**Test a model** shows where a chat would go. Pick a model, an account and a problem. The list shows what Traycer would try in order, marks the first place the chat would go with **Goes here**, and says why anything is skipped. It assumes the chat has full access, and saves nothing.
 
-**Test a model** opens a panel that shows what Traycer would do for a blocked model. Choose the provider, the model, and whether it was blocked by **a rate limit** or **another error**, then the account and permission mode. The panel names the tier Traycer would use, the model it would switch to, the models it would skip and why, and what happens if none of them work.
-
-## Overrides
-
-**When a problem happens**, Traycer uses your main plan from the **Plan** tab. This tab lets you choose different steps for one kind of problem. The top of the tab shows **Your main plan** as a summary.
-
-Each problem shows **Main plan** or **Custom**. Expand a row to see its actions, then check or clear them.
-
-| Problem | Actions you can choose | Also |
-| --- | --- | --- |
-| **Signed out** | Try another account, Try an equivalent model | Starts only once the sign-out is confirmed. |
-| **Rate limit reached** | Try another account, Try an equivalent model, Wait for the limit to reset | |
-| **Billing issue** | Try another account, Try an equivalent model | Always notifies you, even when a switch works. |
-| **Model unavailable** | Try an equivalent model | |
-| **Temporarily unavailable** | Try an equivalent model | Retried briefly first. |
-
-Actions that can't help a problem aren't offered for it, and **Why aren't other actions available?** explains each one. For example, another account won't help when the whole provider is down.
-
-- **Use main plan** puts one problem back on the main plan.
-- **Reset all to main plan** removes every override, and offers **Undo**.
-- If you clear every action in a row, Traycer won't switch or wait for that problem. It notifies you instead, with no countdown to cancel.
-
-Under **No actions to choose**:
-
-- **Connection failed** gets a brief retry, then Traycer notifies you.
-- Six other problems need your attention, and Traycer never switches or waits for them: **Context limit reached**, **Provider rejected the request**, **Provider did not start in time**, **Provider stopped responding**, **Background work stopped** and **Session limit reached**.
+Models and accounts come from a computer that's online. With none online you can still edit tiers and steps, but not test them. If you don't see the button, update Traycer on that computer.
