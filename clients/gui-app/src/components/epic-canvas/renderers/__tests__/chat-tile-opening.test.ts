@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/index";
+import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
@@ -24,6 +26,8 @@ import {
   queueOpeningFollowUp,
   useChatTileOpening,
   useOpeningWorktreeIntent,
+  waitsForOpeningSend,
+  type ChatTileOpening,
   type OpeningChat,
 } from "../chat-tile-opening";
 
@@ -186,12 +190,17 @@ describe("queueOpeningFollowUp", () => {
     registerOpening(true, null);
 
     expect(
-      queueOpeningFollowUp(CHAT, submit(doc("Then list open PRs"), undefined)),
+      queueOpeningFollowUp(
+        CHAT,
+        submit(doc("Then list open PRs"), undefined),
+        false,
+      ),
     ).toBe(true);
     expect(
       queueOpeningFollowUp(
         CHAT,
         submit(doc("  And close stale ones "), undefined),
+        false,
       ),
     ).toBe(true);
 
@@ -199,6 +208,10 @@ describe("queueOpeningFollowUp", () => {
     expect(queued.map((item) => item.text)).toEqual([
       "Then list open PRs",
       "  And close stale ones ",
+    ]);
+    expect(queued.map((item) => item.deliveryPolicy)).toEqual([
+      "after_turn",
+      "after_turn",
     ]);
     const ids = queued.flatMap((item) => [item.messageId, item.clientActionId]);
     expect(ids.every((id) => id.length > 0)).toBe(true);
@@ -216,7 +229,9 @@ describe("queueOpeningFollowUp", () => {
       ],
     };
 
-    expect(queueOpeningFollowUp(CHAT, submit(typed, undefined))).toBe(true);
+    expect(queueOpeningFollowUp(CHAT, submit(typed, undefined), false)).toBe(
+      true,
+    );
 
     expect(followUps().map((item) => item.text)).toEqual([
       "    first\n\nsecond",
@@ -254,9 +269,9 @@ describe("queueOpeningFollowUp", () => {
       ],
     };
 
-    expect(queueOpeningFollowUp(CHAT, submit(withImage, undefined))).toBe(
-      false,
-    );
+    expect(
+      queueOpeningFollowUp(CHAT, submit(withImage, undefined), false),
+    ).toBe(false);
     expect(followUps()).toEqual([]);
   });
 
@@ -277,7 +292,9 @@ describe("queueOpeningFollowUp", () => {
       ],
     };
 
-    expect(queueOpeningFollowUp(CHAT, submit(lines, undefined))).toBe(true);
+    expect(queueOpeningFollowUp(CHAT, submit(lines, undefined), false)).toBe(
+      true,
+    );
     expect(followUps()).toHaveLength(1);
   });
 
@@ -306,7 +323,9 @@ describe("queueOpeningFollowUp", () => {
       ],
     };
 
-    expect(queueOpeningFollowUp(CHAT, submit(content, undefined))).toBe(false);
+    expect(queueOpeningFollowUp(CHAT, submit(content, undefined), false)).toBe(
+      false,
+    );
     expect(followUps()).toEqual([]);
   });
 
@@ -342,10 +361,38 @@ describe("queueOpeningFollowUp", () => {
   ])("leaves the box alone for %s", (_name, changes) => {
     registerOpening(true, null);
 
-    expect(queueOpeningFollowUp(CHAT, submit(doc("look"), changes))).toBe(
-      false,
-    );
+    expect(
+      queueOpeningFollowUp(CHAT, submit(doc("look"), changes), false),
+    ).toBe(false);
     expect(followUps()).toEqual([]);
+  });
+
+  it("records after_safe_point for Focused-view follow-ups and tracks desktop drafts under the same policy", () => {
+    registerOpening(true, null);
+    useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
+
+    expect(
+      queueOpeningFollowUp(CHAT, withDeliveries("Steer this turn"), true),
+    ).toBe(true);
+    expect(
+      queueOpeningFollowUp(
+        CHAT,
+        submit(doc("Also check logs"), { deliveryPolicy: "after_safe_point" }),
+        true,
+      ),
+    ).toBe(true);
+
+    const queued = followUps();
+    expect(queued.map((item) => [item.text, item.deliveryPolicy])).toEqual([
+      ["Steer this turn", "after_safe_point"],
+      ["Also check logs", "after_safe_point"],
+    ]);
+    expect(tracking.track).toHaveBeenCalledTimes(1);
+    expect(tracking.track.mock.calls[0]?.[3]).toMatchObject({
+      clientActionId: queued[0]?.clientActionId,
+      deliveryPolicy: "after_safe_point",
+      fallbackDeliveryPolicy: "after_turn",
+    });
   });
 
   it("queues a message sent to run after the turn, with the handoff's own settings", () => {
@@ -358,6 +405,7 @@ describe("queueOpeningFollowUp", () => {
           deliveryPolicy: "after_turn",
           settings: { ...SETTINGS },
         }),
+        false,
       ),
     ).toBe(true);
     expect(followUps()).toHaveLength(1);
@@ -366,10 +414,12 @@ describe("queueOpeningFollowUp", () => {
   it("leaves the box alone for an empty message", () => {
     registerOpening(true, null);
 
-    expect(queueOpeningFollowUp(CHAT, submit(doc("   "), undefined))).toBe(
+    expect(
+      queueOpeningFollowUp(CHAT, submit(doc("   "), undefined), false),
+    ).toBe(false);
+    expect(queueOpeningFollowUp(CHAT, submit(doc(""), undefined), false)).toBe(
       false,
     );
-    expect(queueOpeningFollowUp(CHAT, submit(doc(""), undefined))).toBe(false);
     expect(followUps()).toEqual([]);
   });
 
@@ -377,12 +427,17 @@ describe("queueOpeningFollowUp", () => {
     registerOpening(false, null);
 
     expect(
-      queueOpeningFollowUp(CHAT, submit(doc("Then list open PRs"), undefined)),
+      queueOpeningFollowUp(
+        CHAT,
+        submit(doc("Then list open PRs"), undefined),
+        false,
+      ),
     ).toBe(false);
     expect(
       queueOpeningFollowUp(
         { ...CHAT, chatId: "chat-2" },
         submit(doc("hello"), undefined),
+        false,
       ),
     ).toBe(false);
     expect(followUps()).toEqual([]);
@@ -404,12 +459,12 @@ describe("queueOpeningFollowUp", () => {
       registerOpening(true, null);
       useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
       useWorktreeIntentStagingStore.getState().setIntent(OWNER_KEY, PICK);
-      expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
-        false,
-      );
-      expect(queueOpeningFollowUp(CHAT, submit(doc("Typed"), undefined))).toBe(
-        false,
-      );
+      expect(
+        queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"), false),
+      ).toBe(false);
+      expect(
+        queueOpeningFollowUp(CHAT, submit(doc("Typed"), undefined), false),
+      ).toBe(false);
 
       expect(followUps()).toEqual([]);
       expect(tracking.track).not.toHaveBeenCalled();
@@ -417,9 +472,9 @@ describe("queueOpeningFollowUp", () => {
 
       useWorktreeIntentStagingStore.getState().setIntent(OWNER_KEY, null);
 
-      expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
-        true,
-      );
+      expect(
+        queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"), false),
+      ).toBe(true);
       expect(followUps().map((item) => item.text)).toEqual(["Then list PRs"]);
     });
 
@@ -433,9 +488,9 @@ describe("queueOpeningFollowUp", () => {
         useWorktreeIntentStagingStore.getState().setIntent(key, PICK);
       }
 
-      expect(queueOpeningFollowUp(CHAT, submit(doc("Typed"), undefined))).toBe(
-        true,
-      );
+      expect(
+        queueOpeningFollowUp(CHAT, submit(doc("Typed"), undefined), false),
+      ).toBe(true);
     });
   });
 
@@ -443,9 +498,9 @@ describe("queueOpeningFollowUp", () => {
     registerOpening(true, null);
     useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
     useAccountContextStore.setState({ accountContext: TEAM });
-    expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
-      true,
-    );
+    expect(
+      queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"), false),
+    ).toBe(true);
 
     expect(followUps()[0]?.accountContext).toEqual(TEAM);
     expect(tracking.track.mock.calls[0]?.[3]).toMatchObject({
@@ -458,9 +513,9 @@ describe("queueOpeningFollowUp", () => {
       registerOpening(true, null);
       useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
 
-      expect(queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"))).toBe(
-        true,
-      );
+      expect(
+        queueOpeningFollowUp(CHAT, withDeliveries("Then list PRs"), false),
+      ).toBe(true);
 
       const queued = followUps();
       expect(queued.map((item) => item.text)).toEqual(["Then list PRs"]);
@@ -479,22 +534,271 @@ describe("queueOpeningFollowUp", () => {
         clientActionId: queued[0]?.clientActionId,
         deliveryPolicy: "after_turn",
       });
+      expect(submission.fallbackDeliveryPolicy).toBeUndefined();
     });
 
     it("is not queued when the main process refuses the take, and the queue stays as it was", () => {
       registerOpening(true, null);
       expect(
-        queueOpeningFollowUp(CHAT, submit(doc("Then list PRs"), undefined)),
+        queueOpeningFollowUp(
+          CHAT,
+          submit(doc("Then list PRs"), undefined),
+          false,
+        ),
       ).toBe(true);
       const before = followUps();
       tracking.track.mockReturnValue(false);
 
       expect(
-        queueOpeningFollowUp(CHAT, withDeliveries("And close the stale ones")),
+        queueOpeningFollowUp(
+          CHAT,
+          withDeliveries("And close the stale ones"),
+          false,
+        ),
       ).toBe(false);
 
       expect(followUps()).toEqual(before);
     });
+  });
+});
+
+describe("waitsForOpeningSend", () => {
+  const SENDER = { type: "user", userId: "user-1" } as const;
+
+  beforeEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  function openingState(
+    awaitingDispatch: boolean,
+    followUpCount: number,
+  ): ChatTileOpening {
+    return {
+      awaitingDispatch,
+      settings: SETTINGS,
+      rows: {
+        message: {
+          messageId: "message-first",
+          content: doc("Fix the build"),
+          attachments: [],
+          settings: SETTINGS,
+          timestamp: 1,
+          sender: SENDER,
+        },
+        followUps: Array.from({ length: followUpCount }, (_, index) => ({
+          messageId: `follow-up-${index}`,
+          content: doc(`Follow up ${index}`),
+          attachments: [],
+          settings: SETTINGS,
+          timestamp: index + 2,
+          sender: SENDER,
+        })),
+      },
+    };
+  }
+
+  function liveSession(
+    overrides: Partial<{
+      readonly snapshotLoaded: boolean;
+      readonly queueStatus: "idle" | "running" | "paused";
+      readonly messageDelivery: ChatMessageDeliveryV142 | null;
+      readonly accessAllowed: boolean;
+      readonly fatalClose: FatalErrorDetails | null;
+    }>,
+  ) {
+    return {
+      snapshotLoaded: overrides.snapshotLoaded ?? true,
+      queue: {
+        status: overrides.queueStatus ?? "idle",
+        items: [],
+      },
+      messageDelivery: overrides.messageDelivery ?? null,
+      accessVerdict:
+        overrides.accessAllowed === false
+          ? ({ kind: "refused", code: "not-owner" } as const)
+          : ({ kind: "allowed" } as const),
+      accessVerdictEpoch: 1,
+      connectionEpoch: 1,
+      fatalClose: overrides.fatalClose ?? null,
+    };
+  }
+
+  it("stops waiting once messageDelivery reports started and no opening follow-ups remain", () => {
+    const started: ChatMessageDeliveryV142 = {
+      messageId: "message-first",
+      revision: 2,
+      worktreeIntent: null,
+      state: {
+        phase: "started",
+        turnId: "turn-1",
+        assistantMessageId: "assistant-1",
+      },
+    };
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 0),
+        liveSession({ messageDelivery: started }),
+        [],
+      ),
+    ).toBe(false);
+    // Queued follow-ups still hold new sends behind them until drained.
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 1),
+        liveSession({ messageDelivery: started }),
+        [],
+      ),
+    ).toBe(true);
+  });
+
+  it("stops waiting once already-settled follow-ups are filtered out of useChatTileOpening", () => {
+    registerOpening(true, null);
+    useInitialChatHandoffStore.getState().markChatCreated(SCOPE, CHAT.chatId);
+    expect(
+      queueOpeningFollowUp(CHAT, submit(doc("Follow up"), undefined), true),
+    ).toBe(true);
+    const handoff = selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      SCOPE,
+    );
+    const followUp = handoff?.followUps?.[0];
+    if (handoff === null || followUp === undefined) {
+      throw new Error("expected queued follow-up");
+    }
+    const started: ChatMessageDeliveryV142 = {
+      messageId: "message-first",
+      revision: 2,
+      worktreeIntent: null,
+      state: {
+        phase: "started",
+        turnId: "turn-1",
+        assistantMessageId: "assistant-1",
+      },
+    };
+    const { result, rerender } = renderHook(() =>
+      useChatTileOpening(CHAT, true),
+    );
+    expect(result.current?.rows.followUps).toHaveLength(1);
+    expect(
+      waitsForOpeningSend(
+        result.current,
+        liveSession({ messageDelivery: started }),
+        [],
+      ),
+    ).toBe(true);
+
+    useInitialChatHandoffStore
+      .getState()
+      .markFollowUpsSettled(handoff, [followUp.clientActionId]);
+    rerender();
+
+    expect(result.current?.rows.followUps).toEqual([]);
+    expect(
+      waitsForOpeningSend(
+        result.current,
+        liveSession({ messageDelivery: started }),
+        [],
+      ),
+    ).toBe(false);
+  });
+
+  it("stops waiting once the opening message is already in the transcript with no follow-ups", () => {
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 0),
+        liveSession({ messageDelivery: null }),
+        ["message-first"],
+      ),
+    ).toBe(false);
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 1),
+        liveSession({ messageDelivery: null }),
+        ["message-first"],
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps waiting while awaiting dispatch before start (no snapshot, empty transcript, or pending/preparing delivery)", () => {
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 0),
+        liveSession({ snapshotLoaded: false }),
+        [],
+      ),
+    ).toBe(true);
+    expect(
+      waitsForOpeningSend(openingState(true, 0), liveSession({}), []),
+    ).toBe(true);
+    for (const phase of ["pending", "preparing"] as const) {
+      expect(
+        waitsForOpeningSend(
+          openingState(true, 0),
+          liveSession({
+            messageDelivery: {
+              messageId: "message-first",
+              revision: 1,
+              worktreeIntent: null,
+              state: { phase },
+            },
+          }),
+          [],
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("does not wait when there is no opening, or when closed, paused, withdrawn, or refused", () => {
+    expect(waitsForOpeningSend(null, liveSession({}), [])).toBe(false);
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 1),
+        liveSession({
+          fatalClose: {
+            code: "CHAT_CLOSED",
+            reason: "gone",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        }),
+        [],
+      ),
+    ).toBe(false);
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 1),
+        liveSession({ queueStatus: "paused" }),
+        [],
+      ),
+    ).toBe(false);
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 1),
+        liveSession({ accessAllowed: false }),
+        [],
+      ),
+    ).toBe(false);
+    expect(
+      waitsForOpeningSend(
+        openingState(true, 1),
+        liveSession({
+          messageDelivery: {
+            messageId: "message-first",
+            revision: 2,
+            worktreeIntent: null,
+            state: {
+              phase: "withdrawn",
+              code: "MESSAGE_START_INTERRUPTED",
+              reason: "Interrupted",
+              missingHashes: [],
+              restore: null,
+              restoreClaimed: false,
+            },
+          },
+        }),
+        [],
+      ),
+    ).toBe(false);
   });
 });
 

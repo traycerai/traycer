@@ -525,8 +525,8 @@ import {
   useKeptOpeningFollowUps,
   useOpeningBinding,
   useOpeningWorktreeIntent,
+  waitsForOpeningSend,
   type OpeningChat,
-  type ChatTileOpening,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import {
   buildSubmittedChatJSONContent,
@@ -4079,29 +4079,6 @@ function selectImportedSourceProvider(session: ChatSessionState) {
   return importedSourceProviderOf(session.events);
 }
 
-function waitsForOpeningSend(
-  opening: ChatTileOpening | null,
-  session: Pick<
-    ChatSessionState,
-    | "snapshotLoaded"
-    | "queue"
-    | "messageDelivery"
-    | "accessVerdict"
-    | "accessVerdictEpoch"
-    | "connectionEpoch"
-    | "fatalClose"
-  >,
-): boolean {
-  if (opening === null || session.fatalClose !== null) return false;
-  if (!session.snapshotLoaded) return true;
-  return (
-    effectiveChatAccessVerdict(session).kind === "allowed" &&
-    session.queue.status !== "paused" &&
-    withdrawnMessageDeliveryId(session.messageDelivery) === null &&
-    (opening.awaitingDispatch || opening.rows.followUps.length > 0)
-  );
-}
-
 function selectTranscriptEmpty(session: ChatSessionState): boolean {
   return (
     session.transcriptWindow.rowCount === 0 && session.messages.length === 0
@@ -6051,13 +6028,22 @@ function useChatTileSessionViewModel(
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
+      const liveState = handle.store.getState();
       // No later message may overtake the opening or its queued messages.
       if (
         activeEditingQueueItemId === null &&
-        waitsForOpeningSend(opening, handle.store.getState())
-      )
-        return queueOpeningFollowUp(openingChat, input);
-      const liveVerdict = effectiveChatAccessVerdict(handle.store.getState());
+        waitsForOpeningSend(opening, liveState, selectUserMessageIds(liveState))
+      ) {
+        return queueOpeningFollowUp(
+          openingChat,
+          input,
+          steerByDefault &&
+            (liveState.connectionStatus !== "open" ||
+              !liveState.snapshotLoaded ||
+              liveState.steerProtocolSupported),
+        );
+      }
+      const liveVerdict = effectiveChatAccessVerdict(liveState);
       if (liveVerdict.kind !== "allowed" && !canParkCreatorMessage) {
         return false;
       }
@@ -6162,6 +6148,7 @@ function useChatTileSessionViewModel(
       canParkCreatorMessage,
       opening,
       openingChat,
+      steerByDefault,
     ],
   );
   // A terminal refusal retires parked sends even during hydration or when a
@@ -6834,10 +6821,12 @@ function useChatTileSessionViewModel(
   // token. `getActiveTurnForSteer` reads the live turn at submit time for the
   // settings-drift comparison, avoiding a reactive activeTurn prop.
   const steerCapable = state.activeTurn?.sameTurnSteeringSupported ?? false;
-  // Focused view normally steers on Enter. While the first message is
-  // still local there is no live turn to steer into.
+  // Focused view normally steers on Enter. While the first message is still
+  // local or opening follow-ups remain ahead of new sends, direct steering
+  // waits for the opening handoff.
   const steerProtocolSupported =
-    state.steerProtocolSupported && !waitsForOpeningSend(opening, state);
+    state.steerProtocolSupported &&
+    !waitsForOpeningSend(opening, state, userMessageIds);
   // Same stability argument as `steerProtocolSupported`: fixed once the
   // handshake lands, so it never churns the memoized composer per token.
   const autoPermissionModeProtocolSupported =
