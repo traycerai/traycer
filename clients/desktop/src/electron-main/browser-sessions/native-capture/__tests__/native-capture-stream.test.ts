@@ -22,6 +22,9 @@ import type {
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import {
   NATIVE_CAPTURE_OPEN_METHOD,
+  NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH,
+  NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH,
+  nativeCaptureOpenV13,
   type NativeCaptureFocusObservation,
   type NativeCaptureServerFrame,
 } from "@traycer/protocol/host/browser/native-capture";
@@ -177,18 +180,33 @@ function setup(versionMinor: number) {
     enabled: boolean;
     observationGeneration: number;
   }> = [];
+  const videoHelperEvents: unknown[] = [];
   const handlers: NativeCaptureStreamHandlers = {
     onOpened: () => events.push("opened"),
     onTextFocusEnabled: () => events.push("text-focus-enabled"),
     onTextFieldEnabled: () => events.push("text-field-enabled"),
     onTextFieldObservation: (enabled, observationGeneration) =>
       fieldObservationModes.push({ enabled, observationGeneration }),
+    onVideoHelperOpen: (helperId, url) =>
+      videoHelperEvents.push({ kind: "open", helperId, url }),
+    onVideoHelperCdpSend: (helperId, callId, method, params) =>
+      videoHelperEvents.push({
+        kind: "cdpSend",
+        helperId,
+        callId,
+        method,
+        params,
+      }),
+    onVideoHelperRepaint: (helperId) =>
+      videoHelperEvents.push({ kind: "repaint", helperId }),
+    onVideoHelperClose: (helperId) =>
+      videoHelperEvents.push({ kind: "close", helperId }),
     onAck: (sequence) => events.push(`ack:${sequence}`),
     onConfigure: (value) => events.push(`configure:${value.quality}`),
     onEnded: (failed) => events.push(`ended:${failed}`),
   };
   const stream = openNativeCaptureStream(client, start, handlers);
-  return { client, events, stream, fieldObservationModes };
+  return { client, events, stream, fieldObservationModes, videoHelperEvents };
 }
 
 const fieldSample: BrowserFieldReaderSample = {
@@ -468,5 +486,155 @@ describe("openNativeCaptureStream", () => {
     h.stream.close();
     expect(h.events).toEqual([]);
     expect(h.client.session.closed).toBe(true);
+  });
+
+  it("ignores videoHelper server frames and emits no videoHelper client frames on nativeCapture 1.2", () => {
+    const h = setup(2);
+    h.client.session.status("open", null);
+    h.client.session.serverFrame({
+      kind: "videoHelperOpen",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+      url: "http://127.0.0.1:7777/browser-helper",
+    });
+    h.client.session.serverFrame({
+      kind: "videoHelperCdpSend",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+      callId: 1,
+      method: "Runtime.evaluate",
+      params: { expression: "1 + 1" },
+    });
+    h.client.session.serverFrame({
+      kind: "videoHelperRepaint",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+    });
+    h.client.session.serverFrame({
+      kind: "videoHelperClose",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+    });
+
+    h.stream.sendVideoHelperOpened?.("vh-1", true, null);
+    h.stream.sendVideoHelperCdpResult?.("vh-1", 1, true, { ok: true }, null);
+    h.stream.sendVideoHelperCdpEvent?.("vh-1", "Runtime.bindingCalled", {
+      name: "traycerHelperInput",
+      payload: "1\n{}",
+    });
+    h.stream.sendVideoHelperClosed?.("vh-1", "done");
+
+    expect(h.events).toEqual([
+      "text-focus-enabled",
+      "text-field-enabled",
+      "opened",
+    ]);
+    expect(h.videoHelperEvents).toEqual([]);
+    expect(h.client.session.sent).toEqual([]);
+  });
+
+  it("forwards videoHelper server frames and truncates oversized error/reason strings on nativeCapture 1.3", () => {
+    const h = setup(3);
+    h.client.session.status("open", null);
+
+    h.client.session.serverFrame({
+      kind: "videoHelperOpen",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+      url: "http://127.0.0.1:7777/browser-helper",
+    });
+    h.client.session.serverFrame({
+      kind: "videoHelperCdpSend",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+      callId: 7,
+      method: "Runtime.evaluate",
+      params: { expression: "2 + 2" },
+    });
+    h.client.session.serverFrame({
+      kind: "videoHelperRepaint",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+    });
+    h.client.session.serverFrame({
+      kind: "videoHelperClose",
+      hasBinaryPayload: false,
+      helperId: "vh-1",
+    });
+
+    expect(h.videoHelperEvents).toEqual([
+      {
+        kind: "open",
+        helperId: "vh-1",
+        url: "http://127.0.0.1:7777/browser-helper",
+      },
+      {
+        kind: "cdpSend",
+        helperId: "vh-1",
+        callId: 7,
+        method: "Runtime.evaluate",
+        params: { expression: "2 + 2" },
+      },
+      { kind: "repaint", helperId: "vh-1" },
+      { kind: "close", helperId: "vh-1" },
+    ]);
+
+    h.stream.sendVideoHelperOpened?.("vh-1", false, "e".repeat(600));
+    h.stream.sendVideoHelperCdpResult?.(
+      "vh-1",
+      7,
+      false,
+      undefined,
+      "c".repeat(600),
+    );
+    h.stream.sendVideoHelperCdpEvent?.("vh-1", "Runtime.bindingCalled", {
+      name: "traycerHelperInput",
+      payload: "1\n{}",
+    });
+    h.stream.sendVideoHelperClosed?.("vh-1", "r".repeat(300));
+
+    const sentEnvelopes = h.client.session.sent.map((entry) => entry.envelope);
+    expect(sentEnvelopes).toHaveLength(4);
+    for (const envelope of sentEnvelopes) {
+      expect(nativeCaptureOpenV13.clientFrameSchema.parse(envelope)).toEqual(
+        envelope,
+      );
+    }
+    expect(sentEnvelopes[0]).toEqual({
+      kind: "videoHelperOpened",
+      hasBinaryPayload: false,
+      captureGeneration: 2,
+      helperId: "vh-1",
+      ok: false,
+      error: "e".repeat(NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH),
+    });
+    expect(sentEnvelopes[1]).toEqual({
+      kind: "videoHelperCdpResult",
+      hasBinaryPayload: false,
+      captureGeneration: 2,
+      helperId: "vh-1",
+      callId: 7,
+      ok: false,
+      result: null,
+      error: "c".repeat(NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH),
+    });
+    expect(sentEnvelopes[2]).toEqual({
+      kind: "videoHelperCdpEvent",
+      hasBinaryPayload: false,
+      captureGeneration: 2,
+      helperId: "vh-1",
+      method: "Runtime.bindingCalled",
+      params: {
+        name: "traycerHelperInput",
+        payload: "1\n{}",
+      },
+    });
+    expect(sentEnvelopes[3]).toEqual({
+      kind: "videoHelperClosed",
+      hasBinaryPayload: false,
+      captureGeneration: 2,
+      helperId: "vh-1",
+      reason: "r".repeat(NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH),
+    });
   });
 });

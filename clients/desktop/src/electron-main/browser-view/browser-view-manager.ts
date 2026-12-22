@@ -1461,6 +1461,7 @@ export class BrowserViewManager {
     for (const entry of Array.from(this.entries.guestValues())) {
       void this.closeEntry(entry);
     }
+    this.nativeCapture.dispose();
     this.popups.dispose();
     this.annotations.dispose();
     this.agentFocus.dispose();

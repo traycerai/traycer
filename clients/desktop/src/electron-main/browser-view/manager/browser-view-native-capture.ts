@@ -12,6 +12,10 @@ import {
   CdpScreencastSource,
   type NativeCaptureDrawSignal,
 } from "../capture/cdp-screencast-source";
+import {
+  DesktopVideoHelperHost,
+  type DesktopVideoHelperRuntime,
+} from "../capture/desktop-video-helper-host";
 import type {
   NativeCaptureNavigationEvent,
   NativeCaptureSource,
@@ -114,6 +118,7 @@ export interface BrowserViewNativeCaptureOptions {
     clientX: number,
     clientY: number,
   ) => Promise<void>;
+  readonly videoHelperRuntime?: DesktopVideoHelperRuntime | null;
   readonly now: () => number;
 }
 
@@ -145,6 +150,7 @@ export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
+  private readonly videoHelpers: DesktopVideoHelperHost;
   private readonly fieldObservers = new WeakMap<
     BrowserViewEntry,
     BrowserFieldObserver
@@ -174,6 +180,10 @@ export class BrowserViewNativeCapture {
 
   constructor(options: BrowserViewNativeCaptureOptions) {
     this.options = options;
+    this.videoHelpers = new DesktopVideoHelperHost({
+      holdDrawn: (entry) => this.options.drawing.hold(entry),
+      runtime: options.videoHelperRuntime ?? null,
+    });
   }
 
   onDialog(
@@ -255,7 +265,25 @@ export class BrowserViewNativeCapture {
     let fieldSubscription: BrowserFieldSubscription | null = null;
     let releaseTouchZoom: (() => void) | null = null;
     let releaseTouchGestures: (() => void) | null = null;
+    const helperOwner = Symbol("native-capture-video-helper-owner");
     return {
+      videoHelper: {
+        open: (helperId, url, callbacks) =>
+          stopped
+            ? Promise.reject(new Error("Capture source is stopped."))
+            : this.videoHelpers.openHelper({
+                helperId,
+                owner: helperOwner,
+                entry,
+                url,
+                callbacks,
+              }),
+        sendCdp: (helperId, method, params) =>
+          this.videoHelpers.sendCdp(helperId, helperOwner, method, params),
+        repaint: (helperId) => this.videoHelpers.repaint(helperId, helperOwner),
+        close: (helperId) =>
+          this.videoHelpers.closeForOwner(helperId, helperOwner),
+      },
       enableTouchGestures: (sink: NativeCaptureTouchGestureSink) => {
         if (stopped || releaseTouchZoom !== null) return;
         const debugSession = this.options.debugSessions.ensure(entry);
@@ -313,6 +341,7 @@ export class BrowserViewNativeCapture {
         releaseTouchZoom = null;
         releaseTouchGestures?.();
         releaseTouchGestures = null;
+        this.videoHelpers.closeAllForOwner(helperOwner);
         fieldSubscription?.release();
         fieldSubscription = null;
         source.stop();
@@ -447,6 +476,7 @@ export class BrowserViewNativeCapture {
 
   /** The guest is gone. */
   forget(entry: BrowserViewEntry): void {
+    this.videoHelpers.closeAllForEntry(entry);
     this.inputs.delete(entry);
     this.navigations.delete(entry);
     this.captures.delete(entry);
@@ -545,6 +575,10 @@ export class BrowserViewNativeCapture {
     );
     this.relays.set(entry, relay);
     return relay;
+  }
+
+  dispose(): void {
+    this.videoHelpers.dispose();
   }
 
   private emitDialog(event: BrowserViewNativeDialogEvent): void {

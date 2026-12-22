@@ -1,4 +1,8 @@
-import type { BrowserWindowConstructorOptions, WebContents } from "electron";
+import type {
+  BrowserWindowConstructorOptions,
+  WebContents,
+  WebFrameMain,
+} from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
@@ -315,6 +319,7 @@ export interface BrowserViewWebContents {
   readonly debugger: BrowserViewDebugger;
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
+  readonly mainFrame?: WebFrameMain | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;

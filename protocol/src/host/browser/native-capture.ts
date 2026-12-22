@@ -236,6 +236,17 @@ export type NativeCaptureTouchGestureReport = z.infer<
   typeof nativeCaptureTouchGestureReportSchema
 >;
 
+const videoHelperIdSchema = lazySchema(() => z.string().min(1).max(128));
+export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH = 512;
+export const NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH = 256;
+
+export const nativeCaptureVideoHelperCdpMethodSchema = lazySchema(() =>
+  z.enum(["Runtime.evaluate", "Runtime.enable", "Runtime.addBinding"]),
+);
+export type NativeCaptureVideoHelperCdpMethod = z.infer<
+  typeof nativeCaptureVideoHelperCdpMethodSchema
+>;
+
 export const nativeCaptureClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...nativeCaptureClientFrameV12Schema.options,
@@ -272,6 +283,58 @@ export const nativeCaptureClientFrameSchema = lazySchema(() =>
         hasBinaryPayload: z.literal(false),
         captureGeneration: captureGenerationSchema,
         navigationGeneration: z.number().int().nonnegative(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperOpened"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        ok: z.boolean(),
+        error: z
+          .string()
+          .max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH)
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperCdpResult"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        callId: z.number().int().positive(),
+        ok: z.boolean(),
+        result: z.unknown(),
+        error: z
+          .string()
+          .max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_ERROR_LENGTH)
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperCdpEvent"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        method: z.literal("Runtime.bindingCalled"),
+        params: z
+          .object({
+            name: z.string().min(1).max(128),
+            payload: z.string().max(65_536),
+          })
+          .strict(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperClosed"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        helperId: videoHelperIdSchema,
+        reason: z.string().max(NATIVE_CAPTURE_VIDEO_HELPER_MAX_REASON_LENGTH),
       })
       .strict(),
   ]),
@@ -311,7 +374,43 @@ export const nativeCaptureServerFrameV12Schema = lazySchema(() =>
       .strict(),
   ]),
 );
-export const nativeCaptureServerFrameSchema = nativeCaptureServerFrameV12Schema;
+export const nativeCaptureServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...nativeCaptureServerFrameV12Schema.options,
+    z
+      .object({
+        kind: z.literal("videoHelperOpen"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
+        url: z.string().min(1).max(512),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperCdpSend"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
+        callId: z.number().int().positive(),
+        method: nativeCaptureVideoHelperCdpMethodSchema,
+        params: z.record(z.string(), z.unknown()),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperRepaint"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("videoHelperClose"),
+        hasBinaryPayload: z.literal(false),
+        helperId: videoHelperIdSchema,
+      })
+      .strict(),
+  ]),
+);
 export type NativeCaptureServerFrame = z.infer<
   typeof nativeCaptureServerFrameSchema
 >;
@@ -349,6 +448,7 @@ export const nativeCaptureOpenV12 = defineStreamRpcContract({
 });
 
 export const NATIVE_CAPTURE_TOUCH_GESTURES_MINOR = 3;
+export const NATIVE_CAPTURE_VIDEO_HELPER_MINOR = 3;
 export const nativeCaptureOpenV13 = defineStreamRpcContract({
   method: NATIVE_CAPTURE_OPEN_METHOD,
   schemaVersion: {
