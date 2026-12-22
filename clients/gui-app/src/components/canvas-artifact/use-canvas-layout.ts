@@ -1,10 +1,8 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type * as Y from "yjs";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
-import {
-  CanvasLayoutStore,
-  type CanvasLayoutState,
-  type CanvasLayoutStorePort,
+import type {
+  CanvasLayoutState,
+  CanvasLayoutStorePort,
 } from "./canvas-layout-store";
 import { openCanvasRecordsSession } from "./canvas-records-sessions";
 import type {
@@ -12,15 +10,6 @@ import type {
   RecordsCanvasLayoutStore,
 } from "./records-canvas-layout-store";
 
-export function useCanvasLayoutDocument(
-  doc: Y.Doc | null,
-  artifactId: string,
-): CanvasLayoutStore | null {
-  return useMemo(
-    () => (doc === null ? null : new CanvasLayoutStore(doc, artifactId)),
-    [doc, artifactId],
-  );
-}
 interface RecordsCanvas {
   readonly store: RecordsCanvasLayoutStore;
   /** Set when the canvas could not be opened. */
