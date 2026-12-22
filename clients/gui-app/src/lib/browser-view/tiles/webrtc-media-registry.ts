@@ -224,6 +224,8 @@ export interface BrowserMediaEntry {
   ): void;
   /** First `requestVideoFrameCallback` tick - reports `"live"`. */
   reportFirstDecodedFrame(): void;
+  /** A held answer or signaling resume must not advertise withdrawn pixels. */
+  withdrawDecodedFrame(port: WebrtcSignalPort, source: MediaStream): void;
   /** Hold the current port's pending answer and live report until it resumes. */
   setSignalingHeld(port: WebrtcSignalPort, held: boolean): void;
   /** A sink-level failure the registry cannot observe (deadlines, decode). */
@@ -798,6 +800,18 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       reportLive();
     },
 
+    withdrawDecodedFrame: (port, source) => {
+      if (
+        negotiationPort !== port ||
+        snapshot.stream !== source ||
+        round === null ||
+        round.reportedLive ||
+        round.decodedFrame !== "decoded"
+      )
+        return;
+      round.decodedFrame = "awaiting";
+    },
+
     setSignalingHeld: (port, held) => {
       if (held) {
         heldPorts.add(port);
@@ -869,7 +883,8 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         channel.send(payload);
         return true;
       } catch {
-        // A channel closing mid-send throws; the caller re-sends on the mux.
+        // A channel closing mid-send throws, as does a frame it does not carry
+        // (`channelCarries`); the caller re-sends on the mux.
         syncInputReady();
         return false;
       }
@@ -888,6 +903,39 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       listeners.clear();
     },
   };
+}
+
+/**
+ * The largest frame, in UTF-8 bytes, worth sending on an input channel. Over a
+ * relayed path the rig's phones drained a large message at about 28 KB/s,
+ * while the socket's one-way trip is about 190 ms. So a frame over about 5 KB
+ * reaches the host sooner on the socket, which carries every frame anyway, and
+ * on the channel it only backs up the frames after it. Taps, keys and touch
+ * moves are under 1 KiB; only text longer than a paragraph goes past this.
+ */
+const CHANNEL_FRAME_MAX_BYTES = 4096;
+
+/**
+ * Whether `payload` goes on the channel: within `CHANNEL_FRAME_MAX_BYTES`, and
+ * within the `maxMessageSize` the two ends negotiated (`null` before the
+ * transport exists, `Infinity` for no limit). The check has to happen here.
+ * The spec has a send over `maxMessageSize` throw, but neither phone's engine
+ * does (rig A8, Android WebView Chrome 133 and iOS 27.2 WKWebView, both at
+ * 262144): each accepts it, then fails it asynchronously and closes the
+ * channel, which would leave input on the socket for the rest of the round.
+ * A UTF-16 code unit is at most 3 UTF-8 bytes, so only a payload that could be
+ * too large is encoded to measure it.
+ */
+function channelCarries(
+  payload: string,
+  maxMessageSize: number | null,
+): boolean {
+  const limit = Math.min(
+    CHANNEL_FRAME_MAX_BYTES,
+    maxMessageSize ?? Number.POSITIVE_INFINITY,
+  );
+  if (payload.length * 3 <= limit) return true;
+  return new TextEncoder().encode(payload).byteLength <= limit;
 }
 
 function errorText(error: unknown): string {
@@ -1027,6 +1075,8 @@ export function createBrowserMediaPeer(
       label: channel.label,
       isOpen: () => channel.readyState === "open",
       send: (payload) => {
+        if (!channelCarries(payload, connection.sctp?.maxMessageSize ?? null))
+          throw new TypeError("Too large for the input channel");
         channel.send(payload);
       },
       close: () => {
