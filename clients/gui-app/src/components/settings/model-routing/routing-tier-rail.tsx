@@ -134,9 +134,11 @@ export function RoutingTierRail(props: {
           />
         </div>
       ) : null}
-      <span id={hintId} className="sr-only">
-        {REORDER_HINT}
-      </span>
+      {readOnly ? null : (
+        <span id={hintId} className="sr-only">
+          {REORDER_HINT}
+        </span>
+      )}
       <RoutingSortable count={entries.length} onMove={move}>
         <ul
           data-sort-list

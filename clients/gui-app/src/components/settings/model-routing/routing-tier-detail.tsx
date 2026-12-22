@@ -375,9 +375,11 @@ export function RoutingTierDetail(props: {
           </Button>
         </p>
       )}
-      <span id={hintId} className="sr-only">
-        {REORDER_HINT}
-      </span>
+      {readOnly ? null : (
+        <span id={hintId} className="sr-only">
+          {REORDER_HINT}
+        </span>
+      )}
       <RoutingSortable count={count} onMove={move}>
         <ol
           data-sort-list
