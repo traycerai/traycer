@@ -1,8 +1,9 @@
 import { usePersonalReviewEnvironment } from "@/hooks/sandboxes/use-personal-review-environment";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { Input } from "@/components/ui/input";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { matchesReviewedCreate } from "@/lib/sandboxes/personal-create-review";
 
@@ -22,10 +23,9 @@ function PersonalReference({ owner, row }: Props) {
 }
 function ReceiptForm({ owner, row }: Props) {
   const [value, setValue] = useState("");
-  const [answer, setAnswer] = useState<{
-    reference: string;
-    matches: boolean;
-  } | null>(null);
+  const [answer, setAnswer] = useState<boolean | "checking" | null>(null);
+  const active = useRef<object | null>(null);
+  const checking = answer === "checking";
 
   return (
     <details>
@@ -35,10 +35,17 @@ function ReceiptForm({ owner, row }: Props) {
         onSubmit={(event) => {
           event.preventDefault();
           const reference = value.trim();
-          if (!reference) return;
-          void matchesReviewedCreate(owner, reference, row).then(
-            (matches) => setAnswer({ reference, matches }),
-            () => setAnswer({ reference, matches: false }),
+          if (!reference || active.current !== null) return;
+          const attempt = {};
+          active.current = attempt;
+          setAnswer("checking");
+          const finish = (matches: boolean) => {
+            if (active.current !== attempt) return;
+            active.current = null;
+            setAnswer(matches);
+          };
+          void matchesReviewedCreate(owner, reference, row).then(finish, () =>
+            finish(false),
           );
         }}
       >
@@ -48,6 +55,7 @@ function ReceiptForm({ owner, row }: Props) {
           value={value}
           maxLength={36}
           onChange={(event) => {
+            active.current = null;
             setAnswer(null);
             setValue(event.target.value);
           }}
@@ -56,13 +64,20 @@ function ReceiptForm({ owner, row }: Props) {
           type="submit"
           variant="outline"
           size="sm"
-          disabled={!value.trim()}
+          disabled={checking || !value.trim()}
         >
+          {checking ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
           Check
         </Button>
-        {answer?.reference === value.trim() ? (
+        {typeof answer === "boolean" ? (
           <span role="status">
-            {answer.matches
+            {answer
               ? "Matches this sandbox on this computer."
               : "Couldn’t confirm a match on this computer."}
           </span>

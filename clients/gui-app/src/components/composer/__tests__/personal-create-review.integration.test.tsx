@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { matchesReviewedCreate } from "@/lib/sandboxes/personal-create-review";
+import * as receiptModule from "@/lib/sandboxes/personal-create-review";
 import { IDBFactory } from "fake-indexeddb";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -55,8 +55,11 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
           }
         : undefined,
     isError: directory.status === "error",
-    isPending: directory.status === "pending",
-    isFetching: directory.status === "pending",
+    isPending:
+      directory.status === "pending" || directory.status === "retrying",
+    isFetching:
+      directory.status === "pending" || directory.status === "retrying",
+    isFetched: directory.status !== "pending",
     refetch: directory.refetch,
   }),
 }));
@@ -142,15 +145,19 @@ function renderPicker(client: QueryClient) {
   );
 }
 
-function renderDetails(client: QueryClient) {
+function detailsView(client: QueryClient) {
   if (attachment === null) throw new Error("Missing runner");
-  return render(
+  return (
     <QueryClientProvider client={client}>
       <RunnerHostProvider runnerHost={attachment.runnerHost}>
         <SandboxDetailsDrawerHost />
       </RunnerHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderDetails(client: QueryClient) {
+  return render(detailsView(client));
 }
 
 let attachment: LandingAttachmentFixture | null = null;
@@ -183,6 +190,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   closeSandboxDetails();
   queryClient.clear();
@@ -198,8 +206,14 @@ afterEach(() => {
   });
 });
 
+function expectPending(name: string) {
+  const button = screen.getByRole("button", { name });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  expect(button.querySelector('[aria-hidden="true"]')).not.toBeNull();
+}
+
 describe("Personal create review from the draft sandbox picker", () => {
-  it("accepts one frozen Personal request and verifies it after Details remounts", async () => {
+  it("accepts an ordinary row without setupBuild and verifies it after Details remounts", async () => {
     const user = userEvent.setup();
     const response = Promise.withResolvers<{
       readonly kind: "ok";
@@ -212,7 +226,6 @@ describe("Personal create review from the draft sandbox picker", () => {
       hostId: "host-created",
       environmentId: "personal-env",
       state: "creating",
-      setupBuild: false,
     });
     if (attachment === null) throw new Error("Auth fixture was not installed");
     const createSandbox = vi
@@ -274,6 +287,9 @@ describe("Personal create review from the draft sandbox picker", () => {
       await screen.findByRole("button", { name: "Retry Personal environment" }),
     );
     expect(directory.refetch).toHaveBeenCalledTimes(1);
+    directory.status = "retrying";
+    failed.rerender(detailsView(queryClient));
+    expectPending("Retry Personal environment");
     failed.unmount();
     directory.status = "ready";
     const firstMount = renderDetails(queryClient);
@@ -289,6 +305,37 @@ describe("Personal create review from the draft sandbox picker", () => {
     await user.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText("Matches this sandbox on this computer.");
   });
+  it("ignores a late reference check after editing back to the same value", async () => {
+    const user = userEvent.setup();
+    const earlier = Promise.withResolvers<boolean>();
+    const lookup = vi
+      .spyOn(receiptModule, "matchesReviewedCreate")
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce(true);
+    const row = sandboxSummaryFixture({ environmentId: "personal-env" });
+    details.rows = [row];
+    act(() => openSandboxDetails(row.id));
+    renderDetails(queryClient);
+    await user.click(screen.getByText("Check a request reference"));
+    const field = screen.getByRole("textbox", { name: "Request reference" });
+    const button = () => screen.getByRole("button", { name: "Check" });
+    await user.type(field, "first");
+    await user.click(button());
+    expectPending("Check");
+    await user.clear(field);
+    await user.type(field, "first");
+    await user.click(button());
+    await screen.findByText("Matches this sandbox on this computer.");
+    await act(async () => {
+      earlier.resolve(false);
+      await earlier.promise;
+    });
+    expect(
+      screen.getByText("Matches this sandbox on this computer."),
+    ).toBeTruthy();
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
   it("never replays a create after an uncertain answer and picker remount", async () => {
     const user = userEvent.setup();
     if (attachment === null) throw new Error("Auth fixture was not installed");
@@ -337,17 +384,93 @@ describe("Personal create review from the draft sandbox picker", () => {
       screen.queryByRole("button", { name: "Create separately" }),
     ).toBeNull();
     expect(createSandbox).toHaveBeenCalledTimes(1);
-    await user.click(deliberate);
+    fireEvent.click(deliberate);
+    expectPending("Review a new purchase");
     await screen.findByRole("button", { name: "Create separately" });
     expect(screen.queryByText(referenceLine.textContent)).toBeNull();
     expect(createSandbox).toHaveBeenCalledTimes(1);
     reentryClient.clear();
   });
   it.each([
+    { replace: "stage", pending: true },
+    { replace: "binding", pending: true },
+    { replace: "stage", pending: false },
+    { replace: "binding", pending: false },
+  ])(
+    "retires an identical-looking $replace replacement (pending: $pending)",
+    async ({ replace, pending }) => {
+      if (!attachment || !runtime.binding) throw new Error("Missing runner");
+      const user = userEvent.setup();
+      const create = vi
+        .spyOn(attachment.auth, "createSandbox")
+        .mockRejectedValue(new Error("unknown outcome"));
+      const gate = Promise.withResolvers<void>();
+      const ready = Promise.withResolvers<string>();
+      const prepare = receiptModule.preparePersonalCreate;
+      const first = vi
+        .spyOn(receiptModule, "preparePersonalCreate")
+        .mockImplementationOnce(async (...args) => {
+          const snapshot = await prepare(...args);
+          if (typeof snapshot === "number")
+            throw new Error("Expected fresh review");
+          ready.resolve(snapshot.reference);
+          await gate.promise;
+          return snapshot;
+        });
+      const view = renderPicker(queryClient);
+      const review = () =>
+        screen.getByRole("button", { name: "Review a separate sandbox" });
+      const submit = { name: "Create separately" };
+      await user.click(review());
+      const retired = await ready.promise;
+      if (!pending) {
+        gate.resolve();
+        await screen.findByText("Request reference " + retired);
+      }
+
+      if (replace === "stage") {
+        act(() =>
+          useStagedSandboxStore.getState().stage(SURFACE, STAGED_NEW_TARGET),
+        );
+      } else {
+        runtime.binding = { ...runtime.binding };
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <Picker />
+          </QueryClientProvider>,
+        );
+      }
+      expect(screen.queryByRole("button", submit)).toBeNull();
+      expect(screen.queryByText(/Request reference/)).toBeNull();
+      expect(review().hasAttribute("disabled")).toBe(false);
+      expect(create).not.toHaveBeenCalled();
+      fireEvent.click(review());
+      expectPending("Review a separate sandbox");
+      const line = await screen.findByText(/Request reference/);
+      const fresh = line.textContent.replace("Request reference ", "");
+      expect(fresh).not.toBe(retired);
+      const response = first.mock.results[0];
+      if (response.type !== "return") throw new Error("No preparation");
+      await act(async () => {
+        gate.resolve();
+        await response.value;
+      });
+      expect(screen.getByText("Request reference " + fresh)).toBeTruthy();
+      expect(screen.getByText(PREPARATION.costLine)).toBeTruthy();
+      expect(create).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", submit));
+      await screen.findByText("Check Sandboxes before starting another.");
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0]?.[0].clientRequestId).toBe(fresh);
+    },
+  );
+
+  it.each([
     { displayName: "different" },
     { idleMinutes: STAGED_NEW_TARGET.shape.idleMinutes + 1 },
     { environmentId: "another-environment" },
     { diskMb: 40960 },
+    { setupBuild: true },
   ])(
     "does not record an acceptance with changed settings %o",
     async (change) => {
@@ -378,7 +501,9 @@ describe("Personal create review from the draft sandbox picker", () => {
       );
       await screen.findByText("Check Sandboxes before starting another.");
       expect(create).toHaveBeenCalledTimes(1);
-      expect(await matchesReviewedCreate(OWNER, reference, row)).toBe(false);
+      expect(
+        await receiptModule.matchesReviewedCreate(OWNER, reference, row),
+      ).toBe(false);
     },
   );
 
@@ -408,6 +533,7 @@ describe("Personal create review from the draft sandbox picker", () => {
         await screen.findByRole("button", { name: "Create separately" }),
       );
       await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expectPending("Create separately");
       picker.unmount();
       const reopened = renderPicker(queryClient);
       await user.click(

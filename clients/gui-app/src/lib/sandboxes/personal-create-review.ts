@@ -229,7 +229,7 @@ export async function preparePersonalCreate(
         row.createdByTaskId !== null ||
         row.createdByAgentId !== null ||
         row.createdByHostId !== null ||
-        row.setupBuild !== false ||
+        row.setupBuild === true ||
         row.kind !== "agent"
       ) {
         throw new Error("Check Sandboxes before starting another.");

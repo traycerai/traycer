@@ -1,3 +1,5 @@
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   stageProviderForShape,
   stageQuotedSize,
@@ -6,6 +8,7 @@ import { usePersonalReviewEnvironment } from "@/hooks/sandboxes/use-personal-rev
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useSandboxCreateWithReview } from "@/hooks/sandboxes/use-sandbox-create-mutation";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { pressSignIn } from "@/lib/auth/press-sign-in";
 import { useHostBinding, getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -20,6 +23,18 @@ import {
   stagedSandboxMoveInFlight,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
+
+// The same visible offer can belong to a replacement stage or host binding.
+// Retire the entire review with either object, including its pending UI.
+const reviewInstances = new WeakMap<object, number>();
+let nextReviewInstance = 0;
+function reviewInstance(value: object): number {
+  const existing = reviewInstances.get(value);
+  if (existing !== undefined) return existing;
+  const id = ++nextReviewInstance;
+  reviewInstances.set(value, id);
+  return id;
+}
 
 interface Selection {
   readonly children: ReactNode;
@@ -48,6 +63,7 @@ export function PersonalCreateReview(props: Selection) {
   return <PersonalSelection {...props} />;
 }
 function PersonalSelection(props: Selection) {
+  const binding = useHostBinding();
   const personal = usePersonalReviewEnvironment(props.owner);
   const catalogue = useSandboxCatalogue(true);
   if (personal.id === null)
@@ -57,7 +73,12 @@ function PersonalSelection(props: Selection) {
         {personal.status}
       </>
     );
-  if (!catalogue.data || catalogue.isError || props.stage.target.kind !== "new")
+  if (
+    !binding ||
+    !catalogue.data ||
+    catalogue.isError ||
+    props.stage.target.kind !== "new"
+  )
     return props.children;
   const { shape } = props.stage.target;
   const provider = stageProviderForShape(catalogue.data, shape);
@@ -65,6 +86,8 @@ function PersonalSelection(props: Selection) {
   const quoted = stageQuotedSize(provider, shape);
   if (!quoted?.exact) return props.children;
   const key = JSON.stringify([
+    reviewInstance(props.stage),
+    reviewInstance(binding),
     personal.id,
     provider.provider,
     quoted.shape,
@@ -77,6 +100,7 @@ function PersonalSelection(props: Selection) {
     <ReviewSelection
       key={key}
       {...props}
+      binding={binding}
       environment={personal.id}
       provider={provider.provider}
       allocation={quoted.shape}
@@ -85,6 +109,7 @@ function PersonalSelection(props: Selection) {
 }
 function ReviewSelection(
   props: Selection & {
+    readonly binding: HostRuntimeBinding<HostRpcRegistry>;
     readonly environment: string;
     readonly provider: string;
     readonly allocation: {
@@ -95,15 +120,12 @@ function ReviewSelection(
   },
 ) {
   const [previous, setPrevious] = useState(0);
-  const binding = useHostBinding();
   const [review, setReview] = useState<CreateReview | null>(null);
-  const [step, setStep] = useState<"idle" | "saving" | "held" | "confirm">(
-    "idle",
-  );
+  const [step, setStep] = useState<"idle" | "saving" | "held">("idle");
   const create = useSandboxCreateWithReview(review);
   const token = useRef<object | null>(null);
   const pressed = useRef(false);
-  const { surfaceKey, stage, owner } = props;
+  const { surfaceKey, stage, owner, binding } = props;
   useLayoutEffect(
     () => () => {
       token.current = null;
@@ -112,7 +134,7 @@ function ReviewSelection(
   );
 
   const target = stage.target;
-  if (!binding || target.kind !== "new") return props.children;
+  if (target.kind !== "new") return props.children;
 
   const prepare = async () => {
     if (token.current !== null) return;
@@ -137,7 +159,7 @@ function ReviewSelection(
       if (current() && typeof snapshot === "number") {
         token.current = null;
         setPrevious(snapshot);
-        setStep("confirm");
+        setStep("idle");
       } else if (current() && typeof snapshot !== "number") setReview(snapshot);
       else if (token.current === selection) setStep("held");
     } catch {
@@ -146,27 +168,16 @@ function ReviewSelection(
   };
   if (step === "held")
     return <span role="alert">Check Sandboxes before starting another.</span>;
-  if (step === "confirm")
-    return (
-      <>
-        <span role="alert">
-          You already requested a sandbox with these settings. Check Sandboxes
-          first. Creating another may cost extra.
-        </span>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => void prepare()}
-        >
-          Review a new purchase
-        </Button>
-      </>
-    );
   if (!review)
     return (
       <>
-        {step === "idle" ? props.children : null}
+        {previous === 0 && step === "idle" ? props.children : null}
+        {previous > 0 ? (
+          <span role="alert">
+            You already requested a sandbox with these settings. Check Sandboxes
+            first. Creating another may cost extra.
+          </span>
+        ) : null}
         <Button
           disabled={step === "saving"}
           type="button"
@@ -174,7 +185,14 @@ function ReviewSelection(
           variant="outline"
           onClick={() => void prepare()}
         >
-          Review a separate sandbox
+          {step === "saving" ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          {previous > 0 ? "Review a new purchase" : "Review a separate sandbox"}
         </Button>
       </>
     );
@@ -222,6 +240,13 @@ function ReviewSelection(
               create.mutate({ request, teamName: null });
             }}
           >
+            {create.isPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
             Create separately
           </Button>
         </>
