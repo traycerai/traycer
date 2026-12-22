@@ -13,7 +13,10 @@ import {
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
-import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
+import type {
+  HostListSourceState,
+  HostOptions,
+} from "@/components/settings/host-scope/use-host-options";
 
 /**
  * A lease for one host, for suites that drive `buildHostScopeOptions` directly.
@@ -223,20 +226,33 @@ export function hostOptionsFixture(
   const hosts = overrides.hosts ?? [
     hostScopeOptionFixture({ hostId: "host-a" }),
   ];
+  const isLoading = overrides.isLoading ?? false;
+  const listsResolved = overrides.listsResolved ?? !isLoading;
   const listsFailed = overrides.listsFailed ?? false;
+  const retryLists = overrides.retryLists ?? (() => undefined);
+  const defaultSource: HostListSourceState = {
+    hasData: listsResolved && !listsFailed,
+    isError: listsFailed,
+    isPending: !listsResolved && !listsFailed,
+    fetching: isLoading,
+    retrying: listsFailed && isLoading,
+    errorCount: listsFailed ? 1 : 0,
+    retry: retryLists,
+  };
   return {
     hosts,
     readHosts: () => hosts,
-    isLoading: false,
+    isLoading,
     directoryResolved: true,
     directoryFailed: false,
-    listsResolved: true,
+    listsResolved,
     listsFailed,
-    registryFetching: false,
-    sandboxListFetching: false,
-    listsRetrying: false,
-    listsErrorCount: listsFailed ? 1 : 0,
-    retryLists: () => undefined,
+    listSources: {
+      directory: defaultSource,
+      registry: defaultSource,
+      sandboxList: defaultSource,
+    },
+    retryLists,
     nowMs: 0,
     localHost: { running: false, settingUp: false, takingDown: false },
     ...overrides,

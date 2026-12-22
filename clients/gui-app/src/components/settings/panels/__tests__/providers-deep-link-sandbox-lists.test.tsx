@@ -11,10 +11,10 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
@@ -463,13 +463,13 @@ describe("ProvidersDeepLink with missing sandbox summary and failed host lists",
     expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({});
   });
 
-  it("retries a pre-cached failed registry with a directory sandbox lacking a summary on ownSettings and settles the verified owner onto Personal", async () => {
+  it("retries a pre-cached failed registry with a directory sandbox lacking owner and summary on ownSettings and settles the verified owner onto Personal", async () => {
     let registryCalls = 0;
     let sandboxCalls = 0;
     let registryRetry: Deferred<HostListResponse | null> | null = null;
     let sandboxRetry: Deferred<SandboxListFetchResult> | null = null;
     const world = await buildWorld({
-      directoryEntries: [directorySandboxEntry(true)],
+      directoryEntries: [directorySandboxEntry(false)],
       fetchRegistry: () => {
         registryCalls += 1;
         if (registryCalls === 1) {
@@ -668,12 +668,12 @@ describe("ProvidersDeepLink with missing sandbox summary and failed host lists",
     },
   );
 
-  it("dispatches one request per cached list per Try again press on HostsPage without cancelling in-flight refetches", async () => {
+  it("dispatches one request per required list per Try again press on HostsPage without refetching healthy unneeded lists or cancelling in-flight refetches", async () => {
     let registryCalls = 0;
     let sandboxCalls = 0;
     let registryRetry: Deferred<HostListResponse | null> | null = null;
     let sandboxRetry: Deferred<SandboxListFetchResult> | null = null;
-    const entries = [directorySandboxEntry(true)];
+    const entries = [directorySandboxEntry(false)];
     const world = await buildWorld({
       directoryEntries: entries,
       fetchRegistry: () => {
@@ -718,40 +718,32 @@ describe("ProvidersDeepLink with missing sandbox summary and failed host lists",
     expect(sandboxCalls).toBe(1);
 
     let directoryRetryCalls = 0;
-    let directoryRetry: Deferred<readonly HostDirectoryEntry[]> | null = null;
     vi.spyOn(world.directory, "list").mockImplementation(() => {
       directoryRetryCalls += 1;
-      const held = deferred<readonly HostDirectoryEntry[]>();
-      directoryRetry = held;
-      return held.promise;
+      return Promise.resolve(entries);
     });
 
     fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
 
     await waitFor(() => {
-      expect(directoryRetryCalls).toBe(1);
       expect(registryCalls).toBe(2);
       expect(sandboxCalls).toBe(2);
     });
+    expect(directoryRetryCalls).toBe(0);
 
     await act(async () => {
-      directoryRetry?.resolve(entries);
       registryRetry?.resolve({ hosts: [ownerRegistryItem(VIEWER)] });
       sandboxRetry?.resolve({
         kind: "ok",
         response: { sandboxes: [agentSummary(false)] },
       });
-      await Promise.all([
-        directoryRetry?.promise,
-        registryRetry?.promise,
-        sandboxRetry?.promise,
-      ]);
+      await Promise.all([registryRetry?.promise, sandboxRetry?.promise]);
     });
 
     await waitFor(() => {
       expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     });
-    expect(directoryRetryCalls).toBe(1);
+    expect(directoryRetryCalls).toBe(0);
     expect(registryCalls).toBe(2);
     expect(sandboxCalls).toBe(2);
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -1007,7 +999,7 @@ describe("ProvidersDeepLink with missing sandbox summary and failed host lists",
 
     // Also verify a paused active list query is not treated as actively fetching on HostsPage.
     const pausedWorld = await buildWorld({
-      directoryEntries: [directorySandboxEntry(true)],
+      directoryEntries: [directorySandboxEntry(false)],
       fetchRegistry: () => Promise.reject(new Error("registry failed")),
       listSandboxes: () =>
         Promise.resolve({ kind: "ok", response: { sandboxes: [] } }),
@@ -1213,4 +1205,531 @@ describe("ProvidersDeepLink with missing sandbox summary and failed host lists",
       }
     },
   );
+
+  it("does not treat a healthy cached list refresh after a historic error as retrying when abandoning a settled absent target", async () => {
+    let registryCalls = 0;
+    const heldBackgroundRefresh = deferred<HostListResponse | null>();
+    const world = await buildWorld({
+      directoryEntries: [],
+      fetchRegistry: () => {
+        registryCalls += 1;
+        if (registryCalls === 1) {
+          return Promise.reject(new Error("historic transient registry error"));
+        }
+        if (registryCalls === 2) {
+          return Promise.resolve({ hosts: [] });
+        }
+        return heldBackgroundRefresh.promise;
+      },
+      listSandboxes: () =>
+        Promise.resolve({ kind: "ok", response: { sandboxes: [] } }),
+    });
+
+    const registryKey = [
+      "auth",
+      "registered-hosts",
+      world.auth,
+      VIEWER,
+    ] as const;
+    await world.queryClient
+      .fetchQuery({
+        queryKey: registryKey,
+        queryFn: () => world.auth.fetchRegisteredHosts(),
+        retry: false,
+      })
+      .catch(() => undefined);
+    await world.queryClient.fetchQuery({
+      queryKey: registryKey,
+      queryFn: () => world.auth.fetchRegisteredHosts(),
+      retry: false,
+      staleTime: 0,
+    });
+    await precacheEmptySandboxList(world);
+    expect(world.queryClient.getQueryState(registryKey)).toMatchObject({
+      status: "success",
+      errorUpdateCount: 1,
+    });
+
+    void world.queryClient.fetchQuery({
+      queryKey: registryKey,
+      queryFn: () => world.auth.fetchRegisteredHosts(),
+      retry: false,
+      staleTime: 0,
+    });
+    await waitFor(() => {
+      expect(world.queryClient.getQueryState(registryKey)?.fetchStatus).toBe(
+        "fetching",
+      );
+    });
+
+    sources.implicitPersonalHostIds = [SANDBOX_HOST];
+    armSandboxDeepLink();
+    render(<DeepLinkPage queryClient={world.queryClient} />);
+
+    expect(await screen.findByText("Remembered page")).toBeTruthy();
+    expect(registryCalls).toBe(3);
+    expect(world.queryClient.getQueryState(registryKey)?.fetchStatus).toBe(
+      "fetching",
+    );
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      REMEMBERED_PICK,
+    );
+
+    await act(async () => {
+      heldBackgroundRefresh.resolve({ hosts: [] });
+      await heldBackgroundRefresh.promise;
+    });
+  });
+
+  it.each(["freshFailure", "precachedRecovering"] as const)(
+    "handles required sandbox-list failure on ProvidersDeepLink while registry first read stays held and directory supplies owner (%s)",
+    async (schedule) => {
+      let registryCalls = 0;
+      let sandboxCalls = 0;
+      let registryAborted = false;
+      const heldRegistry = deferred<HostListResponse | null>();
+      let sandboxGate: Deferred<SandboxListFetchResult> | null = null;
+      const world = await buildWorld({
+        directoryEntries: [directorySandboxEntry(true)],
+        fetchRegistry: () => {
+          registryCalls += 1;
+          return heldRegistry.promise;
+        },
+        listSandboxes: () => {
+          sandboxCalls += 1;
+          if (schedule === "precachedRecovering" && sandboxCalls === 1) {
+            return Promise.reject(new Error("precached sandbox list error"));
+          }
+          const held = deferred<SandboxListFetchResult>();
+          sandboxGate = held;
+          return held.promise;
+        },
+      });
+
+      const registryKey = [
+        "auth",
+        "registered-hosts",
+        world.auth,
+        VIEWER,
+      ] as const;
+      const registryObserver = new QueryObserver(world.queryClient, {
+        queryKey: registryKey,
+        enabled: false,
+      });
+      const unsubscribeRegistry = registryObserver.subscribe(() => undefined);
+      try {
+        void world.queryClient.fetchQuery({
+          queryKey: registryKey,
+          queryFn: ({ signal }) => {
+            signal.addEventListener("abort", () => {
+              registryAborted = true;
+            });
+            return world.auth.fetchRegisteredHosts();
+          },
+          retry: false,
+        });
+        if (schedule === "precachedRecovering") {
+          await world.queryClient
+            .fetchQuery(sandboxListQueryOptions(world.auth, VIEWER, true))
+            .catch(() => undefined);
+          expect(sandboxCalls).toBe(1);
+        }
+
+        sources.ownSettingsHostIds = [SANDBOX_HOST];
+        armSandboxDeepLink();
+        render(<DeepLinkPage queryClient={world.queryClient} />);
+
+        const expectedCalls = schedule === "freshFailure" ? 1 : 2;
+        await waitFor(() => expect(sandboxCalls).toBe(expectedCalls));
+        expect(registryCalls).toBe(1);
+        expect(registryAborted).toBe(false);
+        expect(screen.queryByText("Remembered page")).toBeNull();
+
+        await act(async () => {
+          if (schedule === "freshFailure") {
+            sandboxGate?.reject(new Error("fresh required sandbox list error"));
+            await sandboxGate?.promise.catch(() => undefined);
+          } else {
+            sandboxGate?.resolve({
+              kind: "ok",
+              response: { sandboxes: [agentSummary(false)] },
+            });
+            await sandboxGate?.promise;
+          }
+        });
+
+        expect(await screen.findByText("Remembered page")).toBeTruthy();
+        expect(sandboxCalls).toBe(expectedCalls);
+        expect(registryCalls).toBe(1);
+        expect(registryAborted).toBe(false);
+        expect(world.queryClient.getQueryState(registryKey)?.fetchStatus).toBe(
+          "fetching",
+        );
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+        if (schedule === "precachedRecovering") {
+          expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+            PERSONAL_PICK,
+          );
+          expect(
+            useSettingsHostScopeStore.getState().hostByEnvironment,
+          ).toEqual({
+            personal: { hostId: SANDBOX_HOST, name: SANDBOX_NAME },
+          });
+        } else {
+          expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+            REMEMBERED_PICK,
+          );
+          expect(
+            useSettingsHostScopeStore.getState().hostByEnvironment,
+          ).toEqual({});
+        }
+
+        await act(async () => {
+          heldRegistry.resolve({ hosts: [ownerRegistryItem(VIEWER)] });
+          await heldRegistry.promise;
+        });
+      } finally {
+        unsubscribeRegistry();
+      }
+    },
+  );
+
+  it.each(["recovering", "settledAbsence"] as const)(
+    "keeps pending selection and shows usable Retry on HostsPage when required sandbox list fails while registry first read stays held (%s)",
+    async (outcome) => {
+      let registryCalls = 0;
+      let sandboxCalls = 0;
+      let directoryRetryCalls = 0;
+      const heldRegistry = deferred<HostListResponse | null>();
+      let sandboxGate: Deferred<SandboxListFetchResult> | null = null;
+      const entries = [directorySandboxEntry(true)];
+      const world = await buildWorld({
+        directoryEntries: entries,
+        fetchRegistry: () => {
+          registryCalls += 1;
+          return heldRegistry.promise;
+        },
+        listSandboxes: () => {
+          sandboxCalls += 1;
+          const held = deferred<SandboxListFetchResult>();
+          sandboxGate = held;
+          return held.promise;
+        },
+      });
+      vi.spyOn(world.directory, "list").mockImplementation(() => {
+        directoryRetryCalls += 1;
+        return Promise.resolve(entries);
+      });
+
+      sources.ownSettingsHostIds = [SANDBOX_HOST];
+      render(<HostsScopePage queryClient={world.queryClient} />);
+      act(() => carryViewedHostIntoSettingsScope(SANDBOX_HOST));
+
+      await waitFor(() => {
+        expect(registryCalls).toBe(1);
+        expect(sandboxCalls).toBe(1);
+      });
+      await act(async () => {
+        sandboxGate?.reject(new Error("required sandbox list failed"));
+        await sandboxGate?.promise.catch(() => undefined);
+      });
+
+      expect(await screen.findByText("Couldn't load your hosts")).toBeTruthy();
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+        SANDBOX_HOST,
+      );
+      expect(registryCalls).toBe(1);
+
+      directoryRetryCalls = 0;
+      fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
+
+      await waitFor(() => expect(sandboxCalls).toBe(2));
+      expect(registryCalls).toBe(1);
+      expect(directoryRetryCalls).toBe(0);
+
+      await act(async () => {
+        sandboxGate?.resolve({
+          kind: "ok",
+          response: {
+            sandboxes: outcome === "recovering" ? [agentSummary(false)] : [],
+          },
+        });
+        await sandboxGate?.promise;
+      });
+
+      await waitFor(() => {
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      });
+      expect(registryCalls).toBe(1);
+      if (outcome === "recovering") {
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          PERSONAL_PICK,
+        );
+        expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({
+          personal: { hostId: SANDBOX_HOST, name: SANDBOX_NAME },
+        });
+      } else {
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          REMEMBERED_PICK,
+        );
+        expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual(
+          {},
+        );
+      }
+
+      await act(async () => {
+        heldRegistry.resolve({ hosts: [ownerRegistryItem(VIEWER)] });
+        await heldRegistry.promise;
+      });
+    },
+  );
+
+  it.each([
+    ["precachedRefetchFailure", "recovering"],
+    ["precachedRefetchFailure", "settledAbsence"],
+    ["inFlightRefetchFailure", "recovering"],
+    ["inFlightRefetchFailure", "settledAbsence"],
+  ] as const)(
+    "keeps pending owner entry retryable on HostsPage when a cached empty sandbox-list refetch fails (%s -> %s)",
+    async (schedule, outcome) => {
+      let registryCalls = 0;
+      let sandboxCalls = 0;
+      let directoryRetryCalls = 0;
+      let sandboxGate: Deferred<SandboxListFetchResult> | null = null;
+      const entries = [directorySandboxEntry(true)];
+      const world = await buildWorld({
+        directoryEntries: entries,
+        fetchRegistry: () => {
+          registryCalls += 1;
+          return Promise.resolve({ hosts: [ownerRegistryItem(VIEWER)] });
+        },
+        listSandboxes: () => {
+          sandboxCalls += 1;
+          if (sandboxCalls === 1) {
+            return Promise.resolve({ kind: "ok", response: { sandboxes: [] } });
+          }
+          if (schedule === "precachedRefetchFailure" && sandboxCalls === 2) {
+            return Promise.reject(
+              new Error("cached empty sandbox refetch failed"),
+            );
+          }
+          const held = deferred<SandboxListFetchResult>();
+          sandboxGate = held;
+          return held.promise;
+        },
+      });
+
+      await precacheEmptySandboxList(world);
+      const sandboxOpts = sandboxListQueryOptions(world.auth, VIEWER, true);
+      if (schedule === "precachedRefetchFailure") {
+        await world.queryClient
+          .fetchQuery({ ...sandboxOpts, staleTime: 0 })
+          .catch(() => undefined);
+        expect(sandboxCalls).toBe(2);
+      } else {
+        void world.queryClient
+          .fetchQuery({ ...sandboxOpts, staleTime: 0 })
+          .catch(() => undefined);
+        await waitFor(() => expect(sandboxCalls).toBe(2));
+      }
+
+      sources.ownSettingsHostIds = [SANDBOX_HOST];
+      render(<HostsScopePage queryClient={world.queryClient} />);
+      act(() => carryViewedHostIntoSettingsScope(SANDBOX_HOST));
+      await waitFor(() => expect(registryCalls).toBe(1));
+
+      if (schedule === "inFlightRefetchFailure") {
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+          SANDBOX_HOST,
+        );
+        await act(async () => {
+          sandboxGate?.reject(
+            new Error("in-flight cached empty sandbox refetch failed"),
+          );
+          await sandboxGate?.promise.catch(() => undefined);
+        });
+      }
+
+      expect(await screen.findByText("Couldn't load your hosts")).toBeTruthy();
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+        SANDBOX_HOST,
+      );
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        REMEMBERED_PICK,
+      );
+
+      vi.spyOn(world.directory, "list").mockImplementation(() => {
+        directoryRetryCalls += 1;
+        return Promise.resolve(entries);
+      });
+      fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
+
+      await waitFor(() => expect(sandboxCalls).toBe(3));
+      expect(registryCalls).toBe(1);
+      expect(directoryRetryCalls).toBe(0);
+
+      await act(async () => {
+        sandboxGate?.resolve({
+          kind: "ok",
+          response: {
+            sandboxes: outcome === "recovering" ? [agentSummary(false)] : [],
+          },
+        });
+        await sandboxGate?.promise;
+      });
+
+      await waitFor(() => {
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      });
+      if (outcome === "recovering") {
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          PERSONAL_PICK,
+        );
+        expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({
+          personal: { hostId: SANDBOX_HOST, name: SANDBOX_NAME },
+        });
+      } else {
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          REMEMBERED_PICK,
+        );
+        expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual(
+          {},
+        );
+      }
+    },
+  );
+
+  it.each([
+    ["precached", "recovering"],
+    ["precached", "settledAbsence"],
+    ["precached", "failedAgain"],
+    ["inFlight", "freshFailure"],
+  ] as const)(
+    "handles cached empty sandbox-list refetch failures on ProvidersDeepLink without premature abandonment (%s -> %s)",
+    async (schedule, outcome) => {
+      let registryCalls = 0;
+      let sandboxCalls = 0;
+      let sandboxGate: Deferred<SandboxListFetchResult> | null = null;
+      const world = await buildWorld({
+        directoryEntries: [directorySandboxEntry(true)],
+        fetchRegistry: () => {
+          registryCalls += 1;
+          return Promise.resolve({ hosts: [ownerRegistryItem(VIEWER)] });
+        },
+        listSandboxes: () => {
+          sandboxCalls += 1;
+          if (sandboxCalls === 1) {
+            return Promise.resolve({ kind: "ok", response: { sandboxes: [] } });
+          }
+          if (schedule === "precached" && sandboxCalls === 2) {
+            return Promise.reject(
+              new Error("precached empty sandbox refetch failed"),
+            );
+          }
+          const held = deferred<SandboxListFetchResult>();
+          sandboxGate = held;
+          return held.promise;
+        },
+      });
+
+      await precacheEmptySandboxList(world);
+      const sandboxOpts = sandboxListQueryOptions(world.auth, VIEWER, true);
+      if (schedule === "precached") {
+        await world.queryClient
+          .fetchQuery({ ...sandboxOpts, staleTime: 0 })
+          .catch(() => undefined);
+        expect(sandboxCalls).toBe(2);
+      } else {
+        void world.queryClient
+          .fetchQuery({ ...sandboxOpts, staleTime: 0 })
+          .catch(() => undefined);
+        await waitFor(() => expect(sandboxCalls).toBe(2));
+      }
+
+      sources.ownSettingsHostIds = [SANDBOX_HOST];
+      armSandboxDeepLink();
+      render(<DeepLinkPage queryClient={world.queryClient} />);
+
+      const expectedCalls = schedule === "precached" ? 3 : 2;
+      await waitFor(() => expect(sandboxCalls).toBe(expectedCalls));
+      expect(registryCalls).toBe(1);
+      expect(screen.queryByText("Remembered page")).toBeNull();
+
+      await act(async () => {
+        if (outcome === "recovering") {
+          sandboxGate?.resolve({
+            kind: "ok",
+            response: { sandboxes: [agentSummary(false)] },
+          });
+          await sandboxGate?.promise;
+        } else if (outcome === "settledAbsence") {
+          sandboxGate?.resolve({ kind: "ok", response: { sandboxes: [] } });
+          await sandboxGate?.promise;
+        } else {
+          sandboxGate?.reject(new Error("sandbox refetch failed"));
+          await sandboxGate?.promise.catch(() => undefined);
+        }
+      });
+
+      expect(await screen.findByText("Remembered page")).toBeTruthy();
+      expect(sandboxCalls).toBe(expectedCalls);
+      expect(registryCalls).toBe(1);
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      if (outcome === "recovering") {
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          PERSONAL_PICK,
+        );
+        expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({
+          personal: { hostId: SANDBOX_HOST, name: SANDBOX_NAME },
+        });
+      } else {
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          REMEMBERED_PICK,
+        );
+        expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual(
+          {},
+        );
+      }
+    },
+  );
+
+  it("maintains usable cached owner and summary facts without retrying when a later sandbox-list refetch failed", async () => {
+    let sandboxCalls = 0;
+    const world = await buildWorld({
+      directoryEntries: [directorySandboxEntry(true)],
+      fetchRegistry: () =>
+        Promise.resolve({ hosts: [ownerRegistryItem(VIEWER)] }),
+      listSandboxes: () => {
+        sandboxCalls += 1;
+        return sandboxCalls === 1
+          ? Promise.resolve({
+              kind: "ok",
+              response: { sandboxes: [agentSummary(false)] },
+            })
+          : Promise.reject(new Error("later sandbox refresh failed"));
+      },
+    });
+
+    const sandboxOpts = sandboxListQueryOptions(world.auth, VIEWER, true);
+    await world.queryClient.fetchQuery(sandboxOpts);
+    await world.queryClient
+      .fetchQuery({ ...sandboxOpts, staleTime: 0 })
+      .catch(() => undefined);
+    expect(sandboxCalls).toBe(2);
+
+    sources.ownSettingsHostIds = [SANDBOX_HOST];
+    armSandboxDeepLink();
+    render(<DeepLinkPage queryClient={world.queryClient} />);
+
+    expect(await screen.findByText("Remembered page")).toBeTruthy();
+    expect(sandboxCalls).toBe(2);
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(useSettingsHostScopeStore.getState().hostByEnvironment).toEqual({
+      personal: { hostId: SANDBOX_HOST, name: SANDBOX_NAME },
+    });
+  });
 });

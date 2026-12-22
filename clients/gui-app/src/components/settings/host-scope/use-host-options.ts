@@ -97,14 +97,8 @@ export interface HostOptions {
    * (`sandboxSummariesUnread`).
    */
   readonly listsFailed: boolean;
-  /** The account host-registry observer is actively fetching. */
-  readonly registryFetching: boolean;
-  /** The sandbox-list observer is actively fetching. */
-  readonly sandboxListFetching: boolean;
-  /** An errored host or unread-sandbox list observer is actively fetching. */
-  readonly listsRetrying: boolean;
-  /** Cumulative failed reads across active host and unread-sandbox list observers. */
-  readonly listsErrorCount: number;
+  /** Per-source observer state and retry for directory, registry, and sandbox list. */
+  readonly listSources: HostOptionsListSources;
   /** Re-request the host lists and the sandbox list after a failure. */
   readonly retryLists: () => void;
   /** Reference "now" for relative timestamps; ticks once a minute. */
@@ -112,6 +106,22 @@ export interface HostOptions {
   /** This machine's host, as the rows above read it. */
   readonly localHost: LocalHostReading;
 }
+
+export type HostListSourceKey = "directory" | "registry" | "sandboxList";
+
+export interface HostListSourceState {
+  readonly hasData: boolean;
+  readonly isError: boolean;
+  readonly isPending: boolean;
+  readonly fetching: boolean;
+  readonly retrying: boolean;
+  readonly errorCount: number;
+  readonly retry: () => void;
+}
+
+export type HostOptionsListSources = Readonly<
+  Record<HostListSourceKey, HostListSourceState>
+>;
 
 export interface LocalHostReading {
   /** Its process answers on this machine. */
@@ -435,17 +445,11 @@ export function useHostOptions(): HostOptions {
     directoryFailed: directoryQuery.isError,
     listsResolved: lists.resolved && !sandboxesPending,
     listsFailed: lists.failed || sandboxesUnread,
-    ...hostOptionsObserverActivity({
+    ...hostOptionsListControls({
       directoryQuery,
       registryQuery,
       sandboxListQuery,
-      hasSandboxData: sandboxListOutcome.hasData,
     }),
-    retryLists: () => {
-      void directoryQuery.refetch();
-      void registryQuery.refetch();
-      void sandboxListQuery.refetch();
-    },
     nowMs,
     localHost: localHostReading(
       localService,
@@ -468,55 +472,51 @@ function localHostReading(
 }
 
 interface ListQueryObserverState {
+  readonly data: unknown;
   readonly isError: boolean;
-  readonly isLoading: boolean;
+  readonly isPending: boolean;
   readonly fetchStatus: "fetching" | "paused" | "idle";
   readonly errorUpdateCount: number;
+  readonly refetch: () => unknown;
 }
 
-function isListQueryFetching(query: ListQueryObserverState): boolean {
-  return (
-    query.fetchStatus === "fetching" ||
-    (query.fetchStatus !== "paused" && query.isLoading)
-  );
+function isFailedListQueryRetrying(query: ListQueryObserverState): boolean {
+  if (query.fetchStatus !== "fetching") return false;
+  return query.isError || (query.isPending && query.errorUpdateCount > 0);
 }
 
-function listQueryErrorCount(query: ListQueryObserverState): number {
-  return query.errorUpdateCount > 0 ? query.errorUpdateCount : 0;
+function observeListSource(query: ListQueryObserverState): HostListSourceState {
+  return {
+    hasData: query.data !== undefined,
+    isError: query.isError,
+    isPending: query.isPending,
+    fetching: query.fetchStatus === "fetching",
+    retrying: isFailedListQueryRetrying(query),
+    errorCount: query.errorUpdateCount,
+    retry: () => {
+      if (query.fetchStatus !== "fetching") {
+        void query.refetch();
+      }
+    },
+  };
 }
 
-function isFailedListQueryRetrying(
-  query: ListQueryObserverState,
-  countsAsListFailure: boolean,
-): boolean {
-  if (!countsAsListFailure || !isListQueryFetching(query)) return false;
-  return query.isError || listQueryErrorCount(query) > 0;
-}
-
-function hostOptionsObserverActivity(input: {
+function hostOptionsListControls(input: {
   readonly directoryQuery: ListQueryObserverState;
   readonly registryQuery: ListQueryObserverState;
   readonly sandboxListQuery: ListQueryObserverState;
-  readonly hasSandboxData: boolean;
-}): Pick<
-  HostOptions,
-  | "registryFetching"
-  | "sandboxListFetching"
-  | "listsRetrying"
-  | "listsErrorCount"
-> {
-  const { directoryQuery, registryQuery, sandboxListQuery, hasSandboxData } =
-    input;
+}): Pick<HostOptions, "listSources" | "retryLists"> {
+  const listSources: HostOptionsListSources = {
+    directory: observeListSource(input.directoryQuery),
+    registry: observeListSource(input.registryQuery),
+    sandboxList: observeListSource(input.sandboxListQuery),
+  };
   return {
-    registryFetching: isListQueryFetching(registryQuery),
-    sandboxListFetching: isListQueryFetching(sandboxListQuery),
-    listsRetrying:
-      isFailedListQueryRetrying(directoryQuery, true) ||
-      isFailedListQueryRetrying(registryQuery, true) ||
-      isFailedListQueryRetrying(sandboxListQuery, !hasSandboxData),
-    listsErrorCount:
-      listQueryErrorCount(directoryQuery) +
-      listQueryErrorCount(registryQuery) +
-      listQueryErrorCount(sandboxListQuery),
+    listSources,
+    retryLists: () => {
+      listSources.directory.retry();
+      listSources.registry.retry();
+      listSources.sandboxList.retry();
+    },
   };
 }

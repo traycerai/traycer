@@ -215,7 +215,8 @@ export function useHostScope(): SettingsHostScope {
     options,
   });
   const retryLists = (): void => {
-    options.retryLists();
+    if (entry.retryLists !== null) entry.retryLists();
+    else options.retryLists();
     membership.retry();
     entry.retry();
   };
@@ -515,11 +516,10 @@ function settingsMainOptions(input: {
       input.membershipReadFailed ||
       input.entryFailed,
     isLoading:
-      options.isLoading ||
-      input.membershipState === "loading" ||
-      (pendingHostId !== null &&
-        !input.entryFailed &&
-        !input.membershipReadFailed),
+      !(pendingHostId !== null && input.entryFailed) &&
+      (options.isLoading ||
+        input.membershipState === "loading" ||
+        (pendingHostId !== null && !input.membershipReadFailed)),
     retryLists: input.retryLists,
   };
 }

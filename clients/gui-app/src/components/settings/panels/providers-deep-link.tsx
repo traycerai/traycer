@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import type { HostListSourceKey } from "@/components/settings/host-scope/use-host-options";
 import {
   HOST_LISTS_BLOCKER_IDENTITY,
   useSettingsHostEntry,
@@ -109,6 +110,47 @@ export function ProvidersDeepLink(props: {
   );
 }
 
+type SourceFlags = Readonly<Record<HostListSourceKey, boolean>>;
+type SourceCounts = Readonly<Record<HostListSourceKey, number>>;
+
+const NO_SEEN_SOURCES: SourceFlags = {
+  directory: false,
+  registry: false,
+  sandboxList: false,
+};
+
+const LIST_SOURCE_KEYS: readonly HostListSourceKey[] = [
+  "directory",
+  "registry",
+  "sandboxList",
+];
+
+function advanceSeenListSources(
+  seen: SourceFlags,
+  required: readonly HostListSourceKey[],
+  idleErrors: readonly HostListSourceKey[],
+): SourceFlags {
+  let next: Record<HostListSourceKey, boolean> | null = null;
+  for (const key of LIST_SOURCE_KEYS) {
+    if (!seen[key] && required.includes(key) && !idleErrors.includes(key)) {
+      next ??= { ...seen };
+      next[key] = true;
+    }
+  }
+  return next ?? seen;
+}
+
+function hasFreshFailedListSource(
+  failedSources: readonly HostListSourceKey[],
+  seenSources: SourceFlags,
+  currentCounts: SourceCounts,
+  initialCounts: SourceCounts,
+): boolean {
+  return failedSources.some(
+    (key) => seenSources[key] || currentCounts[key] > initialCounts[key],
+  );
+}
+
 /**
  * Resolves the entry itself rather than relying on the Settings sidebar: a
  * phone's section page mounts no host scope, so nothing else would. When a
@@ -130,29 +172,46 @@ function ProvidersDeepLinkPlacing(props: {
   const [observation, setObservation] = useState(() => ({
     identity: entry.refusalIdentity,
     initialRefusalCount: entry.refusalCount,
-    initialListsErrorCount: entry.listsErrorCount,
+    initialSourceErrors: entry.sourceErrorCounts,
+    seenSources: NO_SEEN_SOURCES,
     watching: false,
   }));
   const isListsBlocker = entry.refusalIdentity === HOST_LISTS_BLOCKER_IDENTITY;
+  const seenSources = isListsBlocker
+    ? advanceSeenListSources(
+        observation.seenSources,
+        entry.requiredListSources,
+        entry.idleErrorListSources,
+      )
+    : observation.seenSources;
   const retainsWatching =
     entry.refusalIdentity === null &&
     observation.identity !== HOST_LISTS_BLOCKER_IDENTITY &&
     observation.watching;
-  const current =
-    observation.identity === entry.refusalIdentity
-      ? observation
-      : {
-          ...observation,
-          identity: entry.refusalIdentity,
-          initialRefusalCount: isListsBlocker
-            ? observation.initialListsErrorCount
-            : entry.refusalCount,
-          watching: (!isListsBlocker && !failed) || retainsWatching,
-        };
+  let current = observation;
+  if (observation.identity !== entry.refusalIdentity) {
+    current = {
+      ...observation,
+      identity: entry.refusalIdentity,
+      initialRefusalCount: entry.refusalCount,
+      seenSources,
+      watching: (!isListsBlocker && !failed) || retainsWatching,
+    };
+  } else if (seenSources !== observation.seenSources) {
+    current = { ...observation, seenSources };
+  } else if (!failed && !isListsBlocker && !observation.watching) {
+    current = { ...observation, watching: true };
+  }
   if (current !== observation) setObservation(current);
-  else if (!failed && !isListsBlocker && !current.watching)
-    setObservation({ ...current, watching: true });
-  const { watching, initialRefusalCount } = current;
+  const shouldEnd = isListsBlocker
+    ? entry.retryStatus === null &&
+      hasFreshFailedListSource(
+        entry.failedListSources,
+        current.seenSources,
+        entry.sourceErrorCounts,
+        current.initialSourceErrors,
+      )
+    : current.watching || entry.refusalCount > current.initialRefusalCount;
   const readAgain = useEffectEvent(() => {
     entry.retryStatus?.();
     entry.retryLists?.();
@@ -165,8 +224,8 @@ function ProvidersDeepLinkPlacing(props: {
   });
   useLayoutEffect(() => {
     if (!failed) return;
-    if (watching || entry.refusalCount > initialRefusalCount) endWait();
+    if (shouldEnd) endWait();
     else readAgain();
-  }, [failed, watching, initialRefusalCount, entry.refusalCount]);
+  }, [failed, shouldEnd, entry.refusalIdentity]);
   return <SettingsPageLoading testId="providers-deep-link-pending" />;
 }

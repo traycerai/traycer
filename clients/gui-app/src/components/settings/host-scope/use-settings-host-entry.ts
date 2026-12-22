@@ -22,10 +22,15 @@ import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  isUnenrolledSandboxOption,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
 import {
   useHostOptions,
-  type HostOptions,
+  type HostListSourceKey,
+  type HostListSourceState,
+  type HostOptionsListSources,
 } from "@/components/settings/host-scope/use-host-options";
 import {
   useHostEnvironmentBindings,
@@ -49,7 +54,10 @@ export const HOST_LISTS_BLOCKER_IDENTITY = "host-lists";
 /** Resolves a named entry before letting any Settings host panel read. */
 export function useSettingsHostEntry(): {
   readonly failed: boolean;
-  readonly listsErrorCount: number;
+  readonly requiredListSources: readonly HostListSourceKey[];
+  readonly failedListSources: readonly HostListSourceKey[];
+  readonly idleErrorListSources: readonly HostListSourceKey[];
+  readonly sourceErrorCounts: Readonly<Record<HostListSourceKey, number>>;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
   readonly retryLists: (() => void) | null;
@@ -75,7 +83,11 @@ export function useSettingsHostEntry(): {
   const local = status.picker.localRows.find(
     (row) => row.hostId === targetHostId,
   );
-  const target = scope.hosts.find((host) => host.hostId === targetHostId);
+  const rawTarget = scope.hosts.find((host) => host.hostId === targetHostId);
+  const target =
+    rawTarget !== undefined && !isUnenrolledSandboxOption(rawTarget)
+      ? rawTarget
+      : undefined;
   const queryClient = useQueryClient();
   const subscribe = useQueryEntrySubscribe(statusQueryKeyOf(targetHostId));
   const readStatusState = useCallback((): "ready" | "failed" | "retrying" => {
@@ -116,18 +128,17 @@ export function useSettingsHostEntry(): {
       : [targetHostId],
     targetHostId !== null,
   );
-  const listsLoading =
-    !options.listsResolved || options.isLoading || options.listsRetrying;
-  const listsSettled =
-    options.listsResolved && !options.listsFailed && !listsLoading;
+  const { listSources } = options;
+  const targetMissing = isTargetMissingFromSettledHostLists(
+    target,
+    listSources,
+  );
   const placement = resolveHostBindingPlacement({
     targetHostId,
     target,
     local,
     unread,
-    listsSettled,
-    registryFetching: options.registryFetching,
-    sandboxListFetching: options.sandboxListFetching,
+    listSources,
     bindings,
     viewerId,
   });
@@ -136,7 +147,6 @@ export function useSettingsHostEntry(): {
       placement.candidate,
       placement.readsMembership,
     );
-  const targetMissing = target === undefined && listsSettled;
   const resolved = resolveSettingsHostEntry({
     targetHostId,
     targetMissing,
@@ -145,17 +155,17 @@ export function useSettingsHostEntry(): {
     placement,
     membership,
   });
-  const missingTargetBlocked =
-    targetHostId !== null && target === undefined && !listsSettled;
-  const sandboxSummaryBlocked = isBlockedOnSandboxSummary({
+  const listBlocker = evaluateEntryListBlocker({
     targetHostId,
+    target,
+    lacksCachedSummary: (rawTarget?.sandbox?.summary ?? null) === null,
     targetMissing,
     unread,
     local,
     placement,
     membership,
+    listSources,
   });
-  const listsBlocked = missingTargetBlocked || sandboxSummaryBlocked;
   // Host status, binding and membership arrive independently. The target
   // stays pending until they identify its environment or prove it cannot be
   // placed; an older answer must never complete or abandon a newer request.
@@ -194,9 +204,8 @@ export function useSettingsHostEntry(): {
     bindings,
     placement,
     membership,
-    options,
-    listsLoading,
-    listsBlocked,
+    listSources,
+    listBlocker,
     refusalCount,
     refusalIdentity,
   });
@@ -359,9 +368,7 @@ function resolveHostBindingPlacement(input: {
   readonly target: HostScopeOption | undefined;
   readonly local: LocalPickerRow | undefined;
   readonly unread: boolean;
-  readonly listsSettled: boolean;
-  readonly registryFetching: boolean;
-  readonly sandboxListFetching: boolean;
+  readonly listSources: HostOptionsListSources;
   readonly bindings: HostEnvironmentBindings;
   readonly viewerId: string | null;
 }): HostBindingPlacement {
@@ -377,9 +384,8 @@ function resolveHostBindingPlacement(input: {
   const awaitsSandboxFacts =
     candidate.kind === "personal" &&
     awaitsOwnerPersonalSandboxFacts(target, viewerId, {
-      listsSettled: input.listsSettled,
-      registryFetching: input.registryFetching,
-      sandboxListFetching: input.sandboxListFetching,
+      registry: input.listSources.registry,
+      sandboxList: input.listSources.sandboxList,
     });
   const ownerPersonalSandbox = ownerPersonalSandboxEntry(
     target,
@@ -402,6 +408,128 @@ function resolveHostBindingPlacement(input: {
       !input.unread &&
       settlesViaMembership,
   };
+}
+
+function isHostListPresenceSettled(source: HostListSourceState): boolean {
+  return source.hasData && !source.isError;
+}
+
+function isTargetMissingFromSettledHostLists(
+  target: HostScopeOption | undefined,
+  listSources: HostOptionsListSources,
+): boolean {
+  return (
+    target === undefined &&
+    isHostListPresenceSettled(listSources.directory) &&
+    isHostListPresenceSettled(listSources.registry)
+  );
+}
+
+interface EntryListBlocker {
+  readonly blocked: boolean;
+  readonly requiredSources: readonly HostListSourceKey[];
+  readonly failedSources: readonly HostListSourceKey[];
+}
+
+const NO_LIST_BLOCKER: EntryListBlocker = {
+  blocked: false,
+  requiredSources: [],
+  failedSources: [],
+};
+
+function isSourceFailedIdle(source: HostListSourceState): boolean {
+  return source.isError && !source.fetching;
+}
+
+function missingTargetListBlocker(
+  listSources: HostOptionsListSources,
+  lacksCachedSummary: boolean,
+): EntryListBlocker {
+  const { directory, registry, sandboxList } = listSources;
+  const requiredSources: HostListSourceKey[] = [];
+  if (!isHostListPresenceSettled(directory)) requiredSources.push("directory");
+  if (!isHostListPresenceSettled(registry)) requiredSources.push("registry");
+  const bothAnswered =
+    (directory.hasData || directory.isError) &&
+    (registry.hasData || registry.isError);
+  const retrying =
+    (directory.isError && directory.fetching) ||
+    (registry.isError && registry.fetching);
+  if (!bothAnswered || retrying) {
+    return { blocked: true, requiredSources, failedSources: [] };
+  }
+  const failedSources = requiredSources.filter((key) =>
+    isSourceFailedIdle(listSources[key]),
+  );
+  if (failedSources.length === 0) {
+    return { blocked: true, requiredSources, failedSources };
+  }
+  const retrySources =
+    lacksCachedSummary && !sandboxList.fetching
+      ? [...failedSources, "sandboxList" as const]
+      : failedSources;
+  return { blocked: true, requiredSources: retrySources, failedSources };
+}
+
+function missingSandboxFactSources(
+  target: HostScopeOption,
+): readonly HostListSourceKey[] {
+  const sources: HostListSourceKey[] = [];
+  const owner = target.item?.owner ?? target.entry?.owner;
+  if ((owner === undefined || owner === null) && target.item === null) {
+    sources.push("registry");
+  }
+  if (target.sandbox?.summary === null) {
+    sources.push("sandboxList");
+  }
+  return sources;
+}
+
+function evaluateEntryListBlocker(input: {
+  readonly targetHostId: string | null;
+  readonly target: HostScopeOption | undefined;
+  readonly lacksCachedSummary: boolean;
+  readonly targetMissing: boolean;
+  readonly unread: boolean;
+  readonly local: LocalPickerRow | undefined;
+  readonly placement: HostBindingPlacement;
+  readonly membership: HostsRunningConfiguration;
+  readonly listSources: HostOptionsListSources;
+}): EntryListBlocker {
+  if (input.targetHostId === null || input.targetMissing) {
+    return NO_LIST_BLOCKER;
+  }
+  if (input.target === undefined) {
+    return missingTargetListBlocker(
+      input.listSources,
+      input.lacksCachedSummary,
+    );
+  }
+  if (
+    !isBlockedOnSandboxSummary({
+      targetHostId: input.targetHostId,
+      targetMissing: input.targetMissing,
+      unread: input.unread,
+      local: input.local,
+      placement: input.placement,
+      membership: input.membership,
+    })
+  ) {
+    return NO_LIST_BLOCKER;
+  }
+  const requiredSources = missingSandboxFactSources(input.target);
+  const failedSources = requiredSources.filter((key) =>
+    isSourceFailedIdle(input.listSources[key]),
+  );
+  return { blocked: true, requiredSources, failedSources };
+}
+
+function retryRequiredListSources(
+  listSources: HostOptionsListSources,
+  requiredSources: readonly HostListSourceKey[],
+): void {
+  const retries = new Set(requiredSources.map((key) => listSources[key].retry));
+  for (const retry of retries) retry();
 }
 
 function isBlockedOnSandboxSummary(input: {
@@ -431,6 +559,12 @@ function isBlockedOnSandboxSummary(input: {
   );
 }
 
+const LIST_SOURCE_KEYS: readonly HostListSourceKey[] = [
+  "directory",
+  "registry",
+  "sandboxList",
+];
+
 function buildEntryFailureReading(input: {
   readonly targetHostId: string | null;
   readonly bindings: HostEnvironmentBindings;
@@ -438,17 +572,16 @@ function buildEntryFailureReading(input: {
   readonly membership: HostsRunningConfiguration & {
     readonly retry: () => void;
   };
-  readonly options: Pick<
-    HostOptions,
-    "listsResolved" | "listsFailed" | "listsErrorCount" | "retryLists"
-  >;
-  readonly listsLoading: boolean;
-  readonly listsBlocked: boolean;
+  readonly listSources: HostOptionsListSources;
+  readonly listBlocker: EntryListBlocker;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
 }): {
   readonly failed: boolean;
-  readonly listsErrorCount: number;
+  readonly requiredListSources: readonly HostListSourceKey[];
+  readonly failedListSources: readonly HostListSourceKey[];
+  readonly idleErrorListSources: readonly HostListSourceKey[];
+  readonly sourceErrorCounts: Readonly<Record<HostListSourceKey, number>>;
   readonly refusalCount: number;
   readonly refusalIdentity: string | null;
   readonly retryLists: (() => void) | null;
@@ -459,29 +592,37 @@ function buildEntryFailureReading(input: {
     bindings,
     placement,
     membership,
-    options,
-    listsBlocked,
+    listSources,
+    listBlocker,
   } = input;
   const bindingFailed =
     targetHostId !== null && bindings.failedHostIds.includes(targetHostId);
   const membershipFailed =
     placement.readsMembership && membership.state === "failed";
   const listsEntryFailed =
-    listsBlocked &&
-    options.listsResolved &&
-    options.listsFailed &&
-    !input.listsLoading;
+    listBlocker.blocked && listBlocker.failedSources.length > 0;
   return {
     failed:
       targetHostId !== null &&
       (bindingFailed || membershipFailed || listsEntryFailed),
-    listsErrorCount: options.listsErrorCount,
-    refusalCount: listsBlocked ? options.listsErrorCount : input.refusalCount,
+    requiredListSources: listBlocker.requiredSources,
+    failedListSources: listBlocker.failedSources,
+    idleErrorListSources: LIST_SOURCE_KEYS.filter((key) =>
+      isSourceFailedIdle(listSources[key]),
+    ),
+    sourceErrorCounts: {
+      directory: listSources.directory.errorCount,
+      registry: listSources.registry.errorCount,
+      sandboxList: listSources.sandboxList.errorCount,
+    },
+    refusalCount: input.refusalCount,
     refusalIdentity:
-      listsBlocked && targetHostId !== null
+      listBlocker.blocked && targetHostId !== null
         ? HOST_LISTS_BLOCKER_IDENTITY
         : input.refusalIdentity,
-    retryLists: listsEntryFailed ? options.retryLists : null,
+    retryLists: listsEntryFailed
+      ? () => retryRequiredListSources(listSources, listBlocker.requiredSources)
+      : null,
     retry: () => {
       if (bindingFailed) bindings.retryFailed();
       if (membershipFailed) membership.retry();

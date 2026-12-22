@@ -236,10 +236,15 @@ export function isOwnerPersonalSandbox(
   );
 }
 
-export interface OwnerPersonalSandboxFactReadiness {
-  readonly listsSettled: boolean;
-  readonly registryFetching: boolean;
-  readonly sandboxListFetching: boolean;
+interface PersonalSandboxFactSourceReadiness {
+  readonly hasData: boolean;
+  readonly isError: boolean;
+  readonly fetching: boolean;
+}
+
+interface OwnerPersonalSandboxFactReadiness {
+  readonly registry: PersonalSandboxFactSourceReadiness;
+  readonly sandboxList: PersonalSandboxFactSourceReadiness;
 }
 
 function eligiblePersonalSandbox(
@@ -259,11 +264,6 @@ function eligiblePersonalSandbox(
   return sandbox;
 }
 
-/**
- * Whether `host` still awaits an unread or in-flight host-registry owner or
- * sandbox-list summary that could settle it as the signed-in person's own
- * personal agent sandbox.
- */
 function personalSandboxOwnerStatus(
   host: HostScopeOption,
   viewerId: string,
@@ -277,12 +277,16 @@ function personalSandboxOwnerStatus(
 
 function factStillPending(
   missing: boolean,
-  listsSettled: boolean,
-  sourceFetching: boolean,
+  source: PersonalSandboxFactSourceReadiness,
 ): boolean {
-  return missing && (!listsSettled || sourceFetching);
+  return missing && (!source.hasData || source.isError || source.fetching);
 }
 
+/**
+ * Whether `host` still awaits an unread, failed, or in-flight host-registry
+ * owner or sandbox-list summary that could settle it as the signed-in person's
+ * own personal agent sandbox.
+ */
 export function awaitsOwnerPersonalSandboxFacts(
   host: HostScopeOption | undefined,
   viewerId: string | null,
@@ -293,15 +297,7 @@ export function awaitsOwnerPersonalSandboxFacts(
   const ownerStatus = personalSandboxOwnerStatus(host, viewerId);
   if (ownerStatus === "foreign") return false;
   return (
-    factStillPending(
-      ownerStatus === "missing",
-      readiness.listsSettled,
-      readiness.registryFetching,
-    ) ||
-    factStillPending(
-      sandbox.summary === null,
-      readiness.listsSettled,
-      readiness.sandboxListFetching,
-    )
+    factStillPending(ownerStatus === "missing", readiness.registry) ||
+    factStillPending(sandbox.summary === null, readiness.sandboxList)
   );
 }
