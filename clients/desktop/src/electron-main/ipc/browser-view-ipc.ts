@@ -1,3 +1,4 @@
+import { showOpenDialog } from "../app/open-dialog";
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
 import {
@@ -2193,9 +2194,11 @@ export function registerBrowserViewIpc(
             { name: "All files", extensions: ["*"] },
           ],
         };
-        const result = isElectronBrowserWindow(parentWindow)
-          ? await dialog.showOpenDialog(parentWindow, options)
-          : await dialog.showOpenDialog(options);
+        const result = await showOpenDialog(
+          "login",
+          isElectronBrowserWindow(parentWindow) ? parentWindow : undefined,
+          options,
+        );
         const picked = result.canceled ? undefined : result.filePaths[0];
         if (picked === undefined) return null;
         const path = normalizePickedFilePath(picked);
