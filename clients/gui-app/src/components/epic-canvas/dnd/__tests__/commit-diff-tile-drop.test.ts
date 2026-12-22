@@ -1,0 +1,135 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DIFF_TILE_DND_TYPE,
+  readEpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { commitResolvedCanvasDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
+import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
+import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type {
+  EpicCanvasTileRef,
+  EpicNodeRef,
+  SnapshotDiffTileRef,
+} from "@/stores/epics/canvas/types";
+
+const EPIC_ID = "epic-diff-drop";
+
+const CHAT_TILE: EpicNodeRef = {
+  id: "chat-1",
+  instanceId: "chat-instance",
+  type: "chat",
+  name: "Chat",
+  hostId: "host-1",
+};
+
+const SPEC_TILE: EpicNodeRef = {
+  id: "spec-1",
+  instanceId: "spec-instance",
+  type: "spec",
+  name: "Spec",
+  hostId: "host-1",
+};
+
+/** A new instance of one changed file's diff, as each render of a chat row mints. */
+function changedFileDiff(): SnapshotDiffTileRef {
+  return makeSnapshotCumulativeDiffTile({
+    hostId: "host-1",
+    chatId: CHAT_TILE.id,
+    filePath: "/repo/src/app.ts",
+  });
+}
+
+function canvasFor(tabId: string) {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) throw new Error(`canvas missing for ${tabId}`);
+  return canvas;
+}
+
+/** `left` in one pane and `right` in a second one beside it, which is in front. */
+function openSideBySide(left: EpicCanvasTileRef, right: EpicCanvasTileRef) {
+  const canvasStore = useEpicCanvasStore.getState();
+  const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+  canvasStore.openTileInTab(tabId, left);
+  canvasStore.splitPaneWithNode(
+    tabId,
+    collectPanes(canvasFor(tabId).root)[0].id,
+    "right",
+    right,
+  );
+  const [leftPane, rightPane] = collectPanes(canvasFor(tabId).root);
+  return { tabId, leftPaneId: leftPane.id, rightPaneId: rightPane.id };
+}
+
+/** Drops the dragged diff in the middle of `paneId`, which holds one tab. */
+function dropOnPane(tabId: string, paneId: string, tile: SnapshotDiffTileRef) {
+  const source = readEpicCanvasDragSourceData({
+    kind: DIFF_TILE_DND_TYPE,
+    epicId: EPIC_ID,
+    viewTabId: tabId,
+    tile,
+  });
+  if (source === null) throw new Error("the drag payload was refused");
+  const navigateNested = vi.fn<NavigateNestedFocus>(
+    (_epicId, _tabId, prepare) => prepare(),
+  );
+  const committed = commitResolvedCanvasDrop(
+    {
+      source,
+      target: {
+        kind: "artifact-tab-group-body",
+        viewTabId: tabId,
+        groupId: paneId,
+        tabCount: 1,
+      },
+      preview: {
+        kind: "artifact-tab-group-body",
+        groupId: paneId,
+        position: "center",
+      },
+    },
+    navigateNested,
+  );
+  expect(committed).toBe(true);
+  return navigateNested;
+}
+
+beforeEach(() => {
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+describe("dropping a changed file's diff", () => {
+  it("opens it in the pane it is dropped on", () => {
+    const { tabId, leftPaneId } = openSideBySide(CHAT_TILE, SPEC_TILE);
+    const dragged = changedFileDiff();
+
+    dropOnPane(tabId, leftPaneId, dragged);
+
+    const canvas = canvasFor(tabId);
+    expect(
+      collectPanes(canvas.root).map((pane) =>
+        pane.tabInstanceIds.map(
+          (instanceId) => canvas.tilesByInstanceId[instanceId]?.id,
+        ),
+      ),
+    ).toEqual([[CHAT_TILE.id, dragged.id], [SPEC_TILE.id]]);
+  });
+
+  it("moves the one already open to the drop pane and brings it to the front", () => {
+    const open = changedFileDiff();
+    const { tabId, rightPaneId } = openSideBySide(open, CHAT_TILE);
+
+    const navigateNested = dropOnPane(tabId, rightPaneId, changedFileDiff());
+
+    // This target writes the route. With none, the route stays on the chat,
+    // which comes back in front of the moved tab.
+    expect(navigateNested).toHaveLastReturnedWith({
+      paneId: rightPaneId,
+      tileInstanceId: open.instanceId,
+    });
+    expect(
+      collectPanes(canvasFor(tabId).root).map((pane) => pane.tabInstanceIds),
+    ).toEqual([[CHAT_TILE.instanceId, open.instanceId]]);
+  });
+});

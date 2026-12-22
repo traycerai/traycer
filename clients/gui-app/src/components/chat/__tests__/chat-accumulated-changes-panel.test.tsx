@@ -11,6 +11,18 @@ import {
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  disposeArtifactEpicSessions,
+  PAGE_PROJECTION,
+  withArtifactEpicSession,
+} from "@/components/chat/segments/__tests__/artifact-epic-session";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
   expectFocusRingInset,
   expectScrollableDialogLayout,
 } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
@@ -613,6 +625,73 @@ describe("<ChatAccumulatedChangesPanel /> attached to the open pill", () => {
         name: "Undo changes to /repo/src/app.ts",
       }),
     ).toBeNull();
+  });
+});
+
+describe("<ChatAccumulatedChangesPanel /> dragging an artifact's title", () => {
+  afterEach(() => {
+    cleanup();
+    disposeArtifactEpicSessions();
+  });
+
+  it.each([
+    {
+      outcome: "drags the artifact from a task's view tab",
+      viewTabId: "view-1",
+      carried: [
+        [
+          {
+            kind: CHAT_ARTIFACT_DND_TYPE,
+            epicId: "epic-1",
+            viewTabId: "view-1",
+            artifact: {
+              id: "page-1",
+              type: "html",
+              name: "Checkout",
+              hostId: "host-1",
+            },
+          },
+        ],
+      ],
+      cursor: "cursor-grab",
+    },
+    {
+      outcome: "does not drag with no owning view tab",
+      viewTabId: null,
+      carried: [],
+      cursor: "cursor-pointer",
+    },
+  ])("$outcome", ({ viewTabId, carried, cursor }) => {
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    const page: AccumulatedChangeRow = {
+      ...fileChange("/repo/artifacts/checkout.html"),
+      artifact: { artifactId: "page-1", kind: "html", title: "Checkout" },
+    };
+    render(
+      <DragSurface onDrag={onDrag}>
+        <EpicViewTabContext value={viewTabId}>
+          {withArtifactEpicSession(
+            [{ ...PAGE_PROJECTION, layout: "file" }],
+            <TooltipProvider delayDuration={0}>
+              <ChatDiffTargetContext.Provider value={null}>
+                <ChatAccumulatedChangesPanel
+                  restore={baseRestore([page], null)}
+                  separated={false}
+                  scrollRegionMaxHeightClass="max-h-96"
+                />
+              </ChatDiffTargetContext.Provider>
+            </TooltipProvider>,
+          )}
+        </EpicViewTabContext>
+      </DragSurface>,
+    );
+    fireEvent.click(summary());
+    const title = screen.getByRole("button", { name: "Checkout" });
+    expect(title.classList).toContain(cursor);
+
+    dragWithMouse(title, document.body);
+
+    expect(onDrag.mock.calls).toEqual(carried);
   });
 });
 
