@@ -15,6 +15,10 @@ import type {
 } from "./selection-authority-ipc";
 
 export const RunnerHostInvoke = {
+  connectorAttemptSave: "runnerHost:connectorAttempt:save",
+  connectorAttemptRemove: "runnerHost:connectorAttempt:remove",
+  connectorAttemptRestore: "runnerHost:connectorAttempt:restore",
+  verifyHostKey: "runnerHost:hostKeyPin:verify",
   hostPqKeySignalsSnapshot: "runnerHost:hostKeyPin:pqSignalsSnapshot",
   sandboxArtifactRegister: "runnerHost:sandboxArtifact:register",
   sandboxArtifactUnregister: "runnerHost:sandboxArtifact:unregister",
@@ -541,6 +545,7 @@ export const RunnerHostEvent = {
   sandboxArtifactCancel: "runnerHost:event:sandboxArtifact:cancel",
   sandboxArtifactRequest: "runnerHost:event:sandboxArtifact:request",
   authCallback: "runnerHost:event:authCallback",
+  connectorReturnAvailable: "runnerHost:event:connectorReturnAvailable",
   // Credentials-file change broadcast (tech plan §3/§4). Fired by the main
   // `FileTokenStore`'s owned watcher on every observed change (external writes
   // AND self-writes) so each renderer's reconcile worker re-reads the file. The
@@ -576,7 +581,6 @@ export const RunnerHostEvent = {
     "runnerHost:event:notificationForegroundDisplay",
   trayEpicSelected: "runnerHost:event:trayEpicSelected",
   quitRequested: "runnerHost:event:quitRequested",
-  releaseUnsyncedExitFence: "runnerHost:event:releaseUnsyncedExitFence",
   quitRequestWithdrawn: "runnerHost:event:quitRequestWithdrawn",
   appUpdateInstallRequested: "runnerHost:event:appUpdateInstallRequested",
   getFreshUnsyncedSnapshot: "runnerHost:event:getFreshUnsyncedSnapshot",
@@ -734,6 +738,9 @@ export const RunnerHostEvent = {
 export const RunnerHostSync = {
   authnBaseUrl: "runnerHost:sync:authnBaseUrl",
   authRedirectUri: "runnerHost:sync:authRedirectUri",
+  connectorReturnScheme: "runnerHost:sync:connectorReturnScheme",
+  connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
+  takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
   windowId: "runnerHost:sync:windowId",
   sentryRendererDsn: "runnerHost:sync:sentryRendererDsn",
   // The attach generation for this preload load, allocated ENGINE-side (the

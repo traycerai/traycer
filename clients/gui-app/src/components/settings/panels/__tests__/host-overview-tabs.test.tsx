@@ -118,12 +118,43 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   >()),
   useCloudChatViewerId: () => cloudReads.viewerId,
 }));
-vi.mock(
-  "@/hooks/environment/use-environment-cloud",
-  async (importOriginal) => ({
-    ...(await importOriginal<
+vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
+  const original =
+    await importOriginal<
       typeof import("@/hooks/environment/use-environment-cloud")
-    >()),
+    >();
+  const { useQuery } = await import("@tanstack/react-query");
+  return {
+    ...original,
+    useEnvironmentCloudOwnRead: (call: {
+      readonly params: { readonly environmentId: string };
+      readonly cacheKeyIdentity: readonly string[];
+      readonly enabled: boolean;
+    }) => {
+      const { environmentId } = call.params;
+      return useQuery({
+        queryKey: original.environmentCloudQuery(
+          "environment.host.list",
+          { environmentId },
+          cloudReads.viewerId,
+          call.cacheKeyIdentity,
+        ).queryKey,
+        queryFn: async () => {
+          cloudReads.listRequests.push(environmentId);
+          const { park } = cloudReads;
+          if (park?.environmentId === environmentId) {
+            park.entered.resolve();
+            await park.gate;
+          }
+          const host = cloudReads.environments[environmentId].hosts.find(
+            (row) => row.hostId === call.cacheKeyIdentity[1],
+          );
+          return host === undefined ? null : selectedVariables(host);
+        },
+        enabled: call.enabled && cloudReads.authorized,
+        gcTime: Infinity,
+      });
+    },
     useEnvironmentCloudOperation:
       () =>
       () =>
@@ -139,36 +170,6 @@ vi.mock(
         const { secrets, removed } = cloudReads.environments[environmentId];
         return Promise.resolve({ secrets, removed });
       },
-  }),
-);
-vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
-  const { useQuery } = await import("@tanstack/react-query");
-  const { environmentCloudQuery } =
-    await import("@/hooks/environment/use-environment-cloud");
-  return {
-    useConfigurationHostListQuery: (call: {
-      readonly environmentId: string;
-      readonly enabled: boolean;
-    }) =>
-      useQuery({
-        queryKey: environmentCloudQuery(
-          "environment.host.list",
-          { environmentId: call.environmentId },
-          cloudReads.viewerId,
-          [],
-        ).queryKey,
-        queryFn: async () => {
-          cloudReads.listRequests.push(call.environmentId);
-          const { park } = cloudReads;
-          if (park?.environmentId === call.environmentId) {
-            park.entered.resolve();
-            await park.gate;
-          }
-          return { hosts: cloudReads.environments[call.environmentId].hosts };
-        },
-        enabled: call.enabled && cloudReads.authorized,
-        gcTime: Infinity,
-      }),
   };
 });
 
@@ -198,6 +199,7 @@ import type {
   EnvironmentSecretsListResponseV12,
   EnvironmentSecretV12,
 } from "@traycer/protocol/host/environment-schemas";
+import type { HostVariables } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
@@ -441,12 +443,26 @@ function renderPanelPersistent(): PersistentPanel {
   };
 }
 
+function selectedVariables(host: EnvironmentHostRecordV12): HostVariables {
+  return {
+    hostId: host.hostId,
+    kind: host.kind,
+    hasLocalRow: host.hasLocalRow,
+    variableNames: host.applied
+      .filter(
+        (item) =>
+          item.state === "applied" && item.itemKey.startsWith("variable:"),
+      )
+      .map((item) => item.itemKey.slice("variable:".length)),
+  };
+}
+
 function membershipKey(environmentId: string): readonly unknown[] {
   return environmentCloudQuery(
     "environment.host.list",
     { environmentId },
     cloudReads.viewerId,
-    [],
+    ["variables", "host-a"],
   ).queryKey;
 }
 
@@ -1787,13 +1803,9 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     it("withholds the names at once when another team is picked while its membership is pending", async () => {
       const { bound, view, body, seen } = await visitTeam();
       const key = membershipKey(TRANSFERRED.environmentId);
-      const destination = Promise.withResolvers<{
-        hosts: EnvironmentHostRecordV12[];
-      }>();
-      const cached = {
-        hosts: cloudReads.environments[TRANSFERRED.environmentId].hosts,
-      };
-      view.queryClient.setQueryData(key, cached);
+      const destination = Promise.withResolvers<HostVariables | null>();
+      const [cached] = cloudReads.environments[TRANSFERRED.environmentId].hosts;
+      view.queryClient.setQueryData(key, selectedVariables(cached));
       const pending = view.queryClient.fetchQuery({
         queryKey: key,
         queryFn: () => destination.promise,
@@ -1818,7 +1830,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
       view.rerender();
       expect(view.queryClient.getQueryState(key)?.fetchStatus).toBe("fetching");
       expectOldNamesWithheld(body, seen);
-      destination.resolve({ hosts: [] });
+      destination.resolve(null);
       await pending;
     });
 
@@ -2024,7 +2036,7 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
         ...named("LIVE_KEY", variable),
         hosts: [row],
       };
-      view.queryClient.setQueryData(key, { hosts: [row] });
+      view.queryClient.setQueryData(key, selectedVariables(row));
     };
     report("OLD_VAR", 1);
     await waitForBinding(view, 0);

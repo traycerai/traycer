@@ -113,18 +113,18 @@ function refOf(
   };
 }
 
-function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
+function matchesSnapshotRow(
+  ref: ChatRecordRef,
+  row: ChatRecordRefRow,
+  publicIdStated: boolean,
+): boolean {
   return (
-    a.chatId === b.chatId &&
-    a.ownerUserId === b.ownerUserId &&
-    a.hostId === b.hostId &&
-    a.ownerEpoch === b.ownerEpoch &&
-    a.title === b.title &&
-    a.publicId === b.publicId &&
-    a.pendingMove === b.pendingMove &&
-    a.listedHarnessId === b.listedHarnessId &&
-    a.runSettingsSummary === b.runSettingsSummary &&
-    a.deltaSeq === b.deltaSeq
+    ref.ownerEpoch === row.ownerEpoch &&
+    ref.title === row.title &&
+    ref.publicId === (publicIdStated ? row.publicId : undefined) &&
+    ref.pendingMove === row.pendingMove &&
+    ref.runSettingsSummary === row.runSettingsSummary &&
+    ref.deltaSeq === null
   );
 }
 
@@ -143,45 +143,87 @@ export function chatRecordRefsFromSnapshot(
   issuedAtSeq: number | null,
   publicIdStated: boolean,
 ): ChatRecordRefs {
-  const newer = (seq: number | null): boolean =>
-    seq !== null && issuedAtSeq !== null && seq > issuedAtSeq;
-  const removedAt: Record<string, ChatRecordRefRemoval> = {};
-  for (const [key, removal] of Object.entries(held.removedAt)) {
-    if (newer(removal.seq)) removedAt[key] = removal;
-  }
-  const byKey: Record<string, ChatRecordRef> = {};
-  for (const [key, ref] of Object.entries(held.byKey)) {
-    if (newer(ref.deltaSeq)) byKey[key] = ref;
-  }
+  const batch = chatRecordRefBatch(held, issuedAtSeq, publicIdStated);
   for (const row of rows) {
     if (row.ownerEpoch === null) continue;
-    const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
-    const rank = chatRecordWatermarkRank(row.ownerEpoch);
-    if (
-      Object.hasOwn(byKey, key) &&
-      rank <= chatRecordWatermarkRank(byKey[key].ownerEpoch)
-    ) {
-      continue;
-    }
-    if (Object.hasOwn(removedAt, key) && rank <= removedAt[key].watermark) {
-      continue;
-    }
-    if (
-      Object.hasOwn(held.byKey, key) &&
-      rank < chatRecordWatermarkRank(held.byKey[key].ownerEpoch)
-    ) {
-      byKey[key] = held.byKey[key];
-      continue;
-    }
-    byKey[key] = refOf(row, row.ownerEpoch, publicIdStated, null);
+    batch.add(
+      row,
+      chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
+    );
   }
-  const next: ChatRecordRefs = {
-    byKey,
-    removedAt,
-    seq: held.seq,
-    viewerGeneration: held.viewerGeneration,
+  return batch.result();
+}
+
+/** The combined snapshot passes the same qualified key to every table. */
+export function chatRecordRefBatch(
+  held: ChatRecordRefs,
+  issuedAtSeq: number | null,
+  publicIdStated: boolean,
+) {
+  const newer = (seq: number | null): boolean =>
+    seq !== null && issuedAtSeq !== null && seq > issuedAtSeq;
+  let removedAt: Record<string, ChatRecordRefRemoval> | null = null;
+  for (const key in held.removedAt) {
+    if (!Object.hasOwn(held.removedAt, key) || newer(held.removedAt[key].seq))
+      continue;
+    removedAt ??= { ...held.removedAt };
+    delete removedAt[key];
+  }
+  const removals = removedAt ?? held.removedAt;
+  const keys = Object.keys(held.byKey);
+  // Keep stream writes that raced this read ahead of the snapshot's rows.
+  // An in-order restatement needs neither a new table nor a set of all keys.
+  let seen: Set<string> | null = null;
+  if (issuedAtSeq !== null && held.seq > issuedAtSeq) {
+    seen = new Set(keys.filter((key) => newer(held.byKey[key].deltaSeq)));
+  }
+  let matched = 0;
+  const changed = new Map<string, ChatRecordRef>();
+  return {
+    held,
+    add(row: ChatRecordRefRow, key: string): void {
+      if (row.ownerEpoch === null) return;
+      const rank = chatRecordWatermarkRank(row.ownerEpoch);
+      if (Object.hasOwn(removals, key) && rank <= removals[key].watermark)
+        return;
+      const previous = Object.hasOwn(held.byKey, key)
+        ? held.byKey[key]
+        : undefined;
+      if (seen === null && keys[matched] === key) {
+        matched += 1;
+      } else {
+        seen ??= new Set(keys.slice(0, matched));
+        if (seen.has(key)) {
+          const current = changed.get(key) ?? previous;
+          if (
+            current !== undefined &&
+            rank <= chatRecordWatermarkRank(current.ownerEpoch)
+          )
+            return;
+        }
+        seen.add(key);
+      }
+      if (
+        previous !== undefined &&
+        (rank < chatRecordWatermarkRank(previous.ownerEpoch) ||
+          matchesSnapshotRow(previous, row, publicIdStated))
+      ) {
+        return;
+      }
+      changed.set(key, refOf(row, row.ownerEpoch, publicIdStated, null));
+    },
+    result(): ChatRecordRefs {
+      if (changed.size === 0 && (seen?.size ?? matched) === keys.length) {
+        return removedAt === null ? held : { ...held, removedAt };
+      }
+      const byKey: Record<string, ChatRecordRef> = {};
+      const retained =
+        seen ?? (matched === keys.length ? keys : keys.slice(0, matched));
+      for (const key of retained)
+        byKey[key] = changed.get(key) ?? held.byKey[key];
+      return { ...held, byKey, removedAt: removals };
+    },
   };
-  return sameRefs(held, next) ? held : next;
 }
 
 /** A stream upsert's own row, stated at the stream's negotiated minor. */
@@ -262,29 +304,4 @@ export function applyChatRecordRefRemoval(
     seq,
     viewerGeneration: held.viewerGeneration,
   };
-}
-
-function sameRefs(a: ChatRecordRefs, b: ChatRecordRefs): boolean {
-  if (a.seq !== b.seq || a.viewerGeneration !== b.viewerGeneration) {
-    return false;
-  }
-  const aKeys = Object.keys(a.byKey);
-  const bKeys = Object.keys(b.byKey);
-  if (aKeys.length !== bKeys.length) return false;
-  for (const key of bKeys) {
-    if (!Object.hasOwn(a.byKey, key) || !sameRef(a.byKey[key], b.byKey[key])) {
-      return false;
-    }
-  }
-  const aRemoved = Object.keys(a.removedAt);
-  const bRemoved = Object.keys(b.removedAt);
-  return (
-    aRemoved.length === bRemoved.length &&
-    bRemoved.every(
-      (key) =>
-        Object.hasOwn(a.removedAt, key) &&
-        a.removedAt[key].seq === b.removedAt[key].seq &&
-        a.removedAt[key].watermark === b.removedAt[key].watermark,
-    )
-  );
 }

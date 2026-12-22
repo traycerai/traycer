@@ -1,3 +1,4 @@
+import { createStore } from "zustand";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
   act,
@@ -653,7 +654,7 @@ vi.mock(
 // suite's eager hover-card mock mounts that card on every agent row. Keep the
 // list empty because this fixture has no host binding for the real query.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: undefined }),
+  useSandboxRow: () => undefined,
 }));
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -1121,7 +1122,7 @@ function fakeEpicStoreState() {
     chatPublicationRedirectRevisionSupported:
       testState.chatPublicationRedirectRevisionSupported,
     chatPublicationTargetCoverage: [],
-    chatRecordListAnswerSequence: 0,
+    chatRecordListAnswerSequence: createStore<number>(() => 0),
     recordChatPublicationRedirectRevision: () => undefined,
     // The list's sort-clock override reads the record heads, which these
     // fixtures still publish none of, so the override stays empty and every

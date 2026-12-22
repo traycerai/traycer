@@ -118,7 +118,7 @@ describe("useProvidersRefreshPackDiscovery response budget", () => {
 
   it("budgets for a joined full-set tick and the deferred keyring load", () => {
     // The internal mirror reads the managed pack count from PROVIDERS.json.
-    const MANAGED_PACK_COUNT = 18;
+    const MANAGED_PACK_COUNT = 19;
     const SIGNED_READS_PER_PACK = 2; // generation pointer and channel head
     const REQUESTS_PER_SIGNED_READ = 2; // object and detached signature
     const REGISTRY_METADATA_TIMEOUT_MS = 10_000;

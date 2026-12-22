@@ -30,7 +30,10 @@ import {
   SandboxStopDialog,
   SandboxSuspendDialog,
 } from "@/components/hosts/sandbox-confirm-dialogs";
-import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
+import {
+  useOpenAutomationTerminal,
+  type AutomationTerminalControls,
+} from "@/components/settings/panels/use-open-automation-terminal";
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
 import { sandboxCardActions } from "@/components/hosts/sandbox-card-model";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
@@ -42,6 +45,7 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
+  suspendTarget,
   useSandboxOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -146,31 +150,54 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
       />
     );
   }
-  return (
+  const settingsFailure =
+    props.settingsFailed || props.summary.guestConfigured === false;
+  return props.summary.kind === "automation" ? (
+    <AutomationsLifecycleRowActions
+      {...props}
+      settingsFailure={settingsFailure}
+    />
+  ) : (
     <SandboxLifecycleRowActions
       {...props}
-      settingsFailure={
-        props.settingsFailed || props.summary.guestConfigured === false
-      }
+      settingsFailure={settingsFailure}
+      automationTerminal={null}
     />
   );
 }
 
-function useRowAutomationTerminal(
-  summary: SandboxSummary,
-  configuration: SandboxPageConfiguration,
-) {
-  return useOpenAutomationTerminal({
+/** Only an Automations row holds the Automations reads and its retry claim. */
+function AutomationsLifecycleRowActions(
+  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+): ReactNode {
+  const { summary, configuration } = props;
+  const automationTerminal = useOpenAutomationTerminal({
     existing: {
       hostId: summary.hostId,
       sandboxId: summary.id,
       awake: summary.state === "awake",
     },
     teamEnvironmentId:
-      summary.kind === "automation" && configuration.kind === "team"
-        ? summary.environmentId
-        : null,
+      configuration.kind === "team" ? summary.environmentId : null,
   });
+  // Another client may start this pod and see it fail again before we
+  // ever see it awake. Only a Retry during this failure owns an alert.
+  const failedPod = summary.state === "failed" ? summary.id : null;
+  const [retriedPod, setRetriedPod] = useState<string | null>(null);
+  if (retriedPod !== null && retriedPod !== failedPod) setRetriedPod(null);
+  return (
+    <SandboxLifecycleRowActions
+      {...props}
+      automationTerminal={{
+        ...automationTerminal,
+        retry: () => {
+          automationTerminal.retry();
+          setRetriedPod(failedPod);
+        },
+        failure: retriedPod === null ? null : automationTerminal.failure,
+      }}
+    />
+  );
 }
 
 /**
@@ -210,7 +237,10 @@ function useRegistryState(hostId: string): HostSandboxState | null {
 }
 
 function SandboxLifecycleRowActions(
-  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+  props: SandboxRowActionsProps & {
+    readonly settingsFailure: boolean;
+    readonly automationTerminal: AutomationTerminalControls | null;
+  },
 ): ReactNode {
   const { summary, configuration } = props;
   const name = sandboxRowName(summary, props.pod);
@@ -226,10 +256,7 @@ function SandboxLifecycleRowActions(
   const openLink = useOpenLink();
   const runnerHost = useRunnerHost();
   const openOnLanding = useOpenSandboxOnLanding();
-  const openAutomationTerminal = useRowAutomationTerminal(
-    summary,
-    configuration,
-  );
+  const openAutomationTerminal = props.automationTerminal;
   const registryState = useRegistryState(summary.hostId);
   const actions = settingsRowActions(props);
   const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
@@ -258,7 +285,7 @@ function SandboxLifecycleRowActions(
     repair.isPending ||
     repairGuestSetup.isPending ||
     applyingOperation === "pending" ||
-    openAutomationTerminal.starting;
+    openAutomationTerminal?.starting === true;
 
   // A team wake no longer asks first: its payer is said where it is picked.
   const wake = (pressed: SandboxLifecycleVerb): void => {
@@ -276,13 +303,13 @@ function SandboxLifecycleRowActions(
         "account",
         null,
       ),
-    retry: () => openAutomationTerminal.retry(),
+    retry: () => openAutomationTerminal?.retry(),
     "retry-applying": () => repair.mutate({}),
     "repair-setup": () => repairGuestSetup.mutate({}),
     "open-tab": () =>
       openOnLanding(summary, configuration, { terminal: false }),
     "open-terminal": () =>
-      summary.kind === "automation"
+      openAutomationTerminal !== null
         ? openAutomationTerminal.run()
         : openOnLanding(summary, configuration, { terminal: true }),
   };
@@ -298,11 +325,10 @@ function SandboxLifecycleRowActions(
 
   return (
     <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-      {openAutomationTerminal.failure ? (
-        <p role="alert" className="text-ui-xs text-destructive">
-          {openAutomationTerminal.failure}
-        </p>
-      ) : null}
+      <AutomationRetryFailure
+        terminal={openAutomationTerminal}
+        offered={offered("retry")}
+      />
       <SettingsApplyFailure operation={applyingOperation} name={name} />
       {giveAnother === null ? null : (
         <Button
@@ -388,6 +414,7 @@ function SandboxLifecycleRowActions(
         run={run}
       />
       <SandboxOperationFailure
+        suspendTarget={suspendTarget(summary, offered("suspend"))}
         sandboxId={summary.id}
         name={name}
         configuration={props.credits ?? undefined}
@@ -608,6 +635,19 @@ function useChooseAnotherHost(): () => void {
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);
   };
+}
+
+function AutomationRetryFailure(props: {
+  readonly terminal: AutomationTerminalControls | null;
+  readonly offered: boolean;
+}): ReactNode {
+  const failure = props.terminal?.failure ?? null;
+  if (!props.offered || failure === null) return null;
+  return (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {failure}
+    </p>
+  );
 }
 
 function SettingsApplyFailure(props: {

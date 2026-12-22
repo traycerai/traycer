@@ -282,6 +282,9 @@ describe("cross-connection digests fail safe", () => {
       contextWindow: { ...usage, contextWindow: undefined },
       contextBaselineTokens: { ...usage, contextBaselineTokens: undefined },
       costUsd: { ...usage, costUsd: undefined },
+      // `full.usage` has no flag, so this variant ADDS it: the flag is encoded
+      // only when present.
+      costEstimated: { ...usage, costEstimated: true },
     };
     expect(Object.keys(rowSkeletonEntrySchemaV153.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),
@@ -373,6 +376,39 @@ describe("cross-connection digests fail safe", () => {
       skeletonResumeBlockDigest(reader),
     );
     // At 1.53 the reader holds the flag and the digest agrees with it.
+    expect(
+      skeletonResumeBlockDigest(
+        rowSkeletonEntriesForLine(held, { major: 1, minor: 53 }),
+      ),
+    ).toBe(skeletonResumeBlockDigest(held));
+  });
+
+  it("a block holding an estimated-cost row digests, projected for a 1.52 line, as a 1.52 reader digests the entries it received", () => {
+    const held: RowSkeletonEntry[] = [
+      ...skeleton(BLOCK - 1),
+      {
+        ...entry(BLOCK - 1, "estimated-cost-row"),
+        role: "assistant",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          totalTokens: 150,
+          costUsd: 0.01,
+          costEstimated: true,
+        },
+      },
+    ];
+    const projected = rowSkeletonEntriesForLine(held, { major: 1, minor: 52 });
+    const reader = projected.map((value) =>
+      rowSkeletonEntrySchema.parse(JSON.parse(JSON.stringify(value))),
+    );
+
+    expect(skeletonResumeBlockDigest(projected)).toBe(
+      skeletonResumeBlockDigest(reader),
+    );
+    expect(skeletonResumeBlockDigest(held)).not.toBe(
+      skeletonResumeBlockDigest(reader),
+    );
     expect(
       skeletonResumeBlockDigest(
         rowSkeletonEntriesForLine(held, { major: 1, minor: 53 }),

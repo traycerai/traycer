@@ -290,6 +290,11 @@ import {
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
+import {
+  createCourierOmittedRowMemory,
+  extendVisibleOrdinalRangeForHydratedOmittedTail,
+  type CourierOmittedRowMemory,
+} from "@/components/courier/courier-omitted-row-memory";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import {
   RequestAnswerPlacementsContext,
@@ -564,6 +569,68 @@ function useBotTailStart(
   return boundary;
 }
 
+const EMPTY_DEPENDENT_OMITTED_ROW_IDS: ReadonlySet<string> = new Set();
+
+function sameOrdinalRange(
+  left: OrdinalRange | null,
+  right: OrdinalRange | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.fromOrdinal === right.fromOrdinal && left.toOrdinal === right.toOrdinal
+  );
+}
+
+interface VisibleRowBoundaryKeys {
+  readonly fromKey: string;
+  readonly lastKey: string;
+}
+
+function boundaryKeysForVisibleRows(
+  rows: readonly TranscriptListRow[],
+  fromIndex: number,
+  toIndex: number,
+): VisibleRowBoundaryKeys | null {
+  const start = Math.max(0, fromIndex);
+  const last = Math.min(rows.length, toIndex) - 1;
+  if (last < start) return null;
+  return { fromKey: rows[start].key, lastKey: rows[last].key };
+}
+
+function resolveCommittedVisibleRowBounds(input: {
+  readonly state: LegendListState | undefined;
+  readonly rows: readonly TranscriptListRow[];
+  readonly indexByKey: ReadonlyMap<string, number>;
+  readonly fallback: VisibleRowBoundaryKeys | null;
+}): { readonly fromIndex: number; readonly toIndex: number } | null {
+  const { state, rows, indexByKey, fallback } = input;
+  if (
+    state !== undefined &&
+    state.data.length === rows.length &&
+    Number.isInteger(state.startBuffered) &&
+    Number.isInteger(state.endBuffered) &&
+    state.startBuffered >= 0 &&
+    state.endBuffered >= state.startBuffered &&
+    state.endBuffered < rows.length &&
+    state.keyAtIndex(state.startBuffered) === rows[state.startBuffered].key &&
+    state.keyAtIndex(state.endBuffered) === rows[state.endBuffered].key
+  ) {
+    return { fromIndex: state.startBuffered, toIndex: state.endBuffered + 1 };
+  }
+  if (fallback === null) return null;
+  const fromIndex = indexByKey.get(fallback.fromKey);
+  const lastIndex = indexByKey.get(fallback.lastKey);
+  if (
+    fromIndex === undefined ||
+    lastIndex === undefined ||
+    fromIndex > lastIndex
+  ) {
+    return null;
+  }
+  return { fromIndex, toIndex: lastIndex + 1 };
+}
+
 /**
  * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
  * and the index's word on a row not loaded yet. An old chat's old part is
@@ -576,6 +643,8 @@ function courierRowView({
   transcript,
   tailStart,
   saved,
+  exchangePeers,
+  omittedRowMemory,
 }: {
   readonly messages: readonly ChatMessageModel[];
   readonly drawn: readonly ChatMessageModel[];
@@ -583,6 +652,8 @@ function courierRowView({
   readonly transcript: TranscriptWindow | null;
   readonly tailStart: number;
   readonly saved: SavedChatTabScrollState | null;
+  readonly exchangePeers: CourierExchangePeers;
+  readonly omittedRowMemory: CourierOmittedRowMemory;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
@@ -617,8 +688,11 @@ function courierRowView({
     entry === null ||
     (entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
+  const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
+    omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
   const hidesIndexedRow = (entry: RowSkeletonEntry): boolean =>
-    canHide(entry) && courierHidesUnloadedRow(entry);
+    canHide(entry) &&
+    (courierHidesUnloadedRow(entry) || rememberedOmitted(entry));
   return {
     withheldRowIds,
     hidesIndexedRow,
@@ -632,7 +706,9 @@ function courierRowView({
       ) {
         return !holdsSavedPlace(entry);
       }
-      return entry !== null && hidesIndexedRow(entry);
+      if (entry === null) return false;
+      if (courierHidesUnloadedRow(entry)) return true;
+      return !holdsSavedPlace(entry) && rememberedOmitted(entry);
     },
   };
 }
@@ -1799,6 +1875,19 @@ function awaitScrollSettle(
     window.clearTimeout(fallbackTimer);
     scrollNode.removeEventListener("scrollend", finish);
   };
+}
+
+function rowIntersectsViewport(row: Element, viewport: DOMRect): boolean {
+  const box = row.getBoundingClientRect();
+  return (
+    row.isConnected &&
+    box.height > 0 &&
+    box.width > 0 &&
+    box.bottom > viewport.top &&
+    box.top < viewport.bottom &&
+    box.right > viewport.left &&
+    box.left < viewport.right
+  );
 }
 
 /**
@@ -3277,7 +3366,39 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
+  const [omittedRowMemory] = useState<CourierOmittedRowMemory>(() =>
+    createCourierOmittedRowMemory(),
+  );
   const projectBotRows = courierSkin && oldHistoryCutNow?.kind !== "whole";
+  useLayoutEffect(() => {
+    if (!projectBotRows) return;
+    omittedRowMemory.observe({
+      transcript: transcriptWindow,
+      messages,
+      keptBeforeJoin: viewMessages,
+      exchangePeers,
+      cut: oldHistoryCutNow,
+    });
+  }, [
+    exchangePeers,
+    messages,
+    oldHistoryCutNow,
+    omittedRowMemory,
+    projectBotRows,
+    transcriptWindow,
+    viewMessages,
+  ]);
+  const dependentOmittedRowIds = useMemo((): ReadonlySet<string> => {
+    if (!projectBotRows || renderedMessages.length === viewMessages.length) {
+      return EMPTY_DEPENDENT_OMITTED_ROW_IDS;
+    }
+    const drawnIds = new Set(renderedMessages.map((message) => message.id));
+    const omitted = new Set<string>();
+    for (const message of viewMessages) {
+      if (!drawnIds.has(message.id)) omitted.add(message.id);
+    }
+    return omitted.size === 0 ? EMPTY_DEPENDENT_OMITTED_ROW_IDS : omitted;
+  }, [projectBotRows, renderedMessages, viewMessages]);
   const tailStart = useBotTailStart(
     projectBotRows ? transcriptWindow : null,
     renderedMessages.length > 0,
@@ -3292,12 +3413,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             transcript: transcriptWindow,
             tailStart,
             saved: savedForView,
+            exchangePeers,
+            omittedRowMemory,
           })
         : null,
     [
+      exchangePeers,
       projectBotRows,
       messages,
       oldHistoryCutNow,
+      omittedRowMemory,
       renderedMessages,
       savedForView,
       tailStart,
@@ -5156,6 +5281,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
   }, [messages, transcriptWindow]);
 
+  const visibleTailTranscriptRef = useRef(transcriptWindow);
+  const dependentOmittedRowIdsRef = useRef(dependentOmittedRowIds);
+
   useInsertionEffect(() => {
     renderedMessagesRef.current = renderedMessages;
     listRowsRef.current = listRows;
@@ -5163,12 +5291,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     chatRowsRef.current = chatRows;
     resolvedRowSliceRef.current = resolvedRowSlice;
     listStartRef.current = resolvedRowSlice.start;
+    visibleTailTranscriptRef.current = transcriptWindow;
+    dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
   }, [
     chatRows,
+    dependentOmittedRowIds,
     listRows,
     onListStartVisibleChange,
     renderedMessages,
     resolvedRowSlice,
+    transcriptWindow,
   ]);
 
   useLayoutEffect(() => {
@@ -8326,11 +8458,34 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // prop; closing over `listRows` would therefore pair new indexes with old
   // rows. `useInsertionEffect` refreshes this ref before any child layout
   // callback in the commit, while the stable callback avoids the slot race.
+  const lastTimelineVisibleRowsRef = useRef<{
+    readonly boundaryKeys: VisibleRowBoundaryKeys | null;
+    readonly published: OrdinalRange | null;
+    readonly extended: boolean;
+  } | null>(null);
+
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
-      onVisibleOrdinalRangeChange(
-        visibleOrdinalRange(listRowsRef.current, fromIndex, toIndex),
-      );
+      const currentRows = listRowsRef.current;
+      const baseRange = visibleOrdinalRange(currentRows, fromIndex, toIndex);
+      const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedTail({
+        range: baseRange,
+        reachesListEnd:
+          toIndex >= currentRows.length &&
+          resolvedRowSliceRef.current.touchesTail,
+        transcript: visibleTailTranscriptRef.current,
+        dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
+      });
+      lastTimelineVisibleRowsRef.current = {
+        boundaryKeys: boundaryKeysForVisibleRows(
+          currentRows,
+          fromIndex,
+          toIndex,
+        ),
+        published: effectiveRange,
+        extended: !sameOrdinalRange(baseRange, effectiveRange),
+      };
+      onVisibleOrdinalRangeChange(effectiveRange);
       // The first row of the whole list, not of a rendered slice of it.
       onListStartVisibleChangeRef.current?.(
         fromIndex === 0 && listStartRef.current === 0,
@@ -8339,6 +8494,67 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [checkRowSlice, onVisibleOrdinalRangeChange],
   );
+
+  // When a newly hydrated trailing row collapses into the last drawn row
+  // (`joinCourierLinesAcrossRows` / `withoutHiddenRequestAnswers`), `listRows`
+  // keeps the same keys so LegendList fires no viewability callback. Re-publish
+  // the extended visible range from the committed list's current buffered
+  // bounds (or remapped boundary keys if a prefix shifted) so eviction keeps
+  // protecting the collapsed tail without replaying stale numeric indexes.
+  useLayoutEffect(() => {
+    const last = lastTimelineVisibleRowsRef.current;
+    if (last === null) return;
+    if (dependentOmittedRowIds.size === 0 && !last.extended) return;
+    const bounds = resolveCommittedVisibleRowBounds({
+      state: chatTimelineRef.current?.getState(),
+      rows: listRows,
+      indexByKey: listIndex,
+      fallback: last.boundaryKeys,
+    });
+    if (bounds === null) return;
+    const baseRange = visibleOrdinalRange(
+      listRows,
+      bounds.fromIndex,
+      bounds.toIndex,
+    );
+    const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedTail({
+      range: baseRange,
+      reachesListEnd:
+        bounds.toIndex >= listRows.length && resolvedRowSlice.touchesTail,
+      transcript: transcriptWindow,
+      dependentOmittedRowIds,
+    });
+    const extended = !sameOrdinalRange(baseRange, effectiveRange);
+    const boundaryKeys = boundaryKeysForVisibleRows(
+      listRows,
+      bounds.fromIndex,
+      bounds.toIndex,
+    );
+    if (
+      sameOrdinalRange(last.published, effectiveRange) &&
+      last.extended === extended
+    ) {
+      lastTimelineVisibleRowsRef.current = {
+        boundaryKeys,
+        published: last.published,
+        extended: last.extended,
+      };
+      return;
+    }
+    lastTimelineVisibleRowsRef.current = {
+      boundaryKeys,
+      published: effectiveRange,
+      extended,
+    };
+    onVisibleOrdinalRangeChange(effectiveRange);
+  }, [
+    dependentOmittedRowIds,
+    listIndex,
+    listRows,
+    onVisibleOrdinalRangeChange,
+    resolvedRowSlice.touchesTail,
+    transcriptWindow,
+  ]);
 
   const onChatTimelineItemSizeChanged = useCallback((): void => {
     onTimelineItemSizeChanged();
@@ -8369,21 +8585,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           if (empty) return finish("empty");
           const viewport = getScroller()?.getBoundingClientRect();
           if (!viewport) return;
+          let hidden = false;
           for (const row of rows) {
-            const box = row.getBoundingClientRect();
-            if (
-              row.isConnected &&
-              box.height > 0 &&
-              box.width > 0 &&
-              box.bottom > viewport.top &&
-              box.top < viewport.bottom &&
-              box.right > viewport.left &&
-              box.left < viewport.right
-            ) {
+            if (rowIntersectsViewport(row, viewport)) {
+              // The list measures intersecting rows under opacity zero. Revealing
+              // them need not change their intersection or the tile paint hold.
+              if (
+                typeof row.checkVisibility === "function" &&
+                !row.checkVisibility({
+                  opacityProperty: true,
+                  visibilityProperty: true,
+                })
+              ) {
+                hidden = true;
+                continue;
+              }
               finish(foldOnly ? "folded" : "painted");
               return;
             }
           }
+          if (hidden) check();
         });
       };
       // LegendList mounts buffered rows too. Let the browser intersect actual

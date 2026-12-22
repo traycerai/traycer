@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { notificationSeedRows } from "./support/notification-seed-rows.ts";
 
 // The notification center opens from the bell at the top of the left side
 // strip and reaches toward the content, and the strip's Notifications drawer
@@ -11,41 +12,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // are the real feed store's.
 
 const WINDOW_HEIGHT = 800;
-
-/** Two unread chat rows, the newest 3 minutes old, as the host feed sends them. */
-const SEED_ROWS = `
-import("/src/stores/notifications/host-notifications-store.ts").then((m) => {
-  const now = Date.now();
-  const row = (id, agentName, ago) => ({
-    id,
-    sourceRef: id,
-    epicId: "narrow-epic",
-    chatId: id,
-    severity: "done",
-    readAt: null,
-    kind: "agent.stopped",
-    outcome: "completed",
-    updatedAt: now - ago,
-    payload: {
-      kind: "chat",
-      epicId: "narrow-epic",
-      chatId: id,
-      agentName,
-      taskTitle: "Quarterly release notes and compliance documentation",
-      outcome: "completed",
-    },
-  });
-  const entries = [
-    row("narrow-1", "Notes", 3 * 60_000),
-    row("narrow-2", "Docs work", 20 * 60_000),
-  ];
-  m.useHostNotificationsStore.getState().applySnapshot({
-    attention: { entries: [], nextCursor: null },
-    recent: { entries, nextCursor: null },
-    summary: { unreadCount: entries.length, attentionCount: 0 },
-  });
-});
-`;
 
 interface Surface {
   readonly name: string;
@@ -68,7 +34,7 @@ async function openSurface(
   await page.goto(`${fixture(surface.page)}${surface.query}`);
   const control = page.getByTestId(surface.trigger);
   await expect(control).toBeVisible();
-  await page.evaluate(SEED_ROWS);
+  await page.evaluate(notificationSeedRows);
   await control.click();
   const shell = page.getByTestId("notifications-popover");
   await expect(shell).toBeVisible();

@@ -436,7 +436,10 @@ function externalReplyVersion(
 
 /** A request stamp lands, and settles, without a status change. */
 function requestStampVersion(
-  block: Extract<OpenContentBlock, { type: "approval" | "file_change" }>,
+  block: Extract<
+    OpenContentBlock,
+    { type: "tool_call" | "approval" | "file_change" }
+  >,
 ): number {
   // A record from before the stamp may hold no key at all.
   const stamp: unknown = block.request;
@@ -450,10 +453,12 @@ function requestStampVersion(
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. A setup proposal stamp lands the same way and is
- * hashed too. Dismissing a connector proposal flips `dismissed` on the same
- * block without a status change, so that stamp is hashed too. Every other
- * tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp,
+ * and an async request stamp (`block.request`, which opens and settles without
+ * a status change) land the same way and are included too. Dismissing a
+ * connector proposal flips `dismissed` on the same block without a status
+ * change, so that stamp is hashed too. Every other tool call keeps the cheap
+ * `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -462,7 +467,9 @@ function toolCallBlockContentVersion(
   const receipt = absentAsNull(block.agentMessageReceipt);
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
-  const triggerProposal = block.triggerProposal;
+  const triggerProposal =
+    block.triggerProposal ?? block.deferredTriggerProposal;
+  const requestVersion = requestStampVersion(block);
   if (
     delivery === null &&
     receipt === null &&
@@ -470,7 +477,7 @@ function toolCallBlockContentVersion(
     connectorProposal === undefined &&
     triggerProposal === undefined
   ) {
-    return 0;
+    return requestVersion;
   }
   let hash = hashStringField(
     TURN_SIGNATURE_HASH_OFFSET,
@@ -485,6 +492,9 @@ function toolCallBlockContentVersion(
   }
   if (triggerProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(triggerProposal));
+  }
+  if (requestVersion !== 0) {
+    hash = hashNumberField(hash, requestVersion);
   }
   return hash;
 }
@@ -1945,7 +1955,11 @@ function activePresentationMeta(
   const envCredentialVar = recorded?.envCredentialVar ?? null;
   const costUsd = recorded?.costUsd ?? null;
   if (envCredentialVar === null && costUsd === null) return resolved;
-  return { ...resolved, envCredentialVar, costUsd };
+  const costEstimated =
+    costUsd === null
+      ? resolved.costEstimated
+      : (recorded?.costEstimated ?? false);
+  return { ...resolved, envCredentialVar, costUsd, costEstimated };
 }
 
 function presentActiveRows(args: {
@@ -2446,6 +2460,7 @@ function pendingTurnMeta(
     envCredentialVar: null,
     // Cost is unknown until the turn completes; the pending/live footer omits it.
     costUsd: null,
+    costEstimated: false,
   };
 }
 
@@ -2534,6 +2549,7 @@ interface AssistantTurnAccumulator {
   envCredentialVar: string | null;
   /** Cumulative turn cost (USD) from the contributing record's final usage. */
   costUsd: number | null;
+  costEstimated: boolean;
   /** The bot announcement a channel's bot row is; `null` on every other turn. */
   announcement: BotAnnouncement | null;
   /** The choices a bot reply offers; `null` on every other turn. */
@@ -3137,6 +3153,19 @@ function isPersonSendBlock(block: OpenContentBlock): boolean {
   );
 }
 
+function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
+  readonly costUsd: number | null;
+  readonly costEstimated: boolean;
+} {
+  if (usage?.costUsd === undefined) {
+    return { costUsd: null, costEstimated: false };
+  }
+  return {
+    costUsd: usage.costUsd,
+    costEstimated: usage.costEstimated === true,
+  };
+}
+
 function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
@@ -3196,7 +3225,11 @@ function addAssistantMessageToAccumulator(
     // `costUsd` is cumulative-to-turn-end and lands on the completing record,
     // which may be processed after an earlier sibling. Take the LATEST non-null
     // (last-wins) so the final cumulative cost is not pinned to a stale partial.
-    existing.costUsd = message.usage?.costUsd ?? existing.costUsd;
+    const nextCost = recordedUsageCost(message.usage);
+    if (nextCost.costUsd !== null) {
+      existing.costUsd = nextCost.costUsd;
+      existing.costEstimated = nextCost.costEstimated;
+    }
     mergeBotRowFields(existing, message);
     existing.turnMessageIds = [
       ...(existing.turnMessageIds ?? [existing.messageId]),
@@ -3222,7 +3255,7 @@ function addAssistantMessageToAccumulator(
     reasoningEffort: message.reasoningEffort,
     serviceTier: message.serviceTier,
     envCredentialVar: message.envCredentialVar,
-    costUsd: message.usage?.costUsd ?? null,
+    ...recordedUsageCost(message.usage),
     announcement: null,
     options: null,
     question: null,
@@ -3974,6 +4007,7 @@ function renderAssistantTurnSlice(
     ),
     envCredentialVar: input.acc.envCredentialVar,
     costUsd: input.acc.costUsd,
+    costEstimated: input.acc.costEstimated,
   };
   const visibleBlocks = input.blocks.filter(
     (block) =>
@@ -4728,6 +4762,7 @@ function renderLiveAssistant(
     // A live turn has no final cost yet; it surfaces once the turn completes
     // and re-renders via the persisted path. The live footer is suppressed.
     costUsd: null,
+    costEstimated: false,
     // An announcement, like a reply's options, is a host-written record,
     // never a streamed turn.
     announcement: null,
@@ -6020,6 +6055,9 @@ function toolCallSegment(
     ...(block.connectorProposal === undefined
       ? {}
       : { connectorProposal: block.connectorProposal }),
+    ...(block.deferredTriggerProposal === undefined
+      ? {}
+      : { deferredTriggerProposal: block.deferredTriggerProposal }),
     ...(block.triggerProposal === undefined
       ? {}
       : { triggerProposal: block.triggerProposal }),
@@ -6106,6 +6144,7 @@ const BLOCK_HANDLERS: {
     // The host stamps a separate card. Never render the agent's arguments
     // as a second proposal alongside it.
     (block.triggerProposal === undefined &&
+      block.deferredTriggerProposal === undefined &&
       /^(?:mcp__traycer_a2a__|traycer_a2a(?:__|[/._]))?traycer_propose_trigger$/.test(
         block.toolName,
       ))

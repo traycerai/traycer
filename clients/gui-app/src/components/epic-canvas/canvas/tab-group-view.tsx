@@ -48,8 +48,13 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { Button } from "@/components/ui/button";
-import { ChatOriginalComputerRetryRow } from "@/components/epic-canvas/renderers/chat-tile-runtime-gate";
+import {
+  ChatOriginalComputerRetryButton,
+  ChatOriginalComputerRetryRow,
+} from "@/components/epic-canvas/renderers/chat-tile-runtime-gate";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useChatOriginalComputerRetryAction } from "@/components/epic-canvas/renderers/use-chat-original-computer-retry";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
@@ -181,7 +186,10 @@ import {
   TILE_KIND_PR_DIFF,
   TILE_KIND_SIMULATOR,
 } from "@/stores/epics/canvas/tile-kinds";
-import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  TabStrip,
+  type TabStripProps,
+} from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
@@ -209,9 +217,7 @@ function positionFor(
   return leading ? "top" : "bottom";
 }
 
-function panelIdForTabType(
-  tabType: EpicCanvasTileRef["type"] | undefined,
-): RailPanelId {
+function panelIdForTabType(tabType: EpicCanvasTileRef["type"]): RailPanelId {
   // A terminal's row is with the task's terminals, under Open.
   if (tabType === "terminal") {
     return "terminals";
@@ -459,8 +465,7 @@ export const TabGroupView = memo(function TabGroupView(
       leading: boolean,
     ) => {
       const position = positionFor(axis, leading);
-      const tab = tabs.find((t) => t.instanceId === tileTabId);
-      if (tab === undefined) return;
+      if (!pane.tabInstanceIds.includes(tileTabId)) return;
       navigateNested(
         epicId,
         tabId,
@@ -474,48 +479,85 @@ export const TabGroupView = memo(function TabGroupView(
         "user",
       );
     },
-    [epicId, navigateNested, prepareSplitPaneWithTabFocusTarget, tabId, tabs],
+    [
+      epicId,
+      navigateNested,
+      prepareSplitPaneWithTabFocusTarget,
+      tabId,
+      pane.tabInstanceIds,
+    ],
   );
 
   const handleRevealInSidebar = useCallback(
-    (tileTabId: string) => {
-      const tab = tabs.find((t) => t.instanceId === tileTabId);
+    (tab: EpicCanvasTileRef) => {
       // The Chats / Artifacts trees light their active row on their own; the
       // workspace file tree cannot - its rows are lazily covered and the
       // panel may be showing another workspace - so it is TOLD which file to
       // show. Written BEFORE the panel switch so a panel that mounts on the
       // switch reads the request on its first render.
-      if (tab !== undefined && isWorkspaceFileRef(tab)) {
+      if (isWorkspaceFileRef(tab)) {
         requestFileTreeReveal(tabId, {
           hostId: tab.hostId,
           workspacePath: tab.workspacePath,
           filePath: tab.filePath,
         });
       }
-      const chatRow = tab === undefined ? null : revealedPanelRowOf(tab);
+      const chatRow = revealedPanelRowOf(tab);
       if (chatRow !== null) {
         if (epicHandle !== null) {
           revealChatInTaskPanel(epicHandle, tabId, chatRow);
         }
         return;
       }
-      const sidebarNodeId =
-        tab === undefined ? null : sidebarRevealNodeIdForTab(tab);
+      const sidebarNodeId = sidebarRevealNodeIdForTab(tab);
       if (sidebarNodeId !== null) {
         requestSidebarNodeReveal(tabId, sidebarNodeId);
       }
-      setActivePanelIdAndExpand(tabId, panelIdForTabType(tab?.type));
+      setActivePanelIdAndExpand(tabId, panelIdForTabType(tab.type));
     },
-    [epicHandle, tabs, setActivePanelIdAndExpand, tabId],
+    [epicHandle, setActivePanelIdAndExpand, tabId],
   );
 
-  const handleRename = useCallback(
-    (_groupId: string, tileTabId: string, title: string) => {
-      const tab = tabs.find((t) => t.instanceId === tileTabId);
-      if (tab === undefined) return;
-      renameTab(tab, title);
-    },
-    [tabs, renameTab],
+  const menuHandlers = useMemo<TabStripProps["menuHandlers"]>(
+    () => ({
+      onClose: handleCloseTab,
+      onCloseOthers: (gid, tid) =>
+        navigateNested(
+          epicId,
+          tabId,
+          () => prepareCloseOtherCanvasTabsFocusTarget(tabId, gid, tid),
+          "user",
+        ),
+      onCloseRight: (gid, tid) =>
+        navigateNested(
+          epicId,
+          tabId,
+          () => prepareCloseRightCanvasTabsFocusTarget(tabId, gid, tid),
+          "user",
+        ),
+      onCloseAll: (gid) =>
+        navigateNested(
+          epicId,
+          tabId,
+          () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
+          "user",
+        ),
+      onSplit: handleSplitFromMenu,
+      onRevealInSidebar: handleRevealInSidebar,
+      onRename: renameTab,
+    }),
+    [
+      epicId,
+      handleCloseTab,
+      handleRevealInSidebar,
+      handleSplitFromMenu,
+      navigateNested,
+      prepareCloseAllCanvasTabsFocusTarget,
+      prepareCloseOtherCanvasTabsFocusTarget,
+      prepareCloseRightCanvasTabsFocusTarget,
+      renameTab,
+      tabId,
+    ],
   );
 
   const activeTab = useMemo<EpicCanvasTileRef | null>(() => {
@@ -580,43 +622,7 @@ export const TabGroupView = memo(function TabGroupView(
                   onOpenBlankTab={handleOpenBlankTab}
                   canRenameTabs={canRenameTabs}
                   taskPane={taskPane}
-                  menuHandlers={{
-                    onClose: handleCloseTab,
-                    onCloseOthers: (gid, tid) =>
-                      navigateNested(
-                        epicId,
-                        tabId,
-                        () =>
-                          prepareCloseOtherCanvasTabsFocusTarget(
-                            tabId,
-                            gid,
-                            tid,
-                          ),
-                        "user",
-                      ),
-                    onCloseRight: (gid, tid) =>
-                      navigateNested(
-                        epicId,
-                        tabId,
-                        () =>
-                          prepareCloseRightCanvasTabsFocusTarget(
-                            tabId,
-                            gid,
-                            tid,
-                          ),
-                        "user",
-                      ),
-                    onCloseAll: (gid) =>
-                      navigateNested(
-                        epicId,
-                        tabId,
-                        () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
-                        "user",
-                      ),
-                    onSplit: handleSplitFromMenu,
-                    onRevealInSidebar: handleRevealInSidebar,
-                    onRename: handleRename,
-                  }}
+                  menuHandlers={menuHandlers}
                 />
               </div>
             ) : null}
@@ -1659,42 +1665,66 @@ function CopyOwnerRecovery({
   occurrenceId,
   probe,
   retry,
+  inBanner,
 }: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
   readonly probe: boolean;
   readonly retry: (() => void) | null;
+  readonly inBanner: boolean;
 }): ReactNode {
   if (probe) {
-    return <PoolCopyOwnerProbe node={node} occurrenceId={occurrenceId} />;
+    return (
+      <PoolCopyOwnerProbe
+        node={node}
+        occurrenceId={occurrenceId}
+        inBanner={inBanner}
+      />
+    );
   }
   if (retry === null) return null;
-  return <RetryUpgradedOwner node={node} retry={retry} />;
+  return <RetryUpgradedOwner node={node} retry={retry} inBanner={inBanner} />;
 }
 
 function RetryUpgradedOwner({
   node,
   retry,
+  inBanner,
 }: {
   readonly node: PublishedChatTileRef;
   readonly retry: () => void;
+  readonly inBanner: boolean;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   const directory = useHostBinding()?.directory ?? null;
   if (!useCopyOwnerAvailable(node)) return null;
+  const button = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={() => {
+        if (readChatOwnerPoolState(node.ownerHostId, directory) === "ready") {
+          retry();
+        }
+      }}
+    >
+      Retry loading chat
+    </Button>
+  );
+  if (inBanner) return button;
   return (
-    <div className="flex shrink-0 justify-end px-3 py-1">
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => {
-          if (readChatOwnerPoolState(node.ownerHostId, directory) === "ready") {
-            retry();
-          }
-        }}
-      >
-        Retry loading chat
-      </Button>
+    <div
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "flex shrink-0 items-center gap-3 py-1.5",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      {button}
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
     </div>
   );
 }
@@ -1702,6 +1732,7 @@ function RetryUpgradedOwner({
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
+  readonly inBanner: boolean;
 }): ReactNode {
   const { node } = props;
   const directory = useHostBinding()?.directory ?? null;
@@ -1733,6 +1764,16 @@ function PoolCopyOwnerProbe(props: {
         }
       : null,
   );
+  if (props.inBanner) {
+    return retry === null ? null : (
+      <ChatOriginalComputerRetryButton
+        key={retry.hostId}
+        action={retry}
+        label="Retry"
+        row={false}
+      />
+    );
+  }
   return <ChatOriginalComputerRetryRow action={retry} />;
 }
 
@@ -2471,8 +2512,105 @@ function useTabRetraction(
   );
 }
 
+function PublishedFallbackBody(props: {
+  readonly activeTab: EpicCanvasTileRef;
+  readonly publishedFallbackRef: PublishedChatTileRef;
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly groupId: string;
+  readonly isActive: boolean;
+  readonly poolCopyEpisodeId: number | null;
+  readonly substitutionBanner: ChatDeadTileBannerReason | null;
+  readonly ownerHostLabel: string | null;
+  readonly sourceListing: CloudChatSummary | null;
+  readonly catchingUp: ChatCatchingUpReason | null;
+  readonly qualifiedCopy: boolean;
+  readonly probePoolCopyOwner: boolean;
+  readonly retryUpgradedOwner: (() => void) | null;
+}): ReactNode {
+  const {
+    activeTab,
+    publishedFallbackRef,
+    epicId,
+    tabId,
+    groupId,
+    isActive,
+    poolCopyEpisodeId,
+    substitutionBanner,
+    ownerHostLabel,
+    sourceListing,
+    catchingUp,
+    qualifiedCopy,
+    probePoolCopyOwner,
+    retryUpgradedOwner,
+  } = props;
+  const recovery = (inBanner: boolean) => (
+    <CopyOwnerRecovery
+      node={publishedFallbackRef}
+      occurrenceId={activeTab.instanceId}
+      probe={probePoolCopyOwner}
+      retry={retryUpgradedOwner}
+      inBanner={inBanner}
+    />
+  );
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col">
+      <SubstitutedPublishedChatBanner
+        key={JSON.stringify([
+          activeTab.instanceId,
+          publishedFallbackRef.id,
+          publishedFallbackRef.ownerHostId,
+          publishedFallbackRef.hostId,
+          poolCopyEpisodeId,
+        ])}
+        banner={
+          substitutionBanner === null
+            ? null
+            : {
+                epicId,
+                tabId,
+                chatId: activeTab.id,
+                sourceHostId: activeTab.hostId,
+                hostLabel: ownerHostLabel,
+                reason: substitutionBanner,
+                showsPublishedCopy: true,
+                testId: `chat-dead-tile-${activeTab.id}`,
+                sourceOwnerUserId: publishedFallbackRef.ownerUserId,
+                publishedSourceListing: sourceListing,
+              }
+        }
+        renderExtraActions={substitutionBanner !== null ? recovery : undefined}
+      >
+        {catchingUp !== null ? (
+          <SubstitutedCatchingUpBanner
+            epicId={epicId}
+            chatId={activeTab.id}
+            ownerHostId={publishedFallbackRef.ownerHostId}
+            reason={catchingUp}
+            testId={`chat-catching-up-${activeTab.id}`}
+          />
+        ) : null}
+        <QualifiedPublishedCopyContext value={qualifiedCopy}>
+          <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+            <EpicNodeTile
+              key={poolCopyEpisodeId}
+              node={publishedFallbackRef}
+              viewTabId={tabId}
+              tileId={groupId}
+              epicId={epicId}
+              isActive={isActive}
+            />
+          </SubstitutedChatOccurrenceContext>
+        </QualifiedPublishedCopyContext>
+      </SubstitutedPublishedChatBanner>
+      {substitutionBanner === null ? recovery(false) : null}
+    </div>
+  );
+}
+
 function SubstitutedPublishedChatBanner(props: {
   readonly banner: ComponentProps<typeof ChatDeadTileBannerContainer> | null;
+  readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
   readonly children: ReactNode;
 }) {
   const [publishedHead, setPublishedHead] = useState<CloudChatSummary | null>(
@@ -2483,6 +2621,7 @@ function SubstitutedPublishedChatBanner(props: {
       {props.banner !== null ? (
         <ChatDeadTileBannerContainer
           {...props.banner}
+          renderExtraActions={props.renderExtraActions}
           publishedSourceListing={
             publishedHead ?? props.banner.publishedSourceListing
           }
@@ -2751,61 +2890,22 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     return (
       <>
         {poolStreamProbe}
-        <div className="flex h-full min-h-0 flex-1 flex-col">
-          <SubstitutedPublishedChatBanner
-            key={JSON.stringify([
-              activeTab.instanceId,
-              publishedFallbackRef.id,
-              publishedFallbackRef.ownerHostId,
-              publishedFallbackRef.hostId,
-              poolCopyEpisodeId,
-            ])}
-            banner={
-              substitutionBanner === null
-                ? null
-                : {
-                    epicId,
-                    tabId,
-                    chatId: activeTab.id,
-                    sourceHostId: activeTab.hostId,
-                    hostLabel: ownerHostLabel,
-                    reason: substitutionBanner,
-                    showsPublishedCopy: true,
-                    testId: `chat-dead-tile-${activeTab.id}`,
-                    sourceOwnerUserId: publishedFallbackRef.ownerUserId,
-                    publishedSourceListing: sourceListing,
-                  }
-            }
-          >
-            {catchingUp !== null ? (
-              <SubstitutedCatchingUpBanner
-                epicId={epicId}
-                chatId={activeTab.id}
-                ownerHostId={publishedFallbackRef.ownerHostId}
-                reason={catchingUp}
-                testId={`chat-catching-up-${activeTab.id}`}
-              />
-            ) : null}
-            <QualifiedPublishedCopyContext value={qualifiedCopy}>
-              <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
-                <EpicNodeTile
-                  key={poolCopyEpisodeId}
-                  node={publishedFallbackRef}
-                  viewTabId={tabId}
-                  tileId={groupId}
-                  epicId={epicId}
-                  isActive={isActive}
-                />
-              </SubstitutedChatOccurrenceContext>
-            </QualifiedPublishedCopyContext>
-          </SubstitutedPublishedChatBanner>
-          <CopyOwnerRecovery
-            node={publishedFallbackRef}
-            occurrenceId={activeTab.instanceId}
-            probe={probePoolCopyOwner}
-            retry={retryUpgradedOwner}
-          />
-        </div>
+        <PublishedFallbackBody
+          activeTab={activeTab}
+          publishedFallbackRef={publishedFallbackRef}
+          epicId={epicId}
+          tabId={tabId}
+          groupId={groupId}
+          isActive={isActive}
+          poolCopyEpisodeId={poolCopyEpisodeId}
+          substitutionBanner={substitutionBanner}
+          ownerHostLabel={ownerHostLabel}
+          sourceListing={sourceListing}
+          catchingUp={catchingUp}
+          qualifiedCopy={qualifiedCopy}
+          probePoolCopyOwner={probePoolCopyOwner}
+          retryUpgradedOwner={retryUpgradedOwner}
+        />
       </>
     );
   }

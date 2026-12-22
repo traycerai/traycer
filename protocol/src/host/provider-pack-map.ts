@@ -18,7 +18,6 @@ import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-ide
 export const PROVIDERS_WITHOUT_BUNDLED_BINARY_VALUES = [
   "hermes",
   "commandcode",
-  "amp",
   "cursor",
 ] as const satisfies readonly ProviderId[];
 
@@ -59,7 +58,7 @@ export const PROVIDER_PACK_ID = {
   copilot: "copilot",
   kilocode: "kilocode",
   openrouter: "opencode",
-  amp: null,
+  amp: "amp",
   devin: "devin",
   pi: "pi",
   hermes: null,

@@ -44,7 +44,6 @@ export type HostProviderSegment =
 export interface HostPageReturn {
   readonly section: SettingsSectionId;
   readonly label: string;
-  readonly providerId: string | null;
 }
 
 type FilteredProviderTargets = ReadonlyMap<

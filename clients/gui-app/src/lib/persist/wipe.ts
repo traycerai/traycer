@@ -1,6 +1,8 @@
+import { v4 as uuid } from "uuid";
+import { phoneDraftLifetimeKey } from "./phone-draft-journal";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
-import { withAccountStorageLock } from "./account-storage-lock";
+import { requireAccountStorageLock } from "./account-storage-lock";
 import { resetTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
   CANVAS_BROWSER_DB_NAME,
@@ -24,7 +26,8 @@ import {
 //   4. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
 //      from BOTH localStorage and sessionStorage, plus the legacy mobile
 //      keys identified by retiredMobilePreferredHostKeyPrefix. Auth and
-//      other unrelated keys survive.
+//      other unrelated keys survive. A content-free browser lifetime
+//      invalidates pre-Clear writers, including a tab that missed every event.
 //   5. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
 //      drafts, the desktop main process's draft images, plus the
@@ -100,6 +103,7 @@ function sweepStorage(storage: Storage): number {
     const key = storage.key(index);
     if (
       key !== null &&
+      key !== phoneDraftLifetimeKey &&
       (key.startsWith(PERSIST_KEY_BOUNDARY) ||
         key.startsWith(retiredMobilePreferredHostKeyPrefix()))
     ) {
@@ -256,25 +260,25 @@ async function clearSharedStores(args: {
     // that local app state was not cleared.
     throw new Error("", { cause: error });
   }
-  const { localStorageCount, sessionStorageCount } =
-    await withAccountStorageLock(async () => {
-      applyDesktopClear(cleared);
+  // 3. The authoritative host clear when the RPC exists. On a shell
+  //    without it (older preload) the drain above is the degraded
+  //    fallback; in web mode `hostClear` is null.
+  if (args.hostClear !== null) {
+    try {
+      await args.hostClear();
+    } catch (error) {
+      appLogger.warn("[persist] host-side state clear failed", {
+        error: loggableDesktopStateIpcError(error),
+      });
+      throw error;
+    }
+  } else {
+    appLogger.info("[persist] host-side state clear unavailable", {});
+  }
 
-      // 3. The authoritative host clear when the RPC exists. On a shell
-      //    without it (older preload) the drain above is the degraded
-      //    fallback; in web mode `hostClear` is null.
-      if (args.hostClear !== null) {
-        try {
-          await args.hostClear();
-        } catch (error) {
-          appLogger.warn("[persist] host-side state clear failed", {
-            error: loggableDesktopStateIpcError(error),
-          });
-          throw error;
-        }
-      } else {
-        appLogger.info("[persist] host-side state clear unavailable", {});
-      }
+  const { localStorageCount, sessionStorageCount } =
+    await requireAccountStorageLock(async () => {
+      applyDesktopClear(cleared);
 
       await resetTabRecoveryHistory();
       await retireCanvasBrowserStorage();
@@ -285,10 +289,16 @@ async function clearSharedStores(args: {
       await fileEditRuntimeRegistry.teardown();
 
       // 4. Sweep before writers under the new clear revision take the lock.
-      return {
+      const token = uuid();
+      if (cleared === null)
+        window.localStorage.setItem(phoneDraftLifetimeKey, "clearing:" + token);
+      const counts = {
         localStorageCount: sweepStorage(window.localStorage),
         sessionStorageCount: sweepStorage(window.sessionStorage),
       };
+      if (cleared === null)
+        window.localStorage.setItem(phoneDraftLifetimeKey, token);
+      return counts;
     });
   appLogger.info("[persist] browser storage sweep complete", {
     localStorageCount,

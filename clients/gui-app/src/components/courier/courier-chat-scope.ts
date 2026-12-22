@@ -16,7 +16,11 @@ export interface CourierChatScope {
    * as a name.
    */
   readonly botTitle: string | null;
-  /** Whether the bot's host can open a thread from a bubble here. */
+  /**
+   * Whether a bubble here can start a thread of the bot: from its message in
+   * the bot's own conversation, or, on the bot's bubbles in a thread, as
+   * another thread of the bot forked from this one (`CourierSiblingThreads`).
+   */
   readonly canCreateThread: boolean;
 }
 

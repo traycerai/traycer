@@ -12,19 +12,14 @@ import {
 } from "@/lib/bots-in-tasks";
 import {
   openInBotsPane,
+  openInMobileTile,
   taskChatDropTileRef,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
+import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
-import {
-  commitWithoutNavigation,
-  MANUAL_TILE_OPEN,
-  openTileWithNavigation,
-} from "@/lib/canvas/tile-open/open-tile";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
-import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
@@ -75,12 +70,14 @@ import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
  * when it has none. The chat marks itself seen once it shows.
  *
  * Opens nothing for a terminal agent the host is still converting into a
- * chat, as the task's chat list leaves its row unopenable.
+ * chat, as the task's chat list leaves its row unopenable. `mobileTarget` is
+ * the phone's tile to open it in instead of that pane.
  */
 export function openBotTab(
   taskId: string,
   bot: TaskChatRow,
   sessionHostId: string,
+  mobileTarget: MobileTileOpenTarget | null,
 ): void {
   if (bot.pendingMove) return;
   const node = taskChatTileRef({
@@ -91,6 +88,7 @@ export function openBotTab(
     ownerUserId: bot.userId,
     sessionHostId,
   });
+  if (openInMobileTile(taskId, node, mobileTarget)) return;
   openInBotsPane(taskId, node);
 }
 
@@ -140,11 +138,24 @@ export function droppedTaskChatTileRef(
   const { handle, state, chat } = live;
   const list = taskPanelChatList(state, chat.id);
   if (list !== "bots" && list !== "threads") return null;
-  if (chat.archivedAt !== null || chat.pendingMove) return null;
-  if (readChatPowers(handle, chat.id, chat.hostId) === "set-aside") {
+  if (!taskRowChatOpens(chat, readChatPowers(handle, chat.id, chat.hostId))) {
     return null;
   }
   return dropTileRef(dragged, live, list === "threads" ? "thread" : "bot");
+}
+
+/**
+ * Whether a task panel row's chat opens, with the powers its row reads: not
+ * archived, not still being converted by its host (`pendingMove`, which
+ * cannot be opened until the host is done), and not set aside.
+ */
+export function taskRowChatOpens(
+  chat: { readonly archivedAt: number | null; readonly pendingMove: boolean },
+  powers: ChatPowers,
+): boolean {
+  return (
+    chat.archivedAt === null && !chat.pendingMove && powers !== "set-aside"
+  );
 }
 
 interface LiveDraggedChat {
@@ -207,7 +218,7 @@ export function openBotWithDraft(
       ]),
       null,
     );
-  openBotTab(taskId, bot, sessionHostId);
+  openBotTab(taskId, bot, sessionHostId, null);
 }
 
 /**
@@ -298,14 +309,15 @@ export function openTaskArtifact(
  * Opens an agent's chat beside its bot, in the task's side pane, as a
  * thread's or an artifact's row opens: a tab already open for it is focused,
  * and a task with no side pane gets one. Its tile keeps an agent's chat
- * closed to people.
+ * closed to people. `mobileTarget` is the phone's tile to open it in instead.
  */
 export function openAgentChat(
   taskId: string,
   sessionHostId: string,
   chat: TaskChatRow,
+  mobileTarget: MobileTileOpenTarget | null,
 ): void {
-  openInSidePane(
+  openChatTile(
     taskId,
     taskChatTileRef({
       taskId,
@@ -315,6 +327,7 @@ export function openAgentChat(
       ownerUserId: chat.userId,
       sessionHostId,
     }),
+    mobileTarget,
   );
 }
 
@@ -346,7 +359,7 @@ export function openTaskChat(
   if (role === "bot") {
     const bot = taskChatRowOf(chat, state.chatRecordStarters);
     if (bot.pendingMove) return false;
-    openBotTab(taskId, bot, handle.hostId);
+    openBotTab(taskId, bot, handle.hostId, null);
     return true;
   }
   const node = taskChatTileRef({
@@ -397,27 +410,6 @@ function openChatTile(
   node: EpicCanvasTileRef,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
-  const tabs = useEpicCanvasStore.getState();
-  if (
-    mobileTarget === null ||
-    tabs.activeTabId !== mobileTarget.tabId ||
-    tabs.tabsById[mobileTarget.tabId]?.epicId !== taskId ||
-    !readMobileTwoTilesFit()
-  ) {
-    openInSidePane(taskId, node);
-    return;
-  }
-  openTileWithNavigation(
-    {
-      node,
-      target: { tabId: mobileTarget.tabId },
-      gesture: "explicit",
-      modifiers: null,
-      placement: null,
-      dedupe: true,
-      source: "direct_ui",
-    },
-    readNestedFocusNavigation() ?? commitWithoutNavigation,
-    { ...MANUAL_TILE_OPEN, provenance: "user", mobileTarget },
-  );
+  if (openInMobileTile(taskId, node, mobileTarget)) return;
+  openInSidePane(taskId, node);
 }

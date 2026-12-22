@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-import { tokenUsageSchema } from "@traycer/protocol/persistence/epic/foundation";
+import {
+  tokenUsageSchema,
+  tokenUsageSchemaPreCostEstimated,
+} from "@traycer/protocol/persistence/epic/foundation";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -237,16 +240,17 @@ export const rowSkeletonEntrySchema = lazySchema(() =>
      *
      * Carried by the turn's LAST row, so a split turn reports its usage once.
      */
-    usage: tokenUsageSchema.optional(),
+    usage: tokenUsageSchemaPreCostEstimated.optional(),
   }),
 );
 
 /**
  * The skeleton entry `chat.subscribe@1.53` ships: {@link rowSkeletonEntrySchema},
- * which every older line binds frozen, plus `personReaction`.
+ * which every older line binds frozen, plus `personReaction` and `usage.costEstimated`.
  */
 export const rowSkeletonEntrySchemaV153 = lazySchema(() =>
   rowSkeletonEntrySchema.extend({
+    usage: tokenUsageSchema.optional(),
     /**
      * Present (and always `true`) when the row is a person's REACTION to one of
      * the bot's sends (`personReactionOfContent`): a mark drawn under that send,

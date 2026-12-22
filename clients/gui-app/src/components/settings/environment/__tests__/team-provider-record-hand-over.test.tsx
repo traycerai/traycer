@@ -146,7 +146,7 @@ describe("team provider record writes are handed to the computer", () => {
   it.each([
     {
       action: "set",
-      button: "Save",
+      button: "Save for Acme",
       method: "PUT",
       before: "Not set",
       after: "Key set",

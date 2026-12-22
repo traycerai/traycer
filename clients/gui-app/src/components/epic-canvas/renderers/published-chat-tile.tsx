@@ -860,6 +860,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
         <TileHostLoadState
           load={boundedLoad}
           subject="agent"
+          pendingMessage="Loading a copy of this chat…"
           onRetry={retry}
           testId={`published-chat-tile-load-${node.id}`}
         />

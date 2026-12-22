@@ -22,14 +22,22 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import type {
+  OfficeAgentInput,
+  OfficeAgentStatus,
+  OfficeAppearance,
+} from "@/lib/comm-graph/office/office-types";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
+import { THREAD_FAMILY_WIRE_RECORDS } from "../test-support/thread-family-records";
 import {
   createLaneSessionDriver,
   laneTask,
@@ -57,6 +65,8 @@ const SETTINGS: ChatRunSettings = {
 
 async function sessionWithDocumentRow(
   summary: string | null,
+  extraRows: ReadonlyArray<CompatibleChatRecordSummary>,
+  includeDocumentRow: boolean,
 ): Promise<OpenedStoreForTest> {
   const lanes = createLaneSessionDriver({
     unaries: absentLaneUnaries(),
@@ -71,13 +81,18 @@ async function sessionWithDocumentRow(
   lanes.serve(laneTask({ title: "Epic test", permissionRole: "editor" }));
   handle.store.getState().applyChatRecords(
     [
-      {
-        ...chatListRow(CHAT_ID, "Doc chat", 0),
-        ownerUserId: "viewer-1",
-        originHostId: HOST,
-        docResident: true,
-        runSettingsSummary: summary,
-      },
+      ...(includeDocumentRow
+        ? [
+            {
+              ...chatListRow(CHAT_ID, "Doc chat", 0),
+              ownerUserId: "viewer-1",
+              originHostId: HOST,
+              docResident: true,
+              runSettingsSummary: summary,
+            },
+          ]
+        : []),
+      ...extraRows,
     ],
     null,
   );
@@ -159,6 +174,60 @@ function renderAgents(handle: OpenedStoreForTest, readsModels: boolean) {
   return renderHook(() => useCommGraphAgents(readsModels), { wrapper });
 }
 
+async function sessionWithThreadFamily(): Promise<OpenedStoreForTest> {
+  return sessionWithDocumentRow("claude", THREAD_FAMILY_WIRE_RECORDS, false);
+}
+
+describe("thread family in the comm graph and Office", () => {
+  it("puts a thread node under its bot even when its stored origin is another thread", async () => {
+    session = await sessionWithThreadFamily();
+
+    const { result } = renderAgents(session, false);
+    expect(result.current.nodes.find((node) => node.id === "Y")).toMatchObject({
+      parentId: "B",
+    });
+  });
+
+  it("keeps Y out of X's Office team after building from the same projected nodes", async () => {
+    session = await sessionWithThreadFamily();
+    const { result } = renderAgents(session, false);
+    const appearance: OfficeAppearance = {
+      skin: "#e0b08a",
+      hair: "#3a2a1a",
+      hairStyle: 0,
+      shirt: "#3b6fd6",
+      pants: "#22262b",
+      accent: "#7fd6ff",
+    };
+    const agents: ReadonlyArray<OfficeAgentInput> = result.current.nodes.map(
+      (node) => ({
+        id: node.id,
+        name: node.name,
+        kind: node.kind,
+        hostId: node.hostId,
+        archivedAt: node.archivedAt,
+        modelTier: "medium",
+        harnessId: node.harnessId,
+        model: node.model,
+        parentId: node.parentId,
+        archived: node.archived,
+        createdAt: node.createdAt,
+        appearance,
+      }),
+    );
+    const office = partitionOfficePopulation({
+      agents,
+      statusById: new Map<string, OfficeAgentStatus>(),
+      previous: null,
+    });
+
+    expect(office.hosts[0]?.hqAgentId).toBe("B");
+    expect(office.teamOf("X")?.memberAgentIds).toEqual(["X", "worker-X"]);
+    expect(office.teamOf("Y")?.leadAgentId).toBe("Y");
+    expect(office.teamOf("Y")?.memberAgentIds).toEqual(["Y", "worker-Y"]);
+  });
+});
+
 describe("Office models for a document-resident chat listed by its host", () => {
   it.each([
     { summary: "codex", harnessId: "codex", model: null },
@@ -169,7 +238,7 @@ describe("Office models for a document-resident chat listed by its host", () => 
     "uses the host's model only when compatible with the listed harness $summary",
     async ({ summary, harnessId, model }) => {
       bindHost(() => SETTINGS);
-      session = await sessionWithDocumentRow(summary);
+      session = await sessionWithDocumentRow(summary, [], true);
       vi.useFakeTimers();
 
       const { result } = renderAgents(session, true);
@@ -201,7 +270,7 @@ describe("Office models for a document-resident chat listed by its host", () => 
         if (fail) throw new Error("host unavailable");
         return answer;
       });
-      session = await sessionWithDocumentRow("claude");
+      session = await sessionWithDocumentRow("claude", [], true);
       vi.useFakeTimers();
       const { result } = renderAgents(session, true);
       const model = () =>

@@ -1185,6 +1185,13 @@ export class MockRunnerHost implements IRunnerHost {
     // No-op: no OS settings pane in the in-memory host.
   }
 
+  readonly connectorReturnScheme = null;
+  readonly connectorReturnStore = null;
+
+  onConnectorReturn(): Disposable {
+    return { dispose: () => undefined };
+  }
+
   onAuthCallback(handler: () => void): Disposable {
     this.authCallbackHandlers.add(handler);
     return {

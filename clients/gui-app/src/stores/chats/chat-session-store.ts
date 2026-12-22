@@ -42,6 +42,7 @@ import type {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { WaitingTriggers } from "./waiting-triggers";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
@@ -137,7 +138,10 @@ import {
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
-import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  assistantRowTurnKey,
+  queueSteerRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
   ChatAccumulatedFileChangeSummary,
   ChatIndexChange,
@@ -255,7 +259,10 @@ import {
   createChatOwnedStateAccount,
   noteLiveTextAppend,
 } from "@/stores/replica-memory/chat-owned-state-account";
-import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
+import {
+  retainedValueSize,
+  type RetainedValueSize,
+} from "@/stores/replica-memory/retained-value-size";
 import {
   CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES,
   CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
@@ -550,6 +557,7 @@ export type ChatStreamClientHandle = Pick<
       // fixture that predates it.
       | "autoPermissionModeProtocolSupported"
       | "ultracodeProtocolSupported"
+      | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
@@ -896,18 +904,22 @@ function openConnectionProtocolFlags(
   ChatSessionState,
   | "draftBlobBridgeSupported"
   | "ultracodeProtocolSupported"
+  | "deferredTriggerProtocolSupported"
   | "queuedWorktreeIntentProtocolSupported"
 > {
   if (status !== "open") {
     return {
       draftBlobBridgeSupported: false,
       ultracodeProtocolSupported: false,
+      deferredTriggerProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
     };
   }
   return {
     draftBlobBridgeSupported: client?.draftBlobBridgeSupported() ?? false,
     ultracodeProtocolSupported: client?.ultracodeProtocolSupported?.() === true,
+    deferredTriggerProtocolSupported:
+      client?.deferredTriggerProtocolSupported?.() === true,
     queuedWorktreeIntentProtocolSupported:
       client?.queuedWorktreeIntentProtocolSupported?.() ?? null,
   };
@@ -1998,6 +2010,7 @@ export interface ChatSessionState {
    */
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
+  readonly deferredTriggerProtocolSupported: boolean;
   /**
    * Whether THIS tab's line carries requests an agent raised
    * (`chat.subscribe@1.54`). `false` until `open` and on any other status: it
@@ -3247,6 +3260,7 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  readonly waitingTriggers?: WaitingTriggers;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -4726,6 +4740,24 @@ export function createChatSessionStoreWithNotificationDependencies(
   // connection last sent: `null` until it sends one, so each connection is told.
   const attendingSurfaces = new Set<string>();
   let attendingSent: boolean | null = null;
+  // Owner controls retain some past answers. Trigger reads require a grant
+  // on this subscription, from its snapshot or a later access publication.
+  const triggerGrant = (state: ChatSessionState): boolean =>
+    state.chatRole.kind === "bot" &&
+    connectionChatAccessVerdict(state).kind === "allowed";
+  let triggerMayAct = false;
+  const waitingTriggers = new WaitingTriggers(
+    { hostId: options.hostId, epicId: options.epicId, chatId: options.chatId },
+    attendingSurfaces,
+    () =>
+      !disposed &&
+      namedOwner &&
+      attendingSent !== null &&
+      store.getState().deferredTriggerProtocolSupported &&
+      triggerMayAct
+        ? streamClient
+        : null,
+  );
   // Assigned synchronously inside the `create()` initializer below, where the
   // delta buffer lives; read by the handle's surface-visibility rollup.
   let flushLease: StreamFlushLease | null = null;
@@ -4931,6 +4963,8 @@ export function createChatSessionStoreWithNotificationDependencies(
    * `store` instead of simply counting.
    */
   const bumpConnectionEpoch = (): void => {
+    triggerMayAct = false;
+    waitingTriggers.reset();
     connectionEpoch += 1;
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
@@ -5104,11 +5138,17 @@ export function createChatSessionStoreWithNotificationDependencies(
 
   // A new connection is told the current attention once it opens.
   const noteAttentionConnection = (
-    status: StreamConnectionStatus,
+    { status, continuity }: ChatStreamStatus,
     get: () => ChatSessionState,
   ): void => {
-    if (status === "open") flushAttention(get);
-    else attendingSent = null;
+    if (status === "open") {
+      flushAttention(get);
+      waitingTriggers.open(continuity === "continued");
+    } else {
+      attendingSent = null;
+      if (continuity === "held") waitingTriggers.hold();
+      else waitingTriggers.reset();
+    }
   };
 
   const canSendAction = (get: () => ChatSessionState): boolean => {
@@ -5904,13 +5944,231 @@ export function createChatSessionStoreWithNotificationDependencies(
           rawSet({ heldStop: held });
       }
     }
+    interface BufferedBlockDelta {
+      readonly event: OpenRuntimeEvent;
+      readonly turnId: string | null;
+      readonly writeMark: number;
+    }
+
+    interface UnconfirmedColdWrite {
+      readonly writeMark: number;
+      readonly rounds: number;
+      /** Exact row ordinals retired for this target, or `null` when unknown. */
+      readonly pendingOrdinals: readonly number[] | null;
+      /**
+       * When a demoted span's row positions were unknown (unnamed mixed span
+       * or invalidated across a coordinate-space boundary), charging is
+       * deferred until a range minted after this sequence number actually
+       * serves this target, so unrelated single-row reads never spend its
+       * rounds while real repairs remain bounded by the cap.
+       */
+      readonly deferredChargeAfterSeq: number | null;
+      /**
+       * The most recently charged range request for this target, if minted at
+       * send time. Retained while still in flight so an intervening auxiliary
+       * snapshot cannot delete eligibility for the final round before its
+       * answer lands.
+       */
+      readonly lastChargedRequestId: string | null;
+    }
+
+    // Cold writes dropped before seating a replacement body (deferred cold-turn
+    // deltas or cold image-resolution updates). Retained across rebased and
+    // back-to-back null-revision snapshots until a post-write range proves the
+    // body current, the turn/message genuinely disappears, or the bounded
+    // repair cap is reached. Rounds are charged ONLY when an actual covering
+    // range request is minted (or, for unnamed mixed spans, when a post-demotion
+    // response proves ownership), never on deduplicated span demotions. Every
+    // retained key, metadata object and `pendingOrdinals` array is charged
+    // incrementally to `ownedStateAccount` so unconfirmed writes are never
+    // silently dropped to bound memory.
+    const unconfirmedColdTurns = new Map<string, UnconfirmedColdWrite>();
+    const unconfirmedColdMessages = new Map<string, UnconfirmedColdWrite>();
+    let unconfirmedColdWriteBytes = { rawBytes: 0, estimatedHeapBytes: 0 };
+
+    // Matches `retainedValueSize(map)` for a Map of `[id, entry]` pairs:
+    // JSON `[[k,v],...]` uses 4 delimiter bytes per entry plus 1 for the outer
+    // brackets (`4n + 1`); heap uses 32 per Map slot plus 48 per non-empty Map.
+    const measureUnconfirmedColdEntry = (
+      id: string,
+      entry: UnconfirmedColdWrite,
+    ): RetainedValueSize => {
+      const keySize = retainedValueSize(id);
+      const valueSize = retainedValueSize(entry);
+      return {
+        rawBytes: keySize.rawBytes + valueSize.rawBytes + 4,
+        estimatedHeapBytes:
+          keySize.estimatedHeapBytes + valueSize.estimatedHeapBytes + 32,
+      };
+    };
+
+    const settleUnconfirmedColdWriteSize = (): void => {
+      const nonEmptyMaps =
+        (unconfirmedColdTurns.size > 0 ? 1 : 0) +
+        (unconfirmedColdMessages.size > 0 ? 1 : 0);
+      const next: RetainedValueSize = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + nonEmptyMaps,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes + nonEmptyMaps * 48,
+      };
+      if (
+        !ownedStateAccount.updateUnconfirmedColdWriteSize(next) ||
+        disposed ||
+        !storeReady
+      ) {
+        return;
+      }
+      const total = ownedStateAccount.size();
+      memory.chatWindows.recordOwnedStateSize(
+        holderId,
+        total.rawBytes,
+        total.estimatedHeapBytes,
+      );
+      settleOwnedStateBudget();
+    };
+
+    const writeUnconfirmedColdEntry = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      entry: UnconfirmedColdWrite,
+    ): void => {
+      const previous = target.get(id);
+      if (previous !== undefined) {
+        const previousSize = measureUnconfirmedColdEntry(id, previous);
+        unconfirmedColdWriteBytes = {
+          rawBytes: unconfirmedColdWriteBytes.rawBytes - previousSize.rawBytes,
+          estimatedHeapBytes:
+            unconfirmedColdWriteBytes.estimatedHeapBytes -
+            previousSize.estimatedHeapBytes,
+        };
+      }
+      const nextSize = measureUnconfirmedColdEntry(id, entry);
+      target.set(id, entry);
+      unconfirmedColdWriteBytes = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + nextSize.rawBytes,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes +
+          nextSize.estimatedHeapBytes,
+      };
+    };
+
+    const removeUnconfirmedColdEntry = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+    ): boolean => {
+      const previous = target.get(id);
+      if (previous === undefined) return false;
+      target.delete(id);
+      const previousSize = measureUnconfirmedColdEntry(id, previous);
+      unconfirmedColdWriteBytes = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes - previousSize.rawBytes,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes -
+          previousSize.estimatedHeapBytes,
+      };
+      return true;
+    };
+
+    const setUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      entry: UnconfirmedColdWrite,
+    ): void => {
+      writeUnconfirmedColdEntry(target, id, entry);
+      settleUnconfirmedColdWriteSize();
+    };
+
+    const deleteUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+    ): void => {
+      if (removeUnconfirmedColdEntry(target, id)) {
+        settleUnconfirmedColdWriteSize();
+      }
+    };
+
+    const hasInFlightColdRepair = (entry: UnconfirmedColdWrite): boolean =>
+      entry.lastChargedRequestId !== null &&
+      hydrationRequestMarks.has(entry.lastChargedRequestId);
+
+    const recordUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      writeMark: number,
+    ): void => {
+      const existing = target.get(id);
+      if (
+        existing === undefined ||
+        (writeMark > existing.writeMark &&
+          existing.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS)
+      ) {
+        setUnconfirmedColdWrite(target, id, {
+          writeMark,
+          rounds: 0,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq: null,
+          lastChargedRequestId: null,
+        });
+      } else if (writeMark > existing.writeMark) {
+        setUnconfirmedColdWrite(target, id, {
+          writeMark,
+          rounds: existing.rounds,
+          pendingOrdinals: existing.pendingOrdinals,
+          deferredChargeAfterSeq: existing.deferredChargeAfterSeq,
+          lastChargedRequestId: existing.lastChargedRequestId,
+        });
+      }
+    };
+
+    const clearUnconfirmedColdWrites = (): void => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return;
+      }
+      unconfirmedColdTurns.clear();
+      unconfirmedColdMessages.clear();
+      unconfirmedColdWriteBytes = { rawBytes: 0, estimatedHeapBytes: 0 };
+      settleUnconfirmedColdWriteSize();
+    };
+
+    const invalidateUnconfirmedColdOrdinals = (): void => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return;
+      }
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        writeUnconfirmedColdEntry(unconfirmedColdTurns, turnId, {
+          writeMark: entry.writeMark,
+          rounds: entry.rounds,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq:
+            entry.deferredChargeAfterSeq ?? mintedRangeSeq,
+          lastChargedRequestId: null,
+        });
+      }
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        writeUnconfirmedColdEntry(unconfirmedColdMessages, messageId, {
+          writeMark: entry.writeMark,
+          rounds: entry.rounds,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq:
+            entry.deferredChargeAfterSeq ?? mintedRangeSeq,
+          lastChargedRequestId: null,
+        });
+      }
+      settleUnconfirmedColdWriteSize();
+    };
+
     // `blockDelta` coalescing. Deltas accumulate here and are folded into a
     // single `set()` per coordinator tick (one animation frame in production)
-    // instead of one `set()` per token. Every non-delta frame that consumes
-    // message/turn state (`onSnapshot`, `onTurnStateChanged`, `onMessageAccepted`,
-    // `onInterviewRequested`) flushes the buffer first, so observable ordering
-    // matches arrival order.
-    let bufferedDeltas: OpenRuntimeEvent[] = [];
+    // instead of one `set()` per token. Each entry records the writing turn
+    // active on arrival so a deferred snapshot's pending turn can never fold
+    // into an older published turn.
+    let bufferedDeltas: BufferedBlockDelta[] = [];
 
     // `providers.list` nudge driven by the DURABLE auth-failure signal: an
     // error block tagged `code: "auth"` persisted on the latest assistant row
@@ -5952,31 +6210,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       options.onProviderAuthError();
     };
 
-    const applyBufferedDeltas = (): void => {
-      if (bufferedDeltas.length === 0) return;
-      // HELD, not dropped, while a windowed snapshot waits for its tail.
-      //
-      // The deferral publishes the snapshot's `aux` but deliberately not its
-      // `activeTurn`, and no assistant row is seated yet - so a delta folded
-      // now has nothing to attach to and `applyBlockDelta` discards it. That
-      // is a permanent loss for the one delta that cannot be recovered from
-      // anywhere else: the oversized tail travels on the BULK lane, so a delta
-      // can overtake a range response that was sliced BEFORE the delta
-      // existed, leaving it absent from the live stream and from the
-      // hydration. The reader then sees a live turn missing a span of its own
-      // output until the next turn boundary rewrites the row.
-      //
-      // Nothing here bounds the buffer, and that is the existing contract: it
-      // is drained by the flush coordinator's tick on every non-deferred beat,
-      // and a deferral resolves on the next range response that hydrates the
-      // tail. On a live chat the streaming row IS the tail, so a catch-up
-      // demotion of that row can re-open the deferral for one more answer;
-      // that is bounded by `MAX_PROVISIONAL_CATCH_UP_ROUNDS`, and the range
-      // seat drains this buffer itself before it looks at the served body.
-      if (deferredWindowedSnapshot !== null) return;
-      const batch = bufferedDeltas;
-      bufferedDeltas = [];
-      if (disposed) return;
+    const applyBufferedDeltaBatch = (
+      batch: ReadonlyArray<BufferedBlockDelta>,
+    ): void => {
+      if (batch.length === 0 || disposed) return;
       set((state) => {
         // Fold the batch through the same reducer used for a single delta,
         // threading the accumulated state so later deltas see earlier ones.
@@ -5984,8 +6221,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         // object on a no-op; skip both to keep the result reference stable
         // when nothing changed (zustand then fires no listeners).
         let merged: ChatSessionState = state;
-        for (const event of batch) {
-          const partial = applyBlockDelta(merged, event, imageWitnesses);
+        for (const entry of batch) {
+          const partial = applyBlockDelta(
+            merged,
+            entry.event,
+            imageWitnesses,
+            entry.turnId,
+          );
           if (partial === merged || Object.keys(partial).length === 0) {
             continue;
           }
@@ -6022,6 +6264,669 @@ export function createChatSessionStoreWithNotificationDependencies(
       // writes recency. Neither reads what the other writes. The eviction runs
       // first only so the stamp describes a settled window.
       recencyStamp = memory.stampChatRecency();
+    };
+
+    const drainBufferedDeltas = (): void => {
+      if (bufferedDeltas.length === 0) return;
+      const batch = bufferedDeltas;
+      bufferedDeltas = [];
+      applyBufferedDeltaBatch(batch);
+    };
+
+    const noteDroppedColdDelta = (
+      entry: BufferedBlockDelta,
+      incomingMessages: ReadonlyArray<OpenMessage>,
+    ): void => {
+      if (entry.event.type === "image_resolution.updated") {
+        imageWitnesses.record(entry.event.messageId, entry.event.entry);
+        recordUnconfirmedColdWrite(
+          unconfirmedColdMessages,
+          entry.event.messageId,
+          entry.writeMark,
+        );
+        return;
+      }
+      const detachedTarget = detachedSubagentOwnerTarget(entry.event);
+      if (detachedTarget !== null) {
+        const owner = incomingMessages.find((message) =>
+          assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+        );
+        if (owner !== undefined && owner.role === "assistant") {
+          if (owner.turnId !== null) {
+            recordUnconfirmedColdWrite(
+              unconfirmedColdTurns,
+              owner.turnId,
+              entry.writeMark,
+            );
+          } else {
+            recordUnconfirmedColdWrite(
+              unconfirmedColdMessages,
+              owner.messageId,
+              entry.writeMark,
+            );
+          }
+          return;
+        }
+      }
+      const droppedTurnId = eventTurnIdOf(entry.event) ?? entry.turnId;
+      if (droppedTurnId !== null) {
+        recordUnconfirmedColdWrite(
+          unconfirmedColdTurns,
+          droppedTurnId,
+          entry.writeMark,
+        );
+      }
+    };
+
+    // Reconcile buffered deltas against an incoming range or snapshot body
+    // BEFORE seating it. Outside deferral, every buffered delta drains as
+    // before. While a snapshot is deferred, only deltas targeting a row that
+    // is BOTH held in `before` and present in `incomingMessages` apply into
+    // `before` (by their stamped `turnId`, never against a mismatched published
+    // `activeTurn`); deltas for a cold row that `incomingMessages` is about
+    // to seat are dropped and recorded as unconfirmed cold writes so they can
+    // neither mutate an unrelated turn nor replay onto a current body while
+    // surviving across snapshot seats until proven current; unmatched deltas
+    // stay buffered until their turn is served or deferral finishes.
+    const drainBufferedDeltasBeforeSeat = (
+      incomingMessages: ReadonlyArray<OpenMessage>,
+    ): void => {
+      if (bufferedDeltas.length === 0) return;
+      if (deferredWindowedSnapshot === null) {
+        drainBufferedDeltas();
+        return;
+      }
+      const state = get();
+      const incomingAssistantTurnIds = new Set<string>();
+      const incomingMessageIds = new Set<string>();
+      for (const message of incomingMessages) {
+        if (message.role !== "assistant") continue;
+        incomingMessageIds.add(message.messageId);
+        if (message.turnId !== null) {
+          incomingAssistantTurnIds.add(message.turnId);
+        }
+      }
+      const toApply: BufferedBlockDelta[] = [];
+      const retained: BufferedBlockDelta[] = [];
+      const incoming = {
+        messages: incomingMessages,
+        assistantTurnIds: incomingAssistantTurnIds,
+        messageIds: incomingMessageIds,
+      };
+      for (const entry of bufferedDeltas) {
+        const disposition = deferredSeatDeltaDisposition(
+          state,
+          entry,
+          incoming,
+        );
+        if (disposition === "apply") {
+          toApply.push(entry);
+        } else if (disposition === "retain") {
+          retained.push(entry);
+        } else {
+          noteDroppedColdDelta(entry, incomingMessages);
+        }
+      }
+      bufferedDeltas = retained;
+      applyBufferedDeltaBatch(toApply);
+    };
+
+    const drainBufferedDeltasBeforeWindowedSnapshot = (
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+    ): void => {
+      const currentWindow = get().transcriptWindow;
+      if (
+        snapshot.transcriptEpoch === currentWindow.epoch &&
+        snapshot.indexRevision !== null &&
+        !currentWindow.indexRevisionRebuilding &&
+        snapshot.indexRevision < currentWindow.indexRevision
+      ) {
+        return;
+      }
+      drainBufferedDeltasBeforeSeat(snapshot.tail.messages);
+    };
+
+    const clearBufferedDeltasForSnapshotBoundary = (
+      rebased: boolean,
+      window: TranscriptWindow,
+    ): void => {
+      if (!rebased && isTailHydrated(window)) return;
+      for (const entry of bufferedDeltas) {
+        noteDroppedColdDelta(entry, []);
+      }
+      clearBufferedDeltas();
+    };
+
+    const pruneRemovedUnconfirmedColdWrites = (
+      window: TranscriptWindow,
+      activeTurnId: string | null,
+      rebased: boolean,
+    ): void => {
+      if (!isTailHydrated(window)) return;
+      let removed = false;
+      for (const turnId of [...unconfirmedColdTurns.keys()]) {
+        if (
+          turnId !== activeTurnId &&
+          !hasAssistantMessageForTurn(window, turnId)
+        ) {
+          if (removeUnconfirmedColdEntry(unconfirmedColdTurns, turnId)) {
+            removed = true;
+          }
+        }
+      }
+      if (rebased) {
+        for (const messageId of [...unconfirmedColdMessages.keys()]) {
+          if (!window.records.messages.has(messageId)) {
+            if (
+              removeUnconfirmedColdEntry(unconfirmedColdMessages, messageId)
+            ) {
+              removed = true;
+            }
+          }
+        }
+      }
+      if (removed) settleUnconfirmedColdWriteSize();
+    };
+
+    const retireUnconfirmedColdTurnSpan = (
+      window: TranscriptWindow,
+      turnId: string,
+      entry: UnconfirmedColdWrite,
+      activeTurnId: string | null,
+    ): TranscriptWindow => {
+      const rounds = Math.max(entry.rounds, budgetForTurn(turnId).rounds);
+      if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
+        if (!hasInFlightColdRepair(entry)) {
+          deleteUnconfirmedColdWrite(unconfirmedColdTurns, turnId);
+        }
+        return window;
+      }
+      if (!hasFreshSpanForTurn(window, turnId)) return window;
+      const knownOrdinals = knownFreshRowOrdinalsForTurn(window, turnId);
+      const next = refreshDeferredTurn(window, turnId);
+      if (next === window) return window;
+      // Do NOT charge a round here: repeated deduplicated snapshots retire
+      // without minting a request. Known ordinals charge at the mint; unknown
+      // positions defer charging until a post-demotion answer proves ownership.
+      const pendingOrdinals = knownOrdinals.length > 0 ? knownOrdinals : null;
+      const deferredChargeAfterSeq =
+        pendingOrdinals === null
+          ? (entry.deferredChargeAfterSeq ?? mintedRangeSeq)
+          : null;
+      setUnconfirmedColdWrite(unconfirmedColdTurns, turnId, {
+        writeMark: entry.writeMark,
+        rounds,
+        pendingOrdinals,
+        deferredChargeAfterSeq,
+        lastChargedRequestId: entry.lastChargedRequestId,
+      });
+      if (turnId === activeTurnId) {
+        catchUpBudget = { turnId, unsound: true, rounds };
+        pendingCatchUp =
+          pendingOrdinals === null
+            ? null
+            : { turnId, ordinals: pendingOrdinals };
+      }
+      return next;
+    };
+
+    const retireUnconfirmedColdMessageSpan = (
+      window: TranscriptWindow,
+      messageId: string,
+      entry: UnconfirmedColdWrite,
+      activeTurnId: string | null,
+    ): TranscriptWindow => {
+      const record = window.records.messages.get(messageId)?.record;
+      const turnId = record?.role === "assistant" ? record.turnId : null;
+      const rounds =
+        turnId !== null
+          ? Math.max(entry.rounds, budgetForTurn(turnId).rounds)
+          : entry.rounds;
+      if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
+        if (!hasInFlightColdRepair(entry)) {
+          deleteUnconfirmedColdWrite(unconfirmedColdMessages, messageId);
+        }
+        return window;
+      }
+      const spanStarts = freshSpanStartOrdinalsForMessage(window, messageId);
+      if (spanStarts.length === 0) return window;
+      const knownOrdinals = knownFreshRowOrdinalsForMessage(
+        window,
+        messageId,
+        turnId,
+      );
+      const next = refreshSeatedRows(window, spanStarts);
+      if (next === window) return window;
+      const pendingOrdinals = knownOrdinals.length > 0 ? knownOrdinals : null;
+      const deferredChargeAfterSeq =
+        pendingOrdinals === null
+          ? (entry.deferredChargeAfterSeq ?? mintedRangeSeq)
+          : null;
+      setUnconfirmedColdWrite(unconfirmedColdMessages, messageId, {
+        writeMark: entry.writeMark,
+        rounds,
+        pendingOrdinals,
+        deferredChargeAfterSeq,
+        lastChargedRequestId: entry.lastChargedRequestId,
+      });
+      if (turnId !== null && turnId === activeTurnId) {
+        catchUpBudget = { turnId, unsound: true, rounds };
+        pendingCatchUp =
+          pendingOrdinals === null
+            ? null
+            : { turnId, ordinals: pendingOrdinals };
+      }
+      return next;
+    };
+
+    const rangeOverlapsOrdinals = (
+      range: OrdinalRange,
+      ordinals: readonly number[] | null,
+    ): boolean =>
+      ordinals !== null &&
+      ordinals.some(
+        (ordinal) => ordinal >= range.fromOrdinal && ordinal < range.toOrdinal,
+      );
+
+    const chargedColdWriteEntry = (input: {
+      readonly requestId: string;
+      readonly entry: UnconfirmedColdWrite;
+      readonly range: OrdinalRange;
+      readonly turnId: string | null;
+      readonly chargedCatchUpTurnId: string | null;
+      readonly chargedCatchUpRounds: number | null;
+    }): UnconfirmedColdWrite | null => {
+      const overlapped = rangeOverlapsOrdinals(
+        input.range,
+        input.entry.pendingOrdinals,
+      );
+      const syncedWithActive =
+        input.turnId !== null &&
+        input.turnId === input.chargedCatchUpTurnId &&
+        input.chargedCatchUpRounds !== null;
+      if (!overlapped && !syncedWithActive) return null;
+      const nextRounds = syncedWithActive
+        ? Math.max(
+            input.entry.rounds + (overlapped ? 1 : 0),
+            input.chargedCatchUpRounds,
+          )
+        : input.entry.rounds + 1;
+      return {
+        writeMark: input.entry.writeMark,
+        rounds: nextRounds,
+        pendingOrdinals: null,
+        deferredChargeAfterSeq: null,
+        lastChargedRequestId: input.requestId,
+      };
+    };
+
+    const chargeUnconfirmedColdWritesForRange = (input: {
+      readonly requestId: string;
+      readonly range: OrdinalRange;
+      readonly chargedCatchUpTurnId: string | null;
+      readonly chargedCatchUpRounds: number | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
+    }): void => {
+      const {
+        requestId,
+        range,
+        chargedCatchUpTurnId,
+        chargedCatchUpRounds,
+        chargedRoundsByTurn,
+      } = input;
+      let mutated = false;
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        const updated = chargedColdWriteEntry({
+          requestId,
+          entry,
+          range,
+          turnId,
+          chargedCatchUpTurnId,
+          chargedCatchUpRounds,
+        });
+        if (updated !== null) {
+          writeUnconfirmedColdEntry(unconfirmedColdTurns, turnId, updated);
+          mutated = true;
+          chargedRoundsByTurn.set(
+            turnId,
+            Math.max(chargedRoundsByTurn.get(turnId) ?? 0, updated.rounds),
+          );
+        }
+      }
+      const records = get().transcriptWindow.records.messages;
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        const record = records.get(messageId)?.record;
+        const turnId = record?.role === "assistant" ? record.turnId : null;
+        const updated = chargedColdWriteEntry({
+          requestId,
+          entry,
+          range,
+          turnId,
+          chargedCatchUpTurnId,
+          chargedCatchUpRounds,
+        });
+        if (updated !== null) {
+          writeUnconfirmedColdEntry(
+            unconfirmedColdMessages,
+            messageId,
+            updated,
+          );
+          mutated = true;
+          if (turnId !== null) {
+            chargedRoundsByTurn.set(
+              turnId,
+              Math.max(chargedRoundsByTurn.get(turnId) ?? 0, updated.rounds),
+            );
+          }
+        }
+      }
+      if (mutated) settleUnconfirmedColdWriteSize();
+    };
+
+    const syncDeferredChargeBudget = (
+      turnId: string,
+      rounds: number,
+      activeTurnId: string | null,
+    ): void => {
+      if (turnId !== activeTurnId && catchUpBudget?.turnId !== turnId) return;
+      const unsound =
+        catchUpBudget?.turnId === turnId ? catchUpBudget.unsound : true;
+      catchUpBudget = { turnId, unsound, rounds };
+    };
+
+    const chargeDeferredColdTurnWrite = (input: {
+      readonly turnId: string;
+      readonly requestSeq: number;
+      readonly activeTurnId: string | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
+    }): boolean => {
+      const entry = unconfirmedColdTurns.get(input.turnId);
+      if (
+        entry === undefined ||
+        entry.deferredChargeAfterSeq === null ||
+        input.requestSeq <= entry.deferredChargeAfterSeq
+      ) {
+        return false;
+      }
+      const alreadyCharged = input.chargedRoundsByTurn.get(input.turnId);
+      const nextRounds =
+        alreadyCharged !== undefined
+          ? Math.max(entry.rounds + 1, alreadyCharged)
+          : Math.max(entry.rounds, budgetForTurn(input.turnId).rounds) + 1;
+      writeUnconfirmedColdEntry(unconfirmedColdTurns, input.turnId, {
+        writeMark: entry.writeMark,
+        rounds: nextRounds,
+        pendingOrdinals: null,
+        deferredChargeAfterSeq: null,
+        lastChargedRequestId: null,
+      });
+      if (alreadyCharged === undefined) {
+        input.chargedRoundsByTurn.set(input.turnId, nextRounds);
+        syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
+      }
+      return true;
+    };
+
+    const chargeDeferredColdMessageWrite = (input: {
+      readonly messageId: string;
+      readonly turnId: string | null;
+      readonly requestSeq: number;
+      readonly activeTurnId: string | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
+    }): boolean => {
+      const entry = unconfirmedColdMessages.get(input.messageId);
+      if (
+        entry === undefined ||
+        entry.deferredChargeAfterSeq === null ||
+        input.requestSeq <= entry.deferredChargeAfterSeq
+      ) {
+        return false;
+      }
+      const alreadyChargedTurnRounds =
+        input.turnId === null
+          ? undefined
+          : input.chargedRoundsByTurn.get(input.turnId);
+      const nextRounds =
+        alreadyChargedTurnRounds !== undefined
+          ? Math.max(entry.rounds + 1, alreadyChargedTurnRounds)
+          : (input.turnId !== null
+              ? Math.max(entry.rounds, budgetForTurn(input.turnId).rounds)
+              : entry.rounds) + 1;
+      writeUnconfirmedColdEntry(unconfirmedColdMessages, input.messageId, {
+        writeMark: entry.writeMark,
+        rounds: nextRounds,
+        pendingOrdinals: null,
+        deferredChargeAfterSeq: null,
+        lastChargedRequestId: null,
+      });
+      if (alreadyChargedTurnRounds === undefined && input.turnId !== null) {
+        input.chargedRoundsByTurn.set(input.turnId, nextRounds);
+        syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
+      }
+      return true;
+    };
+
+    const chargeDeferredUnconfirmedColdWrites = (
+      response: OpenChatRangeResponse,
+      sentUnderMark: HydrationRequestMark | undefined,
+    ): void => {
+      if (
+        sentUnderMark === undefined ||
+        (unconfirmedColdTurns.size === 0 && unconfirmedColdMessages.size === 0)
+      ) {
+        return;
+      }
+      const activeTurnId = writingTurnId();
+      const chargedRoundsByTurn = new Map<string, number>(
+        sentUnderMark.chargedTurnRounds ?? undefined,
+      );
+      let mutated = false;
+      for (const message of response.messages) {
+        if (message.role !== "assistant") continue;
+        if (
+          message.turnId !== null &&
+          chargeDeferredColdTurnWrite({
+            turnId: message.turnId,
+            requestSeq: sentUnderMark.seq,
+            activeTurnId,
+            chargedRoundsByTurn,
+          })
+        ) {
+          mutated = true;
+        }
+        if (
+          chargeDeferredColdMessageWrite({
+            messageId: message.messageId,
+            turnId: message.turnId,
+            requestSeq: sentUnderMark.seq,
+            activeTurnId,
+            chargedRoundsByTurn,
+          })
+        ) {
+          mutated = true;
+        }
+      }
+      if (mutated) settleUnconfirmedColdWriteSize();
+    };
+
+    // A bulk replacement snapshot (same-epoch or rebased) can arrive sliced
+    // BEFORE a buffered cold write, and a second null-revision snapshot can
+    // cancel the first repair before it returns. Prune genuinely removed
+    // targets, then retire unproven fresh spans for every surviving cold write
+    // into the stale tier so `requestPlannedHydration` immediately fetches an
+    // authoritative post-write range.
+    const reconcileUnconfirmedColdSnapshotWrites = (input: {
+      readonly window: TranscriptWindow;
+      readonly snapshot: ChatWindowedSnapshotFrame["snapshot"];
+      readonly snapshotAccepted: boolean;
+      readonly rebased: boolean;
+    }): TranscriptWindow => {
+      if (
+        !input.snapshotAccepted ||
+        (unconfirmedColdTurns.size === 0 && unconfirmedColdMessages.size === 0)
+      ) {
+        return input.window;
+      }
+      const activeTurnId = input.snapshot.activeTurn?.turnId ?? null;
+      pruneRemovedUnconfirmedColdWrites(
+        input.window,
+        activeTurnId,
+        input.rebased,
+      );
+      let repaired = input.window;
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        repaired = retireUnconfirmedColdTurnSpan(
+          repaired,
+          turnId,
+          entry,
+          activeTurnId,
+        );
+      }
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        repaired = retireUnconfirmedColdMessageSpan(
+          repaired,
+          messageId,
+          entry,
+          activeTurnId,
+        );
+      }
+      return repaired;
+    };
+
+    const chargeCatchUpRepairForRange = (
+      requestId: string,
+      range: OrdinalRange,
+      repairs: boolean,
+    ): ReadonlyMap<string, number> | null => {
+      let chargedTurnId: string | null = null;
+      let chargedRounds: number | null = null;
+      const chargedRoundsByTurn = new Map<string, number>();
+      if (repairs) {
+        pendingCatchUp = null;
+        if (catchUpBudget !== null) {
+          catchUpBudget = {
+            ...catchUpBudget,
+            rounds: catchUpBudget.rounds + 1,
+          };
+          chargedTurnId = catchUpBudget.turnId;
+          chargedRounds = catchUpBudget.rounds;
+          chargedRoundsByTurn.set(chargedTurnId, chargedRounds);
+        }
+      }
+      chargeUnconfirmedColdWritesForRange({
+        requestId,
+        range,
+        chargedCatchUpTurnId: chargedTurnId,
+        chargedCatchUpRounds: chargedRounds,
+        chargedRoundsByTurn,
+      });
+      return chargedRoundsByTurn.size === 0 ? null : chargedRoundsByTurn;
+    };
+
+    const settleUnconfirmedColdMessageWrite = (input: {
+      readonly next: TranscriptWindow;
+      readonly before: TranscriptWindow;
+      readonly seated: TranscriptWindow;
+      readonly message: Extract<OpenMessage, { role: "assistant" }>;
+      readonly sentUnderMark: HydrationRequestMark | undefined;
+      readonly activeTurnId: string | null;
+    }): TranscriptWindow => {
+      const msgEntry = unconfirmedColdMessages.get(input.message.messageId);
+      if (msgEntry === undefined) return input.next;
+      const seatedEntry = input.seated.records.messages.get(
+        input.message.messageId,
+      );
+      const installed =
+        seatedEntry !== undefined &&
+        seatedEntry.servedAt > input.before.clock &&
+        seatedEntry.record.role === "assistant" &&
+        jsonValuesEqual(
+          seatedEntry.record.imageResolutions,
+          input.message.imageResolutions,
+        ) &&
+        jsonValuesEqual(seatedEntry.record.blocks, input.message.blocks);
+      if (
+        input.sentUnderMark !== undefined &&
+        input.sentUnderMark.body >= msgEntry.writeMark &&
+        installed
+      ) {
+        deleteUnconfirmedColdWrite(
+          unconfirmedColdMessages,
+          input.message.messageId,
+        );
+        return input.next;
+      }
+      return retireUnconfirmedColdMessageSpan(
+        input.next,
+        input.message.messageId,
+        msgEntry,
+        input.activeTurnId,
+      );
+    };
+
+    const settleUnconfirmedColdRangeWrites = (input: {
+      readonly response: OpenChatRangeResponse;
+      readonly before: TranscriptWindow;
+      readonly seated: TranscriptWindow;
+      readonly sentUnderMark: HydrationRequestMark | undefined;
+      readonly markIsCurrent: boolean;
+    }): TranscriptWindow => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return input.seated;
+      }
+      const { response, before, seated, sentUnderMark, markIsCurrent } = input;
+      const activeTurnId = writingTurnId();
+      let next = seated;
+      for (const message of response.messages) {
+        if (message.role !== "assistant") continue;
+        if (message.turnId !== null) {
+          const turnEntry = unconfirmedColdTurns.get(message.turnId);
+          if (turnEntry !== undefined) {
+            const installed = rangeRecordsInstalled(
+              before,
+              seated,
+              response.messages,
+              message.turnId,
+            );
+            const turnMarkCurrent =
+              sentUnderMark !== undefined &&
+              sentUnderMark.body >= turnEntry.writeMark &&
+              (message.turnId !== activeTurnId || markIsCurrent);
+            if (turnMarkCurrent && installed) {
+              deleteUnconfirmedColdWrite(unconfirmedColdTurns, message.turnId);
+            } else {
+              next = retireUnconfirmedColdTurnSpan(
+                next,
+                message.turnId,
+                turnEntry,
+                activeTurnId,
+              );
+            }
+          }
+        }
+        next = settleUnconfirmedColdMessageWrite({
+          next,
+          before,
+          seated,
+          message,
+          sentUnderMark,
+          activeTurnId,
+        });
+      }
+      return next;
+    };
+
+    // Coordinator ticks and non-seating consuming frames hold deltas while a
+    // windowed snapshot waits for its tail; seating paths (`seatRangeAnswer`,
+    // `onWindowedSnapshot`) reconcile via `drainBufferedDeltasBeforeSeat`.
+    const applyBufferedDeltas = (): void => {
+      if (bufferedDeltas.length === 0 || deferredWindowedSnapshot !== null) {
+        return;
+      }
+      drainBufferedDeltas();
     };
 
     /**
@@ -6450,16 +7355,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         readonly proof: SnapshotProof | null;
         /** See `ReconcileSnapshotInput.tailMessageIds`. */
         readonly tailMessageIds: ReadonlySet<string> | null;
+        readonly flushPendingDeltas: "before" | "after";
       },
     ): void => {
-      const { proof, tailMessageIds } = evidence;
+      const { proof, tailMessageIds, flushPendingDeltas } = evidence;
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
       const opening = !get().snapshotLoaded;
       if (opening) restoreDisplacedChatDrafts();
       nudgeProviderAuthFailure(authFailureTurnKey);
-      flushBlockDeltas();
+      if (flushPendingDeltas === "before") {
+        flushBlockDeltas();
+      }
       // Pendings dispatched on an earlier connection never see their ack, so
       // the snapshot drops them (below). Computed here, before the set, so a
       // swept `editUserMessage` gets its staged worktree intent restored the
@@ -7411,6 +8319,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     let bodyWriteMark = 0;
     let activeTurnWriteMark = 0;
+    let mintedRangeSeq = 0;
 
     /**
      * The write mark and original wait for each outstanding range request.
@@ -7423,11 +8332,13 @@ export function createChatSessionStoreWithNotificationDependencies(
      * request those abandon is one no answer will ever retire.
      */
     interface HydrationRequestMark {
+      readonly seq: number;
       readonly sentAt: number;
       readonly viewportRead: boolean;
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
+      readonly chargedTurnRounds: ReadonlyMap<string, number> | null;
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
       wait: HydrationRequest | null;
@@ -7525,6 +8436,22 @@ export function createChatSessionStoreWithNotificationDependencies(
         mark > (observedTurnWriteMarks.get(nextTurnId) ?? 0)
       )
         observedTurnWriteMarks.set(nextTurnId, mark);
+      if (bufferedDeltas.length > 0) {
+        bufferedDeltas = bufferedDeltas.map((entry) =>
+          entry.turnId === previousTurnId
+            ? { ...entry, turnId: nextTurnId }
+            : entry,
+        );
+      }
+      const previousCold = unconfirmedColdTurns.get(previousTurnId);
+      if (previousCold !== undefined) {
+        deleteUnconfirmedColdWrite(unconfirmedColdTurns, previousTurnId);
+        recordUnconfirmedColdWrite(
+          unconfirmedColdTurns,
+          nextTurnId,
+          previousCold.writeMark,
+        );
+      }
     };
 
     /** The mark a request was sent under, retired from the map. */
@@ -7611,9 +8538,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A deferred snapshot buffers deltas until its tail arrives. Even a
       // held sibling cannot absorb this write yet. Use the same bounded
       // catch-up as an index echo that arrived with no local copy.
+      const alreadyUnsound =
+        catchUpBudget?.turnId === turnId && catchUpBudget.unsound;
       if (
         echoWhileUnheld ||
-        (deferredWindowedSnapshot !== null && turnId !== markedWriter)
+        (deferredWindowedSnapshot !== null &&
+          (turnId !== markedWriter ||
+            (!alreadyUnsound &&
+              !holdsActiveTurnAssistantMessage(window, turnId))))
       ) {
         catchUpBudget = {
           turnId,
@@ -8996,6 +9928,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // happens to hold when it lands.
       markedWriter = null;
       const requestMark = {
+        seq: ++mintedRangeSeq,
         sentAt: performance.now(),
         viewportRead,
         write: activeTurnWriteMark,
@@ -9004,20 +9937,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         writtenTurns: null,
         partialRewrites: null,
       };
+      const chargedTurnRounds = chargeCatchUpRepairForRange(
+        requestId,
+        next,
+        repairs,
+      );
       const mark: HydrationRequestMark = {
         ...requestMark,
+        chargedTurnRounds,
         wait: writingTurnId() === null ? request : null,
       };
       hydrationRequestMarks.set(requestId, mark);
-      if (repairs) {
-        pendingCatchUp = null;
-        if (catchUpBudget !== null) {
-          catchUpBudget = {
-            ...catchUpBudget,
-            rounds: catchUpBudget.rounds + 1,
-          };
-        }
-      }
       sendLoadRange(client, request, declaration);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
@@ -9065,8 +9995,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // what it can contain is what the current mark says.
         hydrationRequestMarks.set(widerRequestId, {
           ...requestMark,
+          seq: ++mintedRangeSeq,
           viewportRead: evictedViewportRead,
           sentAt: performance.now(),
+          chargedTurnRounds: null,
           wait: null,
         });
         sendLoadRange(
@@ -9549,6 +10481,39 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
     };
 
+    const repairsUnconfirmedColdActiveTurn = (input: {
+      readonly response: OpenChatRangeResponse;
+      readonly activeTurnId: string | null;
+      readonly sentUnderMark: HydrationRequestMark | undefined;
+      readonly markIsCurrent: boolean;
+    }): boolean => {
+      const { response, activeTurnId, sentUnderMark, markIsCurrent } = input;
+      if (
+        activeTurnId === null ||
+        !markIsCurrent ||
+        sentUnderMark === undefined ||
+        !rangeSeatsActiveTurn(response, activeTurnId)
+      ) {
+        return false;
+      }
+      const turnEntry = unconfirmedColdTurns.get(activeTurnId);
+      if (
+        turnEntry !== undefined &&
+        sentUnderMark.body >= turnEntry.writeMark
+      ) {
+        return true;
+      }
+      return response.messages.some((message) => {
+        if (message.role !== "assistant" || message.turnId !== activeTurnId) {
+          return false;
+        }
+        const msgEntry = unconfirmedColdMessages.get(message.messageId);
+        return (
+          msgEntry !== undefined && sentUnderMark.body >= msgEntry.writeMark
+        );
+      });
+    };
+
     /** An indexed repair may replace a live copy under its own current write mark. */
     const rangeHeldCopyTurn = (input: {
       readonly window: TranscriptWindow;
@@ -9556,6 +10521,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly activeTurnId: string | null;
       readonly markIsCurrent: boolean;
       readonly repairsUnsoundBody: boolean;
+      readonly repairsUnconfirmedCold: boolean;
     }): string | null => {
       const {
         window,
@@ -9563,8 +10529,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         activeTurnId,
         markIsCurrent,
         repairsUnsoundBody,
+        repairsUnconfirmedCold,
       } = input;
-      if (repairsUnsoundBody || activeTurnId === null) return null;
+      if (
+        repairsUnsoundBody ||
+        repairsUnconfirmedCold ||
+        activeTurnId === null
+      ) {
+        return null;
+      }
       return markIsCurrent &&
         deferredWindowedSnapshot === null &&
         hasIndexedTurnBodyFence(window, activeTurnId) &&
@@ -9909,10 +10882,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       // one is behind it and kept out by the held-copy rules. The mark cannot
       // see the gap either, since it counts a write when the frame arrives.
       //
-      // A deferred snapshot drains the buffer against the previous state
-      // before publishing its own records. Only a current repair may replace
-      // the held copy while the buffer is still waiting.
-      applyBufferedDeltas();
+      // Reconcile buffered deltas against `response.messages` BEFORE seating so
+      // matching held rows absorb their writes prior to comparison, cold rows
+      // seated here cannot replay covered writes, and unrelated deferred writes
+      // never spill into another published turn.
+      drainBufferedDeltasBeforeSeat(response.messages);
       const before = get().transcriptWindow;
       const activeTurnId = get().activeTurn?.turnId ?? null;
       const servedInterviewProgress = interviewProgressForServe(
@@ -9921,6 +10895,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         request?.interviewProgress,
       );
       const interviewFenceRows = new Set<number>();
+      const repairsUnconfirmedCold = repairsUnconfirmedColdActiveTurn({
+        response,
+        activeTurnId,
+        sentUnderMark,
+        markIsCurrent,
+      });
       const authority = observedRangeBodyAuthority(
         activeTurnId,
         rangeHeldCopyTurn({
@@ -9929,6 +10909,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           activeTurnId,
           markIsCurrent,
           repairsUnsoundBody,
+          repairsUnconfirmedCold,
         }),
         {
           sentUnderMark: sentUnderMark?.body,
@@ -9990,13 +10971,21 @@ export function createChatSessionStoreWithNotificationDependencies(
         request,
         retryRows: unconfirmedInterviewRows,
       });
-      return settleActiveTurnCatchUp({
+      chargeDeferredUnconfirmedColdWrites(response, sentUnderMark);
+      const caughtUp = settleActiveTurnCatchUp({
         response,
         before,
         seated,
         activeTurnId: writingTurnId(),
         markIsCurrent,
         turnOrdinals,
+      });
+      return settleUnconfirmedColdRangeWrites({
+        response,
+        before,
+        seated: caughtUp,
+        sentUnderMark,
+        markIsCurrent,
       });
     };
 
@@ -11199,9 +12188,60 @@ export function createChatSessionStoreWithNotificationDependencies(
           tailMessageIds: new Set(
             frame.snapshot.tail.messages.map((message) => message.messageId),
           ),
+          flushPendingDeltas: "after",
         },
       );
+      // Any deltas retained across deferral for rows not covered by the seat
+      // (or for a live unmaterialized turn whose `activeTurn` just published)
+      // now fold against the published window and active turn.
+      flushBlockDeltas();
     };
+
+    function setTriggerAccess(allowed: boolean): void {
+      triggerMayAct = allowed;
+      if (!allowed) waitingTriggers.clear();
+    }
+
+    function noteTriggerSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
+    ): void {
+      if (epoch !== connectionEpoch) return;
+      const { chat, access } = snapshot;
+      const owner =
+        chat.id === options.chatId &&
+        chat.hostId === servingHostId &&
+        chat.userId === access.ownerUserId
+          ? access.ownerUserId
+          : null;
+      const allowed = access.canAct && triggerGrant(get());
+      if (accepted) {
+        setTriggerAccess(allowed);
+        // A previously observed proposal can settle while its editor is away.
+        const trackRows =
+          snapshot.chatRole?.kind === "bot" ||
+          waitingTriggers.hasObservedProposals;
+        waitingTriggers.accept(owner, trackRows ? snapshot.tail.messages : []);
+      } else if (
+        !allowed &&
+        owner !== null &&
+        owner === waitingTriggers.ownerUserId
+      ) {
+        // Index revisions order the transcript only. The host can publish
+        // a denial here without sending another access change.
+        setTriggerAccess(false);
+      }
+    }
+
+    function noteTriggerCompletion(event: OpenRuntimeEvent): void {
+      if (
+        event.type === "tool_call.completed" &&
+        event.deferredTriggerProposal?.state === "waiting"
+      ) {
+        waitingTriggers.completed(event.blockId);
+      }
+    }
 
     function noteAcceptedWindowedSnapshot(
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
@@ -11246,7 +12286,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             codexGoal: frame.snapshot.codexGoal ?? null,
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          { proof, tailMessageIds: null },
+          { proof, tailMessageIds: null, flushPendingDeltas: "before" },
         );
         commitLegacyTranscriptBudget();
         return;
@@ -11276,6 +12316,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The window itself is going: whatever body was seated in it is not
       // there to repair any more.
       forgetCatchUpBudget();
+      clearUnconfirmedColdWrites();
       clearResnapshotRequestTimer();
       forgetDeferredWindowedSnapshot();
       // The buffer belongs to the windowed line too. Left behind, the flag
@@ -11320,7 +12361,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        { proof, tailMessageIds: null },
+        { proof, tailMessageIds: null, flushPendingDeltas: "before" },
       );
       commitLegacyTranscriptBudget();
     };
@@ -12782,6 +13823,8 @@ export function createChatSessionStoreWithNotificationDependencies(
             state.subscriberMayAct,
           ),
         }));
+        setTriggerAccess(triggerGrant(get()));
+        waitingTriggers.refresh();
       },
       onChatHistoryChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -12856,6 +13899,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // settles on that peer's minor and the legacy handlers above serve the
       // session instead.
       onWindowedSnapshot: (frame) => {
+        const snapshotConnectionEpoch = connectionEpoch;
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
@@ -12890,10 +13934,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // one resnapshot per approval or queue change while the real answer
         // is still streaming.
         //
-        // Before the fold, exactly as the legacy path flushes: a queued delta
-        // applied after an authoritative snapshot would re-add a block the
-        // snapshot already carries.
-        flushBlockDeltas();
+        // Before the fold: reconcile buffered deltas against the incoming tail
+        // so matching held rows fold first, cold rows seated by this tail do
+        // not replay covered deltas, and deferred writes for another turn never
+        // mutate an older published turn. Skip a same-epoch straggler whose
+        // transcript tail `seatWindowedSnapshot` will refuse.
+        drainBufferedDeltasBeforeWindowedSnapshot(frame.snapshot);
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
@@ -12920,7 +13966,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           frame.snapshot,
           snapshotAccepted,
         );
-        const window = evictTranscriptWindowToBudget(
+        let window = evictTranscriptWindowToBudget(
           seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
           visibleTranscriptRange,
@@ -12991,8 +14037,16 @@ export function createChatSessionStoreWithNotificationDependencies(
           // current, and carrying an exhausted budget across would deny the
           // next episode the rounds it is entitled to.
           forgetCatchUpBudget();
+          invalidateUnconfirmedColdOrdinals();
           imageWitnesses.invalidateAll();
+          clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
+        window = reconcileUnconfirmedColdSnapshotWrites({
+          window,
+          snapshot: frame.snapshot,
+          snapshotAccepted,
+          rebased,
+        });
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
@@ -13061,6 +14115,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           // would empty the panel on the next approval and leave it empty, with
           // the header still counting the files it can no longer list.
         });
+        noteTriggerSnapshot(
+          frame.snapshot,
+          snapshotConnectionEpoch,
+          snapshotAccepted,
+        );
         commitChatWindowBudget(window);
         // An aux-only re-broadcast - a queue change, an approval - clears the
         // resnapshot latch and `invalidated` while sending no chunks at all
@@ -13351,6 +14410,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // no viewport to scroll away from and would loop hardest of all.
             requiredHydrationOrdinalsOf(get()).protectedOrdinals,
           );
+          waitingTriggers.observe(frame.range.messages, false);
           rememberRangePrefix(frame.range, window);
           // Rides the same `set` as the rows it describes, so no consumer can
           // observe the rows without the fact that a range delivered them.
@@ -13370,12 +14430,6 @@ export function createChatSessionStoreWithNotificationDependencies(
               deferredWindowedSnapshotProof,
               { transcriptWindow: window, ...hydrated },
             );
-            // Whatever arrived while the snapshot was held. Only once it is
-            // actually seated - `applyOrDeferWindowedSnapshot` can defer AGAIN if
-            // this response was not the tail it was waiting for, and flushing
-            // then would fold the deltas into the same empty state the hold
-            // exists to keep them out of.
-            if (deferredWindowedSnapshot === null) flushBlockDeltas();
             commitChatWindowBudget(window);
           }
           keepServedRecords(frame.range);
@@ -13593,6 +14647,14 @@ export function createChatSessionStoreWithNotificationDependencies(
        */
       onActionAck: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        if (frame.action === "dismissWaitingTrigger") {
+          waitingTriggers.acknowledge(
+            frame.clientActionId,
+            frame.status === "accepted",
+            frame.code,
+          );
           return;
         }
         noteSendAck(
@@ -14356,6 +15418,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        noteTriggerCompletion(frame.event);
         // The chat stream is the only source that can prove a success happened
         // after a renderer-local transport failure. Notification-feed rows
         // arrive on an independent replicated stream, so their arrival order
@@ -14417,8 +15480,18 @@ export function createChatSessionStoreWithNotificationDependencies(
           const window = recordTurnWrite(writingTurn, false, before);
           if (window !== before) publishWindowedTranscript(window, null);
           withholdWrittenTurnUnavailableProof(writingTurn);
+        } else if (frame.event.type !== "usage.updated") {
+          // Advance only `bodyWriteMark` (never `activeTurnWriteMark`) so
+          // non-active content writes (detached subagent terminals, image
+          // resolutions, late turn terminals) cannot be mistaken as predating
+          // an already in-flight range without disturbing an unrelated turn.
+          bodyWriteMark += 1;
         }
-        bufferedDeltas.push(frame.event);
+        bufferedDeltas.push({
+          event: frame.event,
+          turnId: writingTurn,
+          writeMark: bodyWriteMark,
+        });
         lease.requestFlush();
         // The `code: "auth"` error frame is the one live push that flips the
         // re-auth banner on mid-session. The failed turn's error block also
@@ -15037,7 +16110,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (status === "closed") {
           advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
         }
-        noteAttentionConnection(status, get);
+        noteAttentionConnection(event, get);
         if (
           isUnauthorizedClose(status, reason) &&
           options.onAuthError !== null
@@ -15227,6 +16300,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             fatalCloseTurnId = null;
           }
         },
+        onWaitingTriggerStatus: guarded((frame) =>
+          waitingTriggers.status(frame),
+        ),
         onBlockDelta: guarded(callbacks.onBlockDelta),
         onApprovalRequested: guarded(callbacks.onApprovalRequested),
         onApprovalResolved: guarded(callbacks.onApprovalResolved),
@@ -15338,6 +16414,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         interviewDeliveryRetryProtocolSupported: false,
         autoPermissionModeProtocolSupported: null,
         ultracodeProtocolSupported: false,
+        deferredTriggerProtocolSupported: false,
         requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
         queuePauseReasonProtocolSupported: keepTranscript
@@ -15508,6 +16585,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // decides alone rather than the mode being vetoed before a handshake.
       autoPermissionModeProtocolSupported: null,
       ultracodeProtocolSupported: false,
+      deferredTriggerProtocolSupported: false,
       requestsProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
@@ -17688,6 +18766,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();
+        clearUnconfirmedColdWrites();
         clearResnapshotRequestTimer();
         clearUnconfirmedSendTimers();
         clearStreamCompletionWatchdog();
@@ -17718,6 +18797,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           interviewDeliveryRetryProtocolSupported: false,
           autoPermissionModeProtocolSupported: null,
           ultracodeProtocolSupported: false,
+          deferredTriggerProtocolSupported: false,
           requestsProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
@@ -17872,6 +18952,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     readServingHostVersion,
     userId: options.userId,
     sessionGeneration: chatSessionsBuilt,
+    waitingTriggers,
     ...(poolSessionId === null ? {} : { poolOwnerUserId: expectedPoolOwner }),
     retainLiveView,
     store,
@@ -17900,6 +18981,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (attending) attendingSurfaces.add(surfaceId);
       else attendingSurfaces.delete(surfaceId);
       flushAttention(store.getState);
+      waitingTriggers.refresh();
     },
     clearSurfaceVisibility: (surfaceId) => {
       if (!surfaceVisibility.delete(surfaceId)) return;
@@ -20366,14 +21448,205 @@ function withoutPendingInterview(
   return interviews.filter((interview) => interview.blockId !== blockId);
 }
 
+function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
+  return "turnId" in event && typeof event.turnId === "string"
+    ? event.turnId
+    : null;
+}
+
+function hasAssistantMessageForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): boolean {
+  if (
+    window.liveMessages.some(
+      (message) => message.role === "assistant" && message.turnId === turnId,
+    )
+  ) {
+    return true;
+  }
+  for (const entry of window.records.messages.values()) {
+    if (entry.record.role === "assistant" && entry.record.turnId === turnId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasFreshSpanForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): boolean {
+  return window.spans.some((span) =>
+    span.messageIds.some((id) => {
+      const entry = window.records.messages.get(id);
+      return (
+        entry !== undefined &&
+        entry.record.role === "assistant" &&
+        entry.record.turnId === turnId
+      );
+    }),
+  );
+}
+
+function steerRowIdsForTurnInSpan(
+  window: TranscriptWindow,
+  span: TranscriptWindow["spans"][number],
+  turnId: string,
+): ReadonlySet<string> {
+  const steers = new Set<string>();
+  for (const id of span.messageIds) {
+    const entry = window.records.messages.get(id);
+    if (
+      entry === undefined ||
+      entry.record.role !== "assistant" ||
+      entry.record.turnId !== turnId
+    ) {
+      continue;
+    }
+    for (const block of entry.record.blocks) {
+      if (block.type !== "steer") continue;
+      steers.add(queueSteerRowId(block.queueItemId));
+      steers.add(block.messageId);
+    }
+  }
+  return steers;
+}
+
+// Returns only the ordinals provably owned by `turnId` in fresh spans: named
+// assistant rows first, then steer rows carrying that turn's blocks (matching
+// `activeTurnOrdinalsOf`). Unknown positions in a mixed/unnamed span are NOT
+// attributed to `turnId` so single-row reads for unrelated rows never spend
+// `turnId`'s repair budget.
+function knownFreshRowOrdinalsForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): number[] {
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    const holdsTurnRecord = span.messageIds.some((id) => {
+      const entry = window.records.messages.get(id);
+      return (
+        entry !== undefined &&
+        entry.record.role === "assistant" &&
+        entry.record.turnId === turnId
+      );
+    });
+    if (!holdsTurnRecord) continue;
+    let matchedInSpan = false;
+    for (let offset = 0; offset < span.rowIds.length; offset += 1) {
+      if (assistantRowTurnKey(span.rowIds[offset]) === turnId) {
+        ordinals.push(span.fromOrdinal + offset);
+        matchedInSpan = true;
+      }
+    }
+    if (matchedInSpan) continue;
+    const steers = steerRowIdsForTurnInSpan(window, span, turnId);
+    if (steers.size === 0) continue;
+    for (let offset = 0; offset < span.rowIds.length; offset += 1) {
+      if (steers.has(span.rowIds[offset])) {
+        ordinals.push(span.fromOrdinal + offset);
+      }
+    }
+  }
+  return ordinals;
+}
+
+function knownFreshRowOrdinalsForMessage(
+  window: TranscriptWindow,
+  messageId: string,
+  turnId: string | null,
+): number[] {
+  if (turnId !== null) {
+    return knownFreshRowOrdinalsForTurn(window, turnId);
+  }
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    if (
+      span.rowIds.length === 1 &&
+      span.messageIds.length === 1 &&
+      span.messageIds[0] === messageId
+    ) {
+      ordinals.push(span.fromOrdinal);
+    }
+  }
+  return ordinals;
+}
+
+function freshSpanStartOrdinalsForMessage(
+  window: TranscriptWindow,
+  messageId: string,
+): number[] {
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    if (span.messageIds.includes(messageId)) {
+      ordinals.push(span.fromOrdinal);
+    }
+  }
+  return ordinals;
+}
+
+function deferredSeatDeltaDisposition(
+  state: ChatSessionState,
+  entry: { readonly event: OpenRuntimeEvent; readonly turnId: string | null },
+  incoming: {
+    readonly messages: ReadonlyArray<OpenMessage>;
+    readonly assistantTurnIds: ReadonlySet<string>;
+    readonly messageIds: ReadonlySet<string>;
+  },
+): "apply" | "drop" | "retain" {
+  const { event, turnId } = entry;
+  if (event.type === "usage.updated") return "retain";
+  if (event.type === "image_resolution.updated") {
+    const heldInBefore = state.messages.some(
+      (message) =>
+        message.role === "assistant" && message.messageId === event.messageId,
+    );
+    if (heldInBefore) return "apply";
+    return incoming.messageIds.has(event.messageId) ? "drop" : "retain";
+  }
+  const detachedTarget = detachedSubagentOwnerTarget(event);
+  if (detachedTarget !== null) {
+    if (
+      state.messages.some((message) =>
+        assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+      )
+    ) {
+      return "apply";
+    }
+    if (
+      incoming.messages.some((message) =>
+        assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+      )
+    ) {
+      return "drop";
+    }
+    if (
+      detachedTarget.ownerMustExist ||
+      state.openedSubagentCardBlockIds.has(detachedTarget.ownerBlockId)
+    ) {
+      return "retain";
+    }
+  }
+  const effectiveTurnId = eventTurnIdOf(event) ?? turnId;
+  if (effectiveTurnId === null) return "retain";
+  const heldInBefore =
+    findAssistantMessageIndex(state.messages, effectiveTurnId) >= 0;
+  const servedInIncoming = incoming.assistantTurnIds.has(effectiveTurnId);
+  if (heldInBefore && servedInIncoming) return "apply";
+  if (!heldInBefore && servedInIncoming) return "drop";
+  return "retain";
+}
+
 function applyBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
   return event.type === "image_resolution.updated"
     ? applyImageResolutionDelta(state, event, witnesses)
-    : applyContentDelta(state, event, witnesses);
+    : applyContentDelta(state, event, witnesses, targetTurnId);
 }
 
 function applyImageResolutionDelta(
@@ -20473,10 +21746,29 @@ function applyImageResolutionDelta(
   return patch;
 }
 
+function usageUpdateMatchesTurn(
+  state: ChatSessionState,
+  eventTurnId: string,
+  targetTurnId: string | null | undefined,
+): boolean {
+  const liveTurnId =
+    state.activeTurn?.turnId ?? state.liveAssistantMessage?.turnId ?? null;
+  if (liveTurnId !== null && eventTurnId !== liveTurnId) return false;
+  if (
+    targetTurnId !== undefined &&
+    targetTurnId !== null &&
+    eventTurnId !== targetTurnId
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function applyContentDelta(
   state: ChatSessionState,
   event: Exclude<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
   // `usage.updated` carries the live in-flight context usage so the
   // "% context left" composer chip can update during the turn. It must
@@ -20486,20 +21778,27 @@ function applyContentDelta(
   // previous turn (possible on OpenCode's SSE event ordering) can't
   // pollute the new turn's chip.
   if (event.type === "usage.updated") {
-    const activeTurnId = state.activeTurn?.turnId ?? null;
-    if (activeTurnId !== null && event.turnId !== activeTurnId) {
-      return {};
-    }
-    return { liveTurnUsage: event.usage };
+    return usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+      ? { liveTurnUsage: event.usage }
+      : {};
   }
   // `turn.started` opens a new turn - drop the previous turn's live
   // value (it would briefly attribute the prior turn's number to the
-  // new turn until its first usage.updated arrives). Always full reset.
+  // new turn until its first usage.updated arrives), unless a late event
+  // belongs to a different turn than the currently active one.
   if (event.type === "turn.started") {
-    if (state.liveTurnUsage === null) {
-      return applyContentBlockDelta(state, event, witnesses);
+    const partial = applyContentBlockDelta(
+      state,
+      event,
+      witnesses,
+      targetTurnId,
+    );
+    if (
+      state.liveTurnUsage === null ||
+      !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+    ) {
+      return partial;
     }
-    const partial = applyContentBlockDelta(state, event, witnesses);
     return { ...partial, liveTurnUsage: null };
   }
   // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
@@ -20511,23 +21810,30 @@ function applyContentDelta(
   // Keeping liveTurnUsage populated bridges the gap; it's cleared on
   // the next turn.started or snapshot (already wired above). For
   // turn.completed.usage carrying the final number, prefer it over the
-  // previously cached liveTurnUsage to capture the authoritative value.
+  // previously cached liveTurnUsage only when it belongs to the live turn.
   if (
     event.type === "turn.completed" ||
     event.type === "turn.stopped" ||
     event.type === "turn.interrupted" ||
     event.type === "error"
   ) {
-    const partial = applyContentBlockDelta(state, event, witnesses);
+    const partial = applyContentBlockDelta(
+      state,
+      event,
+      witnesses,
+      targetTurnId,
+    );
     const finalUsage =
-      event.type === "turn.completed" && event.usage !== undefined
+      event.type === "turn.completed" &&
+      event.usage !== undefined &&
+      usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
         ? event.usage
         : state.liveTurnUsage;
     return finalUsage === state.liveTurnUsage
       ? partial
       : { ...partial, liveTurnUsage: finalUsage };
   }
-  return applyContentBlockDelta(state, event, witnesses);
+  return applyContentBlockDelta(state, event, witnesses, targetTurnId);
 }
 
 // The block id whose OWNING message a detached backgrounded-subagent event
@@ -20659,6 +21965,7 @@ function activeTurnOwnsBlock(
   state: ChatSessionState,
   assistantIndex: number,
   blockId: string,
+  effectiveTurnId: string | null,
 ): boolean {
   if (
     assistantIndex >= 0 &&
@@ -20671,6 +21978,7 @@ function activeTurnOwnsBlock(
   return (
     live !== null &&
     activeTurnId !== null &&
+    effectiveTurnId === activeTurnId &&
     live.turnId === activeTurnId &&
     live.blocks.some((block) => block.blockId === blockId)
   );
@@ -21375,8 +22683,14 @@ function applyContentBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
-  const applied = reduceContentBlockDelta(state, event, witnesses);
+  const applied = reduceContentBlockDelta(
+    state,
+    event,
+    witnesses,
+    targetTurnId,
+  );
   if (applied === state) return applied;
   if (
     event.type === "text.delta" &&
@@ -21410,10 +22724,18 @@ function reduceContentBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
+  const effectiveTurnId =
+    eventTurnIdOf(event) ??
+    (targetTurnId !== undefined
+      ? targetTurnId
+      : (state.activeTurn?.turnId ??
+        state.liveAssistantMessage?.turnId ??
+        null));
   const assistantIndex = findAssistantMessageIndex(
     state.messages,
-    state.activeTurn?.turnId ?? state.liveAssistantMessage?.turnId ?? null,
+    effectiveTurnId,
   );
   // Detached backgrounded-subagent activity: its card lives in an earlier,
   // already-settled message. Route the event to that message when the active
@@ -21422,7 +22744,12 @@ function reduceContentBlockDelta(
   const detachedTarget = detachedSubagentOwnerTarget(event);
   if (
     detachedTarget !== null &&
-    !activeTurnOwnsBlock(state, assistantIndex, detachedTarget.ownerBlockId)
+    !activeTurnOwnsBlock(
+      state,
+      assistantIndex,
+      detachedTarget.ownerBlockId,
+      effectiveTurnId,
+    )
   ) {
     const routed = applyEventToOwningMessage(
       state,
@@ -21487,7 +22814,7 @@ function reduceContentBlockDelta(
   if (assistantIndex >= 0) {
     const target = state.messages[assistantIndex];
     if (target.role !== "assistant") {
-      return { liveAssistantMessage: null };
+      return state;
     }
     // The ACTIVE TURN's row - the highest-frequency writer in the store, and
     // the one the consumer sweep missed. It goes through the same window
@@ -21524,9 +22851,12 @@ function reduceContentBlockDelta(
             },
       { charge: "deferred", witnesses },
     );
+    const clearLive =
+      state.liveAssistantMessage !== null &&
+      state.liveAssistantMessage.turnId === effectiveTurnId;
     return {
       ...(streamed ?? {}),
-      liveAssistantMessage: null,
+      ...(clearLive ? { liveAssistantMessage: null } : {}),
     };
   }
 
@@ -21563,6 +22893,9 @@ function reduceContentBlockDelta(
         timestamp: event.timestamp,
       },
     };
+  }
+  if (effectiveTurnId !== activeTurn.turnId) {
+    return state;
   }
   const liveAssistant = liveAssistantForActiveTurn(
     state.liveAssistantMessage,

@@ -26,7 +26,10 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  courierSegmentTime,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
@@ -1250,7 +1253,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(seedCounts.codexRetryLifecycle).toBeGreaterThanOrEqual(10);
   });
 
-  it("keeps only stamped trigger and connector proposals in the GUI and focused mirror", () => {
+  it("keeps stamped proposals and created sandboxes in the full and reduced Focused view", () => {
     const triggerProposal = (dismissed: boolean) => ({
       catalogueId: "sentry",
       scopeKey: "project:checkout-web",
@@ -1266,10 +1269,31 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       reason: "Private connector reason",
       dismissed,
     });
+    const deferredTriggerProposal = (state: "waiting" | "dismissed") => ({
+      catalogueId: "sentry",
+      scopeKey: "project:checkout-web",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+      reason: "Private deferred reason",
+      state,
+    });
     const setupProposal = {
       versionId: "00000000-0000-4000-8000-000000000001",
       environmentId: "environment-1",
       repositories: [{ owner: "traycerai", repo: "traycer" }],
+    };
+    const mixedSetupProposal = {
+      versionId: "00000000-0000-4000-8000-000000000002",
+      environmentId: "environment-private",
+      repositories: [
+        { owner: "traycerai", repo: "PRIVATE-MIXED-SETUP-DETAIL" },
+      ],
+    };
+    const secretRequest = {
+      requestId: "req-secret-setup",
+      input: null,
+      secret: { name: "API_TOKEN", reason: "Connect the service" },
+      settlement: null,
     };
     const sandbox = {
       sandboxId: "sandbox-1",
@@ -1288,7 +1312,10 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         timestamp: nested ? 57 : 51,
         toolName,
         error: null,
-        parentBlockId: nested ? "proposal-card" : null,
+        parentBlockId: nested ? "proposal-child" : null,
+        inputSummary: "PRIVATE-FULL-INPUT",
+        inputDetail: { kind: "command", command: "PRIVATE-COMMAND" },
+        progress: "PRIVATE-PROGRESS",
         ...stamp,
       });
       return [
@@ -1296,11 +1323,26 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         call("trigger", "traycer_propose_trigger", {
           triggerProposal: triggerProposal(nested),
         }),
+        call("deferred", "traycer_propose_trigger", {
+          deferredTriggerProposal: deferredTriggerProposal(
+            nested ? "dismissed" : "waiting",
+          ),
+        }),
         call("connector", "traycer_propose_connector", {
           connectorProposal: connectorProposal(!nested),
         }),
         call("setup", "Propose", { sandboxSetupProposal: setupProposal }),
+        call("mixed", "Propose", {
+          sandboxSetupProposal: mixedSetupProposal,
+          request: {
+            ...secretRequest,
+            requestId: secretRequest.requestId + "-" + where,
+          },
+        }),
+        call("raw-setup", "Propose", {}),
         call("sandbox", "CreateSandbox", { sandbox }),
+        call("raw-sandbox", "CreateSandbox", { sandbox: null }),
+        call("image", "image_generation", { sandbox }),
         call("raw-connector", "traycer_propose_connector", {}),
       ];
     }
@@ -1320,6 +1362,17 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
           progressUpdates: [],
           result: null,
           spawnToolCallId: null,
+        },
+        {
+          type: "subagent",
+          blockId: "proposal-child",
+          parentBlockId: "proposal-card",
+          status: "completed",
+          timestamp: 56,
+          name: null,
+          task: "PRIVATE-SUBAGENT-TASK",
+          progressUpdates: [],
+          result: null,
         },
         ...calls(true),
       ],
@@ -1364,10 +1417,54 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     }
     const expected = [
       "trigger-top",
+      "deferred-top",
       "connector-top",
+      "setup-top",
+      "mixed-top",
+      "sandbox-top",
       "trigger-nested",
+      "deferred-nested",
       "connector-nested",
+      "setup-nested",
+      "sandbox-nested",
     ];
+    const view = renderHook(
+      (props: RenderedMessagesInput) =>
+        useRenderedMessages(props, DISPLAY_CONTEXT),
+      { initialProps: input },
+    );
+    function deferredState() {
+      return view.result.current.flatMap((row) =>
+        row.role === "assistant"
+          ? row.segments.flatMap((segment) =>
+              segment.kind === "tool" && segment.id === "deferred-top"
+                ? [segment.deferredTriggerProposal?.state]
+                : [],
+            )
+          : [],
+      );
+    }
+    expect(deferredState()).toEqual(["waiting"]);
+    if (assistant.role !== "assistant") throw new Error("missing assistant");
+    const settled = {
+      ...assistant,
+      blocks: assistant.blocks.map((block) =>
+        block.type === "tool_call" &&
+        block.blockId === "deferred-top" &&
+        block.deferredTriggerProposal !== undefined
+          ? {
+              ...block,
+              deferredTriggerProposal: {
+                ...block.deferredTriggerProposal,
+                state: "disconnected" as const,
+              },
+            }
+          : block,
+      ),
+    };
+    view.rerender({ ...input, messages: [messages[0], settled] });
+    expect(deferredState()).toEqual(["disconnected"]);
+    view.unmount();
     const appRow = renderTurn(input);
     expect(appRow.segments.map((segment) => segment.id)).toEqual(expected);
     const descriptors = projectTranscriptRows({
@@ -1377,7 +1474,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       chatId: "chat-1",
     });
     const { classes, checked } = focusedRowClasses(descriptors, messages, []);
-    expect(BOTS_VIEW_RULE_VERSION).toBe(8);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(10);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
@@ -1396,6 +1493,52 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       messages: reduced.records.map((record) => messageSchema.parse(record)),
     });
     expect(copied.segments.map((segment) => segment.id)).toEqual(expected);
+    for (const row of [appRow, copied]) {
+      expect(row.segments.map(courierSegmentTime)).toEqual([
+        51,
+        51,
+        51,
+        51,
+        null,
+        51,
+        57,
+        57,
+        57,
+        null,
+        null,
+      ]);
+      for (const parentId of [null, "proposal-child"]) {
+        const where = parentId === null ? "top" : "nested";
+        expect(row.segments).toContainEqual(
+          expect.objectContaining({
+            id: "setup-" + where,
+            parentId,
+            sandboxSetupProposal: setupProposal,
+          }),
+        );
+        expect(row.segments).toContainEqual(
+          expect.objectContaining({
+            id: "sandbox-" + where,
+            parentId,
+            sandbox,
+          }),
+        );
+      }
+      const mixed = row.segments.find((segment) => segment.id === "mixed-top");
+      if (!mixed) throw new Error("missing top mixed secret request");
+      expect(mixed).toEqual(
+        expect.objectContaining({
+          parentId: null,
+          request: { ...secretRequest, requestId: "req-secret-setup-top" },
+        }),
+      );
+      expect(mixed).not.toHaveProperty("sandboxSetupProposal");
+    }
+    const serialized = JSON.stringify(reduced.records);
+    expect(serialized).not.toContain("PRIVATE-");
+    expect(serialized).not.toContain("Private connector reason");
+    expect(serialized).not.toContain("Private trigger reason");
+    expect(serialized).not.toContain("Private deferred reason");
   });
 
   it("homes a nested send across a steer onto part 0 in both the GUI and focusedRowClasses", () => {

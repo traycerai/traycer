@@ -169,7 +169,9 @@ const PROVIDER_INSTALL_GUIDE_URL: Record<ProviderId, string | null> = {
   kimi: null,
   copilot: null,
   kilocode: null,
-  // The one URL `@ampcode/cli`'s own README publishes.
+  // Amp is managed (the `amp` pack), so this empty state only appears if the
+  // managed binary is missing on this machine; the one URL `@ampcode/cli`'s
+  // own README publishes.
   amp: "https://ampcode.com/manual",
   devin: null,
   pi: null,
@@ -454,11 +456,10 @@ function candidateAreaFor(args: {
  * empty table is a terminal state that owes the user a sentence and, where one
  * exists, a link - not a bare header with no rows under it.
  *
- * This used to be hermes-only, by id. Amp and cursor joined the host's set
- * (their SDKs spawn their own copies, so Traycer vendors neither) and would
- * otherwise have rendered that bare table - which for amp is exactly the dead
- * end this whole change is about: MCP add/remove/auth silently gone, and the
- * one screen that could explain it saying nothing.
+ * This used to be hermes-only, by id. Cursor joined the host's set (its SDK
+ * spawns its own copy, so Traycer vendors none) and would otherwise have
+ * rendered that bare table: MCP add/remove/auth silently gone, and the one
+ * screen that could explain it saying nothing.
  *
  * Extracted for the same reason as `CandidateNotices`: it keeps the section
  * below orchestration, and keeps this anchor's RunnerHost branch out of that
@@ -692,7 +693,7 @@ export function ProviderCliCandidatesSection({
   // and the protocol is explicit that `candidates` must not be trusted until
   // it settles ("A pending row always carries `available: false` semantically"
   // — provider-schemas). An empty interim list is therefore not evidence of
-  // absence: for the PATH-only providers (amp, cursor) this pane would tell
+  // absence: for the PATH-only providers (cursor, hermes) this pane would tell
   // people to install a binary the in-flight probe is about to find, and offer
   // an install guide for a CLI they already have.
   const managedLines = managedLineRowsFor({

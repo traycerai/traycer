@@ -158,7 +158,6 @@ function computerRow(hostId: string): HostListRowItem {
     canUpdate: false,
     isQueuedForUpdate: false,
     versionFacts: null,
-    overrideEntries: [],
     hasDifferences: false,
   };
 }
@@ -836,7 +835,7 @@ describe("Save and next queue", () => {
       ),
     ).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: /^Save for / }));
     await waitFor(() => {
       expect(
         screen.getByText("Saved on bot-connectors-runner-74 · 0203"),
@@ -925,7 +924,7 @@ describe("Save and next queue", () => {
     await user.clear(hostOnlyInput);
     await user.type(hostOnlyInput, "alpha-only-2");
     expect(screen.queryByTestId("hosts-save-and-next")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: /^Save for / }));
     await waitFor(() => {
       expect(screen.getByText("Saved on Alpha")).toBeTruthy();
     });
@@ -950,7 +949,12 @@ describe("Save and next queue", () => {
     expect(saveAndNextVar.textContent).toContain("Beta");
 
     // 4. Switch to Providers ▸ Codex ▸ Env and verify host-only vs projected provider Env.
-    await user.click(screen.getByTestId("host-overview-tab-providers"));
+    await user.click(
+      within(screen.getByTestId("host-overview-tab-panel-variables")).getByRole(
+        "button",
+        { name: "Providers" },
+      ),
+    );
     await user.click(await screen.findByTestId("host-provider-segment-env"));
 
     const envSegment = await screen.findByTestId("host-env-segment");
@@ -1051,7 +1055,7 @@ describe("Save and next queue", () => {
     ).toBeTruthy();
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
-      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Save for / })).toBeNull();
     });
     expect(screen.getByLabelText("Value for REGION on Alpha")).toHaveProperty(
       "value",
@@ -1511,7 +1515,9 @@ describe("Save and next queue", () => {
     await user.type(nodeInput, "staging-a");
     const nodeRow = nodeInput.closest("li");
     if (nodeRow === null) throw new Error("missing NODE_ENV row");
-    await user.click(within(nodeRow).getByRole("button", { name: "Save" }));
+    await user.click(
+      within(nodeRow).getByRole("button", { name: /^Save for / }),
+    );
     await waitFor(() => {
       expect(screen.getByText("Saved on Alpha")).toBeTruthy();
     });
@@ -1540,7 +1546,9 @@ describe("Save and next queue", () => {
     await user.type(nodeInput, "staging-late");
     holdNextPut = true;
     releasePut = null;
-    await user.click(within(nodeRow).getByRole("button", { name: "Save" }));
+    await user.click(
+      within(nodeRow).getByRole("button", { name: /^Save for / }),
+    );
     await waitFor(() => {
       expect(releasePut).not.toBeNull();
     });
@@ -1670,7 +1678,12 @@ describe("Save and next queue", () => {
     ).toBeTruthy();
 
     // 2. HostEnvSegment add form: locked while pending, delayed refusal, correction, delayed success.
-    await user.click(screen.getByTestId("host-overview-tab-providers"));
+    await user.click(
+      within(screen.getByTestId("host-overview-tab-panel-variables")).getByRole(
+        "button",
+        { name: "Providers" },
+      ),
+    );
     await user.click(await screen.findByTestId("host-provider-segment-env"));
     const envSegment = await screen.findByTestId("host-env-segment");
     await user.click(
@@ -1840,7 +1853,7 @@ describe("Save and next queue", () => {
     expect(document.body.textContent).not.toContain("secret-canary-771");
 
     mode = "ok";
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: /^Save for / }));
     await waitFor(() => {
       expect(
         screen.queryByText(
@@ -1850,7 +1863,12 @@ describe("Save and next queue", () => {
     });
 
     // 3. Offline failure on HostEnvSegment: safe connection notice without raw error/draft, clears on scope change.
-    await user.click(screen.getByTestId("host-overview-tab-providers"));
+    await user.click(
+      within(screen.getByTestId("host-overview-tab-panel-variables")).getByRole(
+        "button",
+        { name: "Providers" },
+      ),
+    );
     await user.click(await screen.findByTestId("host-provider-segment-env"));
     const envInput = await screen.findByLabelText(
       "Value for OPENAI_BASE_URL on Alpha",

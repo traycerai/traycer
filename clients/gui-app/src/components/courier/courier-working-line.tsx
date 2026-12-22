@@ -43,6 +43,10 @@ import {
 } from "@/components/chat/chat-dock-compact-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
+import {
   courierWorkingLineState,
   courierWorkingLineText,
   type CourierWorkingLineState,
@@ -263,10 +267,12 @@ export function CourierWorkingStatus(props: {
   readonly workers: number;
 }) {
   const botDoing = useCourierBotDoing();
+  const retirementHeld = use(ChatRetirementHoldContext);
+  const waitingForRetirement = retirementHeld && botDoing !== "stopping";
   const line = useHeldLine(
     courierWorkingLineState({
-      working: props.working,
-      doing: botDoing,
+      working: props.working || waitingForRetirement,
+      doing: waitingForRetirement ? "waiting" : botDoing,
       workers: props.workers,
     }),
     props.workers,
@@ -276,6 +282,7 @@ export function CourierWorkingStatus(props: {
     <span
       data-testid="courier-working-status"
       data-waiting={line.waiting ? "" : undefined}
+      aria-label={waitingForRetirement ? RETIREMENT_HOLD_SHORT : undefined}
       // Muted, as a chat app's typing indicator is: it says the chat is busy
       // without asking to be read.
       className="pointer-events-none flex max-w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-ui-sm font-medium text-muted-foreground"

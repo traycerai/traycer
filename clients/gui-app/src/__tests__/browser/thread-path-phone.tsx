@@ -1,0 +1,552 @@
+import { useEffect, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from "@tanstack/react-router";
+import { QueryClient } from "@tanstack/react-query";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
+import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { useHostBinding } from "@/lib/host";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import {
+  setMobileApp,
+  setMobileAppPlatform,
+  setPhoneLayoutOnly,
+} from "@/lib/mobile-app";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type {
+  ArtifactProjection,
+  ChatProjection,
+} from "@/stores/epics/open-epic/types";
+import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  fixtureTreeSlice,
+} from "./chat-tree-fixture-session";
+import { bubbleReply } from "./courier-bubble-reply";
+import { ThemeProvider } from "@/providers/theme-provider";
+import "@/lib/theme-applier";
+import "@/index.css";
+import "../../../../mobile/src/web/index.native.css";
+
+const EPIC_ID = "thread-path-phone-epic";
+const HOST_ID = "thread-path-phone-host";
+const OWNER_ID = "thread-path-phone-owner";
+const TAB_ID = "thread-path-phone-tab";
+const BOT_ID = "phone-bot";
+const A_ID = "ancestor-a";
+const X_ID = "ancestor-x";
+const DOCS_BOT_ID = "docs-bot";
+const SPEC_ID = "release-plan";
+const T_ID = "thread-t";
+const INSTANCE_IDS = [
+  "bot-instance",
+  "a-instance",
+  "x-instance",
+  "t-instance",
+] as const;
+
+/**
+ * A THREAD STARTED INSIDE A THREAD, in the real phone tile.
+ *
+ * By default the bot "Phone bot", "Ancestor A" started from it, "Ancestor X"
+ * started from A, and "Nested thread T" started from X, in front; the bot's
+ * and A's tabs are open behind it. `?snapshotOwner=other` has T's session say
+ * T is someone else's. `?path=N` makes T a thread at level N of the bot
+ * "Release helper" instead, each thread above it started from the one before,
+ * with the mockups' titles, or long ones under `?long=1`; `?archived=1`
+ * archives the second thread from the top. `?picks=1` adds a second bot,
+ * "Docs bot", and a spec, "Release plan", neither open in a tab. `?theme=dark`
+ * draws it dark and `?dir=rtl` right to left.
+ */
+const PARAMS = new URLSearchParams(window.location.search);
+const PATH_PARAM = PARAMS.get("path");
+const PATH_LEVEL =
+  PATH_PARAM === null ? null : Math.max(2, Math.floor(Number(PATH_PARAM)));
+const LONG_TITLES = PARAMS.get("long") === "1";
+const ARCHIVED = PARAMS.get("archived") === "1";
+if (PARAMS.get("theme") === "dark") {
+  useSettingsStore.getState().setTheme("dark");
+}
+if (PARAMS.get("dir") === "rtl") document.documentElement.dir = "rtl";
+
+/** When the chats were started and T was answered: a fixed afternoon. */
+const STARTED_AT = Date.parse("2026-12-20T12:30:00Z");
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+
+const session = openStoreForTest({
+  epicId: EPIC_ID,
+  userId: OWNER_ID,
+  factories: silentLaneFactories(),
+  writeCommand: null,
+});
+handleHostIds.set(session, HOST_ID);
+getOpenEpicRegistry().acquire(EPIC_ID, () => session);
+
+function chat(
+  id: string,
+  title: string,
+  overrides: Partial<ChatProjection>,
+): ChatProjection {
+  return {
+    id,
+    title,
+    parentId: null,
+    createdAt: STARTED_AT,
+    updatedAt: STARTED_AT,
+    userId: OWNER_ID,
+    ownedByViewer: true,
+    hostId: HOST_ID,
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    archivedAt: null,
+    settings: null,
+    ...overrides,
+  };
+}
+
+const PATH_TITLES = [
+  "When can the billing rollout start?",
+  "Rollback steps for the payment worker",
+  "Who signs off the rollback before Tuesday's release window?",
+  "Draft the note to the on-call team about pausing the payment queue",
+  "Check the payment queue drained before the rollback",
+];
+const LONG_PATH_TITLES = [
+  "When can the billing rollout start, given the invoices index still has to finish building first?",
+  "Rollback steps for the payment worker, including replaying the paused jobs and checking for double charges",
+  "Who signs off the rollback before Tuesday's release window, and who stands in if they are away?",
+  "Draft the note to the on-call team about pausing the payment queue during Tuesday's release window",
+  "Check the payment queue drained before the rollback starts and nothing was charged twice",
+];
+
+/** The title of the thread at `level` of `?path`, 1 being the bot's own. */
+function pathTitle(level: number): string {
+  const titles = LONG_TITLES ? LONG_PATH_TITLES : PATH_TITLES;
+  return titles[(level - 1) % titles.length];
+}
+
+/** The id of the thread at `level` of `?path`: A's at 1. */
+function pathId(level: number): string {
+  return level === 1 ? A_ID : `level-${String(level)}`;
+}
+
+/** The threads above T under `?path`, from the bot's own down. */
+function pathAbove(level: number): ReadonlyArray<ChatProjection> {
+  return Array.from({ length: level - 1 }, (_unused, index) =>
+    chat(pathId(index + 1), pathTitle(index + 1), {
+      parentId: BOT_ID,
+      chatKind: "thread",
+      threadOf: BOT_ID,
+      firstMessageAt: 100,
+      originThreadId: index === 0 ? null : pathId(index),
+      archivedAt: ARCHIVED && index === 1 ? 200 : null,
+    }),
+  );
+}
+
+const T_TITLE = PATH_LEVEL === null ? "Nested thread T" : pathTitle(PATH_LEVEL);
+const BOT_TITLE = PATH_LEVEL === null ? "Phone bot" : "Release helper";
+const A_TITLE = PATH_LEVEL === null ? "Ancestor A" : pathTitle(1);
+
+const DEFAULT_ROWS = [
+  chat(BOT_ID, "Phone bot", { chatKind: "bot" }),
+  chat(A_ID, "Ancestor A", {
+    parentId: BOT_ID,
+    chatKind: "thread",
+    threadOf: BOT_ID,
+    firstMessageAt: 100,
+  }),
+  chat(X_ID, "Ancestor X", {
+    parentId: BOT_ID,
+    chatKind: "thread",
+    threadOf: BOT_ID,
+    firstMessageAt: 100,
+    originThreadId: A_ID,
+  }),
+  chat(T_ID, "Nested thread T", {
+    parentId: BOT_ID,
+    chatKind: "thread",
+    threadOf: BOT_ID,
+    firstMessageAt: 100,
+    originThreadId: X_ID,
+  }),
+];
+
+function pathRows(level: number): ReadonlyArray<ChatProjection> {
+  const above = pathAbove(level);
+  return [
+    chat(BOT_ID, BOT_TITLE, { chatKind: "bot" }),
+    ...above,
+    chat(T_ID, T_TITLE, {
+      parentId: BOT_ID,
+      chatKind: "thread",
+      threadOf: BOT_ID,
+      firstMessageAt: 100,
+      originThreadId: above[above.length - 1].id,
+    }),
+  ];
+}
+
+const PICKS = PARAMS.get("picks") === "1";
+const CHAT_ROWS = [
+  ...(PATH_LEVEL === null ? DEFAULT_ROWS : pathRows(PATH_LEVEL)),
+  ...(PICKS ? [chat(DOCS_BOT_ID, "Docs bot", { chatKind: "bot" })] : []),
+];
+const SPEC: ArtifactProjection = {
+  id: SPEC_ID,
+  kind: "spec",
+  title: "Release plan",
+  folderName: "release-plan",
+  parentId: null,
+  artifactRoomId: null,
+  createdAt: STARTED_AT,
+  updatedAt: STARTED_AT,
+  status: null,
+  createdManually: true,
+};
+session.store.setState({
+  chats: {
+    allIds: CHAT_ROWS.map((row) => row.id),
+    byId: Object.fromEntries(CHAT_ROWS.map((row) => [row.id, row])),
+  },
+  artifacts: PICKS
+    ? { allIds: [SPEC_ID], byId: { [SPEC_ID]: SPEC } }
+    : { allIds: [], byId: {} },
+  ...(PICKS
+    ? {
+        tree: fixtureTreeSlice([
+          {
+            id: SPEC_ID,
+            parentId: null,
+            title: SPEC.title,
+            type: SPEC.kind,
+            createdAt: STARTED_AT,
+            updatedAt: STARTED_AT,
+          },
+        ]),
+      }
+    : {}),
+  // The task's chat list has answered, so the header can name a path.
+  chatRecordListAuthoritative: true,
+});
+
+function tile(id: string, instanceId: string, name: string): EpicCanvasTileRef {
+  return { id, instanceId, type: "chat", name, hostId: HOST_ID };
+}
+
+const SPLIT = new URLSearchParams(window.location.search).get("split") === "1";
+const SEED_X = PARAMS.get("seedX") === "1";
+const TILES = [
+  tile(BOT_ID, INSTANCE_IDS[0], BOT_TITLE),
+  ...(SPLIT
+    ? []
+    : [
+        tile(A_ID, INSTANCE_IDS[1], A_TITLE),
+        ...(SEED_X ? [tile(X_ID, INSTANCE_IDS[2], "Ancestor X")] : []),
+      ]),
+  tile(T_ID, INSTANCE_IDS[3], T_TITLE),
+];
+const TILE_INSTANCE_IDS = TILES.map((ref) => ref.instanceId);
+const tabRef = { kind: "epic" as const, id: TAB_ID };
+useTabsStore.setState({
+  items: [{ kind: "tab", id: "thread-path-phone-item", ref: tabRef }],
+  activeItemId: "thread-path-phone-item",
+  stripOrder: [tabRef],
+});
+useEpicCanvasStore.setState({
+  tabsById: { [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Task" } },
+  openTabOrder: [TAB_ID],
+  activeTabId: TAB_ID,
+  canvasByTabId: {
+    [TAB_ID]: {
+      root: SPLIT
+        ? {
+            kind: "group",
+            id: "thread-path-phone-split",
+            direction: "horizontal",
+            children: [
+              {
+                kind: "pane",
+                id: "thread-path-phone-primary",
+                tabInstanceIds: [INSTANCE_IDS[0]],
+                activeTabId: INSTANCE_IDS[0],
+                previewTabId: null,
+                activationHistory: [INSTANCE_IDS[0]],
+              },
+              {
+                kind: "pane",
+                id: "thread-path-phone-secondary",
+                tabInstanceIds: [INSTANCE_IDS[3]],
+                activeTabId: INSTANCE_IDS[3],
+                previewTabId: null,
+                activationHistory: [INSTANCE_IDS[3]],
+              },
+            ],
+          }
+        : {
+            kind: "pane",
+            id: "thread-path-phone-pane",
+            tabInstanceIds: TILE_INSTANCE_IDS,
+            activeTabId: INSTANCE_IDS[3],
+            previewTabId: null,
+            activationHistory: TILE_INSTANCE_IDS,
+          },
+      activePaneId: SPLIT
+        ? "thread-path-phone-primary"
+        : "thread-path-phone-pane",
+      tilesByInstanceId: Object.fromEntries(
+        TILES.map((ref) => [ref.instanceId, ref]),
+      ),
+      sizesByGroupId: {},
+    },
+  },
+  mobileSecondaryTileByTabId: SPLIT
+    ? {
+        [TAB_ID]: { instanceId: INSTANCE_IDS[3], transient: false },
+      }
+    : {},
+});
+setMobileApp(true);
+setMobileAppPlatform("ios");
+setPhoneLayoutOnly(true);
+useSideTabStripStore.getState().setCollapsed(true);
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: OWNER_ID,
+    userName: OWNER_ID,
+    email: `${OWNER_ID}@test.dev`,
+  },
+  contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
+});
+
+function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+  const otherOwner =
+    new URLSearchParams(window.location.search).get("snapshotOwner") ===
+    "other";
+  const message = bubbleReply(
+    "thread-path-phone-reply",
+    otherOwner ? "Reply from other-owner." : "One reply in the thread.",
+    STARTED_AT + 60_000,
+  );
+  callbacks.onConnectionStatus("open", null, null, null);
+  callbacks.onSnapshot({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: T_ID,
+    snapshot: {
+      pendingRequests: [],
+      chat: {
+        id: T_ID,
+        parentId: BOT_ID,
+        userId: otherOwner ? "other-owner" : OWNER_ID,
+        hostId: HOST_ID,
+        title: T_TITLE,
+        createdAt: STARTED_AT,
+        updatedAt: STARTED_AT + 60_000,
+        isTitleEditedByUser: false,
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "claude-sonnet-4-5",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        messages: [message] as Chat["messages"],
+        events: [],
+        archivedAt: null,
+        pinnedUserProviderHandle: null,
+      },
+      access: otherOwner
+        ? { role: "viewer", ownerUserId: "other-owner", canAct: false }
+        : { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "thread" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      history: { value: { version: 1, state: "new" }, revision: 1 },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      turnInProgress: false,
+      sendWouldQueue: false,
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      worktreeBinding: { entries: [] },
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChanges: [],
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+    },
+  });
+}
+
+__setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
+  if (chatId === T_ID) setTimeout(() => sendSnapshot(callbacks), 0);
+  return {
+    sendAction: () => undefined,
+    sameTurnSteeringProtocolSupported: () => true,
+    queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
+    historyFactProtocolSupported: () => true,
+    draftBlobBridgeSupported: () => false,
+    requestTranscriptRange: () => undefined,
+    requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
+    close: () => undefined,
+  };
+});
+
+declare global {
+  interface Window {
+    __threadPathPhoneProbe?: {
+      readonly ready: true;
+      readonly frontTileId: () => string | null;
+      readonly frontInstanceId: () => string | null;
+      readonly tileCount: (chatId: string) => number;
+      readonly setActiveTileTab: (instanceId: string) => void;
+    };
+  }
+}
+
+window.__threadPathPhoneProbe = {
+  ready: true,
+  frontTileId: () => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    return canvas === undefined
+      ? null
+      : (selectMobileTile(canvas)?.ref.id ?? null);
+  },
+  frontInstanceId: () => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    return canvas === undefined
+      ? null
+      : (selectMobileTile(canvas)?.ref.instanceId ?? null);
+  },
+  tileCount: (chatId) => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    return canvas === undefined
+      ? 0
+      : Object.values(canvas.tilesByInstanceId).filter(
+          (ref) => ref?.type === "chat" && ref.id === chatId,
+        ).length;
+  },
+  setActiveTileTab: (instanceId) => {
+    useEpicCanvasStore
+      .getState()
+      .setActiveTileTab(TAB_ID, "thread-path-phone-pane", instanceId);
+  },
+};
+
+const localHost = {
+  hostId: HOST_ID,
+  websocketUrl: "ws://127.0.0.1:8765/rpc",
+  version: "0.0.0-fixture",
+  pid: 1,
+  systemHostName: "fixture",
+  displayName: "This computer",
+  availability: "available" as const,
+};
+const fixtureMessengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "thread-path-phone",
+  extra: {
+    "epic.readThreadStarts": () => ({ threads: [] }),
+  },
+});
+const runner = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:8765/sign-in",
+  authnBaseUrl: "http://127.0.0.1:8765",
+  localHost,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: true,
+  traycerCli: undefined,
+});
+
+function RequestContext(props: { readonly children: ReactNode }): ReactNode {
+  const binding = useHostBinding();
+  useEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+  }, [binding]);
+  return props.children;
+}
+
+export function ThreadPathPhoneFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runner}
+      messengerFactory={fixtureMessengerFactory}
+    >
+      <ThemeProvider>
+        <RequestContext>
+          <EpicSessionContext value={session}>
+            <div className="h-safe-dvh w-full bg-canvas text-foreground">
+              <TabHostProvider hostId={HOST_ID}>
+                {/* The task panel's artifact tree waits on it. */}
+                <SnapshotLoadingProvider
+                  value={{ snapshotLoaded: true, snapshotFetchError: null }}
+                >
+                  <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                </SnapshotLoadingProvider>
+                <StableTileSurfaceHost
+                  renderRecordBody={renderHostedChatSurfaceBody}
+                />
+              </TabHostProvider>
+            </div>
+          </EpicSessionContext>
+        </RequestContext>
+      </ThemeProvider>
+    </FixtureProviders>
+  );
+}
+
+const history = createMemoryHistory({ initialEntries: ["/"] });
+const router = createRouter({
+  routeTree: createRootRoute({ component: () => null }),
+  history,
+});
+const container = document.querySelector("#root");
+if (container === null) throw new Error("fixture root missing");
+createRoot(container).render(
+  <RouterContextProvider router={router}>
+    <ThreadPathPhoneFixture />
+  </RouterContextProvider>,
+);

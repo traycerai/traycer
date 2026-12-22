@@ -637,6 +637,7 @@ function StoredThreadCard({ item }: { readonly item: CommentThreadWire }) {
       artifactType="spec"
       artifactId={ARTIFACT_ID}
       thread={item}
+      pinNumber={null}
       currentUserId={null}
       canModerate={false}
       isExpanded={false}

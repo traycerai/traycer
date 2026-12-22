@@ -1,5 +1,8 @@
+import * as annotationImages from "@/lib/composer/annotation-image-atoms";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
 // Load the shared boundary mocks before importing the components under test.
 import {
+  RUNNER_HOST,
   toastSpies,
   SANDBOX_HOST,
   TASK_PIN_HOST,
@@ -17,6 +20,11 @@ import {
   RESUME_TARGET,
   answerHost,
   answerSandboxRows,
+  answerReadySettings,
+  LEGACY_V11_SETTINGS_INPUT,
+  LEGACY_APPLIED_STATUS,
+  notifyAnswerListeners,
+  READY_SETTINGS_STATUS,
   CODEX_DOWNLOADING,
   CODEX_READY,
   CODEX_UNAVAILABLE,
@@ -28,6 +36,7 @@ import {
   seed,
   mount,
   mountInTileBoundToWithBillingRuntime,
+  mountInChat,
   mountInChatWithBillingRuntime,
   waitForCreateChats,
   createChatCalls,
@@ -51,7 +60,22 @@ import {
   openTask,
 } from "./pending-sandbox-send-fixture";
 
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  nextListRead,
+  observeHostRegistration,
+  readHostRegistrationEpoch,
+  recordSetupRead,
+  setupFor,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  sandboxListQueryOptions,
+  sandboxListReadSequence,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -86,6 +110,10 @@ import type {
 
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   MESSAGE_CONTENT,
@@ -93,14 +121,18 @@ import {
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
+  forgetPendingSandboxSendHanded,
   holdPendingSandboxSendOwnership,
+  markPendingSandboxSendHanded,
   ownsPendingSandboxSend,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
+  confirmPendingSandboxSendEpic,
   endPendingSandboxSend,
   handPendingSandboxSend,
   returnPendingSandboxSend,
+  resumePendingSandboxMessageReturn,
   returnPendingSandboxSendToSandbox,
   recoverPendingSandboxSendsAfterTaskLoss,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -118,7 +150,13 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import {
+  NEW_CONVERSATION_DRAFTS_KEY,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
@@ -130,6 +168,8 @@ import {
 import {
   recordCancelledSandboxSend,
   recordStoppedSandboxSend,
+  useStoppedSandboxSendReceiptStore,
+  type StoppedSandboxSendReceipt,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
 import {
@@ -143,17 +183,27 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+import * as pendingDispatch from "@/lib/sandboxes/pending-sandbox-dispatch";
 import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
 import { toast } from "sonner";
 
 import {
+  PendingSandboxSendStrip,
   PendingSandboxSendsDriver,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
 
+import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
+import { getEpicTerminalDurableCreateJobsSnapshot } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
+import { useSandboxSetupHeld } from "@/hooks/sandboxes/use-sandbox-setup-held";
 
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+
+afterEach(() => {
+  act(() => useSetupAfter.setState(new Map(), true));
+});
 
 describe("a pending chat create", () => {
   it("keeps the send and its stage until the sandbox accepts the create", async () => {
@@ -337,6 +387,45 @@ describe("a pending chat create", () => {
       }
     },
   );
+
+  it("takes Cancel away once its task is confirmed, in a window without Web Locks", async () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Reflect.deleteProperty(navigator, "locks");
+    onTestFinished(() => {
+      if (originalLocks !== undefined)
+        Object.defineProperty(navigator, "locks", originalLocks);
+    });
+    seed({
+      ...SEEDED,
+      send: { epicConfirmed: false },
+      phase: "creating",
+      created: false,
+      elapsedSeconds: 120,
+    });
+    // Handed in here: without an exclusive lock it may be withdrawn only
+    // until its task is confirmed.
+    markPendingSandboxSendHanded(SEND_ID);
+    onTestFinished(() => forgetPendingSandboxSendHanded(SEND_ID));
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "settings", code: "SBX-0520" },
+      });
+    });
+    expect(await screen.findByTestId("sandbox-setup-cancel")).toBeDefined();
+
+    act(() => confirmPendingSandboxSendEpic(SEND_ID));
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.epicConfirmed,
+      ).toBe(true);
+    });
+    await settleAsyncWork();
+
+    expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+  });
 
   it("does not stop the sandbox or return its message while createChat is unresolved", async () => {
     seed({ ...SEEDED, elapsedSeconds: 120 });
@@ -626,7 +715,14 @@ describe("cancelling a refused pending message", () => {
             screen.getByRole("button", { name: "Open draft" }),
           ).toBeDefined();
           answerSandboxRows(
-            [{ ...resting, state: "awake" }],
+            [
+              {
+                ...resting,
+                state: "awake",
+                guestConfigured: true,
+                phase: "ready",
+              },
+            ],
             Date.now() + 120_001,
           );
           expect(screen.getByText(receipt)).toBeDefined();
@@ -881,6 +977,8 @@ describe("a message whose sandbox may still be created, put in a draft", () => {
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
         state: "awake",
+        guestConfigured: true,
+        phase: "ready",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([awake]));
       answerSandboxRows([awake], Date.now() + 60_000);
@@ -1141,6 +1239,8 @@ describe("a send that named no model, ready on its sandbox", () => {
           id: SANDBOX_ID,
           hostId: SANDBOX_HOST,
           state: "awake",
+          guestConfigured: true,
+          phase: "ready",
         }),
       ],
       Date.now() + 60_000,
@@ -1304,6 +1404,26 @@ describe("a send that named no model, ready on its sandbox", () => {
   });
 });
 
+function setupAnswers() {
+  const client = new QueryClient();
+  return async (row: SandboxSummary, time: number) => {
+    const response = { sandboxes: [row] };
+    await client.fetchQuery(
+      sandboxListQueryOptions(
+        {
+          listSandboxes: () =>
+            Promise.resolve({ kind: "ok" as const, response }),
+        },
+        useAuthStore.getState().contextMetadata?.userId ?? null,
+        true,
+      ),
+    );
+    mocks.setupAnswer = response;
+    answerSandboxRows(response.sandboxes, time);
+    await settleAsyncWork();
+  };
+}
+
 describe("a send whose created sandbox stalled on settings, on a host with only the guest-only repair", () => {
   const FRESH = Date.now() + 60_000;
   const ENVIRONMENT_FAILED = {
@@ -1311,13 +1431,161 @@ describe("a send whose created sandbox stalled on settings, on a host with only 
     items: [{ kind: "variable", status: "failed" }],
   } as const;
 
+  it.each([
+    ["offline evidence", "creating"],
+    ["cold return", "handoff"],
+  ] as const)(
+    "%s restores Retry applying on a current failed receipt in %s",
+    async (_scenario, phase) => {
+      seed({
+        ...SEEDED,
+        send: SEND_BY_KIND.chat,
+        phase,
+        created: true,
+      });
+      if (phase === "creating")
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { failure: { kind: "settings", code: "SBX-0520" } });
+      const failed = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        state: "awake",
+        guestConfigured: false,
+      });
+      mocks.listSandboxes.mockResolvedValue(listAnswers([failed]));
+      answerSandboxRows([failed], FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+      mount();
+      await screen.findByTestId("pending-sandbox-sends");
+      await settleAsyncWork();
+      expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+      if (phase === "handoff")
+        expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+      act(() =>
+        observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set()),
+      );
+      mocks.settingsStatus = ENVIRONMENT_FAILED;
+      mocks.settingsReady = false;
+      const answer = setupAnswers();
+      await answer(
+        { ...failed, guestConfigured: true, phase: "ready" },
+        FRESH + 1,
+      );
+      expect(
+        screen.queryByTestId("sandbox-setup-retry-applying"),
+        "current receipt lost remedy",
+      ).not.toBeNull();
+      expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+        kind: "settings",
+        steps: { notApplied: ["Variables"] },
+      });
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.wake).not.toHaveBeenCalled();
+    },
+  );
+
+  it("records no settings failure read just before a re-admission onto the new admission", async () => {
+    seed({
+      ...SEEDED,
+      send: SEND_BY_KIND.chat,
+      phase: "handoff",
+      created: true,
+    });
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
+    answerSandboxRows([row], FRESH);
+    // The agent is still downloading, so the send waits on its row throughout.
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("pending-sandbox-sends");
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+
+    // This render reads a failed receipt. Before its effect runs, a list read
+    // re-admits the row and the new admission's settings are applied.
+    mocks.settingsStatus = ENVIRONMENT_FAILED;
+    mocks.settingsReady = false;
+    mocks.afterSettingsRender = () => {
+      recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+      recordSetupRead([row], nextListRead());
+      mocks.settingsStatus = READY_SETTINGS_STATUS;
+      mocks.settingsReady = true;
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+
+    expect(
+      readStagedSandbox(SURFACE)?.failure,
+      "the earlier admission's failure was recorded on the new one",
+    ).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+  });
+
+  it("does not record a failed settings receipt from the prior registration while the next read is pending", async () => {
+    seed({
+      ...SEEDED,
+      send: SEND_BY_KIND.chat,
+      phase: "handoff",
+      created: true,
+    });
+    const entryA = sandboxHostEntry(SANDBOX_HOST, null);
+    const entryB = {
+      ...entryA,
+      websocketUrl: "wss://relay-b.invalid/attach",
+    };
+    mocks.findById.mockReturnValue(entryA);
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("pending-sandbox-sends");
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+
+    mocks.settingsStatus = ENVIRONMENT_FAILED;
+    mocks.settingsReady = false;
+    mocks.afterSettingsRender = () => {
+      mocks.findById.mockReturnValue(entryB);
+      mocks.settingsStatus = undefined;
+      mocks.settingsReady = false;
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+
+    expect(
+      readStagedSandbox(SURFACE)?.failure,
+      "the prior registration's failed receipt was attached while the new read was pending",
+    ).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+  });
+
   async function mountStalled(
     guestConfigured: boolean | null,
     environmentFailed: boolean,
   ): Promise<SandboxSummary> {
     mocks.retrySupported = false;
     mocks.legacySupported = true;
-    mocks.settingsStatus = environmentFailed ? ENVIRONMENT_FAILED : undefined;
+    mocks.settingsStatus = environmentFailed
+      ? ENVIRONMENT_FAILED
+      : READY_SETTINGS_STATUS;
+    mocks.settingsReady = !environmentFailed;
     seed({
       ...SEEDED,
       send: SEND_BY_KIND.chat,
@@ -1330,6 +1598,7 @@ describe("a send whose created sandbox stalled on settings, on a host with only 
       state: "awake",
       failureCode: null,
       guestConfigured,
+      phase: "ready",
     });
     mocks.listSandboxes.mockResolvedValue(listAnswers([stalled]));
     answerSandboxRows([stalled], FRESH);
@@ -1384,11 +1653,17 @@ describe("a send whose created sandbox stalled on settings, on a host with only 
       await mountStalled(guestConfigured, true);
 
       const strip = screen.getByTestId("pending-sandbox-sends");
-      await waitFor(() => {
-        expect(strip.textContent).toMatch(
-          /didn't apply|waits until they apply/i,
-        );
-      });
+      if (guestConfigured === null) {
+        await settleAsyncWork();
+        expect(strip.textContent).not.toMatch(/didn't apply/i);
+        expect(createChatCalls()).toEqual([]);
+      } else {
+        await waitFor(() => {
+          expect(strip.textContent).toMatch(
+            /didn't apply|waits until they apply/i,
+          );
+        });
+      }
       expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
       expect(
         within(strip).queryByRole("button", { name: /repair setup/i }),
@@ -1414,6 +1689,7 @@ describe("a send whose sandbox left awake on its own after the create timed out"
       state,
       environmentId: PERSONAL_ENVIRONMENT_ID,
       guestConfigured: true,
+      phase: "ready",
     });
   }
 
@@ -1437,8 +1713,258 @@ describe("a send whose sandbox left awake on its own after the create timed out"
     mount();
     await screen.findByTestId("sandbox-setup-line");
     await settleAsyncWork();
-    expect(document.body.textContent).toContain("compute is charged");
+    expect(document.body.textContent).toContain("you pay while it is awake");
   }
+
+  const taskDraftKey = recordMapStorageKey(
+    recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, "user-1"),
+    JSON.stringify(["draftPatchesByEpicId", "@user-1/epic-1"]),
+  );
+  const pendingKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    SEND_ID,
+  );
+
+  async function suspendWithBlockedSave(mode: "hold" | "deny") {
+    openTask(true, ["chat-1"]);
+    await mountTimedOut();
+    const locks = installFakeWebLocks();
+    const restoreOuter = restoreLocks;
+    restoreLocks = () => {
+      locks.restore();
+      restoreOuter();
+    };
+    const release =
+      mode === "hold" ? locks.holdGrants() : locks.refuseRequests();
+    onTestFinished(release);
+    const writes: StoppedSandboxSendReceipt[] = [];
+    onTestFinished(
+      useStoppedSandboxSendReceiptStore.subscribe((next, prior) => {
+        const receipt = next.receipts[SEND_ID];
+        if (
+          Object.hasOwn(next.receipts, SEND_ID) &&
+          receipt !== prior.receipts[SEND_ID]
+        )
+          writes.push(receipt);
+      }),
+    );
+    answerSandboxRows([rowIn("suspended")], FRESH + 1);
+    const draft =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+    if (!draft?.draftId) throw new Error("Expected the returned task draft");
+    expect(draft.content).toEqual(MESSAGE_CONTENT);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
+    ).toMatchObject({ saveInDrafts: false });
+    expect(localStorage.getItem(taskDraftKey)).toBeNull();
+    return {
+      release,
+      writes,
+      draft,
+      draftId: draft.draftId,
+      attempt: resumePendingSandboxMessageReturn(SEND_ID),
+    };
+  }
+
+  it("keeps Open draft off a sibling's message when the suspended return is a conflict", async () => {
+    const { release, writes, draft, draftId, attempt } =
+      await suspendWithBlockedSave("hold");
+    const sibling = {
+      ...draft,
+      draftId: "sibling",
+      content: OCCUPIED_NEW_CHAT_CONTENT,
+      generation: draft.generation + 1,
+      revision: draft.revision + 1,
+      returnedSandbox: undefined,
+    };
+    const raw = JSON.stringify({
+      state: { draftPatchesByEpicId: { "@user-1/epic-1": sibling } },
+    });
+    localStorage.setItem(taskDraftKey, raw);
+    await act(async () => {
+      release();
+      await attempt;
+    });
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(localStorage.getItem(taskDraftKey)).toBe(raw);
+    const modal = useNewConversationModalStore;
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]?.draftId).toBe(
+      "sibling",
+    );
+    expect(writes).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Open draft" })).toBeNull();
+    await act(async () => {
+      modal.getState().clearDraft("epic-1", null);
+      await requireAccountStorageLock(() => undefined);
+    });
+    expect(modal.getState().draftPatchesByEpicId["epic-1"]).toMatchObject({
+      draftId,
+      content: MESSAGE_CONTENT,
+      returnedSandbox: { target: { sandboxId: SANDBOX_ID } },
+    });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  async function refusedSuspension() {
+    const warning = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      warning.mockRestore();
+    });
+    const { release, writes, draftId, attempt } =
+      await suspendWithBlockedSave("deny");
+    await act(async () => {
+      expect(await attempt).toEqual({ kind: "none" });
+    });
+    const notice = warning.mock.calls.find(
+      ([, options]) => options?.id === "phone-draft-save-failed",
+    );
+    const action = notice?.[1]?.action;
+    if (
+      !action ||
+      typeof action !== "object" ||
+      !("onClick" in action) ||
+      typeof action.onClick !== "function"
+    )
+      throw new Error("Missing draft save Retry");
+    const clickRetry = () => {
+      Reflect.apply(action.onClick, action, [
+        new MouseEvent("click", { cancelable: true }),
+      ]);
+    };
+    expect(writes).toEqual([]);
+    expect(localStorage.getItem(pendingKey)).toContain("returnRequested");
+    return { release, writes, draftId, clickRetry };
+  }
+
+  it.each(["original", "rehydrated"] as const)(
+    "records the suspended task once after draft save Retry with the %s pending send",
+    async (mode) => {
+      const { release, writes, draftId, clickRetry } =
+        await refusedSuspension();
+      if (mode === "rehydrated") {
+        const source = usePendingSandboxSendStore.getState().sends[SEND_ID];
+        await act(async () => {
+          await usePendingSandboxSendStore.persist.rehydrate();
+        });
+        const decoded = usePendingSandboxSendStore.getState().sends[SEND_ID];
+        expect(decoded).not.toBe(source);
+        expect(decoded.returnRequested).toEqual(source.returnRequested);
+      }
+      const saved = Promise.withResolvers<void>();
+      afterPhoneDraftSave(draftId, saved.resolve);
+      release();
+      await act(async () => {
+        clickRetry();
+        clickRetry();
+        await saved.promise;
+      });
+      expect(localStorage.getItem(taskDraftKey)).toContain(draftId);
+      expect(localStorage.getItem(pendingKey)).toBe("null");
+      expect(writes).toMatchObject([
+        { id: SEND_ID, kind: "rested", returned: { kind: "task", draftId } },
+      ]);
+      const line = screen.getByTestId("sandbox-stopped-line");
+      expect(line.textContent).toContain(
+        "build-box is suspended · your next message resumes it",
+      );
+      fireEvent.click(within(line).getByRole("button", { name: "Open draft" }));
+      expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
+        { epicId: "epic-1", tabId: "tab-1" },
+      );
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({ draftId, content: MESSAGE_CONTENT });
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  it("retires the suspended task and records it once when draft save Retry follows the release of every holder", async () => {
+    const { release, writes, draftId, clickRetry } = await refusedSuspension();
+    // Nothing is mounted or holding the send when the save finally lands.
+    cleanup();
+    await waitFor(() => expect(ownsPendingSandboxSend(SEND_ID)).toBe(false));
+    const saved = Promise.withResolvers<void>();
+    afterPhoneDraftSave(draftId, saved.resolve);
+    release();
+    await act(async () => {
+      clickRetry();
+      await saved.promise;
+    });
+    await waitFor(() =>
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined(),
+    );
+    expect(localStorage.getItem(taskDraftKey)).toContain(draftId);
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(writes).toMatchObject([
+      { id: SEND_ID, kind: "rested", returned: { kind: "task", draftId } },
+    ]);
+    expect(mocks.wake).not.toHaveBeenCalled();
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("discards the old receipt callback when the owner signs out before Retry", async () => {
+    const { release, writes, clickRetry, draftId } = await refusedSuspension();
+    const hold = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(hold.release);
+    expect(await hold.ready).toBe(true);
+    const original = usePendingSandboxSendStore.getState().sends[SEND_ID];
+    cleanup();
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "user-2", userName: "Other", email: "other@example.test" },
+          { userId: "user-2", username: "Other" },
+          [],
+        );
+    });
+    release();
+    await act(async () => {
+      clickRetry();
+      await requireAccountStorageLock(() => undefined);
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toBeUndefined();
+    expect(localStorage.getItem(pendingKey)).toContain("returnRequested");
+    act(() => userSignedIn());
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBe(original);
+    await resumePendingSandboxMessageReturn(SEND_ID);
+    expect(localStorage.getItem(taskDraftKey)).toContain(draftId);
+    expect(localStorage.getItem(pendingKey)).toBe("null");
+    expect(writes).toEqual([]);
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("rechecks the task draft when Open draft dismisses the receipt", async () => {
+    openTask(true, ["chat-1"]);
+    await mountTimedOut();
+    answerSandboxRows([rowIn("suspended")], FRESH + 1);
+    const line = await screen.findByTestId("sandbox-stopped-line");
+    const modal = useNewConversationModalStore;
+    const previous = modal.getState().draftPatchesByEpicId["epic-1"]?.draftId;
+    onTestFinished(
+      useStoppedSandboxSendReceiptStore.subscribe((next, prior) => {
+        if (
+          Object.hasOwn(prior.receipts, SEND_ID) &&
+          !Object.hasOwn(next.receipts, SEND_ID)
+        ) {
+          modal.getState().clearDraft("epic-1", null);
+          modal.getState().setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+        }
+      }),
+    );
+    fireEvent.click(within(line).getByRole("button", { name: "Open draft" }));
+    const current = modal.getState().draftPatchesByEpicId["epic-1"];
+    expect(current?.content).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+    expect(current?.draftId).not.toBe(previous);
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
 
   it("ends the create line, gives the message back on that sandbox and says it is suspended", async () => {
     await mountTimedOut();
@@ -1449,7 +1975,9 @@ describe("a send whose sandbox left awake on its own after the create timed out"
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     });
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
-    expect(document.body.textContent).not.toContain("compute is charged");
+    expect(document.body.textContent).not.toContain(
+      "you pay while it is awake",
+    );
     expect(document.body.textContent).not.toContain("taking longer");
     expect(mocks.wake).not.toHaveBeenCalled();
     expect(createChatCalls()).toEqual([]);
@@ -1626,6 +2154,7 @@ describe("a rested send this window cannot give back", () => {
       state,
       environmentId: PERSONAL_ENVIRONMENT_ID,
       guestConfigured: true,
+      phase: "ready",
     });
   }
 
@@ -1661,7 +2190,9 @@ describe("a rested send this window cannot give back", () => {
       const held = await screen.findByTestId("sandbox-rested-held-line");
       expect(held.textContent).toContain("Your message is still pending.");
       expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
-      expect(document.body.textContent).not.toContain("compute is charged");
+      expect(document.body.textContent).not.toContain(
+        "you pay while it is awake",
+      );
       expect(
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
@@ -1725,6 +2256,36 @@ describe("a rested send this window cannot give back", () => {
     },
   );
 
+  it("offers a pending terminal send's Retry alone, with no pending message to name", async () => {
+    expect(navigator.locks).toBeUndefined();
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      send: { request: { kind: "terminal" }, text: "" },
+      phase: "creating",
+      created: true,
+    });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      step: "booting",
+      stepAt: Date.now(),
+      failure: { kind: "rested" },
+    });
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [rowIn("suspended")];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+    mocks.wake.mockResolvedValue({ kind: "awake" });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    const held = await screen.findByTestId("sandbox-rested-held-line");
+    expect(held.textContent).not.toContain("Your message is still pending.");
+    expect(
+      within(held)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Retry"]);
+  });
+
   it("replaces a handed-off send's not-sent failure with the rested stage, so one Retry wakes the sandbox", async () => {
     expect(navigator.locks).toBeUndefined();
     seed({
@@ -1778,7 +2339,9 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       hostId: SANDBOX_HOST,
       state,
       environmentId: PERSONAL_ENVIRONMENT_ID,
-      guestConfigured: true,
+      ...(state === "awake"
+        ? { guestConfigured: true, phase: "ready" as const }
+        : {}),
     });
   }
 
@@ -1787,6 +2350,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       principal: { kind: "personal" },
       items: [{ kind: "variable", status: "failed" }],
     };
+    mocks.settingsReady = false;
     seed({
       ...SEEDED,
       send: SEND_BY_KIND.chat,
@@ -2122,7 +2686,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     });
     const line = screen.getByTestId("sandbox-setup-line");
     expect(line.textContent).not.toMatch(/is awake/);
-    expect(line.textContent).not.toMatch(/Compute is charged/);
+    expect(line.textContent).not.toMatch(/You pay while it is awake/);
     expect(line.textContent).toMatch(/'s settings didn't apply on /);
     expect(mocks.repairFinishers).toHaveLength(0);
     expect(mocks.wake).not.toHaveBeenCalled();
@@ -2188,6 +2752,7 @@ describe("a send whose created sandbox stalled on credits or settings while it w
         hostId: SANDBOX_HOST,
         state: "awake",
         guestConfigured: true,
+        phase: "ready",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([repaired]));
       answerSandboxRows([repaired], FRESH + 1);
@@ -2217,7 +2782,7 @@ describe("a send whose sandbox has no id yet", () => {
   });
 
   it.each(["chat", "fork", "terminal"] as const)(
-    "offers no Stop to a %s send before its sandbox exists, sends no stop, and keeps Cancel and Choose another host",
+    "offers no Stop to a %s send before its sandbox exists, sends no stop, keeps Choose another host, and keeps Cancel unless it only opens a terminal",
     async (kind) => {
       seed({
         ...SEEDED,
@@ -2235,10 +2800,18 @@ describe("a send whose sandbox has no id yet", () => {
         });
       });
 
-      expect(await screen.findByTestId("sandbox-setup-cancel")).toBeDefined();
       expect(
-        screen.getByTestId("sandbox-setup-choose-another-host"),
+        await screen.findByTestId("sandbox-setup-choose-another-host"),
       ).toBeDefined();
+      // A terminal send holds no message to cancel.
+      if (kind === "terminal") {
+        expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+        expect(
+          screen.getByTestId("sandbox-setup-line").textContent,
+        ).not.toContain("Your message waits until they apply.");
+      } else {
+        expect(screen.getByTestId("sandbox-setup-cancel")).toBeDefined();
+      }
       expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
       expect(mocks.stopSandbox).not.toHaveBeenCalled();
       expect(
@@ -2254,6 +2827,201 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
     ["frozen", { frozen: true }, /credits/i],
     ["unconfigured", { guestConfigured: false }, /retry applying/i],
   ] as const;
+
+  it.each(["chat", "terminal"] as const)(
+    "cold return keeps a rehydrated %s on the original pair through a null guest report",
+    async (kind) => {
+      seed({ ...SEEDED, send: SEND_BY_KIND[kind] });
+      const failure = {
+        kind: "settings",
+        code: "settings",
+        steps: { applied: [], notApplied: ["Sandbox setup"] },
+      } as const;
+      useStagedSandboxStore.getState().report(SURFACE, { failure });
+      await reloadPendingSandboxStores();
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual(failure);
+      act(() => useSetupAfter.setState(new Map(), true));
+      expect(useSetupAfter.getState().size).toBe(0);
+      const answer = setupAnswers();
+      const row = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        guestConfigured: null,
+        phase: "ready",
+      });
+      observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+      observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set());
+      await answer(row, FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+      await settleAsyncWork();
+      expect(createChatCalls(), "rehydrated guest released chat").toEqual([]);
+      expect(
+        mocks.openTile,
+        "rehydrated guest opened terminal",
+      ).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual(failure);
+      await answer(
+        { ...row, guestConfigured: true, phase: "starting" },
+        FRESH + 1,
+      );
+      expect(createChatCalls()).toEqual([]);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual(failure);
+      await answer(
+        { ...row, guestConfigured: true, phase: "ready" },
+        FRESH + 2,
+      );
+      if (kind === "chat") await waitForCreateChats(1);
+      else await waitFor(() => expect(mocks.openTile).toHaveBeenCalledTimes(1));
+      await settleAsyncWork();
+      expect(createChatCalls()).toHaveLength(kind === "chat" ? 1 : 0);
+      expect(mocks.openTile).toHaveBeenCalledTimes(kind === "chat" ? 0 : 1);
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+    },
+  );
+
+  async function mountWaitingOnSettings(kind: "terminal" | "chat") {
+    seed({ ...SEEDED, send: SEND_BY_KIND[kind] });
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+    });
+    mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mocks.settingsStatus = undefined;
+    mocks.settingsReady = false;
+    mount();
+    await screen.findByTestId("pending-sandbox-sends");
+    await settleAsyncWork();
+  }
+
+  it("does not record a failed settings receipt after a same-episode ready receipt lands", async () => {
+    await mountWaitingOnSettings("chat");
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.afterSettingsRender = answerReadySettings;
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-retry-applying")).toBeNull();
+  });
+
+  it("refreshes a recorded settings failure when failed steps change on the same admission", async () => {
+    await mountWaitingOnSettings("chat");
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+      kind: "settings",
+      steps: { notApplied: ["Variables"] },
+    });
+
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "secret", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+      kind: "settings",
+      steps: { notApplied: ["Secrets"] },
+    });
+  });
+
+  it("keeps a terminal pending when its ready receipt turns unready after render", async () => {
+    await mountWaitingOnSettings("terminal");
+    answerReadySettings();
+    mocks.afterSettingsRender = () => {
+      mocks.settingsStatus = {
+        principal: { kind: "personal" },
+        items: [{ kind: "variable", status: "pending" }],
+      };
+      mocks.settingsReady = false;
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    answerReadySettings();
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID],
+    ).toBeUndefined();
+  });
+
+  it("keeps an outage setup hold across an omitted list until the host returns", () => {
+    const row = sandboxSummaryFixture({
+      id: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    });
+    act(() => observeSandboxSetup([], new Set([SANDBOX_HOST])));
+    act(() => recordSetupRead([], nextListRead()));
+    act(() => recordSetupRead([row], nextListRead()));
+    const held = renderHook(() =>
+      useSandboxSetupHeld(row, { isError: false }, null),
+    );
+    expect(held.result.current).toBe("held");
+
+    act(() => {
+      observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set());
+      recordSetupRead([row], nextListRead());
+    });
+    expect(held.result.current).not.toBe("held");
+  });
+
+  it("admits a fresh ready guest with the legacy applied settings receipt", async () => {
+    seed(SEEDED);
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: {
+        kind: "settings",
+        code: "SBX-0520",
+        steps: { applied: [], notApplied: ["Variables"] },
+      },
+    });
+    await reloadPendingSandboxStores();
+    expect(LEGACY_V11_SETTINGS_INPUT).not.toHaveProperty("planes");
+    expect(LEGACY_V11_SETTINGS_INPUT).not.toHaveProperty(
+      "sandboxSettingsOperationId",
+    );
+    mocks.stagedReceipt = LEGACY_APPLIED_STATUS;
+    mocks.settingsStatus = LEGACY_APPLIED_STATUS;
+    mocks.settingsReady = true;
+    const answer = setupAnswers();
+    observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+    observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set());
+    await answer(
+      sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        guestConfigured: true,
+        phase: "ready",
+      }),
+      FRESH,
+    );
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    await waitForCreateChats(1);
+    expect(createChatCalls()).toHaveLength(1);
+  });
 
   it.each(
     (["chat", "fork"] as const).flatMap((kind) =>
@@ -2306,22 +3074,348 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
         usePendingSandboxSendStore.getState().sends[SEND_ID],
       ).toBeDefined();
 
-      // Repaired: a fresh awake row without the blocker resumes it, once.
+      const awake = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        state: "awake",
+      });
+      if (label === "unconfigured") {
+        answerSandboxRows([awake], FRESH + 1);
+        await settleAsyncWork();
+        expect(createChatCalls()).toEqual([]);
+      }
       answerSandboxRows(
-        [
-          sandboxSummaryFixture({
-            id: SANDBOX_ID,
-            hostId: SANDBOX_HOST,
-            state: "awake",
-          }),
-        ],
-        FRESH + 1,
+        [{ ...awake, guestConfigured: true, phase: "ready" }],
+        FRESH + 2,
       );
       await waitForCreateChats(1);
       expect(createChatCalls()).toHaveLength(1);
       expect(mocks.wake).not.toHaveBeenCalled();
     },
   );
+  describe("rejected terminal placement", () => {
+    function prepare(registration: "cold" | "warm") {
+      const hostId =
+        registration === "cold"
+          ? "sbx-placement-first-registration"
+          : SANDBOX_HOST;
+      seed({ ...SEEDED, send: SEND_BY_KIND.terminal });
+      if (registration === "cold") {
+        expect(readHostRegistrationEpoch(hostId)).toBe(0);
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { createdHostId: hostId });
+      } else {
+        const entry = mocks.findById(hostId);
+        if (entry === null) throw new Error("Expected a registered sandbox");
+        observeHostRegistration(hostId, entry);
+      }
+      answerHost(hostId, CODEX_READY);
+      mocks.terminalPlaced = false;
+      onTestFinished(() => {
+        mocks.terminalPlaced = true;
+      });
+      return sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId,
+        state: "awake",
+        guestConfigured: true,
+        phase: "ready",
+      });
+    }
+
+    function expectRejected() {
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+    }
+
+    async function rejectOnce(row: SandboxSummary) {
+      const view = mount();
+      await settleAsyncWork();
+      expectRejected();
+      expect(mocks.openTile.mock.calls).toMatchObject([
+        [
+          {
+            node: { type: "terminal", authority: "host", hostId: row.hostId },
+            target: { tabId: "tab-1" },
+            gesture: "explicit",
+            source: "direct_ui",
+          },
+          "automatic",
+        ],
+      ]);
+      mocks.terminalPlaced = true;
+      return view;
+    }
+
+    function expectRecovered(hostId: string) {
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(mocks.openTile.mock.calls[1]).toEqual(
+        mocks.openTile.mock.calls[0],
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined();
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId }, status: "accepted" },
+      ]);
+    }
+
+    it.each(["cold", "warm"] as const)(
+      "keeps an unplaced terminal send pending and completes it after placement succeeds (%s registration)",
+      async (registration) => {
+        const row = prepare(registration);
+        const before = readHostRegistrationEpoch(row.hostId);
+        answerSandboxRows([row], FRESH);
+        await rejectOnce(row);
+        expect(readHostRegistrationEpoch(row.hostId)).toBe(
+          registration === "cold" ? before + 1 : before,
+        );
+
+        // Placement would now succeed, but no new read has arrived.
+        notifyAnswerListeners();
+        expectRejected();
+        answerSandboxRows([row], FRESH + 1);
+        await settleAsyncWork();
+        expectRecovered(row.hostId);
+      },
+    );
+
+    function currentSequence(): number {
+      const response = mocks.setupAnswer;
+      if (response === null) throw new Error("Expected a list response");
+      const sequence = sandboxListReadSequence(response);
+      if (sequence === null) throw new Error("Expected a dispatched list read");
+      return sequence;
+    }
+
+    it("allows a distinct list read in the same millisecond on the same admission", async () => {
+      const row = prepare("warm");
+      const answer = setupAnswers();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(FRESH);
+      try {
+        await answer(row, FRESH);
+        const first = currentSequence();
+        const stamp = setupFor(row.hostId)?.stamp;
+        expect(stamp).toBeDefined();
+        await rejectOnce(row);
+        notifyAnswerListeners();
+        expectRejected();
+        await answer(row, FRESH);
+        expect(currentSequence()).toBeGreaterThan(first);
+        expect(setupFor(row.hostId)?.stamp).toBe(stamp);
+        expectRecovered(row.hostId);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it.each(["admission", "registration"] as const)(
+      "requires ready settings after replacement of the %s with the displayed list unchanged",
+      async (replacement) => {
+        const row = prepare("warm");
+        answerSandboxRows([row], FRESH);
+        await rejectOnce(row);
+        mocks.settingsReady = false;
+        if (replacement === "admission") {
+          const stamp = setupFor(row.hostId)?.stamp;
+          expect(stamp).toBeDefined();
+          act(() => {
+            recordSetupRead([{ ...row, phase: "starting" }], nextListRead());
+            recordSetupRead([row], nextListRead());
+          });
+          expect(setupFor(row.hostId)?.stamp).toBeGreaterThan(stamp ?? 0);
+        } else {
+          const epoch = readHostRegistrationEpoch(row.hostId);
+          const find = mocks.findById.getMockImplementation();
+          if (!find) throw new Error("Expected the host directory");
+          mocks.findById.mockImplementation((id) => {
+            const entry = find(id);
+            return id === row.hostId && entry !== null
+              ? { ...entry, websocketUrl: "ws://replacement.test" }
+              : entry;
+          });
+          notifyAnswerListeners();
+          expect(readHostRegistrationEpoch(row.hostId)).toBeGreaterThan(epoch);
+        }
+        expectRejected();
+        answerReadySettings();
+        notifyAnswerListeners();
+        await settleAsyncWork();
+        expectRecovered(row.hostId);
+      },
+    );
+
+    it("ignores a stale read and a fresh read withdrawn before the open", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      answerSandboxRows([row], 0);
+      expectRejected();
+      mocks.afterSettingsRender = () => {
+        mocks.settingsReady = false;
+      };
+      answerSandboxRows([row], FRESH + 1);
+      expectRejected();
+      answerReadySettings();
+      notifyAnswerListeners();
+      await settleAsyncWork();
+      expectRecovered(row.hostId);
+    });
+
+    it("allows the remounted strip to recover the same saved request", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      const view = await rejectOnce(row);
+      view.unmount();
+      await settleAsyncWork();
+      expect(ownsPendingSandboxSend(SEND_ID)).toBe(false);
+      expectRejected();
+      mount();
+      await settleAsyncWork();
+      expectRecovered(row.hostId);
+    });
+
+    function openManually() {
+      fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+      fireEvent.click(
+        screen.getByTestId("sandbox-setup-booting-open-terminal"),
+      );
+    }
+
+    it("allows a manual open on the rejected read without repeating the automatic open", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      openManually();
+      await settleAsyncWork();
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(mocks.openTile).toHaveBeenLastCalledWith(
+        mocks.openTile.mock.calls[0][0],
+        "user",
+      );
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId: row.hostId }, status: "accepted" },
+      ]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeUndefined();
+      expect(readStagedSandbox(SURFACE)).toBeNull();
+
+      answerSandboxRows([row], FRESH + 1);
+      await settleAsyncWork();
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["chat", "message"] as const)(
+      "keeps the pending %s when a manual terminal opens alongside it",
+      async (kind) => {
+        if (kind === "chat") seed(SEEDED);
+        else
+          seed({
+            ...SEEDED,
+            send: { request: { kind, chatId: "existing-chat" } },
+          });
+        answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+        if (kind === "chat") mount();
+        else mountInChat();
+        openManually();
+        await settleAsyncWork();
+        expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+          { request: { hostId: SANDBOX_HOST }, status: "accepted" },
+        ]);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({
+          request: { kind },
+          delivery: null,
+        });
+        expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(SANDBOX_HOST);
+      },
+    );
+
+    it("keeps the terminal request if manual placement also declines", async () => {
+      const row = prepare("warm");
+      answerSandboxRows([row], FRESH);
+      await rejectOnce(row);
+      mocks.terminalPlaced = false;
+      openManually();
+      await settleAsyncWork();
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toHaveLength(0);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(row.hostId);
+    });
+
+    it("keeps a replacement target installed during manual placement", async () => {
+      const row = prepare("warm");
+      const rows = [
+        row,
+        sandboxSummaryFixture({
+          id: "newer-sandbox-id",
+          hostId: TASK_PIN_HOST,
+          state: "awake",
+          guestConfigured: false,
+          environmentId: PERSONAL_ENVIRONMENT_ID,
+        }),
+      ];
+      mocks.listSandboxes.mockResolvedValue(listAnswers(rows));
+      answerSandboxRows(rows, FRESH);
+      await rejectOnce(row);
+      mocks.openTile.mockImplementationOnce(() => {
+        useStagedSandboxStore.getState().report(SURFACE, {
+          createdSandboxId: "newer-sandbox-id",
+          createdHostId: TASK_PIN_HOST,
+        });
+      });
+      openManually();
+      await settleAsyncWork();
+      expect(getEpicTerminalDurableCreateJobsSnapshot()).toMatchObject([
+        { request: { hostId: row.hostId }, status: "accepted" },
+      ]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      expect(readStagedSandbox(SURFACE)?.createdSandboxId).toBe(
+        "newer-sandbox-id",
+      );
+      expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(TASK_PIN_HOST);
+    });
+  });
+
+  it("does not open a ready terminal target after this send's stage is replaced post-render", async () => {
+    await mountWaitingOnSettings("terminal");
+    const rows = [
+      ...mocks.sandboxes,
+      sandboxSummaryFixture({
+        id: "newer-sandbox-id",
+        hostId: TASK_PIN_HOST,
+        state: "awake",
+        guestConfigured: false,
+        environmentId: PERSONAL_ENVIRONMENT_ID,
+      }),
+    ];
+    mocks.listSandboxes.mockResolvedValue(listAnswers(rows));
+    answerSandboxRows(rows, FRESH + 1);
+    answerReadySettings();
+    mocks.afterSettingsRender = () => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        createdSandboxId: "newer-sandbox-id",
+        createdHostId: TASK_PIN_HOST,
+      });
+    };
+    notifyAnswerListeners();
+    await settleAsyncWork();
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
+    expect(readStagedSandbox(SURFACE)?.createdHostId).toBe(TASK_PIN_HOST);
+  });
+
   it.each(BLOCKERS)(
     "keeps a terminal ask's %s remedy, opens and wakes nothing, then opens exactly one tile and ends when repaired",
     async (label, row, remedy) => {
@@ -2370,6 +3464,7 @@ describe("an unclaimed send at its handoff whose sandbox is frozen or unconfigur
             hostId: SANDBOX_HOST,
             state: "awake",
             guestConfigured: true,
+            phase: "ready",
           }),
         ],
         FRESH + 1,
@@ -2453,6 +3548,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       hostId: SANDBOX_HOST,
       state,
       environmentId: PERSONAL_ENVIRONMENT_ID,
+      ...(state === "awake"
+        ? { guestConfigured: true, phase: "ready" as const }
+        : {}),
     });
   }
 
@@ -2716,6 +3814,15 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
     status: PendingSandboxSendDispatch["status"],
     sandboxId: string,
   ): Promise<PendingSandboxSendDispatch["input"]> {
+    return seedClaimRecord(kind, sandboxId, { status });
+  }
+
+  /** A saved claim with the given status and, if any, the start it confirmed. */
+  async function seedClaimRecord(
+    kind: Kind,
+    sandboxId: string,
+    claim: Pick<PendingSandboxSendDispatch, "status" | "confirmedStart">,
+  ): Promise<PendingSandboxSendDispatch["input"]> {
     const input = claimInput(kind);
     usePendingSandboxSendStore.getState().add(
       pendingSend({
@@ -2726,7 +3833,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
             : { kind: "chat", parentId: null, placement: null },
         dispatch: {
           input,
-          status,
+          ...claim,
           delivery: {
             chatId: input.chatId,
             hostId: SANDBOX_HOST,
@@ -2832,6 +3939,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       await waitFor(() => {
         expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
       });
+      await settleAsyncWork();
       expect(createChatCalls()).toEqual([]);
 
       answerSandboxRows([rowIn("awake")], FRESH + 1);
@@ -2856,9 +3964,804 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         screen.getByTestId("pending-sandbox-dispatch").textContent,
       ).toContain("Applying settings…");
     });
+    await settleAsyncWork();
     expect(createChatCalls()).toEqual([]);
   });
 
+  it.each([
+    {
+      label: "personal",
+      principal: { kind: "personal" },
+      environmentId: PERSONAL_ENVIRONMENT_ID,
+      wakePayer: {
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        displayName: "Viewer",
+      },
+      charge: "You pay while it is awake.",
+    },
+    {
+      label: "team after another member woke it",
+      principal: { kind: "team", teamName: "Acme" },
+      environmentId: "env-acme",
+      wakePayer: { userId: "another-member", displayName: "Other member" },
+      charge: "Acme pays while it is awake.",
+    },
+    {
+      label: "unknown",
+      principal: null,
+      environmentId: null,
+      wakePayer: null,
+      charge: "Charges apply while it is awake.",
+    },
+  ] as const)(
+    "shows payer-aware setup details for a claimed send with $label ownership",
+    async ({ principal, environmentId, wakePayer, charge }) => {
+      await seedClaim("chat", "sending", SANDBOX_ID);
+      const sandbox = { ...rowIn("awake"), environmentId, wakePayer };
+      mocks.settingsStatus = {
+        principal,
+        items: [{ kind: "variable", status: "failed" }],
+      };
+      mocks.listSandboxes.mockResolvedValue(listAnswers([sandbox]));
+      answerSandboxRows([sandbox], FRESH);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      const dispatch = within(
+        await screen.findByTestId("pending-sandbox-dispatch"),
+      );
+      expect(
+        await dispatch.findByText("Variables did not apply."),
+      ).toBeTruthy();
+      expect(
+        dispatch.getByText("Your message waits until they apply."),
+      ).toBeTruthy();
+      expect(dispatch.getByText(charge)).toBeTruthy();
+      if (principal?.kind !== "personal")
+        expect(dispatch.queryByText("You pay while it is awake.")).toBeNull();
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(createChatCalls()).toEqual([]);
+    },
+  );
+
+  /** From now on no settings read answers, as a fresh read that never does. */
+  function settingsNeverAnswer(): void {
+    mocks.settingsStatus = undefined;
+    mocks.settingsReady = false;
+  }
+
+  /** Intercepts the store's live claim write and restores it on the current Zustand state. */
+  function spyClaim(afterClaim: () => void) {
+    const begin = usePendingSandboxSendStore.getState().beginDispatch;
+    const claims = vi.fn((id: string, dispatch: PendingSandboxSendDispatch) => {
+      const written = begin(id, dispatch);
+      afterClaim();
+      return written;
+    });
+    usePendingSandboxSendStore.setState({ beginDispatch: claims });
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ beginDispatch: begin });
+    });
+    return claims;
+  }
+
+  it("sends a claimed message on its claim's confirmation while the claimed row's own settings read has not answered", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    // The claim is made on ready settings; the claimed row's read never answers.
+    const claims = spyClaim(settingsNeverAnswer);
+    mount();
+
+    await waitForCreateChats(1);
+    await settleAsyncWork();
+    expect(claims).toHaveBeenCalledTimes(1);
+    expect(createChatCalls().map((call) => call.input)).toEqual([
+      claims.mock.calls[0]?.[1].input,
+    ]);
+    expect(screen.queryByText("Applying settings…")).toBeNull();
+  });
+
+  it("claims on a re-admission's own settings when the re-admitting read keeps the rendered row", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    settingsNeverAnswer();
+    const claims = spyClaim(() => undefined);
+    mount();
+    await settleAsyncWork();
+    expect(claims).not.toHaveBeenCalled();
+
+    act(() => {
+      recordSetupRead(
+        [{ ...rowIn("awake"), phase: "starting" }],
+        nextListRead(),
+      );
+      recordSetupRead([rowIn("awake")], nextListRead());
+    });
+    answerReadySettings();
+    notifyAnswerListeners();
+
+    await waitForCreateChats(1);
+    expect(claims).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a retried uncertain claim on the claiming page when its episode still holds and settings have not answered", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.createChatError = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Chat create failed.",
+      requestId: "request-1",
+      method: "epic.createChat",
+      fatalDetails: null,
+    });
+    const claims = spyClaim(settingsNeverAnswer);
+    mount();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch-retry"),
+      ).toBeDefined();
+    });
+    expect(createChatCalls()).toHaveLength(1);
+
+    mocks.createChatError = null;
+    fireEvent.click(screen.getByTestId("pending-sandbox-dispatch-retry"));
+    await waitForCreateChats(2);
+    expect(createChatCalls()[1]?.input).toEqual(
+      claims.mock.calls[0]?.[1].input,
+    );
+  });
+
+  it.each([
+    {
+      receipt: "a live failed receipt",
+      status: {
+        principal: { kind: "personal" as const },
+        items: [{ kind: "variable", status: "failed" }],
+      },
+      expectedCopy: "Variables",
+    },
+    {
+      receipt: "a live unready receipt",
+      status: {
+        ...READY_SETTINGS_STATUS,
+        desiredRevision: 2,
+        receivedRevision: 2,
+        appliedRevision: 1,
+        items: [{ kind: "variable", status: "pending" }],
+      },
+      expectedCopy: "Applying settings…",
+    },
+  ])(
+    "holds a claiming-page claim when environment.status answers with $receipt on the same start",
+    async ({ status, expectedCopy }) => {
+      seed(SEEDED);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const claims = spyClaim(() => {
+        mocks.settingsStatus = status;
+        mocks.settingsReady = false;
+      });
+      mount();
+
+      await waitFor(() => {
+        expect(claims).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByTestId("pending-sandbox-dispatch").textContent,
+        ).toContain(expectedCopy);
+      });
+      await settleAsyncWork();
+      expect(createChatCalls()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([rowIn("awake")], FRESH + 1);
+      await waitForCreateChats(1);
+      expect(createChatCalls().map((call) => call.input)).toEqual([
+        claims.mock.calls[0]?.[1].input,
+      ]);
+    },
+  );
+
+  it("holds a claim made in another window or before a reload until fresh settings answer", async () => {
+    const row = rowIn("awake");
+    const input = await seedClaimRecord("chat", SANDBOX_ID, {
+      status: "sending",
+      confirmedStart: {
+        lastTransitionAt: row.lastTransitionAt,
+        stamp: 999,
+        page: performance.timeOrigin - 1,
+      },
+    });
+    settingsNeverAnswer();
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    await settleAsyncWork();
+    expect(createChatCalls()).toEqual([]);
+
+    answerReadySettings();
+    answerSandboxRows([row], FRESH + 1);
+    await waitForCreateChats(1);
+    expect(createChatCalls().map((call) => call.input)).toEqual([input]);
+  });
+
+  it.each([
+    {
+      field: "websocketUrl",
+      change: { websocketUrl: "ws://sbx-host-restarted.test" },
+    },
+    {
+      field: "version",
+      change: { version: "2.1.0" },
+    },
+    {
+      field: "transportDialability",
+      change: { transportDialability: "not-dialable" as const },
+    },
+  ])(
+    "holds a claiming-page claim when host $field changes on the same lastTransitionAt until fresh settings answer",
+    async ({ change }) => {
+      seed(SEEDED);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const findHost = mocks.findById.getMockImplementation();
+      const claims = spyClaim(() => {
+        settingsNeverAnswer();
+        mocks.findById.mockImplementation((hostId) => {
+          const entry = findHost?.(hostId) ?? null;
+          return entry === null ? null : { ...entry, ...change };
+        });
+      });
+      mount();
+
+      await waitFor(() => {
+        expect(claims).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByTestId("pending-sandbox-dispatch").textContent,
+        ).toContain("Applying settings…");
+      });
+      await settleAsyncWork();
+      expect(createChatCalls()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([rowIn("awake")], FRESH + 1);
+      await waitForCreateChats(1);
+      expect(createChatCalls().map((call) => call.input)).toEqual([
+        claims.mock.calls[0]?.[1].input,
+      ]);
+    },
+  );
+
+  it.each(["layout", "preparation"])(
+    "delivers a replacement request once when it arrives during %s",
+    async (when) => {
+      seed(SEEDED);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const prepare = vi
+        .spyOn(annotationImages, "resolveAnnotationImageAtoms")
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return [];
+        });
+      onTestFinished(() => prepare.mockRestore());
+      const before = readStagedSandbox(SURFACE);
+      if (!before) throw new Error("missing initial stage");
+      const replacementRequestId = `${before.clientRequestId}:replacement`;
+      const replace = () => {
+        useStagedSandboxStore.getState().report(SURFACE, {
+          clientRequestId: replacementRequestId,
+        });
+      };
+      settingsNeverAnswer();
+      mount();
+      await settleAsyncWork();
+      expect(prepare).not.toHaveBeenCalled();
+      answerReadySettings();
+      if (when === "layout") mocks.afterSettingsRender = replace;
+      notifyAnswerListeners();
+      await started.promise;
+      if (when === "preparation") act(replace);
+      expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe(
+        replacementRequestId,
+      );
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(createChatCalls()).toEqual([]);
+      await act(async () => {
+        release.resolve();
+        await release.promise;
+      });
+      await settleAsyncWork();
+      expect(prepare).toHaveBeenCalledTimes(when === "layout" ? 1 : 2);
+      expect(createChatCalls()).toHaveLength(1);
+    },
+  );
+
+  it("still holds a claiming-page claim when host registration flaps A -> B -> A on the same start", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const findHost = mocks.findById.getMockImplementation();
+    let mutated = false;
+    const claims = spyClaim(() => {
+      settingsNeverAnswer();
+      mutated = true;
+      mocks.findById.mockImplementation((hostId) => {
+        const entry = findHost?.(hostId) ?? null;
+        return entry === null || !mutated
+          ? entry
+          : { ...entry, websocketUrl: "ws://sbx-host-b.test" };
+      });
+    });
+    mount();
+
+    await waitFor(() => {
+      expect(claims).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    await settleAsyncWork();
+    expect(createChatCalls()).toEqual([]);
+
+    // Host registration returns to A while settings remain unanswered.
+    mutated = false;
+    answerSandboxRows([rowIn("awake")], FRESH + 1);
+    await settleAsyncWork();
+    expect(
+      screen.getByTestId("pending-sandbox-dispatch").textContent,
+    ).toContain("Applying settings…");
+    expect(createChatCalls()).toEqual([]);
+
+    answerReadySettings();
+    answerSandboxRows([rowIn("awake")], FRESH + 2);
+    await waitForCreateChats(1);
+    expect(createChatCalls().map((call) => call.input)).toEqual([
+      claims.mock.calls[0]?.[1].input,
+    ]);
+  });
+
+  it("holds a claiming-page claim when host registration flaps A -> B -> A synchronously between observations before dispatch renders", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const findHost = mocks.findById.getMockImplementation();
+    const entryA = sandboxHostEntry(SANDBOX_HOST, null);
+    const entryB = {
+      ...entryA,
+      websocketUrl: "wss://relay-b.invalid/attach",
+    };
+    mocks.findById.mockImplementation((hostId) =>
+      hostId === SANDBOX_HOST ? entryA : (findHost?.(hostId) ?? null),
+    );
+    const claims = spyClaim(() => {
+      settingsNeverAnswer();
+      observeSandboxSetup([entryB], new Set());
+      observeSandboxSetup([entryA], new Set());
+    });
+    mount();
+
+    await waitFor(() => {
+      expect(claims).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId("pending-sandbox-dispatch").textContent,
+      ).toContain("Applying settings…");
+    });
+    await settleAsyncWork();
+    expect(createChatCalls()).toEqual([]);
+
+    answerReadySettings();
+    answerSandboxRows([rowIn("awake")], FRESH + 1);
+    await waitForCreateChats(1);
+    expect(createChatCalls().map((call) => call.input)).toEqual([
+      claims.mock.calls[0]?.[1].input,
+    ]);
+  });
+
+  it("aborts a claiming-page missing-attachment-bytes redispatch when host registration flaps A -> B -> A without an intermediate render", async () => {
+    seed(SEEDED);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const upload = deferred<void>();
+    mocks.createChatMissingAttachmentRetry = upload.promise;
+    const findHost = mocks.findById.getMockImplementation();
+    const entryA = sandboxHostEntry(SANDBOX_HOST, null);
+    const entryB = {
+      ...entryA,
+      websocketUrl: "wss://relay-b.invalid/attach",
+    };
+    mocks.findById.mockImplementation((hostId) =>
+      hostId === SANDBOX_HOST ? entryA : (findHost?.(hostId) ?? null),
+    );
+    spyClaim(() => {
+      settingsNeverAnswer();
+    });
+    mount();
+
+    await waitForCreateChats(1);
+
+    // Registration flaps A -> B -> A immediately before the re-upload settles (no rerender first).
+    observeSandboxSetup([entryB], new Set());
+    observeSandboxSetup([entryA], new Set());
+    upload.resolve();
+    await settleAsyncWork();
+
+    expect(createChatCalls()).toHaveLength(1);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toMatchObject({ status: "uncertain" });
+  });
+
+  it.each(["current", "withdrawn settings", "lost answer"] as const)(
+    "checks the first queued frame after its own observation boundary (%s)",
+    async (outcome) => {
+      const input = claimInput("chat");
+      usePendingSandboxSendStore.getState().add(
+        pendingSend({
+          id: SEND_ID,
+          observationRequestedAt: 2_000,
+          dispatch: {
+            input,
+            status: "sending",
+            delivery: {
+              chatId: input.chatId,
+              hostId: SANDBOX_HOST,
+              sandboxId: SANDBOX_ID,
+              readySeconds: 24,
+            },
+          },
+        }),
+      );
+      // Newer than the claim, older than the boundary written by dispatch.
+      answerSandboxRows([rowIn("awake")], 3_000);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const issue = deferred<void>();
+      const queued = vi.fn(() => issue.promise);
+      mocks.beforeCreateIssue = queued;
+      onTestFinished(() => issue.resolve());
+      mount();
+      await waitFor(() => {
+        expect(queued).toHaveBeenCalledTimes(1);
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+            ?.blocker,
+        ).toBe("host");
+      });
+      expect(createChatCalls()).toEqual([]);
+      if (outcome === "withdrawn settings") mocks.settingsReady = false;
+      if (outcome === "lost answer")
+        mocks.createChatError = new HostRpcError({
+          code: "RPC_ERROR",
+          message: "Disconnected after issue",
+          requestId: "issued",
+          method: "epic.createChat",
+          fatalDetails: null,
+        });
+      await act(async () => {
+        issue.resolve();
+        await issue.promise;
+      });
+      if (outcome === "current")
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID].delivery,
+          ).toMatchObject({
+            chatId: input.chatId,
+            hostId: SANDBOX_HOST,
+          });
+        });
+      else
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[SEND_ID].dispatch
+              ?.status,
+          ).toBe("uncertain");
+        });
+      expect(createChatCalls().map((call) => call.input)).toEqual(
+        outcome === "withdrawn settings" ? [] : [input],
+      );
+    },
+  );
+
+  async function pauseClaim(
+    phase: "first frame" | "attachment retry" | "answer",
+  ) {
+    const input = await seedClaim("chat", "sending", SANDBOX_ID);
+    const gate = Promise.withResolvers<void>();
+    const queued = vi.fn(() => gate.promise);
+    const run = vi.spyOn(pendingDispatch, "runPendingDispatch");
+    onTestFinished(() => {
+      gate.resolve();
+      run.mockRestore();
+    });
+    if (phase === "first frame") mocks.beforeCreateIssue = queued;
+    else if (phase === "attachment retry")
+      mocks.createChatMissingAttachmentRetry = gate.promise;
+    else mocks.createChatGate = gate.promise;
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    if (phase === "first frame") {
+      await waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
+      expect(createChatCalls()).toEqual([]);
+    } else await waitForCreateChats(1);
+
+    const result = run.mock.results.at(-1);
+    if (result?.type !== "return") throw new Error("Expected a dispatch run");
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const raw = localStorage.getItem(key);
+    if (raw === null) throw new Error("Expected a saved send");
+    const stored = sendOf(raw);
+    const { dispatch, observationRequestedAt } =
+      usePendingSandboxSendStore.getState().sends[SEND_ID];
+    if (dispatch?.status !== "sending" || observationRequestedAt === undefined)
+      throw new Error("Expected a sending claim with an observation boundary");
+    expect(stored.observationRequestedAt).toBe(observationRequestedAt);
+    expect(stored.dispatch).toEqual(dispatch);
+    return {
+      input,
+      key,
+      stored,
+      dispatch,
+      observationRequestedAt,
+      async loseReply() {
+        await act(async () => {
+          gate.reject(
+            new HostRequestAbortedError({
+              message: "Disconnected after issue",
+              requestId: "issued",
+              method: "epic.createChat",
+              mayHaveDispatched: true,
+            }),
+          );
+          await result.value;
+        });
+      },
+      async release() {
+        await act(async () => {
+          gate.resolve();
+          await result.value;
+        });
+      },
+    };
+  }
+
+  it.each([
+    ["first frame", "boundary"],
+    ["first frame", "uncertain"],
+    ["first frame", "delivery"],
+    ["first frame", "input"],
+    ["attachment retry", "boundary"],
+    ["attachment retry", "uncertain"],
+  ] as const)(
+    "blocks the %s after a persisted-only change to %s without touching the replacement",
+    async (phase, change) => {
+      const held = await pauseClaim(phase);
+      const { dispatch, stored, observationRequestedAt, key } = held;
+      const replacement = { ...stored, dispatch, observationRequestedAt };
+      switch (change) {
+        case "boundary":
+          replacement.observationRequestedAt += 1;
+          break;
+        case "uncertain":
+          replacement.dispatch = { ...dispatch, status: "uncertain" };
+          break;
+        case "delivery":
+          replacement.dispatch = {
+            ...dispatch,
+            delivery: { ...dispatch.delivery, sandboxId: "replacement" },
+          };
+          break;
+        case "input":
+          replacement.dispatch = {
+            ...dispatch,
+            input: { ...dispatch.input, title: "Another claim" },
+          };
+          break;
+      }
+      // Simulate another window's write before its storage event arrives.
+      const bytes = JSON.stringify(replacement);
+      localStorage.setItem(key, bytes);
+      await held.release();
+      expect(createChatCalls().map((call) => call.input)).toEqual(
+        phase === "first frame" ? [] : [held.input],
+      );
+      expect(localStorage.getItem(key)).toBe(bytes);
+    },
+  );
+
+  it("issues the saved frame once across a persisted blocker-only change", async () => {
+    const held = await pauseClaim("first frame");
+    const blocker = held.dispatch.blocker === "host" ? "none" : "host";
+    localStorage.setItem(
+      held.key,
+      JSON.stringify({
+        ...held.stored,
+        dispatch: { ...held.dispatch, blocker },
+      }),
+    );
+    await held.release();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID].delivery,
+    ).toEqual(held.dispatch.delivery);
+  });
+
+  it("preserves a newer sending boundary when the issued create loses its reply", async () => {
+    const held = await pauseClaim("answer");
+    const bytes = JSON.stringify({
+      ...held.stored,
+      observationRequestedAt: held.observationRequestedAt + 1,
+    });
+    localStorage.setItem(held.key, bytes);
+    await held.loseReply();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    expect(localStorage.getItem(held.key)).toBe(bytes);
+  });
+
+  it("persists uncertainty when the current issued create loses its reply", async () => {
+    const held = await pauseClaim("answer");
+    await held.loseReply();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    const raw = localStorage.getItem(held.key);
+    if (raw === null) throw new Error("Expected the saved claim");
+    expect(sendOf(raw)).toMatchObject({
+      observationRequestedAt: held.observationRequestedAt,
+      dispatch: { status: "uncertain", input: held.input },
+    });
+  });
+
+  it("records a real late acceptance after the persisted claim became uncertain", async () => {
+    const held = await pauseClaim("answer");
+    localStorage.setItem(
+      held.key,
+      JSON.stringify({
+        ...held.stored,
+        observationRequestedAt: held.observationRequestedAt + 1,
+        dispatch: { ...held.dispatch, status: "uncertain" },
+      }),
+    );
+    await held.release();
+    expect(createChatCalls().map((call) => call.input)).toEqual([held.input]);
+    const raw = localStorage.getItem(held.key);
+    if (raw === null) throw new Error("Expected the saved receipt");
+    expect(sendOf(raw)).toMatchObject({
+      dispatch: null,
+      delivery: held.dispatch.delivery,
+    });
+  });
+
+  it("does not issue a legacy claimed create when a live negative settings receipt arrives while awaiting ownership.ready", async () => {
+    const input = await seedClaim("chat", "sending", SANDBOX_ID);
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const preOwn = holdPendingSandboxSendOwnership(SEND_ID);
+    onTestFinished(() => {
+      preOwn.release();
+    });
+    const origThen = preOwn.ready.then.bind(preOwn.ready);
+    const gate = deferred<void>();
+    const thenSpy = vi
+      .spyOn(preOwn.ready, "then")
+      .mockImplementation(((
+        onFulfilled: ((value: boolean) => unknown) | null | undefined,
+        onRejected: ((reason: unknown) => unknown) | null | undefined,
+      ) =>
+        origThen(
+          (granted: boolean) => gate.promise.then(() => onFulfilled?.(granted)),
+          onRejected,
+        )) as typeof preOwn.ready.then);
+    onTestFinished(() => {
+      thenSpy.mockRestore();
+      gate.resolve();
+    });
+
+    mount();
+    expect(createChatCalls()).toEqual([]);
+
+    // Negative receipt lands in cache before ownership.ready resolves (no rerender yet).
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    thenSpy.mockRestore();
+    gate.resolve();
+    await settleAsyncWork();
+
+    expect(createChatCalls()).toEqual([]);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toMatchObject({ status: "sending", input });
+
+    answerReadySettings();
+    answerSandboxRows([rowIn("awake")], FRESH + 1);
+    await waitForCreateChats(1);
+    expect(createChatCalls()[0]?.input).toEqual(input);
+  });
+
+  it("aborts a legacy missing-attachment-bytes redispatch when a live negative settings receipt arrives during re-upload", async () => {
+    await seedClaim("chat", "sending", SANDBOX_ID);
+    const upload = deferred<void>();
+    mocks.createChatMissingAttachmentRetry = upload.promise;
+    answerSandboxRows([rowIn("awake")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    await waitForCreateChats(1);
+
+    // Negative receipt arrives during attachment re-upload before redispatch.
+    mocks.settingsStatus = {
+      principal: { kind: "personal" },
+      items: [{ kind: "variable", status: "failed" }],
+    };
+    mocks.settingsReady = false;
+    upload.resolve();
+    await settleAsyncWork();
+
+    expect(createChatCalls()).toHaveLength(1);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+    ).toMatchObject({ status: "uncertain" });
+  });
+
+  it.each([
+    "a new start after the claim",
+    "a re-admission on the claiming page",
+    "an outage on the claiming page",
+  ] as const)(
+    "holds a claiming-page claim on %s until that start's own settings answer",
+    async (scenario) => {
+      const baseRow = rowIn("awake");
+      let nextRow = baseRow;
+      seed(SEEDED);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      const claims = spyClaim(() => {
+        settingsNeverAnswer();
+        if (scenario === "a new start after the claim") {
+          nextRow = {
+            ...baseRow,
+            lastTransitionAt: baseRow.lastTransitionAt + 1,
+          };
+          recordSetupRead([nextRow], nextListRead());
+          mocks.sandboxes = [nextRow];
+        } else if (scenario === "a re-admission on the claiming page") {
+          recordSetupRead([{ ...baseRow, phase: "starting" }], nextListRead());
+          recordSetupRead([baseRow], nextListRead());
+        } else {
+          observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+          observeSandboxSetup(
+            [sandboxHostEntry(SANDBOX_HOST, null)],
+            new Set(),
+          );
+          recordSetupRead([baseRow], nextListRead());
+        }
+      });
+      mount();
+
+      await waitFor(() => {
+        expect(claims).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByTestId("pending-sandbox-dispatch").textContent,
+        ).toContain("Applying settings…");
+      });
+      await settleAsyncWork();
+      expect(createChatCalls()).toEqual([]);
+
+      answerReadySettings();
+      answerSandboxRows([nextRow], FRESH + 1);
+      await waitForCreateChats(1);
+      expect(createChatCalls().map((call) => call.input)).toEqual([
+        claims.mock.calls[0]?.[1].input,
+      ]);
+    },
+  );
   it("offers Retry only once the stored claim reads uncertain, so a click is never lost to a view that runs ahead", async () => {
     await seedClaim("chat", "sending", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);
@@ -3418,6 +5321,66 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 
   const storedClaim = () =>
     usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch;
+
+  it.each([{ guestConfigured: null }, { phase: null }])(
+    "keeps a claimed message when the guest never reports %j and returns it on confirmed destruction",
+    async (missing) => {
+      const input = await seedClaim("chat", "sending", SANDBOX_ID);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      answerSandboxRows([{ ...rowIn("awake"), ...missing }], FRESH);
+      mount();
+      await settleAsyncWork();
+      expect(storedClaim()).toMatchObject({ input });
+      expect(createChatCalls()).toEqual([]);
+      expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+      expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
+      answerSandboxRows([rowIn("destroyed")], FRESH + 1);
+      await waitForRelease();
+      expectClaimReleased("chat");
+    },
+  );
+
+  it("withholds stale setup remedies until a new matching read, then replays the same claim once settings are ready", async () => {
+    const input = await seedClaim("chat", "sending", SANDBOX_ID);
+    const answer = setupAnswers();
+    observeSandboxSetup([offlineSandboxHost(SANDBOX_HOST)], new Set());
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    await answer({ ...rowIn("awake"), guestConfigured: false }, FRESH);
+    mount();
+    const line = await screen.findByTestId("pending-sandbox-dispatch");
+    await settleAsyncWork();
+    expect(storedClaim()).toMatchObject({ input });
+    expect(line.textContent).toContain("Waiting for the sandbox");
+    expect(screen.queryByTestId("pending-sandbox-dispatch-retry")).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+    expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
+    await answer({ ...rowIn("awake"), guestConfigured: true }, FRESH + 1);
+    act(() =>
+      observeSandboxSetup([sandboxHostEntry(SANDBOX_HOST, null)], new Set()),
+    );
+    await settleAsyncWork();
+    expect(line.textContent).toContain("Waiting for the sandbox");
+    await answer({ ...rowIn("awake"), guestConfigured: null }, FRESH + 2);
+    expect(createChatCalls()).toEqual([]);
+    await answer(rowOn("awake"), FRESH + 3);
+    expect(createChatCalls()).toEqual([]);
+    expect(storedClaim()).toMatchObject({ input });
+    mocks.settingsStatus = undefined;
+    mocks.settingsReady = true;
+    await answer({ ...rowIn("awake"), guestConfigured: true }, FRESH + 4);
+    expect(createChatCalls()).toEqual([]);
+    mocks.settingsStatus = { principal: { kind: "personal" }, items: [] };
+    mocks.settingsReady = false;
+    await answer({ ...rowIn("awake"), guestConfigured: true }, FRESH + 5);
+    expect(createChatCalls()).toEqual([]);
+    mocks.settingsStatus = READY_SETTINGS_STATUS;
+    mocks.settingsReady = true;
+    await answer({ ...rowIn("awake"), guestConfigured: true }, FRESH + 6);
+    await waitForCreateChats(1);
+    await answer({ ...rowIn("awake"), guestConfigured: true }, FRESH + 7);
+    expect(createChatCalls().map((call) => call.input)).toEqual([input]);
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
 
   it("records the wake's failure code with the wake blocker, and a later failure without one removes it", async () => {
     await failClaimedWake(
@@ -4051,6 +6014,8 @@ describe("a task deleted while its message waits on a sandbox", () => {
           id: SANDBOX_ID,
           hostId: SANDBOX_HOST,
           state: "awake",
+          guestConfigured: true,
+          phase: "ready",
         }),
       ],
       Date.now() + 60_000,
@@ -4317,6 +6282,8 @@ describe("Stop while the sandbox boots", () => {
             id: SANDBOX_ID,
             hostId: SANDBOX_HOST,
             state: "awake",
+            guestConfigured: true,
+            phase: "ready",
           }),
         ],
         Date.now() + 120_000,
@@ -4344,6 +6311,42 @@ describe("the ready line above an agent whose first message waited", () => {
       },
     });
   }
+
+  it.each([false, true])(
+    "keeps the ready line quiet on an equal list (delivery %s)",
+    async (hasDelivery) => {
+      if (hasDelivery) usePendingSandboxSendStore.getState().add(delivered());
+      const row = sandboxSummaryFixture({
+        id: SANDBOX_ID,
+        hostId: SANDBOX_HOST,
+        idleMinutes: 45,
+      });
+      const decoy = { ...row, id: "another", displayName: "same-host decoy" };
+      sandboxListState.realRows = true;
+      const probe = sandboxReplyProbe(mocks.listSandboxes, [decoy, row]);
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          {probe.measure(<SandboxReadyLineForChat chatId="chat-1" />)}
+        </QueryClientProvider>,
+      );
+      await probe.equalReply();
+      if (!hasDelivery) {
+        expect(screen.queryByTestId("sandbox-ready-line-toggle")).toBeNull();
+        return;
+      }
+      const toggle = screen.getByTestId("sandbox-ready-line-toggle");
+      expect(toggle.textContent).toContain(row.displayName);
+      await probe.changeRows([
+        decoy,
+        { ...row, displayName: "renamed", idleMinutes: 30 },
+      ]);
+      expect(toggle.textContent).toContain("renamed");
+      fireEvent.click(toggle);
+      expect(
+        screen.getByTestId("sandbox-ready-line-detail").textContent,
+      ).toContain("30 minutes");
+    },
+  );
 
   it("reads the sandbox's name and seconds to ready, and opens to the idle rule with the sandbox's own period", () => {
     usePendingSandboxSendStore.getState().add(delivered());
@@ -4767,6 +6770,7 @@ describe("an owner that takes up each kind of retry request", () => {
           hostId: SANDBOX_HOST,
           state: "awake",
           guestConfigured: true,
+          phase: "ready",
         }),
       ]),
     );
@@ -5133,6 +7137,7 @@ describe("a task with no chat whose message came back to its own composer on a s
       state,
       environmentId: PERSONAL_ENVIRONMENT_ID,
       guestConfigured: true,
+      phase: "ready",
     });
   }
 
@@ -5167,7 +7172,33 @@ describe("a task with no chat whose message came back to its own composer on a s
     },
   );
 
-  it("says it again after the draft is rehydrated as a reload would", async () => {
+  it("updates the rested line in an empty strip only when its sandbox changes", async () => {
+    openTask(true, []);
+    messageBackOn(RESUME_TARGET);
+    sandboxListState.realRows = true;
+    const probe = sandboxReplyProbe(mocks.listSandboxes, [rowIn("suspended")]);
+    render(
+      <RunnerHostContext.Provider value={RUNNER_HOST}>
+        <QueryClientProvider client={new QueryClient()}>
+          {probe.measure(
+            <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />,
+          )}
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>,
+    );
+    const line = await screen.findByTestId(LINE);
+    await probe.equalReply();
+    expect(line.textContent).toContain(EXACT_SUSPENDED);
+    await probe.changeRows([rowIn("stopped")]);
+    expect(screen.getByTestId(LINE).textContent).toContain(EXACT_STOPPED);
+    expect(within(line).getByRole("button", { name: "Add bot" })).toBeTruthy();
+    expect(screen.queryByTestId("pending-sandbox-sends")).toBeNull();
+  });
+
+  it("says it again after the draft is rehydrated as a reload would", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(installImmediateExclusiveLocks());
     openTask(true, []);
     messageBackOn(RESUME_TARGET);
     atRest("suspended");
@@ -5509,6 +7540,7 @@ describe("the queued-send strip once its sandbox is proved gone", () => {
             hostId: SANDBOX_HOST,
             state: "awake",
             guestConfigured: true,
+            phase: "ready",
           }),
         ]),
       );

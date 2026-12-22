@@ -3,7 +3,9 @@
  * Update that file whenever this settings surface changes.
  */
 import "@/components/settings/environment/host-overrides.css";
+import { ArrowRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { useOneRowFit } from "@/components/settings/panels/use-provider-section-layout";
 import {
   DEFAULT_HOST_OVERVIEW_TAB,
   HOST_OVERVIEW_TABS,
@@ -58,20 +60,29 @@ export function HostOverviewTabs(props: {
   readonly badges: HostOverviewTabBadges;
   readonly bodies: HostOverviewTabBodies;
 }): ReactNode {
-  const { isMobile } = props;
+  // The list and sidebars can leave little space even on desktop: the tabs
+  // become one menu whenever they do not fit on one row.
+  const fit = useOneRowFit();
+  const showSelect = props.isMobile || fit.overflow;
   const tabs = HOST_OVERVIEW_TABS.filter(
     (value) => props.bodies[value] !== null,
   );
   const tab = tabs.includes(props.tab) ? props.tab : DEFAULT_HOST_OVERVIEW_TAB;
+  // Field links and filtered Save and next visits can still target a host
+  // editor. Only machine tools belong in the navigation strip.
+  const tools = tabs.filter(
+    (value) => value !== "providers" && value !== "variables",
+  );
+  const editor = tab === "providers" || tab === "variables";
   const [visited, setVisited] = useState<ReadonlySet<HostOverviewTab>>(
     () => new Set([tab]),
   );
   if (!visited.has(tab)) setVisited(new Set([...visited, tab]));
 
-  // The phone has no triggers to label its panes, so each pane names itself
+  // The select has no tab triggers to label its panes, so each pane names itself
   // and drops the `aria-labelledby` Radix would point at a missing trigger.
   const contentLabel = (value: HostOverviewTab) =>
-    isMobile
+    showSelect || value === "providers" || value === "variables"
       ? {
           "aria-labelledby": undefined,
           "aria-label": HOST_OVERVIEW_TAB_GROUPS[value].label,
@@ -86,42 +97,60 @@ export function HostOverviewTabs(props: {
       }}
       className="gap-0 md:min-h-0"
     >
-      <div className={cn("shrink-0 px-5", isMobile && "pb-3")}>
-        {isMobile ? (
+      <div className="shrink-0 px-5">
+        {showSelect && editor ? (
+          <button
+            type="button"
+            className="text-ui-sm font-medium"
+            onClick={() => props.onSelectTab("overview")}
+          >
+            Back to overview
+          </button>
+        ) : null}
+        {showSelect && !editor ? (
           <HostOverviewTabSelect
             tab={tab}
             onSelect={props.onSelectTab}
             badges={props.badges}
-            tabs={tabs}
+            tabs={tools}
           />
-        ) : (
-          <TabsList variant="line" size="wrap" className="w-full shrink-0">
-            {tabs.map((value) => {
-              const label = HOST_OVERVIEW_TAB_GROUPS[value].label;
-              return (
-                <TabsTrigger
-                  key={value}
-                  value={value}
-                  className="flex-none"
-                  data-settings-anchor={
-                    HOST_OVERVIEW_TAB_GROUPS[value].anchor ?? undefined
-                  }
-                  data-testid={`host-overview-tab-${value}`}
-                >
-                  <span className="inline-flex flex-col items-center">
-                    <span>{label}</span>
-                    <span
-                      aria-hidden
-                      className="pointer-events-none invisible h-0 overflow-hidden font-semibold select-none"
+        ) : null}
+        {props.isMobile ? null : (
+          <div {...fit.slotProps}>
+            <TabsList variant="line" size="wrap" className="w-full shrink-0">
+              <div
+                role="presentation"
+                data-one-row=""
+                className="flex min-w-max items-center gap-1"
+              >
+                {tools.map((value) => {
+                  const label = HOST_OVERVIEW_TAB_GROUPS[value].label;
+                  return (
+                    <TabsTrigger
+                      key={value}
+                      value={value}
+                      className="flex-none"
+                      data-settings-anchor={
+                        HOST_OVERVIEW_TAB_GROUPS[value].anchor ?? undefined
+                      }
+                      data-testid={`host-overview-tab-${value}`}
                     >
-                      {label}
-                    </span>
-                  </span>
-                  {props.badges[value]}
-                </TabsTrigger>
-              );
-            })}
-          </TabsList>
+                      <span className="inline-flex flex-col items-center">
+                        <span>{label}</span>
+                        <span
+                          aria-hidden
+                          className="pointer-events-none invisible h-0 overflow-hidden font-semibold select-none"
+                        >
+                          {label}
+                        </span>
+                      </span>
+                      {props.badges[value]}
+                    </TabsTrigger>
+                  );
+                })}
+              </div>
+            </TabsList>
+          </div>
         )}
       </div>
       <div
@@ -138,7 +167,30 @@ export function HostOverviewTabs(props: {
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}
           >
-            {props.bodies[value]}
+            {value === "providers" || value === "variables" ? (
+              <HostOverviewTabSections>
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-ui-sm font-medium">
+                    {HOST_OVERVIEW_TAB_GROUPS[value].label}
+                  </h3>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-ui-xs text-muted-foreground hover:text-foreground"
+                    onClick={() =>
+                      props.onSelectTab(
+                        value === "variables" ? "providers" : "variables",
+                      )
+                    }
+                  >
+                    {value === "variables" ? "Providers" : "Variables & shells"}{" "}
+                    <ArrowRight className="size-3.5" aria-hidden />
+                  </button>
+                </div>
+                {props.bodies[value]}
+              </HostOverviewTabSections>
+            ) : (
+              props.bodies[value]
+            )}
           </TabsContent>
         ))}
       </div>
@@ -155,35 +207,19 @@ export function HostOverviewTabSections(props: {
 }): ReactNode {
   const compact = useSettingsDensity() === "compact";
   return (
-    <div className={cn("flex flex-col", compact ? "gap-3.5 p-4" : "gap-5 p-5")}>
+    <div
+      className={cn(
+        "flex flex-col",
+        compact ? "gap-3.5 px-5 py-4" : "gap-5 p-5",
+      )}
+    >
       {props.children}
     </div>
   );
 }
 
 /**
- * Shared light and dark override count badge
- * shown on `Providers` and `Variables & shell` tabs when overrides exist.
- */
-export function HostOverrideCountBadge(props: {
-  readonly count: number;
-  readonly testId: string;
-}): ReactNode {
-  if (props.count <= 0) return null;
-  return (
-    <span
-      data-testid={props.testId}
-      data-count={props.count}
-      data-host-override-count-badge=""
-    >
-      <span aria-hidden>{props.count}</span>
-      <span className="sr-only">{`, ${props.count} ${props.count === 1 ? "difference" : "differences"}`}</span>
-    </span>
-  );
-}
-
-/**
- * The phone presentation of the tab bar: one section dropdown naming the
+ * The narrow presentation of the tab bar: one section dropdown naming the
  * active tab, as Permissions and Providers do, because a wrapped line bar is
  * two ragged rows of chrome on a phone. Its trigger carries the ACTIVE tab's
  * search anchor - the tab triggers do not exist here, and a search landing

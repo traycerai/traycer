@@ -18,6 +18,7 @@ import {
   providersListResponseSchemaV1011Preimage,
   providersListResponseSchemaV1010Preimage,
   providersStartLoginResponseSchemaV15,
+  providersStartLoginResponseSchemaV17,
   type ProviderCliState,
   type ProviderMutationCliStateV21,
   type ProviderLoginProfileOutcome,
@@ -4940,5 +4941,60 @@ describe("J-8: a named result is resolved against the list that can witness it",
       providerId: "claude-code",
       status: "waiting-for-profile",
     });
+  });
+});
+
+describe("antigravity browser attempt", () => {
+  // `agy login` opened this link itself and prints it; its redirect is the
+  // CLI's own loopback callback, so a second tab would race the first.
+  const AGY_LINK =
+    "https://accounts.google.com/o/oauth2/auth?access_type=offline" +
+    "&client_id=123456789012-syntheticclientid.apps.googleusercontent.com" +
+    "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" +
+    "&code_challenge_method=S256" +
+    "&redirect_uri=http%3A%2F%2Flocalhost%3A54321%2Fauth%2Fcallback" +
+    "&response_type=code&scope=openid%20email%20profile" +
+    "&state=synthetic-state-0123456789";
+
+  it("does not open the printed link a second time but still takes a pasted code", async () => {
+    scenario.listState = {
+      ...listState(NO_PROFILES),
+      providerId: "antigravity",
+    };
+    scenario.startAnswers = [
+      providersStartLoginResponseSchemaV17.parse({
+        ...DEFAULT_START,
+        url: AGY_LINK,
+        profileId: "prof_new",
+        acceptsCode: true,
+      }),
+    ];
+    const waiting = deferred<void>();
+    const finished = deferred<ProvidersAwaitLoginResponse>();
+    scenario.awaitLogin = () => {
+      waiting.resolve();
+      return finished.promise;
+    };
+    const fake = makeIo(true);
+    const ctx = makeCtx(false, false);
+    const run = buildProfileLoginCommand(
+      { provider: "antigravity", target: create("Work") },
+      fake.io,
+    )(ctx);
+    await waiting.promise;
+    expect(fake.openUrl).not.toHaveBeenCalled();
+    expect(vi.mocked(ctx.output.humanRequired).mock.calls[0]?.[0]).toContain(
+      AGY_LINK,
+    );
+    const sink = fake.lineSinks[0];
+    if (!sink) throw new Error("Missing sign-in code input");
+    sink("  4/0AbCdEf-gh_IjKl  ");
+    expect(onlyCallTo("providers.submitLoginCode")[1]).toEqual({
+      providerId: "antigravity",
+      profileId: "prof_new",
+      code: "4/0AbCdEf-gh_IjKl",
+    });
+    finished.resolve(awaitResult({ state: null }));
+    await run;
   });
 });

@@ -474,7 +474,12 @@ describe("EnvironmentProviderSource cloud API keys", () => {
       within(rail).getByRole("button", { name: /Cursor/ }).textContent,
     ).not.toContain("key");
     await userEvent.type(input, TEST_KEY);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const save = screen.getByRole("button", { name: "Save for Personal" });
+    expect(save.parentElement?.className).toContain("flex-wrap");
+    expect(save.parentElement?.className).toContain("min-w-0");
+    expect(save.className).toContain("shrink");
+    expect(save.querySelector("span")?.className).toContain("truncate");
+    await userEvent.click(save);
 
     expect(await screen.findByText("Key set")).toBeTruthy();
     await waitFor(() => {
@@ -554,7 +559,9 @@ describe("EnvironmentProviderSource cloud API keys", () => {
 
     await selectProvider("Cursor");
     await userEvent.type(await screen.findByLabelText("API key"), TEST_KEY);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for Personal" }),
+    );
     await waitFor(() => expect(harness.state.releasePendingSet).not.toBeNull());
 
     const variables = harness.queryClient
@@ -569,7 +576,9 @@ describe("EnvironmentProviderSource cloud API keys", () => {
     expect(harness.state.writes[0]?.body).toBe(
       JSON.stringify({ key: TEST_KEY, onlyIfAbsent: false }),
     );
-    const saveWhilePending = screen.getByRole("button", { name: "Save" });
+    const saveWhilePending = screen.getByRole("button", {
+      name: "Save for Personal",
+    });
     expect(saveWhilePending.getAttribute("disabled")).not.toBeNull();
     await userEvent.click(saveWhilePending);
     expect(harness.state.writes).toHaveLength(1);
@@ -746,7 +755,9 @@ describe("EnvironmentProviderSource cloud API keys", () => {
     );
     expect(await screen.findByText("Not set")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Save" }).getAttribute("disabled"),
+      screen
+        .getByRole("button", { name: "Save for Personal" })
+        .getAttribute("disabled"),
     ).toBeNull();
     view.unmount();
   });
@@ -759,7 +770,9 @@ describe("EnvironmentProviderSource cloud API keys", () => {
 
     await selectProvider("Cursor");
     await userEvent.type(await screen.findByLabelText("API key"), TEST_KEY);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for this team" }),
+    );
 
     expect(await screen.findByText("Key set")).toBeTruthy();
     expect(harness.state.writes).toHaveLength(1);
@@ -821,7 +834,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
 
     await selectProvider("Cursor");
     const input = await screen.findByLabelText("API key");
-    const save = screen.getByRole("button", { name: "Save" });
+    const save = screen.getByRole("button", { name: "Save for Personal" });
     const clear = screen.getByRole("button", { name: "Clear" });
     expect(await screen.findByText("Key set")).toBeTruthy();
     expect(input.getAttribute("disabled")).not.toBeNull();
@@ -1006,7 +1019,9 @@ describe("EnvironmentProviderSource cloud API keys", () => {
       const input = await screen.findByLabelText("API key");
       expect(await screen.findByText("Key set")).toBeTruthy();
       await userEvent.type(input, TEST_KEY);
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await userEvent.click(
+        screen.getByRole("button", { name: "Save for Personal" }),
+      );
       await waitFor(() => {
         const mutations = harness.queryClient.getMutationCache().getAll();
         expect(mutations.map((mutation) => mutation.state.variables)).toEqual([

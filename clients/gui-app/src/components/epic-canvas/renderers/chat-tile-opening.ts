@@ -27,6 +27,7 @@ import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-cont
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import {
   effectiveChatAccessVerdict,
+  withdrawnMessageDeliveryId,
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import { appendOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
@@ -35,9 +36,14 @@ import type {
   OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
 import {
+  isOpeningPendingConsume,
   selectOpeningHandoff,
+  selectSettledFollowUpIds,
+  selectUnsettledFollowUps,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
+  type OpeningFollowUpDeliveryPolicy,
+  type TaskFollowUp,
 } from "@/stores/epics/initial-chat-handoff-store";
 
 /** The chat a new task's first message was sent to, as its tile names it. */
@@ -85,6 +91,57 @@ export function sessionDrawsOpening(
   );
 }
 
+/**
+ * Whether a live chat should still route sends behind the opening handoff (and
+ * withhold direct steering) so no later message overtakes the opening or its
+ * queued follow-ups. Once the host confirms the opening started (or persists it
+ * in the transcript) and no opening follow-ups remain, the live chat takes
+ * sends directly even if the opening record is still held for the canvas.
+ */
+export function waitsForOpeningSend(
+  opening: ChatTileOpening | null,
+  session: Pick<
+    ChatSessionState,
+    | "snapshotLoaded"
+    | "queue"
+    | "messageDelivery"
+    | "accessVerdict"
+    | "accessVerdictEpoch"
+    | "connectionEpoch"
+    | "fatalClose"
+  >,
+  userMessageIds: ReadonlyArray<string>,
+): boolean {
+  if (opening === null || session.fatalClose !== null) return false;
+  if (!session.snapshotLoaded) return true;
+  if (
+    effectiveChatAccessVerdict(session).kind !== "allowed" ||
+    session.queue.status === "paused" ||
+    withdrawnMessageDeliveryId(session.messageDelivery) !== null
+  )
+    return false;
+  if (opening.rows.followUps.length > 0) return true;
+  return (
+    opening.awaitingDispatch &&
+    !openingMessageStarted(
+      opening.rows.message.messageId,
+      session,
+      userMessageIds,
+    )
+  );
+}
+
+function openingMessageStarted(
+  openingMessageId: string,
+  session: Pick<ChatSessionState, "messageDelivery">,
+  userMessageIds: ReadonlyArray<string>,
+): boolean {
+  const delivery = session.messageDelivery;
+  if (delivery?.messageId === openingMessageId)
+    return delivery.state.phase === "started";
+  return userMessageIds.includes(openingMessageId);
+}
+
 type OpeningFields = Pick<
   InitialChatHandoff,
   "content" | "browserAnnotations" | "settings" | "createdAt" | "followUps"
@@ -92,10 +149,12 @@ type OpeningFields = Pick<
   readonly messageId: string;
   readonly userId: string;
   readonly awaitingDispatch: boolean;
+  readonly settledFollowUpIds: ReadonlySet<string> | undefined;
 };
 
 function openingFieldsOf(
   handoff: InitialChatHandoff | null,
+  settledFollowUpIds: ReadonlySet<string> | undefined,
 ): OpeningFields | null {
   if (handoff === null || handoff.messageId === null || handoff.userId === null)
     return null;
@@ -108,6 +167,7 @@ function openingFieldsOf(
     settings: handoff.settings,
     createdAt: handoff.createdAt,
     followUps: handoff.followUps,
+    settledFollowUpIds,
   };
 }
 
@@ -121,13 +181,21 @@ export function useChatTileOpening(
   enabled: boolean,
 ): ChatTileOpening | null {
   const fields = useInitialChatHandoffStore(
-    useShallow((state) =>
-      enabled ? openingFieldsOf(selectOpeningHandoff(state, chat)) : null,
-    ),
+    useShallow((state) => {
+      if (!enabled) return null;
+      const handoff = selectOpeningHandoff(state, chat);
+      if (isOpeningPendingConsume(state, handoff)) return null;
+      return openingFieldsOf(handoff, selectSettledFollowUpIds(state, handoff));
+    }),
   );
   return useMemo(() => {
     if (fields === null) return null;
     const sender = { type: "user", userId: fields.userId } as const;
+    const settled = fields.settledFollowUpIds;
+    const unsettled =
+      settled === undefined || fields.followUps === undefined
+        ? (fields.followUps ?? [])
+        : fields.followUps.filter((item) => !settled.has(item.clientActionId));
     return {
       awaitingDispatch: fields.awaitingDispatch,
       settings: fields.settings,
@@ -144,7 +212,7 @@ export function useChatTileOpening(
           sender,
         },
         // After the first message, in the order they were queued.
-        followUps: (fields.followUps ?? []).map((item, index) => ({
+        followUps: unsettled.map((item, index) => ({
           messageId: item.messageId,
           // The document the driver sends it as.
           content: { type: "doc", content: plainTextParagraphs(item.text) },
@@ -245,19 +313,23 @@ export function useKeptOpeningFollowUps(
 /**
  * Queues a message typed before the chat could take it behind the task's
  * first message, for the handoff's driver to send once the first message is
- * delivered, as text with the first message's settings after its turn. A
- * message carrying anything the queue would drop (an image, a mention, an
- * annotation, a file, other settings, a steer) stays in the box until the
- * chat can take it. `false` leaves the box as it is.
+ * delivered, as text with the first message's settings. In Focused view
+ * (`steer: true`) it records `"after_safe_point"` so the driver steers it into
+ * the running opening turn; in Detailed view (`steer: false`) it records
+ * `"after_turn"`. A message carrying anything the queue would drop (an image,
+ * a mention, an annotation, a file, other settings, or a Detailed-view explicit
+ * steer) stays in the box until the chat can take it. `false` leaves the box as
+ * it is.
  */
 export function queueOpeningFollowUp(
   chat: OpeningChat,
   input: ChatComposerSubmitInput,
+  steer: boolean,
 ): boolean {
   const store = useInitialChatHandoffStore.getState();
   const handoff = selectOpeningHandoff(store, chat);
   if (handoff === null || handoff.messageId === null) return false;
-  if (!queueCarries(chat, input, handoff.settings)) return false;
+  if (!queueCarries(chat, input, handoff.settings, steer)) return false;
   const text = typedText(input.content);
   if (text.trim().length === 0) return false;
   const drafts = input.restore.draftDeliveries;
@@ -272,10 +344,14 @@ export function queueOpeningFollowUp(
     )
   )
     return false;
-  const previous = handoff.followUps ?? [];
-  const item = {
+  const previous = selectUnsettledFollowUps(store, handoff);
+  const deliveryPolicy: OpeningFollowUpDeliveryPolicy = steer
+    ? "after_safe_point"
+    : "after_turn";
+  const item: TaskFollowUp = {
     text,
     accountContext: useAccountContextStore.getState().accountContext,
+    deliveryPolicy,
     messageId: uuidv4(),
     clientActionId: uuidv4(),
     ...(hasDraft ? { desktopDraft: true as const } : {}),
@@ -307,7 +383,10 @@ export function queueOpeningFollowUp(
         settings: handoff.settings,
         accountContext: item.accountContext,
         worktreeIntent: null,
-        deliveryPolicy: "after_turn",
+        deliveryPolicy,
+        ...(deliveryPolicy === "after_safe_point"
+          ? { fallbackDeliveryPolicy: "after_turn" }
+          : {}),
       },
     )
   )
@@ -321,14 +400,15 @@ function queueCarries(
   chat: OpeningChat,
   input: ChatComposerSubmitInput,
   settings: ChatRunSettings,
+  steer: boolean,
 ): boolean {
   return (
     isPlainText(input.content) &&
     input.attachments.length === 0 &&
     input.restore.browserAnnotations.length === 0 &&
     !input.restartConfirmed &&
-    // An ordinary send waits for the turn; a steer into it is not queued.
-    input.deliveryPolicy !== "after_safe_point" &&
+    // Detailed view queues after the turn; an explicit steer stays in the box.
+    (steer || input.deliveryPolicy !== "after_safe_point") &&
     jsonValuesEqual(input.settings, settings) &&
     // Only a live submit can ask for rebind consent and consume the pick.
     readStagedWorktreeIntent({

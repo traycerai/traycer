@@ -1504,6 +1504,7 @@ describe("useRenderedMessages", () => {
       // that IS the claim "the profile sign-in ran the turn".
       envCredentialVar: null,
       costUsd: null,
+      costEstimated: false,
     });
   });
 
@@ -2578,6 +2579,60 @@ describe("useRenderedMessages", () => {
       expect(toolSegmentOf(driver.result.current).agentMessageReceipt).toEqual(
         RECEIPT,
       );
+    });
+
+    it("re-renders a tool_call request stamp when it opens and settles without a blocksVersion", () => {
+      const opened = {
+        requestId: "req-versionless-1",
+        input: { title: "Pick one", fields: [] },
+        secret: null,
+        settlement: null,
+      };
+      const settled = {
+        ...opened,
+        settlement: {
+          outcome: "answered" as const,
+          at: 2010,
+          by: "owner" as const,
+          answers: [],
+          note: null,
+        },
+      };
+      const plain = recordWith(
+        sendBlock({ delivery: null, receipt: null }),
+        "turn-stamps-request",
+      );
+      if (plain.role === "assistant") {
+        expect(plain.blocksVersion).toBeUndefined();
+      }
+      const driver = renderRenderedMessages({ messages: [plain] });
+      expect(toolSegmentOf(driver.result.current).request).toBeUndefined();
+
+      driver.patch({
+        messages: [
+          recordWith(
+            {
+              ...sendBlock({ delivery: null, receipt: null }),
+              request: opened,
+            },
+            "turn-stamps-request",
+          ),
+        ],
+      });
+      expect(toolSegmentOf(driver.result.current).request).toEqual(opened);
+
+      driver.patch({
+        messages: [
+          recordWith(
+            {
+              ...sendBlock({ delivery: null, receipt: null }),
+              request: settled,
+            },
+            "turn-stamps-request",
+          ),
+        ],
+      });
+      expect(toolSegmentOf(driver.result.current).request).toEqual(settled);
     });
 
     it("renders a tool call with none of the stamps the same, and reuses its turn", () => {

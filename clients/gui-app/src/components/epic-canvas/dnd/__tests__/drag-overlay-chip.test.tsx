@@ -566,6 +566,7 @@ describe("<EpicRootDragOverlayContent />", () => {
             pendingInterview: false,
             unreadDone: false,
           },
+          tileCounts: null,
         },
       );
       renderOverlay();

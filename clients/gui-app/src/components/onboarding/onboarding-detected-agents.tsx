@@ -553,24 +553,25 @@ function OnboardingLoginWaiting(props: {
     acceptsCode,
   } = props;
   const openLink = useOpenLink();
-  const autoOpen = useAutoOpenLoginUrl(
-    isLocalHost,
-    loginCapability,
-    loginUrl,
-    (url) => {
-      void openLink(url, "auth", null);
-    },
-  );
   const codePaste = useOnboardingWaitingCodePaste({
     providerId,
     acceptsCode,
     loginUrl,
     userCode,
   });
+  const { autoOpen, antigravityCode } = useAutoOpenLoginUrl({
+    isLocalHost,
+    loginCapability,
+    loginUrl,
+    codePaste,
+    onOpen: (url) => {
+      void openLink(url, "auth", null);
+    },
+  });
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
-    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
+    antigravityCode,
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,

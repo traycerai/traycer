@@ -147,7 +147,9 @@ function resolveTeamDirectoryPerson(userId: string): SenderTestPerson | null {
 }
 
 interface ForkCreateRequest {
+  readonly parentId: string | null;
   readonly forkSource: {
+    readonly sourceChatId: string;
     readonly interviewBlockId: string | null;
   };
 }
@@ -190,6 +192,7 @@ const forkCreateTestState = vi.hoisted(() => ({
 }));
 const cloudChatListTestState = vi.hoisted(() => ({
   knownChatIds: new Set<string>(),
+  rowOverrides: new Map<string, Partial<CloudChatSummaryV14>>(),
   creatorUserId: null as string | null,
   ownerUserId: null as string | null,
   /**
@@ -674,6 +677,21 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
         ? real
         : { ...real, data: { sandboxes }, isLoading: false };
     },
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const real = actual.useSandboxRow(...args);
+      const [field, id] = args;
+      const sandboxes = taskSandboxTestState.sandboxes;
+      return sandboxes === null
+        ? real
+        : sandboxes.find((row) => row[field] === id);
+    },
+    useSandboxHostListed: (hostId: string) => {
+      const real = actual.useSandboxHostListed(hostId);
+      return (
+        taskSandboxTestState.sandboxes?.some((row) => row.hostId === hostId) ??
+        real
+      );
+    },
     useSandboxListSelection: <T,>(
       ...args: Parameters<typeof actual.useSandboxListSelection<T>>
     ) => {
@@ -1116,7 +1134,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => {
       return {
         data: {
           chats: [...cloudChatListTestState.knownChatIds].map(
-            (chatId): CloudChatSummary => ({
+            (chatId): CloudChatSummaryV14 => ({
               identity: {
                 taskId: EPIC_ID,
                 chatId,
@@ -1144,6 +1162,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => {
               ...(cloudChatListTestState.creatorUserId === null
                 ? {}
                 : { creatorUserId: cloudChatListTestState.creatorUserId }),
+              ...cloudChatListTestState.rowOverrides.get(chatId),
             }),
           ),
         },
@@ -1325,7 +1344,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { isFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
+import { isAppFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
   choiceField,
   inputRequest,
@@ -1351,7 +1370,7 @@ import {
   HostRpcError,
   type RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ListEpicCollaboratorsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -1518,7 +1537,10 @@ import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { openMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   __resetChatOpenExpectationsForTests,
@@ -1559,6 +1581,8 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
 const EPIC_ID = "epic-chat-tile";
+const CHAT_TILE_TAB_ID = "tab-test";
+const THREAD_FORK_SURFACE = `chat-fork:${EPIC_ID}:${CHAT_TILE_TAB_ID}`;
 const NEXT_CONVERSATION_TAB_ID = "chat-tile-next-conversation-tab";
 const CHAT_ARTIFACT = {
   id: "chat-1",
@@ -2019,6 +2043,8 @@ function runStatusForActiveTurn(
 
 function emitChatSnapshotWithMessages(input: {
   readonly callbacks: ChatStreamCallbacks;
+  readonly chatId?: string;
+  readonly chatParentId?: string | null;
   readonly access: "owner" | "viewer";
   readonly accessOwnerUserId?: string;
   readonly queueItems: ReadonlyArray<ChatQueuedItem>;
@@ -2042,11 +2068,11 @@ function emitChatSnapshotWithMessages(input: {
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
-    chatId: CHAT_ARTIFACT.id,
+    chatId: input.chatId ?? CHAT_ARTIFACT.id,
     snapshot: {
       chat: {
-        id: CHAT_ARTIFACT.id,
-        parentId: null,
+        id: input.chatId ?? CHAT_ARTIFACT.id,
+        parentId: input.chatParentId ?? null,
         userId: "owner-1",
         hostId: HOST_ID,
         title: CHAT_ARTIFACT.name,
@@ -3405,18 +3431,17 @@ function signedInTerminalCodex(): ProviderCliState {
   });
 }
 
-/** Picks a Codex account through the composer's model picker. */
-async function pickCodexAccount(name: string): Promise<void> {
+async function pickSignedOutLocalCodexAccount(): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
   fireEvent.keyDown(await screen.findByRole("button", { name: / profile: / }), {
     key: "Enter",
   });
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: new RegExp(`^${name}`) }),
+    await screen.findByRole("menuitem", { name: /^Local sign-in/ }),
   );
   expect(
     await screen.findByRole("button", {
-      name: new RegExp(` profile: ${name}`),
+      name: / profile: Local sign-in/,
     }),
   ).not.toBeNull();
 }
@@ -3492,6 +3517,54 @@ async function sendDraft(): Promise<ChatRunSettings> {
 
 function renderChatTile() {
   return renderChatTileWithNode(CHAT_ARTIFACT);
+}
+
+async function renderCloudOnlyThreadTile(input: {
+  readonly chatParentId: string | null;
+  readonly cloudThreadRow: boolean;
+  readonly openByAddress?: boolean;
+}): Promise<void> {
+  harness.teardown();
+  chatHarness.teardown();
+  harness.install(null, "editor");
+  chatHarness.install("owner", []);
+  if (input.cloudThreadRow) {
+    cloudChatListTestState.knownChatIds.add("thread-Y");
+    cloudChatListTestState.rowOverrides.set("thread-Y", {
+      parentChatId: "thread-X",
+      threadOf: "bot-B",
+    });
+  }
+  if (input.openByAddress === true) {
+    const filing = installChatOpenExpectation(
+      { epicId: EPIC_ID, chatId: "thread-Y", hostId: HOST_ID },
+      { ownerUserId: "owner-1", publicId: null },
+      "thread-Y",
+    );
+    if (filing.kind !== "filed") {
+      throw new Error("expected an open-by-address expectation");
+    }
+  }
+  renderChatTileWithNode({
+    ...CHAT_ARTIFACT,
+    id: "thread-Y",
+    name: "thread-Y",
+  });
+  await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+  act(() => {
+    emitChatSnapshotWithMessages({
+      callbacks: chatHarness.callbacks(),
+      chatId: "thread-Y",
+      chatParentId: input.chatParentId,
+      chatRole: { kind: "thread" },
+      access: "owner",
+      queueItems: [],
+      settings: null,
+      messages: [hostUserMessage(), nextStepsAssistantMessage()],
+      activeTurn: null,
+    });
+  });
+  await screen.findByText("Implementation is complete.");
 }
 
 interface CapturedPoolTaskCallbacks {
@@ -3747,7 +3820,7 @@ function chatTileTestTreeWithOptions(
         {options.probeTabHost ? <TabHostIdProbe /> : null}
         <ChatTile
           node={node}
-          viewTabId="tab-test"
+          viewTabId={CHAT_TILE_TAB_ID}
           tileId="pane-test"
           isActive
         />
@@ -4207,6 +4280,7 @@ describe("<ChatTile />", () => {
     useEpicCanvasStore.getState().discardTabState(NEXT_CONVERSATION_TAB_ID);
     resetFocusedComposerControlsForTests();
     cloudChatListTestState.knownChatIds.clear();
+    cloudChatListTestState.rowOverrides.clear();
     cloudChatListTestState.collaboratorRowHostId = null;
     cloudChatListTestState.fetchStatus = "idle";
     cloudChatListTestState.refetch.mockReset();
@@ -4226,8 +4300,52 @@ describe("<ChatTile />", () => {
     resetNegotiatedManifests();
   });
 
+  it("does not render a thread header for a non-thread live chat tile", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+  });
+
+  it("renders a direct thread header through a live chat tile", async () => {
+    const threadId = CHAT_ARTIFACT.id;
+    renderChatTile();
+    await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (epic === null) throw new Error("expected the task session");
+    const thread = chatProjection(threadId, {
+      hostId: HOST_ID,
+      userId: "owner-1",
+      chatKind: "thread",
+      threadOf: "bot-of-thread",
+    });
+    act(() => {
+      epic.store.setState({
+        chats: { allIds: [threadId], byId: { [threadId]: thread } },
+      });
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        chatId: threadId,
+        chatParentId: "bot-of-thread",
+        chatRole: { kind: "thread" },
+        access: "owner",
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await screen.findByTestId("courier-thread-header");
+
+    expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+    expect(
+      screen.queryByRole("navigation", { name: "Thread path" }),
+    ).toBeNull();
+  });
+
   afterEach(() => {
     cleanup();
+    __resetChatOpenExpectationsForTests();
     reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
     dockChat.forced = false;
     // A task's top-level chat is a bot, drawn as a conversation unless this
@@ -5271,14 +5389,12 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     await advanceLegendListTime(60_000);
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
     const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
     const reopen = vi.spyOn(hostConnectionRegistry, "reopenHostConnectionNow");
     const originalRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     const streamsBeforeRetry = chatHarness.streamCreations();
     const retryWallTime = Date.now();
@@ -5631,12 +5747,11 @@ describe("<ChatTile />", () => {
       expect(screen.getByText("Pool copy before remount retry")).toBeTruthy();
     });
     await advanceLegendListTime(60_000);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
     );
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toHaveProperty("disabled", true);
     expect(
       workspaceRpcTestState.calls.filter(
         (call) => call.method === "host.status",
@@ -5677,9 +5792,10 @@ describe("<ChatTile />", () => {
     });
     expectMountedChatTileHandle(node.instanceId, remountedPoolHandle);
     expect(screen.queryByText("Pool copy before remount retry")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
+    );
     expect(
       workspaceRpcTestState.calls.filter(
         (call) => call.method === "host.status",
@@ -5688,7 +5804,7 @@ describe("<ChatTile />", () => {
 
     await advanceLegendListTime(50_001);
     const retryAfterCorrection = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(retryAfterCorrection).toHaveProperty("disabled", false);
     fireEvent.click(retryAfterCorrection);
@@ -5747,9 +5863,7 @@ describe("<ChatTile />", () => {
     expect(
       chatHarness.sent.filter((frame) => frame.kind === "send"),
     ).toHaveLength(1);
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(
       registry
         .listHandles()
@@ -5789,7 +5903,7 @@ describe("<ChatTile />", () => {
       ).toBeTruthy();
     });
     const secondRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(secondRetry).toHaveProperty("disabled", false);
     fireEvent.click(secondRetry);
@@ -6029,7 +6143,7 @@ describe("<ChatTile />", () => {
     expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, poolHandle);
     await advanceLegendListTime(60_000);
     const ownerRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
     const reopen = vi.spyOn(hostConnectionRegistry, "reopenHostConnectionNow");
@@ -6140,7 +6254,7 @@ describe("<ChatTile />", () => {
     });
     expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, secondPoolHandle);
     const secondOwnerRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(secondOwnerRetry).toHaveProperty("disabled", false);
     const secondRetryStreamIndex = chatHarness.streamCreations();
@@ -6256,9 +6370,7 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(60_000);
 
     const firstOwnerStreamIndex = chatHarness.streamCreations();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(chatHarness.streamCreations()).toBe(firstOwnerStreamIndex + 1);
     });
@@ -6293,9 +6405,7 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Published copy before refusal")).toBeTruthy();
     await advanceLegendListTime(60_001);
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(
       ownerHandle.store.getState().pendingActions[sent.clientActionId],
     ).toMatchObject({
@@ -6353,9 +6463,7 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Published copy before refusal")).toBeTruthy();
     const retryIndex = chatHarness.streamCreations();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(chatHarness.streamCreations()).toBe(retryIndex + 1),
     );
@@ -10084,7 +10192,7 @@ describe("<ChatTile />", () => {
           : row,
     );
     const first = await openHydratedChat(BLANK_CHAT);
-    await pickCodexAccount("Local sign-in");
+    await pickSignedOutLocalCodexAccount();
     const composer = getFocusedComposerControls();
     if (composer === null) {
       throw new Error("expected focused composer controls");
@@ -12584,6 +12692,193 @@ describe("<ChatTile />", () => {
       throw new Error("expected fork title input");
     }
     expect(titleInput.value).toBe("Fork - Latest title");
+  });
+
+  it.each([
+    { chatId: "thread-Y", parentChatId: "thread-X", threadOf: "bot-B" },
+    { chatId: "worker-Y", parentChatId: "thread-Y", threadOf: undefined },
+  ])(
+    "forks $chatId under its projected operational parent and keeps itself as the source",
+    async ({ chatId, parentChatId, threadOf }) => {
+      setCourierDetailedView(chatId, true);
+      harness.teardown();
+      harness.install(
+        {
+          ...SEED,
+          chats: [
+            ...SEED.chats,
+            {
+              ...listedChatRecord({
+                chatId,
+                title: chatId,
+                parentChatId,
+                ownerUserId: "owner-1",
+                originHostId: HOST_ID,
+                docResident: true,
+              }),
+              threadOf,
+              chatKind: threadOf === undefined ? "agent" : "thread",
+            },
+          ],
+        },
+        "editor",
+      );
+      renderChatTileWithNode({
+        ...CHAT_ARTIFACT,
+        id: chatId,
+        name: chatId,
+      });
+
+      await waitFor(() =>
+        expect(chatHarness.streamCreations()).toBeGreaterThan(0),
+      );
+
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          chatId,
+          chatParentId: parentChatId,
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+        });
+      });
+
+      await screen.findByText("Implementation is complete.");
+      fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+      const forkButton = await screen.findByRole("button", { name: "Fork" });
+      fireEvent.click(forkButton);
+
+      await waitFor(() => {
+        expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1);
+      });
+      expect(forkCreateTestState.mutate.mock.calls[0]?.[0]).toMatchObject({
+        parentId: threadOf ?? parentChatId,
+        forkSource: { sourceChatId: chatId },
+      });
+    },
+  );
+
+  it("routes a cloud-only thread fork under its bot while keeping thread-Y as source", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: "thread-X",
+      cloudThreadRow: true,
+    });
+
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Fork" }));
+
+    await waitFor(() =>
+      expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1),
+    );
+    const requests = forkCreateTestState.mutate.mock.calls.map(
+      ([request]) => request,
+    );
+    expect(requests[0]).toMatchObject({
+      parentId: "bot-B",
+      forkSource: { sourceChatId: "thread-Y" },
+    });
+    expect(requests.map((request) => request.parentId)).not.toContain(
+      "thread-X",
+    );
+  });
+
+  it("hands a staged cloud-only thread fork off with the bot as parent", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: "thread-X",
+      cloudThreadRow: true,
+    });
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    await screen.findByRole("button", { name: "Fork" });
+    const stagedSandbox: Extract<StagedSandboxTarget, { kind: "new" }> = {
+      kind: "new",
+      configuration: { kind: "personal" },
+      shape: {
+        os: "linux",
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        region: "us-east",
+        idleMinutes: 30,
+        destroyAfterRestingMinutes: null,
+      },
+      name: "",
+      wakeString: null,
+    };
+    act(() => {
+      useStagedSandboxStore
+        .getState()
+        .stage(THREAD_FORK_SURFACE, stagedSandbox);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Fork" }));
+
+    await waitFor(() => {
+      expect(
+        Object.values(usePendingSandboxSendStore.getState().sends),
+      ).toHaveLength(1);
+    });
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends[0]?.request).toMatchObject({
+      kind: "fork",
+      parentId: "bot-B",
+      forkSource: { sourceChatId: "thread-Y" },
+    });
+    expect(forkCreateTestState.mutate).not.toHaveBeenCalled();
+  });
+
+  it("waits for a cloud thread row before enabling fork, then routes to its bot", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: "thread-X",
+      cloudThreadRow: false,
+      openByAddress: true,
+    });
+    const forkAction = screen.getByTestId("assistant-fork-chat");
+    expect(forkAction).toMatchObject({ disabled: true });
+    fireEvent.click(forkAction);
+    expect(forkCreateTestState.mutate).not.toHaveBeenCalled();
+
+    act(() => {
+      cloudChatListTestState.knownChatIds.add("thread-Y");
+      cloudChatListTestState.rowOverrides.set("thread-Y", {
+        parentChatId: "thread-X",
+        threadOf: "bot-B",
+      });
+      cloudChatListTestState.revision += 1;
+      for (const listener of cloudChatListTestState.listeners) listener();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("assistant-fork-chat")).toMatchObject({
+        disabled: false,
+      }),
+    );
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Fork" }));
+    await waitFor(() =>
+      expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1),
+    );
+    expect(forkCreateTestState.mutate.mock.calls[0]?.[0]).toMatchObject({
+      parentId: "bot-B",
+      forkSource: { sourceChatId: "thread-Y" },
+    });
+  });
+
+  it("forks a thread whose session states no parent with none, even when its cloud row names a bot", async () => {
+    await renderCloudOnlyThreadTile({
+      chatParentId: null,
+      cloudThreadRow: true,
+    });
+
+    fireEvent.click(screen.getByTestId("assistant-fork-chat"));
+    fireEvent.click(await screen.findByRole("button", { name: "Fork" }));
+    await waitFor(() =>
+      expect(forkCreateTestState.mutate).toHaveBeenCalledTimes(1),
+    );
+    expect(forkCreateTestState.mutate.mock.calls[0]?.[0]).toMatchObject({
+      parentId: null,
+      forkSource: { sourceChatId: "thread-Y" },
+    });
   });
 
   it("keeps permission editable while approval is pending", async () => {
@@ -19409,7 +19704,7 @@ describe("<ChatTile />", () => {
           },
         });
       });
-      expect(isFullscreenBlocked()).toBe(true);
+      expect(isAppFullscreenBlocked()).toBe(true);
 
       tile.setPaneVisible(false);
       act(() => {
@@ -19425,14 +19720,14 @@ describe("<ChatTile />", () => {
       });
 
       await waitFor(() => {
-        expect(isFullscreenBlocked()).toBe(false);
+        expect(isAppFullscreenBlocked()).toBe(false);
       });
     });
 
-    it("B1 - an interview that arrives while hidden engages the fullscreen blocker", async () => {
+    it("B1 - an interview that arrives while hidden blocks MCP app fullscreen", async () => {
       const tile = await mountHiddenStreamingTile();
       tile.setPaneVisible(false);
-      expect(isFullscreenBlocked()).toBe(false);
+      expect(isAppFullscreenBlocked()).toBe(false);
 
       emitStreamingSnapshot({
         messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
@@ -19445,7 +19740,7 @@ describe("<ChatTile />", () => {
         expect(
           document.activeElement?.closest("[data-composer-editor]") ?? null,
         ).toBeNull();
-        expect(isFullscreenBlocked()).toBe(true);
+        expect(isAppFullscreenBlocked()).toBe(true);
       });
     });
 

@@ -1,7 +1,7 @@
 import { memo, useCallback, useRef, type ReactNode } from "react";
 import {
   NotificationChatMark,
-  NotificationMarkBadge,
+  NotificationMarkDot,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -71,16 +71,7 @@ export const NeedsYouItem = memo(function NeedsYouItem(props: {
             item.row.chatSender ?? null,
           )}
           className="size-4"
-          badge={
-            <NotificationMarkBadge>
-              <StatusGlyph
-                status={REASON_TONE[item.reason]}
-                className="size-2.5"
-                testId={undefined}
-                label={null}
-              />
-            </NotificationMarkBadge>
-          }
+          badge={<NotificationMarkDot tone="needs-you" />}
           fallback={
             <StatusGlyph
               status={REASON_TONE[item.reason]}

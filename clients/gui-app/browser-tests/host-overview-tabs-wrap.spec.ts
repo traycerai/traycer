@@ -3,9 +3,8 @@ import { expect, test } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
 
 /**
- * A wrapping host tab row must stay inside the tab list. The default tab
- * list is one row tall, and a wrapped trigger is `position: relative`, so it
- * paints over the provider menu and takes the click.
+ * Existing field links can open the host provider editor directly. Neither
+ * the machine tools nor the narrow back control can cover its first input.
  */
 
 const VIEWPORTS = [
@@ -23,7 +22,9 @@ interface Rect {
 
 interface WrapReport {
   readonly triggerCount: number;
-  readonly wrapped: boolean;
+  readonly firstRowCount: number;
+  readonly menuInsetDelta: number;
+  readonly clearance: number;
   readonly listWidth: number;
   readonly failures: readonly string[];
 }
@@ -41,6 +42,17 @@ for (const viewport of VIEWPORTS) {
     await expect(trigger).toBeVisible();
     await trigger.scrollIntoViewIfNeeded();
 
+    const tools = page.locator("[data-slot=tabs-trigger]");
+    if (viewport.width === 1280) {
+      await expect(
+        page.getByRole("button", { name: "Back to overview" }),
+      ).toBeVisible();
+      await expect(tools.filter({ visible: true })).toHaveCount(0);
+      await expect(trigger).toBeInViewport();
+      await trigger.click({ trial: true });
+      return;
+    }
+    await expect(tools).toHaveCount(6);
     const report = await page.evaluate((): WrapReport => {
       const overlaps = (a: Rect, b: Rect): boolean => {
         const horizontal =
@@ -62,11 +74,11 @@ for (const viewport of VIEWPORTS) {
         for (const node of triggers) {
           firstTop = Math.min(firstTop, node.getBoundingClientRect().top);
         }
-        let wrapped = false;
+        let firstRowCount = 0;
         for (const node of triggers) {
           const box = node.getBoundingClientRect();
           const name = node.getAttribute("data-testid") ?? "tab";
-          if (box.top > firstTop + 0.5) wrapped = true;
+          if (box.top <= firstTop + 0.5) firstRowCount++;
           if (box.bottom > listBox.bottom + 0.5) {
             failures.push(`${name} extends below the tab list`);
           }
@@ -94,7 +106,9 @@ for (const viewport of VIEWPORTS) {
         }
         return {
           triggerCount: triggers.length,
-          wrapped,
+          firstRowCount,
+          menuInsetDelta: Math.abs(menuBox.left - listBox.left),
+          clearance: menuBox.top - listBox.bottom,
           listWidth: listBox.width,
           failures,
         };
@@ -112,7 +126,9 @@ for (const viewport of VIEWPORTS) {
       if (list === null || body === null || menu === null) {
         return {
           triggerCount: triggers.length,
-          wrapped: false,
+          firstRowCount: 0,
+          menuInsetDelta: 0,
+          clearance: 0,
           listWidth: 0,
           failures: ["missing tab list, tab body, or provider menu"],
         };
@@ -120,8 +136,10 @@ for (const viewport of VIEWPORTS) {
       return measure(list, body, menu, triggers);
     });
 
-    expect(report.triggerCount).toBe(8);
-    expect(report.wrapped, JSON.stringify(report)).toBe(true);
+    expect(report.triggerCount).toBe(6);
+    expect(report.firstRowCount, JSON.stringify(report)).toBe(6);
+    expect(report.menuInsetDelta).toBeLessThanOrEqual(0.5);
+    expect(report.clearance).toBeGreaterThan(0);
     expect(report.failures, JSON.stringify(report)).toEqual([]);
   });
 }

@@ -26,7 +26,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { setCanvasPageOpener, type CanvasPage } from "@/lib/canvas-page";
+import {
+  KEEPS_CANVAS_TOUCHES_ATTRIBUTE,
+  setCanvasPageOpener,
+  type CanvasPage,
+} from "@/lib/canvas-page";
 
 // jsdom has no popovers. This gives it `showPopover()`, before the layer's
 // module asks whether popovers exist, and has a shown one match
@@ -429,6 +433,36 @@ describe("<CanvasMovingLayer /> with a canvas page", () => {
     expect(page.setTouchAreas).toHaveBeenLastCalledWith(
       [{ x: 10, y: 20, width: 300, height: 400 }],
       [{ x: 10, y: 20, width: 300, height: 400 }],
+    );
+  });
+
+  it("gives up the whole stage while a layer keeps canvas touches in the app page", async () => {
+    const { page } = installPage();
+    render(canvases([{ id: "a", zoom: 1 }]), { container: appRoot() });
+    show("a", new DOMRect(10, 20, 300, 400));
+    remeasure();
+
+    expect(page.setTouchAreas).toHaveBeenLastCalledWith(
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+      [],
+    );
+
+    const layer = document.createElement("div");
+    layer.setAttribute(KEEPS_CANVAS_TOUCHES_ATTRIBUTE, "");
+    document.body.append(layer);
+    await nextFrame();
+
+    expect(page.setTouchAreas).toHaveBeenLastCalledWith(
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+    );
+
+    layer.remove();
+    await nextFrame();
+
+    expect(page.setTouchAreas).toHaveBeenLastCalledWith(
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+      [],
     );
   });
 

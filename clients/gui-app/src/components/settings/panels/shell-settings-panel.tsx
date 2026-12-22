@@ -1,4 +1,10 @@
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  ConfigurationScopePanel,
+  EditingScope,
+  HostScopeDropdown,
+} from "@/components/settings/environment/configuration-scope-panel";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Info, RotateCcw } from "lucide-react";
@@ -84,16 +90,14 @@ import {
   useConfigurationEnvironmentId,
 } from "@/components/settings/environment/configuration-source";
 import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
+import { UsedByHostsLabel } from "@/components/settings/environment/environment-host-controls";
 import {
-  DiffersOnLink,
-  SetForOneHostButton,
-} from "@/components/settings/environment/environment-host-controls";
-import {
-  EnvironmentScopedMatchContext,
   diffingHostIdsFor,
-  useEnvironmentOverrideHosts,
-  type OverrideScopeMatch,
+  specificOsesOf,
+  useEnvironmentOverrideHostList,
+  EnvironmentHostsCompleteContext,
 } from "@/components/settings/environment/environment-host-controls-model";
+import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { VariablesIntroduction } from "@/components/settings/environment/configuration-introduction";
 import { ConfigurationOsPicker } from "@/components/settings/environment/configuration-os-picker";
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
@@ -110,7 +114,6 @@ import {
   failureInScope,
   pendingWriteInScope,
   shellWriteScope,
-  textWriteScope,
   type ConfigurationItemWrites,
   type ConfigurationItemWrite,
   type PendingItemWrite,
@@ -225,7 +228,14 @@ export function ShellSettingsPanel() {
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
   return source.kind === "pool" ? (
-    <ServiceShellSettingsPanel key={configurationKey} />
+    <ConfigurationScopePanel
+      section="shell"
+      environmentId={source.environmentId}
+    >
+      {({ chooseHost }) => (
+        <ServiceShellSettingsPanel chooseHost={(id) => chooseHost(id, null)} />
+      )}
+    </ConfigurationScopePanel>
   ) : (
     <HostShellSettingsPanel key={configurationKey} />
   );
@@ -290,6 +300,7 @@ function HostShellSettingsPanel() {
     >
       <HostScopeGate
         scope={scope}
+        loading={<SettingsPageLoading />}
         skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
       >
         <ShellSettingsPanelOverRpc scope={scope} supported={supported} />
@@ -1251,10 +1262,13 @@ function pendingOnAnotherOs(
   return pending;
 }
 
-function ServiceShellSettingsPanel(): ReactNode {
+function ServiceShellSettingsPanel(props: {
+  readonly chooseHost: (hostId: string) => void;
+}): ReactNode {
   const environmentId = useConfigurationEnvironmentId();
   const reachLine = useEnvironmentReachLine(null);
-  const overrideHosts = useEnvironmentOverrideHosts();
+  const { hosts: overrideHosts, complete: hostsComplete } =
+    useEnvironmentOverrideHostList();
   const overrideSummary = useHostOverridesSummaryReadQuery({
     environmentId,
     enabled: environmentId !== null,
@@ -1275,11 +1289,6 @@ function ServiceShellSettingsPanel(): ReactNode {
         item.key === "shell" &&
         sameConfigurationOs(item.os, os),
     ) ?? null;
-  const returnTo = {
-    section: "shell" as const,
-    label: "Variables & shells",
-    providerId: null,
-  };
   const shellDiffingIds = diffingHostIdsFor(overrideSummary.data, {
     kinds: ["shell"],
     exactKey: "shell",
@@ -1287,143 +1296,118 @@ function ServiceShellSettingsPanel(): ReactNode {
     keys: null,
     envOs: os,
   });
-  const visibleVarItems = (items ?? []).filter(
-    textWriteScope("variable", os, null),
-  );
-  const pickerScopes: readonly OverrideScopeMatch[] = [
-    ...visibleVarItems.map((item): OverrideScopeMatch => ({
-      kinds: ["variable"],
-      exactKey: item.key,
-      keyPrefix: null,
-      keys: null,
-      envOs: item.os,
-    })),
-    {
-      kinds: ["shell"],
-      exactKey: "shell",
-      keyPrefix: null,
-      keys: null,
-      envOs: os,
-    },
-    {
-      kinds: ["host_variable"],
-      exactKey: null,
-      keyPrefix: null,
-      keys: null,
-      envOs: null,
-    },
-  ];
+  const pickerOs = os === "any" ? null : os;
   return (
-    <SettingsPanelShell
-      title="Variables & shells"
-      description={reachLine ?? <VariablesIntroduction />}
-      headerAction={
-        <EnvironmentScopedMatchContext.Provider value={pickerScopes}>
-          <SetForOneHostButton
-            tab="variables"
-            providerId={null}
-            segment={null}
-            focusKey={null}
-            returnTo={returnTo}
-            scope={{
-              kinds: ["variable", "host_variable", "shell"],
-              exactKey: null,
-              keyPrefix: null,
-              keys: null,
-              envOs: os,
-            }}
-            hostFilterLabel="Variables & shell"
-            providerOff={false}
-            providerDisplayName={null}
-            selectedOs={os}
+    <EnvironmentHostsCompleteContext.Provider value={hostsComplete}>
+      <SettingsPanelShell
+        title="Variables & shells"
+        description={reachLine ?? <VariablesIntroduction />}
+        scopeControl={
+          overrideHosts.some(
+            (host) => pickerOs === null || host.os === pickerOs,
+          ) ? (
+            <EditingScope shared hostName={null}>
+              <HostScopeDropdown
+                hosts={overrideHosts}
+                os={pickerOs}
+                selectedHostId={null}
+                label="Choose host"
+                onChoose={props.chooseHost}
+              />
+            </EditingScope>
+          ) : null
+        }
+        bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
+      >
+        <ConfigurationOsPicker value={os} onChange={setOs} />
+        <ConfigurationWriteFeedback issue={issue} />
+        {pendingElsewhere === null ? null : (
+          <div className="flex flex-wrap items-baseline gap-x-1 text-ui-xs text-muted-foreground">
+            <span>{OS_LABELS[pendingElsewhere.write.os ?? "any"]}: </span>
+            <ConfigurationPendingWriteStatus
+              write={
+                pendingElsewhere.accepted === null
+                  ? pendingElsewhere.write
+                  : null
+              }
+            />
+            <ConfigurationItemWriteStatus
+              writes={writes}
+              scope={(address) =>
+                sameConfigurationItemAddress(address, pendingElsewhere.write)
+              }
+            />
+          </div>
+        )}
+        {read.failed ? (
+          <ConfigurationReadFailed
+            page="variables and shells"
+            onRetry={read.retry}
           />
-        </EnvironmentScopedMatchContext.Provider>
-      }
-      bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
-    >
-      <ConfigurationOsPicker value={os} onChange={setOs} />
-      <ConfigurationWriteFeedback issue={issue} />
-      {pendingElsewhere === null ? null : (
-        <div className="flex flex-wrap items-baseline gap-x-1 text-ui-xs text-muted-foreground">
-          <span>{OS_LABELS[pendingElsewhere.write.os ?? "any"]}: </span>
-          <ConfigurationPendingWriteStatus
-            write={
-              pendingElsewhere.accepted === null ? pendingElsewhere.write : null
-            }
-          />
-          <ConfigurationItemWriteStatus
-            writes={writes}
-            scope={(address) =>
-              sameConfigurationItemAddress(address, pendingElsewhere.write)
-            }
-          />
-        </div>
-      )}
-      {read.failed ? (
-        <ConfigurationReadFailed
-          page="variables and shells"
-          onRetry={read.retry}
-        />
-      ) : null}
-      {read.pending ? <MutedAgentSpinner /> : null}
-      {items === undefined ? null : (
-        <>
-          <h2 className="text-ui-sm font-medium">Variables</h2>
-          <ConfigurationVariableEditor
-            items={items}
-            kind="variable"
-            os={os}
-            providerId={null}
-            writes={writes}
-            renderDetails={(item) => {
-              const rowDiffingIds = diffingHostIdsFor(overrideSummary.data, {
-                kinds: ["variable"],
-                exactKey: item.key,
-                keyPrefix: null,
-                keys: null,
-                envOs: item.os,
-              });
-              if (rowDiffingIds.length === 0) return null;
-              return (
-                <DiffersOnLink
+        ) : null}
+        {read.pending ? (
+          <SettingsPageLoading>
+            Loading variables &amp; shells…
+          </SettingsPageLoading>
+        ) : null}
+        {items === undefined ? null : (
+          <>
+            <h2 className="text-ui-sm font-medium">Variables</h2>
+            <ConfigurationVariableEditor
+              items={items}
+              kind="variable"
+              os={os}
+              providerId={null}
+              writes={writes}
+              renderDetails={(item) => {
+                const rowDiffingIds = diffingHostIdsFor(overrideSummary.data, {
+                  kinds: ["variable"],
+                  exactKey: item.key,
+                  keyPrefix: null,
+                  keys: null,
+                  envOs: item.os,
+                });
+                return (
+                  <UsedByHostsLabel
+                    hosts={overrideHosts}
+                    diffingHostIds={
+                      overrideSummary.data === undefined ? null : rowDiffingIds
+                    }
+                    row={{
+                      os: item.os,
+                      specificOses: specificOsesOf(items, "variable", item.key),
+                    }}
+                    className={undefined}
+                  />
+                );
+              }}
+            />
+            <h2 className="text-ui-sm font-medium">Shell</h2>
+            <ServiceShellAdapter
+              key={`${os}:${shell?.revision ?? "new"}:${acceptedShell(writes, os) !== null}:${shellDraft(writes, os) !== null}`}
+              item={shell}
+              os={os}
+              writes={writes}
+            />
+            {overrideHosts.length > 0 ? (
+              <div>
+                <UsedByHostsLabel
                   hosts={overrideHosts}
-                  diffingHostIds={rowDiffingIds}
-                  tab="variables"
-                  providerId={null}
-                  segment={null}
-                  focusKey={item.key}
-                  returnTo={returnTo}
-                  hostFilterLabel={item.key}
+                  diffingHostIds={
+                    overrideSummary.data === undefined ? null : shellDiffingIds
+                  }
+                  row={{
+                    os,
+                    specificOses: specificOsesOf(items, "shell", "shell"),
+                  }}
                   className={undefined}
                 />
-              );
-            }}
-          />
-          <h2 className="text-ui-sm font-medium">Shell</h2>
-          <ServiceShellAdapter
-            key={`${os}:${shell?.revision ?? "new"}:${acceptedShell(writes, os) !== null}:${shellDraft(writes, os) !== null}`}
-            item={shell}
-            os={os}
-            writes={writes}
-          />
-          {shellDiffingIds.length > 0 ? (
-            <div>
-              <DiffersOnLink
-                hosts={overrideHosts}
-                diffingHostIds={shellDiffingIds}
-                tab="variables"
-                providerId={null}
-                segment={null}
-                focusKey="control:shell"
-                returnTo={returnTo}
-                hostFilterLabel="Shell"
-                className={undefined}
-              />
-            </div>
-          ) : null}
-        </>
-      )}
-    </SettingsPanelShell>
+              </div>
+            ) : null}
+          </>
+        )}
+      </SettingsPanelShell>
+    </EnvironmentHostsCompleteContext.Provider>
   );
 }
 
@@ -1547,6 +1531,7 @@ function ServiceShellAdapter(props: {
 }
 
 function ServiceShellFields(props: ServiceShellEditor): ReactNode {
+  const environmentName = useConfigurationName();
   return (
     <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
       {props.canEdit ? (
@@ -1599,6 +1584,7 @@ function ServiceShellFields(props: ServiceShellEditor): ReactNode {
             Reset
           </Button>
           <Button
+            className="max-w-full min-w-0 shrink"
             type="button"
             size="sm"
             disabled={
@@ -1606,7 +1592,8 @@ function ServiceShellFields(props: ServiceShellEditor): ReactNode {
             }
             onClick={props.onSave}
           >
-            Save{props.saving ? <MutedAgentSpinner /> : null}
+            <span className="truncate">Save for {environmentName}</span>
+            {props.saving ? <MutedAgentSpinner /> : null}
           </Button>
         </div>
       ) : null}

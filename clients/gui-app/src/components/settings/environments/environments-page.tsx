@@ -1,9 +1,7 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import type {
-  EnvironmentDescriptorV11,
-  EnvironmentInvitation,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import {
   ArrowLeft,
   Check,
@@ -51,9 +49,6 @@ import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
-import { useEnvironmentStatusPlacementLists } from "@/hooks/environment/use-environment-status-lifecycle";
-import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
@@ -231,7 +226,9 @@ function useEnvironmentsFleetData(input: {
   readonly globalScope: HostScope;
   readonly status: EnvironmentPickerStatusModel;
   readonly personal: HostsRunningConfiguration;
-  readonly rawEnvironments: readonly EnvironmentDescriptorV11[] | undefined;
+  readonly rawEnvironments: readonly SettingsEnvironment[] | undefined;
+  readonly preview: EnvironmentPick;
+  readonly searching: boolean;
 }): EnvironmentsFleetData {
   const { globalScope, status, personal, rawEnvironments } = input;
   const personalRunningHosts = personal.hosts;
@@ -253,6 +250,7 @@ function useEnvironmentsFleetData(input: {
         label: entry.label,
         effectiveRole: entry.effectiveRole,
         hostCount: entry.hostCount,
+        memberCount: entry.memberCount ?? null,
       }));
   }, [rawEnvironments]);
 
@@ -264,9 +262,19 @@ function useEnvironmentsFleetData(input: {
     return map;
   }, [teams]);
 
+  const { preview, searching } = input;
   const environmentIds = useMemo(
-    () => (rawEnvironments ?? []).map((entry) => entry.environmentId),
-    [rawEnvironments],
+    () =>
+      (rawEnvironments ?? [])
+        .filter(
+          (entry) =>
+            entry.ownerKind === "user" ||
+            searching ||
+            (preview.kind === "team" &&
+              preview.environmentId === entry.environmentId),
+        )
+        .map((entry) => entry.environmentId),
+    [rawEnvironments, preview, searching],
   );
   const { hostsByEnvironmentId, failedEnvironmentIds, retryFailed } =
     useEnvironmentHostLists(environmentIds, environmentIds.length > 0);
@@ -436,6 +444,7 @@ function useEnvironmentsFleetData(input: {
         hostCount: teamHostCount(
           teamHostsById.get(team.environmentId)?.length,
           team.hostCount,
+          typeof team.memberCount === "number",
         ),
       })),
     [teams, teamHostsById],
@@ -485,11 +494,6 @@ function useEnvironmentsPageLifecycle(): void {
  */
 export function EnvironmentsPage(): ReactNode {
   useEnvironmentsPageLifecycle();
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    refreshEnvironmentHostLists(queryClient);
-  }, [queryClient]);
-  useEnvironmentStatusPlacementLists();
   useRereadEnvironmentListOnFocus(true);
 
   const isMobile = useIsMobileViewport();
@@ -563,16 +567,20 @@ export function EnvironmentsPage(): ReactNode {
     globalScope,
     status,
     personal: personalRunning,
-    rawEnvironments: envListQuery.data?.environments,
+    rawEnvironments: environmentReadData(envListQuery)?.environments,
+    preview: selectedEnv ?? activePick,
+    searching: searchQuery.trim().length > 0,
   });
 
-  // A Local computer returning to the inventory needs a fresh preview click.
+  // A removed preview must not keep the active team's inventory from loading.
   useEffect(() => {
-    if (
-      selectedEnv?.kind !== "local" ||
-      fleet.localById.has(selectedEnv.hostId)
-    )
-      return;
+    const localGone =
+      selectedEnv?.kind === "local" && !fleet.localById.has(selectedEnv.hostId);
+    const teamGone =
+      selectedEnv?.kind === "team" &&
+      envListQuery.isSuccess &&
+      !fleet.teamLabelById.has(selectedEnv.environmentId);
+    if (!localGone && !teamGone) return;
     if (useEnvironmentsPageStore.getState().selectedEnv !== selectedEnv) return;
     useEnvironmentsPageStore.setState({
       selectedEnv: null,
@@ -580,7 +588,12 @@ export function EnvironmentsPage(): ReactNode {
       searchOrigin: null,
       mobileDetailOpen: false,
     });
-  }, [fleet.localById, selectedEnv]);
+  }, [
+    fleet.localById,
+    fleet.teamLabelById,
+    envListQuery.isSuccess,
+    selectedEnv,
+  ]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const matchingCloudHosts = useMemo(() => {
@@ -618,6 +631,14 @@ export function EnvironmentsPage(): ReactNode {
     matchingLocal.length > 0 ||
     matchingCloudHosts.length > 0;
 
+  const searchFailed =
+    envListQuery.isError ||
+    personalRunning.state === "failed" ||
+    fleet.failedEnvironmentIds.size > 0;
+  const searchPending =
+    envListQuery.isPending ||
+    personalRunning.state === "loading" ||
+    fleet.teams.some((team) => !fleet.teamHostsById.has(team.environmentId));
   const personalCountKnown =
     personalRunning.state === "ready" && !personalRunning.thisComputerUnread;
   const inventoryForEnv = (env: ConfigurationPick): HostInventory => {
@@ -647,7 +668,7 @@ export function EnvironmentsPage(): ReactNode {
     selectedHostId,
     searchOrigin,
     normalizedQuery,
-    anySearchMatch,
+    anySearchMatch: anySearchMatch || searchPending || searchFailed,
     teamLabelById: fleet.teamLabelById,
     localById: fleet.localById,
     hostsForEnv: (env) => inventoryForEnv(env).hosts,
@@ -711,6 +732,13 @@ export function EnvironmentsPage(): ReactNode {
       onSearchQueryChange={setSearchQuery}
       isSearching={normalizedQuery.length > 0}
       anySearchMatch={anySearchMatch}
+      searchFailed={searchFailed}
+      searchPending={searchPending}
+      retrySearch={() => {
+        if (envListQuery.isError) void envListQuery.refetch();
+        if (personalRunning.state === "failed") personalRunning.retry();
+        fleet.retryFailed();
+      }}
       personalMatches={personalMatches}
       personalCountKnown={personalCountKnown}
       personalFailed={personalRunning.state === "failed"}
@@ -810,6 +838,7 @@ function EnvironmentsMasterDetailFrame(props: {
   }
   return (
     <SettingsMasterDetail
+      phoneDetailHidden={false}
       railLabel="Environments"
       mobileSelect={null}
       rail={props.leftListPane}
@@ -833,6 +862,9 @@ function EnvironmentsListPane(props: {
   readonly onSearchQueryChange: (value: string) => void;
   readonly isSearching: boolean;
   readonly anySearchMatch: boolean;
+  readonly searchFailed: boolean;
+  readonly searchPending: boolean;
+  readonly retrySearch: () => void;
   readonly personalMatches: boolean;
   readonly personalCountKnown: boolean;
   readonly personalFailed: boolean;
@@ -965,16 +997,53 @@ function EnvironmentsListPane(props: {
           />
         ) : null}
 
-        {props.isSearching && !props.anySearchMatch ? (
-          <p
-            data-testid="environments-no-matches"
-            className="px-2.5 py-3 text-ui-xs text-muted-foreground"
-          >
-            No environment or host matches
-          </p>
+        {props.isSearching ? (
+          <HostSearchStatus
+            failed={props.searchFailed}
+            pending={props.searchPending}
+            retrySearch={props.retrySearch}
+            anyMatch={props.anySearchMatch}
+          />
         ) : null}
       </div>
     </div>
+  );
+}
+
+function HostSearchStatus(props: {
+  readonly failed: boolean;
+  readonly pending: boolean;
+  readonly anyMatch: boolean;
+  readonly retrySearch: () => void;
+}): ReactNode {
+  if (props.failed)
+    return (
+      <div role="status" className="px-2.5 py-3 text-ui-xs">
+        Some hosts could not be searched.{" "}
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          onClick={props.retrySearch}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  if (props.pending)
+    return (
+      <p role="status" className="px-2.5 py-3 text-ui-xs text-muted-foreground">
+        Searching hosts…
+      </p>
+    );
+  if (props.anyMatch) return null;
+  return (
+    <p
+      data-testid="environments-no-matches"
+      className="px-2.5 py-3 text-ui-xs text-muted-foreground"
+    >
+      No environment or host matches
+    </p>
   );
 }
 
@@ -1078,12 +1147,6 @@ function TeamsListSection(props: TeamsListSectionProps): ReactNode {
   );
 }
 
-function useTeamMemberCount(teamId: string | null): number | null {
-  const list = useEnvironmentMembersList(teamId, teamId !== null);
-  if (teamId === null || list.isPending || list.isError) return null;
-  return list.members.length + list.legacyMembers.length;
-}
-
 function TeamListRow(props: {
   readonly team: TeamEnvironmentRowItem;
   readonly section: TeamsListSectionProps;
@@ -1094,7 +1157,7 @@ function TeamListRow(props: {
     environmentId: team.environmentId,
   };
   const value = environmentPickValue(pick);
-  const members = formatMembersWord(useTeamMemberCount(team.environmentId));
+  const members = formatMembersWord(team.memberCount ?? null);
   const hosts =
     team.hostCount === null ? null : formatHostsCountWord(team.hostCount);
   return (
@@ -1711,8 +1774,7 @@ function CloudEnvironmentDetailView(props: {
 }): ReactNode {
   const { env, selectedHost, inventory } = props;
   const { hosts } = inventory;
-  const teamId = env.kind === "team" ? env.environmentId : null;
-  const memberCount = useTeamMemberCount(teamId);
+
   const team =
     env.kind === "team"
       ? props.teams.find((entry) => entry.environmentId === env.environmentId)
@@ -1721,7 +1783,7 @@ function CloudEnvironmentDetailView(props: {
     env,
     team,
     hosts: inventory.hasExactCount ? hosts : undefined,
-    memberCount,
+    memberCount: team?.memberCount ?? null,
   });
 
   const selectedHostId = selectedHost === null ? null : selectedHost.hostId;

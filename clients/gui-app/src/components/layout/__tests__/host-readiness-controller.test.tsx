@@ -1757,4 +1757,103 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
     });
   });
+
+  it("recovers a closed pool session alongside local provisioning when managed-desktop retryProvisioning runs", async () => {
+    const poolEntry = poolHostDirectoryEntry(POOL_URL);
+    if (poolEntry === null) {
+      throw new Error("poolHostDirectoryEntry returned null");
+    }
+    vi.spyOn(hostRpcRouting, "readProcessHostRpcTierPlan").mockReturnValue(
+      hostRpcRouting.createHostRpcTierPlan(poolEntry),
+    );
+    const restoreValidation = installAuthValidationFetch();
+    const controllable = createControllableManagement(false);
+    let convergeCalls = 0;
+    const management: IHostManagement = {
+      ...controllable.management,
+      convergeReady: () => {
+        convergeCalls += 1;
+        return Promise.resolve({
+          kind: "ok" as const,
+          value: { running: false, version: null },
+        });
+      },
+    };
+    const runnerHost = new PoolStartingRunnerHost(management);
+    await runnerHost.tokenStore.signIn(
+      { token: "pool-test-token", refreshToken: "pool-test-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+        mutations: { retry: false },
+      },
+    });
+    let poolStatusRequests = 0;
+    const messengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: args.registry,
+        requestId: () => "req-retry-pool",
+        handlers: {
+          "host.status": () => {
+            poolStatusRequests += 1;
+            return Promise.reject(new Error("pool closed"));
+          },
+        },
+      });
+    const remoteFetcher = () =>
+      Promise.resolve({ kind: "hosts" as const, entries: [] });
+    let capturedController: HostReadinessController | null = null;
+    function CaptureController() {
+      capturedController = useHostReadinessController();
+      return <div data-testid="retry-probe" />;
+    }
+
+    cleanups.push(() => {
+      queryClient.clear();
+      restoreValidation();
+    });
+
+    render(
+      <RunnerHostContext.Provider value={runnerHost}>
+        <QueryClientProvider client={queryClient}>
+          <HostRuntimeProvider
+            registry={hostRpcRegistry}
+            fallback={<div data-testid="provider-fallback" />}
+            messengerFactory={messengerFactory}
+            invalidator={null}
+            requestId={null}
+            remoteFetcher={remoteFetcher}
+          >
+            <HostCompatibilityProvider>
+              <HostReadinessControllerProvider
+                onConfigureShell={() => undefined}
+                onOpenSettings={() => undefined}
+                startPageShown={false}
+              >
+                <CaptureController />
+              </HostReadinessControllerProvider>
+            </HostCompatibilityProvider>
+          </HostRuntimeProvider>
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("retry-probe")).toBeTruthy();
+      expect(capturedController).not.toBeNull();
+    });
+    // Initial runtime-start dial already ran once.
+    expect(poolStatusRequests).toBe(1);
+
+    act(() => {
+      capturedController?.defaultHostPresentation.retryProvisioning();
+    });
+    await waitFor(() => {
+      expect(convergeCalls).toBe(1);
+    });
+    expect(poolStatusRequests).toBe(2);
+  });
 });

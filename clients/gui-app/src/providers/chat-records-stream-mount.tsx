@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ChatRecordsStreamClient,
   type ChatRecordDelta,
@@ -24,6 +25,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
+import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 
 /**
@@ -100,8 +102,17 @@ const HEALTHY_SESSION_RESET_MS = 30_000;
  *
  * A skipped delta costs latency only - the session's own 20s list read against
  * its own host is the backup for every dropped frame, as above.
+ *
+ * ## A collaborator's record can make the cloud list stale
+ *
+ * A collaborator's chat that goes private, is removed, or is shared reaches
+ * this stream before the viewer's `epic.listCloudChats` answer moves, and
+ * that list is what the task panel lists their bots and threads from. A
+ * delta that shows such a chat other than the cached list holds it reads the
+ * list again (`invalidateCloudChatListOnRecordDelta`).
  */
 export function ChatRecordsStreamMount(): ReactNode {
+  const queryClient = useQueryClient();
   const wsStreamClient = useWsStreamClient();
   const support = useStreamMethodSupport("host.chatRecords.subscribe");
   // Both the rebuild key AND the identity `acquireHostConnection` below binds
@@ -166,6 +177,13 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
       handle.store.getState().applyChatRecordDelta(delta);
       handle.store.getState().applyChatRecordRefDelta(delta, answeredForViewer);
+      if (answeredForViewer !== null) {
+        invalidateCloudChatListOnRecordDelta(
+          queryClient,
+          { hostId, viewerUserId: answeredForViewer, taskId: delta.epicId },
+          delta,
+        );
+      }
       // AFTER the rows are dispatched, and only on the paths that dispatched
       // them: the stamp announces "this client now holds the list at that
       // revision", and announcing it for a delta that was dropped above - no
@@ -269,7 +287,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       client?.close();
       hostConnection.release();
     };
-  }, [hostId, support, wsStreamClient]);
+  }, [hostId, queryClient, support, wsStreamClient]);
 
   return null;
 }

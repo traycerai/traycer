@@ -30,7 +30,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
@@ -68,6 +68,7 @@ import { useHostClient } from "@/lib/host";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import {
   HostScopeConnecting,
   HostScopeGate,
@@ -479,6 +480,7 @@ function ProvidersSettingsPanelInner({
       ) : (
         <HostScopeGate
           scope={scope}
+          loading={<SettingsPageLoading />}
           skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
         >
           <ProvidersScopedContent
@@ -555,13 +557,10 @@ function ProvidersPanelBody({
     useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
+  const linkEpoch = useProviderLinkEpoch(view);
   const localSignIn = useContext(ScopedLocalSignInContext);
   if (query.isPending) {
-    return (
-      <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-        <MutedAgentSpinner /> Loading providers
-      </div>
-    );
+    return <SettingsPageLoading />;
   }
   let list: ProvidersListResponse;
   if (query.isError) {
@@ -620,10 +619,9 @@ function ProvidersPanelBody({
         !isSelectedHostLocal
       ) {
         return (
-          <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-            <MutedAgentSpinner />
+          <SettingsPageLoading>
             Connecting to the remote host…
-          </div>
+          </SettingsPageLoading>
         );
       }
       // The host read its provider-settings file and failed - which it now
@@ -747,6 +745,7 @@ function ProvidersPanelBody({
   const rail = (
     <ProvidersPageSignInHoldProvider value={signInHolds.hold}>
       <ProvidersRailLayout
+        key={linkEpoch}
         providers={providers}
         profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
         hostId={hostId}
@@ -897,6 +896,24 @@ function UnreadableProviderRows({
   );
 }
 
+/**
+ * Counts links into Providers that arrive while its rail is mounted. The rail
+ * reads a link only when it mounts, so each new link remounts it: on the
+ * provider and tab a provider link names, or fresh for a plain one. A Skills
+ * or Connectors rail never takes one.
+ */
+function useProviderLinkEpoch(view: ProvidersPanelView): string {
+  const opens = useSettingsScopeStore((state) => state.opens.providers);
+  const link = useProvidersFocusStore((state) => state.focusHarnessId);
+  const [seen, setSeen] = useState(link);
+  const [epoch, setEpoch] = useState(0);
+  if (link !== seen) {
+    setSeen(link);
+    if (link !== null) setEpoch((count) => count + 1);
+  }
+  return view === "providers" ? `${epoch}:${opens}` : "";
+}
+
 function ProvidersRailLayout({
   providers,
   profileRecordsEnvironmentId,
@@ -916,6 +933,11 @@ function ProvidersRailLayout({
   );
   const [initialFocus, setInitialFocus] = useState(() => {
     const focus = useProvidersFocusStore.getState();
+    // Every provider link names the Providers page: a Skills or Connectors
+    // rail mounted on the way there must leave it for that page.
+    if (view !== "providers") {
+      return { harnessId: null, profileId: null, startSignIn: false };
+    }
     // The intent is consumed only by the rail of the host it NAMES. A profile
     // deep link whose target is unreachable never mounts a rail
     // there, so the harness / profile / sign-in halves stay armed; without
@@ -1007,10 +1029,11 @@ function ProvidersRailLayout({
     initialActiveTab(active, permissionsTab, view, resumedAttempt?.tab),
   );
   useEffect(() => {
+    if (view !== "providers") return;
     const store = useProvidersFocusStore.getState();
     store.clearFocusHarnessId();
     store.clearFocusTab();
-  }, []);
+  }, [view]);
   const resolvedTab = resolveTabForProvider(
     active,
     activeTab,
@@ -1030,6 +1053,7 @@ function ProvidersRailLayout({
 
   return (
     <ProvidersLayout
+      statusFilter
       rows={orderedProviders.map((state) => ({
         providerId: state.providerId,
         enabled: state.enabled,
@@ -1037,6 +1061,15 @@ function ProvidersRailLayout({
       }))}
       providerId={active.providerId}
       onSelect={onSelectProvider}
+      phone={
+        view === "providers"
+          ? {
+              kind: "list",
+              revealKey: initialFocus.harnessId === null ? null : 0,
+              onReopen: () => undefined,
+            }
+          : { kind: "select" }
+      }
     >
       <ProviderDetail
         key={`${hostId}:${active.providerId}`}

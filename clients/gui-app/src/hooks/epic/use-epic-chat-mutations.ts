@@ -1,3 +1,4 @@
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
@@ -15,6 +16,7 @@ import type {
   DeleteChatRequest,
   DeleteChatResponse,
   RenameChatRequest,
+  ReparentChatRequest,
   SetChatArchivedRequest,
   SetChatArchivedResponse,
   UpdateChatProfileRequest,
@@ -34,6 +36,7 @@ import {
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   CREATE_CHAT_ANNOTATION_REQUIREMENT,
+  CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
 } from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -118,10 +121,7 @@ export function useEpicSendChatDraft(userId: string) {
     method: "epic.createChat",
     sendPending: (sender, request, send, signal) =>
       sendWhenChatFileReady(sender, request, send, signal),
-    requiredHostMethodVersion: () => ({
-      method: "epic.createChat",
-      version: { major: 1, minor: 8 },
-    }),
+    requiredHostMethodVersion: () => CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
     mapVariables(request) {
       refuseChatOnOlderComputer(request.epicId, request.hostId);
       if (!current(request))
@@ -896,6 +896,52 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
   });
 }
 
+export function useThreadPlacementSupported(hostId: string | null) {
+  const version = useHostMethodSchemaVersion(hostId, "epic.reparentChat");
+  return version?.major === 1 && version.minor >= 1;
+}
+
+export function useThreadPlacement() {
+  const client = useEpicRecordMutationClient();
+  const sessionClient = useEpicSessionHostClient();
+  const queryClient = useQueryClient();
+  return useHostMutation<
+    HostRpcRegistry,
+    "epic.reparentChat",
+    EpicRecordMutationContext,
+    ReparentChatRequest & ChatMutationTarget
+  >({
+    client,
+    method: "epic.reparentChat",
+    // A reconnect while the dialog is open can replace the advertised host.
+    requiredHostMethodVersion: () => ({
+      method: "epic.reparentChat",
+      version: { major: 1, minor: 1 },
+    }),
+    mapVariables: ({ epicId, chatId, newParentId, threadAction }) => ({
+      epicId,
+      chatId,
+      newParentId,
+      threadAction,
+    }),
+    options: {
+      onMutate: ({ hostId }) => ({
+        hostId,
+        viewerHostId: sessionClient?.getActiveHostId() ?? null,
+      }),
+      onSuccess: (_data, variables, ctx) => {
+        for (const host of new Set([
+          ctx.hostId,
+          ctx.viewerHostId,
+          getOpenEpicRegistry().peek(variables.epicId)?.hostId ?? null,
+        ]))
+          invalidateEpicChatRecords(queryClient, host);
+      },
+      onError: (error) => toastFromHostError(error, "Couldn't move thread."),
+    },
+  });
+}
+
 /** Rename the authoritative record on its owning host. */
 export function useEpicRenameChat() {
   const client = useEpicRecordMutationClient();
@@ -960,8 +1006,7 @@ function useEpicArchiveChatMutation(
   const sessionClient = useEpicSessionHostClient();
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  // An imperative post-write read: the viewer's cloud replica can lag the
-  // owner's response. Reuse the record revision instead of inventing an overlay.
+  // A post-write read of the archive bit the owner actually committed.
   const readOwnerRecords = useHostMutation<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -1066,19 +1111,17 @@ function useEpicArchiveChatMutation(
               row.origin === "own",
           );
           if (record === undefined) return;
-          currentHandle.store.getState().applyConfirmedChatMutation({
-            kind: "upsert",
-            record:
-              currentHandle.hostId === ownerHostId
-                ? record
-                : {
-                    ...record,
-                    origin: "foreign",
-                    archivedAt: null,
-                    docResident: false,
-                    pendingMove: false,
-                  },
-          });
+          if (currentHandle.hostId === ownerHostId) {
+            currentHandle.store.getState().applyConfirmedChatMutation({
+              kind: "upsert",
+              record,
+            });
+          } else {
+            currentHandle.store.getState().applyConfirmedChatMutation({
+              kind: "remote-archive",
+              record,
+            });
+          }
         } catch (error) {
           // The write succeeded; only its immediate display refresh failed.
           toastFromHostError(

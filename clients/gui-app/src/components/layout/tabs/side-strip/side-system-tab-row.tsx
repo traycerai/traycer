@@ -14,6 +14,7 @@ import {
 import { NO_LIVE_AGENTS } from "./side-tab-live-agents";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
 import {
+  NO_TILE_COUNTS,
   SIDE_FIXED_ROW_ICON_CLASS,
   SIDE_FIXED_ROW_TONE,
 } from "./side-strip-tokens";
@@ -74,10 +75,11 @@ export function SideSystemTabRow(props: {
       titleIcon={<Icon className={SIDE_FIXED_ROW_ICON_CLASS} />}
       tile={{ kind: "icon", icon: <Icon className="size-4" /> }}
       badge={null}
+      counts={NO_TILE_COUNTS}
       agents={NO_LIVE_AGENTS}
       status={null}
       section={SIDE_FIXED_ROW_TONE}
-      unread={false}
+      unread={null}
       disclosure={null}
       title={tab.name}
       hoverCardBody={tab.name}

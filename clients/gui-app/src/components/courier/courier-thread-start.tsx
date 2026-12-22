@@ -1,7 +1,10 @@
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import type { ReactNode } from "react";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { displayTitle } from "@/lib/display-title";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import { useThreadStart } from "@/components/courier/use-thread-start";
 import { CourierEmptyStart } from "@/components/courier/courier-empty-start";
 import { useShallow } from "zustand/react/shallow";
@@ -33,6 +36,7 @@ export function CourierThreadStart(props: {
   readonly sessionHostId: string | null;
   readonly hasMessages: boolean;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId)),
   );
@@ -49,7 +53,14 @@ export function CourierThreadStart(props: {
     );
   }
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pt-6 pb-4">
+    <div
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "pt-6 pb-4",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
       <div className="flex flex-col items-start gap-1.5 border-b border-input pb-3.5">
         <span className="flex size-12 items-center justify-center rounded-full bg-foreground/6 text-muted-foreground">
           <ThreadMark className="size-5" />

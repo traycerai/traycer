@@ -1,30 +1,29 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useHostClient } from "@/lib/host";
-import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
+import {
+  clearPoolSessionOpenState,
+  openPoolSessionIfNeeded,
+  recoverPoolSession,
+} from "@/lib/host/pool-session-opener";
+import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
+import { onWakeReconnect } from "@/lib/host/wake-reconnect";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
 /**
- * Opens this build's server pool session once a cloud-authorized user is
- * signed in, mounted once per app. Nothing if the build has no pool.
- *
- * The pool's families gate on the pool's manifest (`useHostSupportsMethod`
- * reads the serving tier), and a manifest is recorded only by a session that
- * has handshaken. The pool's stream clients start lazily, on their first
- * subscribe, and their subscribers wait on that gate - so without this the
- * gate and the session each wait for the other. One `host.status`, a floor
- * method every peer serves, starts the shared session; the runtime
- * messenger's pool binding then holds it and keeps it reconnecting.
- *
- * Sent again for each fresh auth context, by reference: a same-user fresh
- * context retires the pool session (`createSessionRetirementSweep`) while the
- * client, the user and the authorization all stay equal.
+ * Keeps this build's server pool session open across auth transitions and
+ * wake/network recoveries, mounted once per app. `HostRuntimeProvider` starts
+ * the initial dial immediately on runtime start using the same idempotent
+ * opener; this mount handles subsequent context transitions, re-authorization
+ * of an in-place rotated context, and recovery if the session closed
+ * terminally or is parked on reconnect backoff.
  */
 export function PoolSessionMount(): null {
   const hostClient = useHostClient();
+  const runnerHost = useRunnerHostOrNull();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -37,20 +36,31 @@ export function PoolSessionMount(): null {
     useCallback(() => hostClient.getRequestContext(), [hostClient]),
     () => null,
   );
+  // Set when cloud authorization drops so a same-context promotion back to
+  // `signed-in` clears any kept terminal refusal before re-dialing the pool.
+  const needsRecoveryAfterDeauthRef = useRef(false);
   useEffect(() => {
-    if (
-      readProcessHostRpcTierPlan().pool === null ||
-      !authorized ||
-      userId === null ||
-      requestContext === null
-    ) {
+    if (!authorized || userId === null || requestContext === null) {
+      clearPoolSessionOpenState(requestContext);
+      if (!authorized) {
+        needsRecoveryAfterDeauthRef.current = true;
+      }
       return;
     }
-    // The outcome is the session's, reported through its own availability
-    // and manifest; a failed first call leaves the binding redialing.
-    resolvePoolTierHostClient(hostClient)
-      .request("host.status", {})
-      .catch(() => undefined);
-  }, [hostClient, authorized, userId, requestContext]);
+    if (needsRecoveryAfterDeauthRef.current) {
+      needsRecoveryAfterDeauthRef.current = false;
+      recoverPoolSession(hostClient, "auth-reauthorized");
+    } else {
+      openPoolSessionIfNeeded(hostClient);
+    }
+    if (runnerHost !== null) {
+      return subscribeWakeSignals(runnerHost, (reason) => {
+        recoverPoolSession(hostClient, reason);
+      });
+    }
+    return onWakeReconnect(() => {
+      recoverPoolSession(hostClient, "wake-online");
+    });
+  }, [hostClient, runnerHost, authorized, userId, requestContext]);
   return null;
 }

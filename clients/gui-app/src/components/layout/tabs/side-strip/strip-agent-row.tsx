@@ -6,6 +6,7 @@ import {
   STRIP_AGENT_ON_SCREEN_CLASS,
   STRIP_AGENT_ROW_CLASS,
   STRIP_AGENT_TRAILING_CLASS,
+  UNREAD_NAME_CLASS,
 } from "./side-strip-tokens";
 import { StripElapsedTime } from "./strip-elapsed-time";
 import { NEEDS_YOU_VERB } from "./strip-sections";
@@ -107,7 +108,7 @@ export function StripAgentRow(props: {
       <span
         className={cn(
           "header-tab-title-text min-w-0 flex-1",
-          agent.unread && "font-semibold",
+          agent.unread && UNREAD_NAME_CLASS,
         )}
       >
         {name}

@@ -62,6 +62,7 @@ import {
   EMPTY_ARRAY,
   EMPTY_CHATS_SLICE,
   EMPTY_PROJECTED_SLICES,
+  FIRST_MESSAGE_WITHOUT_TIME,
 } from "./types";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { displayTitle } from "@/lib/display-title";
@@ -301,6 +302,9 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
   return (
     chatAppearanceKey(a.appearance) === chatAppearanceKey(b.appearance) &&
     a.threadOf === b.threadOf &&
+    // A pending stand-in leaves the origin out where a served row states
+    // `null`; both mean "none", so the handover keeps the row.
+    (a.originThreadId ?? null) === (b.originThreadId ?? null) &&
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
     a.chatKind === b.chatKind &&
@@ -442,6 +446,15 @@ export function isChatVisibleToUser(
 }
 
 /**
+ * The bot a chat is a thread of: its `threadOf` when that is a non-empty
+ * string, else `null`. The field is optional, so a worker's row carries none
+ * rather than `null`, and a strict null test would read every chat as a thread.
+ */
+export function threadBotId(threadOf: string | undefined): string | null {
+  return threadOf !== undefined && threadOf.length > 0 ? threadOf : null;
+}
+
+/**
  * One host-served registry row, in the renderer's chat-record shape.
  *
  * ## `settings` is `null`, and that is the row's honest answer
@@ -467,16 +480,24 @@ export function isChatVisibleToUser(
  * lack detail. `archived` is the rendering-authoritative field per the
  * contract; the timestamp is display detail, and `updatedAt` stands in when the
  * plane that answered never carried one.
+ *
+ * A thread's operational parent stays its bot. Its stored parent is the
+ * immediate display parent, initially the fork source and later the move
+ * destination. The Bots list and header path use `originThreadId` to place nested threads.
  */
 export function chatProjectionFromRecord(
   record: HeldChatRecordRow,
   currentUserId: string | null,
   answeredForViewer: string | null,
 ): ChatProjection {
+  const botId = threadBotId(record.threadOf);
+  const archived = record.remoteArchive?.pending
+    ? record.remoteArchive.archived
+    : record.archived;
   return {
     id: record.chatId,
     title: record.title,
-    parentId: record.parentChatId,
+    parentId: botId ?? record.parentChatId,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     userId: record.ownerUserId,
@@ -500,19 +521,24 @@ export function chatProjectionFromRecord(
         ? undefined
         : (knownHarnessId(record.runSettingsSummary) ?? undefined),
     runSettingsSummary: record.runSettingsSummary ?? undefined,
-    archivedAt: record.archived
-      ? (record.archivedAt ?? record.updatedAt)
-      : null,
+    archivedAt: archived ? (record.archivedAt ?? record.updatedAt) : null,
     pendingMove: record.pendingMove,
     appearance: record.appearance,
     threadOf: record.threadOf,
+    originThreadId:
+      botId !== null && record.parentChatId !== botId
+        ? record.parentChatId
+        : null,
     external: record.external,
     anchorMessageId: record.anchorMessageId,
     anchorAt: record.anchorAt,
     chatKind: record.chatKind,
     oldHistory: record.oldHistory,
     description: record.description,
-    firstMessageAt: record.firstMessageAt,
+    firstMessageAt:
+      record.firstMessageAt === FIRST_MESSAGE_WITHOUT_TIME
+        ? undefined
+        : record.firstMessageAt,
   };
 }
 

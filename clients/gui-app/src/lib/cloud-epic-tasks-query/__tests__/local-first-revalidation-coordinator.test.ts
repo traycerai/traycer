@@ -43,7 +43,7 @@ describe("local-first revalidation coordinator", () => {
     const stale = claimLocalFirstRevalidation(queryClient, QUERY_KEY);
     if (stale === null) throw new Error("expected the first claim to succeed");
     // A new first-page dispatch opens a new episode and claims it.
-    beginLocalFirstRevalidationEpisode(queryClient, QUERY_KEY);
+    beginLocalFirstRevalidationEpisode(queryClient, QUERY_KEY, null);
     const current = claimLocalFirstRevalidation(queryClient, QUERY_KEY);
     if (current === null) throw new Error("expected the new claim to succeed");
 

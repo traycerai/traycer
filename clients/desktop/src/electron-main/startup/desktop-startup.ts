@@ -10,7 +10,10 @@ import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
-import { app, dialog, nativeImage } from "electron";
+import { app, dialog, nativeImage, safeStorage } from "electron";
+import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { DesktopConnectorAttemptStore } from "../auth/connector-attempt-store";
+import { registerConnectorAttemptIpc } from "../ipc/connector-attempt-ipc";
 import type { Event as ElectronEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -38,6 +41,7 @@ import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -105,6 +109,7 @@ import {
   revealHiddenWindowForStopping,
 } from "./quit-stay-open";
 import { RunnerIpcBridge } from "../ipc/register-runner-ipc";
+import { readCrossWindowUnsyncableReport } from "../ipc/lifecycle-ipc";
 import {
   CLOSE_TO_TRAY_NOTICE_FILE_NAME,
   CloseToTray,
@@ -397,6 +402,7 @@ export async function runDesktopStartup(): Promise<void> {
 }
 
 interface BootState {
+  readonly connectorReturns: ConnectorReturnInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
@@ -486,6 +492,7 @@ async function runTestStartupPhases(
         state.bridge?.safeSendToWindow(windowId, channel, request) ?? false,
     ),
     config: testHooks.config,
+    connectorReturns: new ConnectorReturnInbox(),
     pendingAuthReturnSignal: false,
     bridge: null,
   };
@@ -509,6 +516,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
         state.bridge?.safeSendToWindow(windowId, channel, request) ?? false,
     ),
     config,
+    connectorReturns: new ConnectorReturnInbox(),
     pendingAuthReturnSignal: false,
     bridge: null,
   };
@@ -673,7 +681,10 @@ export function runPreReady(state: BootState): void {
   registerAppScheme();
   installProcessGoneListeners();
 
-  registerDeepLinkHandling(() => deliverAuthReturnSignal(state));
+  registerDeepLinkHandling(
+    () => deliverAuthReturnSignal(state),
+    (delivery) => state.connectorReturns.receive(delivery),
+  );
 }
 
 // Post-ready configuration. These steps are independent of one another, so
@@ -892,7 +903,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     }
     if (shellQuitState.isQuitting()) return;
     if (bridge.windowCloseAttempts.has(windowId)) {
-      bridge.quitDecisions.retryTimedDecision(windowId);
+      bridge.quitDecisions.retryAcknowledgedDecision(windowId);
       return;
     }
     const completion = Promise.withResolvers<void>();
@@ -916,59 +927,50 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       },
     });
     try {
-      if (!(await attempt.run(() => true))) return;
-      const sealed = await attempt.seal();
-      if (sealed === undefined) return;
-      let closeRequested = false;
-      try {
-        if (
-          shellQuitState.isQuitting() ||
-          windowRegistry?.getWindowById(windowId) !== window ||
-          window.isDestroyed()
-        )
-          return;
-        closing = true;
-        if (!sealed.nativeClose) {
-          await bridge.requestWindowUnsyncedSnapshots(
-            windowId,
-            QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-            { reviewOnly: false },
-          );
-        }
-        const ownsBrowserGuests =
-          bridge.needsFinalBrowserCaptureForWindow(windowId);
-        if (ownsBrowserGuests) {
-          await bridge
-            .captureFinalBrowserStateForWindow(windowId)
-            .catch((error: unknown) => {
-              log.warn(
-                "[desktop] final browser capture failed during window close",
-                { windowId, error },
-              );
-            });
-        }
-        closing =
-          windowRegistry?.getWindowById(windowId) === window &&
-          !window.isDestroyed() &&
-          authorize();
-        if (!closing) return;
-        // Nothing is awaited between the decision and the close, so no work can
-        // reach the window after it was found free to go.
-        const guestsClosed = ownsBrowserGuests
-          ? bridge.closeBrowserGuestsForWindow(windowId)
-          : Promise.resolve();
-        close(sealed.nativeClose);
-        closeRequested = true;
-        await guestsClosed.catch((error: unknown) => {
-          log.warn("[desktop] closing a window's browser tabs failed", {
-            windowId,
-            error,
-          });
-        });
-      } finally {
-        // Native close can return before the renderer actually unloads.
-        if (!closeRequested) sealed.release();
+      const outcome = await attempt.check();
+      if (outcome === "cancelled") return;
+      const nativeClose = outcome === "native-close";
+      if (
+        shellQuitState.isQuitting() ||
+        windowRegistry?.getWindowById(windowId) !== window ||
+        window.isDestroyed()
+      )
+        return;
+      closing = true;
+      if (!nativeClose) {
+        await bridge.requestWindowUnsyncedSnapshots(
+          windowId,
+          QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+          { reviewOnly: false },
+        );
       }
+      const ownsBrowserGuests =
+        bridge.needsFinalBrowserCaptureForWindow(windowId);
+      if (ownsBrowserGuests) {
+        await bridge
+          .captureFinalBrowserStateForWindow(windowId)
+          .catch((error: unknown) => {
+            log.warn(
+              "[desktop] final browser capture failed during window close",
+              { windowId, error },
+            );
+          });
+      }
+      closing =
+        windowRegistry?.getWindowById(windowId) === window &&
+        !window.isDestroyed() &&
+        authorize();
+      if (!closing) return;
+      const guestsClosed = ownsBrowserGuests
+        ? bridge.closeBrowserGuestsForWindow(windowId)
+        : Promise.resolve();
+      close(nativeClose);
+      await guestsClosed.catch((error: unknown) => {
+        log.warn("[desktop] closing a window's browser tabs failed", {
+          windowId,
+          error,
+        });
+      });
     } finally {
       if (!closing) attempt.restorePresentation();
       bridge.windowCloseAttempts.delete(windowId);
@@ -1326,6 +1328,19 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
+  bridge.warmBearerKeys();
+  registerConnectorAttemptIpc(
+    bridge,
+    windowRegistry,
+    new DesktopConnectorAttemptStore({
+      credentialsPath: cliCredentialsPath(config.environment),
+      installation: app.getPath("userData"),
+      authnBaseUrl: config.authnBaseUrl,
+      credentials: authTokenStore,
+      keyring: () => safeStorage,
+      platform: process.platform,
+    }),
+  );
   bridge.disposeFns.push(() => {
     authSession.off("change", refreshVerifiedLanding);
     stopLandingAccounts();
@@ -1469,15 +1484,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     });
   }
 
-  for (const record of windowRegistry.records()) {
-    void windowRegistry.loadById(record.windowId).catch((err) => {
-      log.warn("[desktop] restored window load failed", {
-        windowId: record.windowId,
-        err,
-      });
-    });
-  }
-
   wireAppLifecycle(
     state,
     {
@@ -1499,6 +1505,15 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       appExitAuthorized = true;
     },
   );
+
+  for (const record of windowRegistry.records()) {
+    void windowRegistry.loadById(record.windowId).catch((err) => {
+      log.warn("[desktop] restored window load failed", {
+        windowId: record.windowId,
+        err,
+      });
+    });
+  }
 
   return {
     host,
@@ -1971,6 +1986,23 @@ function wireAppLifecycle(
   services: LifecycleServices,
   authorizeWindowTeardown: () => void,
 ): void {
+  state.connectorReturns.install(
+    services.bridge,
+    services.windowRegistry,
+    () => {
+      if (services.quitState.isQuitting()) return;
+      if (services.windowRegistry.records().length === 0) {
+        openWindowWithoutLiveWindow(services);
+      } else {
+        // Dead renderers still occupy their saved window IDs.
+        void services.windowRegistry.create({
+          initialRoute: null,
+          beforeLoad: null,
+        });
+      }
+    },
+  );
+
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.
     if (process.platform !== "darwin") {
@@ -2027,11 +2059,40 @@ function wireAppLifecycle(
     },
   });
   services.bridge.disposeFns.push(
-    registerRelocationExitGate(
-      async () =>
-        !services.quitState.isQuitting() &&
-        (await runUnsyncedEditsGate(services.bridge)) === "proceed",
-    ),
+    registerRelocationExitGate(async () => {
+      if (services.quitState.isQuitting()) return false;
+      const approved = await services.bridge.unsyncedExitGate.run(
+        {
+          kind: "custom",
+          windowId: null,
+          confirm: async () => {
+            if (services.quitState.isQuitting()) return false;
+            const report = await readCrossWindowUnsyncableReport(
+              services.bridge,
+            );
+            if (services.quitState.isQuitting()) return false;
+            if (report.epics.length === 0) return true;
+            const titles = report.epics.map((epic) => epic.title).join(", ");
+            const subject =
+              report.epics.length === 1
+                ? "1 task has changes"
+                : `${report.epics.length} tasks have changes`;
+            const { response } = await dialog.showMessageBox({
+              type: "warning",
+              message: "Move to Applications and discard unsaved work?",
+              detail: `${subject} that are not saved. Moving restarts Traycer and discards them: ${titles}.`,
+              buttons: ["Cancel", "Move and discard"],
+              defaultId: 0,
+              cancelId: 0,
+              noLink: true,
+            });
+            return response === 1 && !services.quitState.isQuitting();
+          },
+        },
+        () => true,
+      );
+      return approved === true;
+    }),
   );
 
   const teardownShellObservers = (): void => {
@@ -2044,6 +2105,7 @@ function wireAppLifecycle(
 
   const authorizeQuitAfterFlush = async (
     commit: () => boolean,
+    drainRenderer: boolean,
   ): Promise<boolean> => {
     const finalBrowserCapture =
       state.bridge?.captureFinalBrowserState() ?? Promise.resolve();
@@ -2053,9 +2115,11 @@ function wireAppLifecycle(
       ) ?? Promise.resolve();
     try {
       await Promise.all([
-        state.bridge?.requestFreshUnsyncedSnapshot(
-          QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-        ),
+        drainRenderer
+          ? state.bridge?.requestFreshUnsyncedSnapshot(
+              QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+            )
+          : Promise.resolve(),
         finishedRecordings.catch((error: unknown) => {
           log.warn(
             "[desktop] finishing a soundtrack recording failed - quitting anyway",
@@ -2115,18 +2179,11 @@ function wireAppLifecycle(
       services.tray?.setQuitStopping(stopping);
     },
     revealDelayMs: QUIT_STOPPING_REVEAL_DELAY_MS,
-    createUnsyncedEditsGate: () => {
-      const attempt = services.bridge.unsyncedExitGate.createAttempt({
+    createUnsyncedEditsGate: () =>
+      services.bridge.unsyncedExitGate.createAttempt({
         kind: "quit",
         timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-      });
-      return {
-        check: async () => (await attempt.run(() => true)) === true,
-        seal: async () => (await attempt.seal())?.release,
-        restorePresentation: attempt.restorePresentation,
-        windowJoined: attempt.windowJoined,
-      };
-    },
+      }),
     // Never START a new host mutation this late - only drain whatever
     // `HostController` mutation is already in flight (bounded), so the
     // desktop doesn't swap its own bytes out from under a subprocess
@@ -2137,20 +2194,27 @@ function wireAppLifecycle(
     // way.
     // A relocation relaunch runs the same sequence: its pending check reads
     // the same relaunch intent, which a move that did not happen lowers.
-    runUpdateInstallSequence: (hooks) =>
-      runUpdateInstallQuitSequence({
+    runUpdateInstallSequence: (hooks) => {
+      const alreadyDrained =
+        process.platform === "darwin" &&
+        services.bridge.consumeUpdateInstallRendererDrained() &&
+        isInstallingUpdate();
+      return runUpdateInstallQuitSequence({
         drainHostMutation: () =>
           services.hostController.awaitMutationLaneIdle(
             QUIT_HOST_MUTATION_DRAIN_TIMEOUT_MS,
           ),
         isInstallPending: isRelaunchIntendedQuit,
         drainRendererProjection: () =>
-          services.bridge.requestFreshUnsyncedSnapshot(
-            QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-          ),
+          alreadyDrained
+            ? Promise.resolve([])
+            : services.bridge.requestFreshUnsyncedSnapshot(
+                QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+              ),
         authorizeQuitAfterFlush: hooks.authorizeQuit,
         stayOpen: hooks.stayOpen,
-      }),
+      });
+    },
     authorizeQuitAfterFlush,
     authorizeQuitNow: () => {
       quitGate.release();
@@ -2188,7 +2252,7 @@ function wireAppLifecycle(
     }
     if (state.bridge === null) {
       event.preventDefault();
-      void authorizeQuitAfterFlush(() => true);
+      void authorizeQuitAfterFlush(() => true, false);
       return;
     }
 
@@ -2207,22 +2271,6 @@ function wireAppLifecycle(
       quitGate.release();
     }
   });
-}
-
-/**
- * The existing unsynced-edits intercept, as the quit transaction's first
- * step: `proceed` when nothing is unsynced after a fresh query or the user
- * chose to quit anyway, `stay-open` when they cancelled or the intercept
- * failed (the safe direction for an answer nothing here understood).
- */
-async function runUnsyncedEditsGate(
-  bridge: RunnerIpcBridge,
-): Promise<"proceed" | "stay-open"> {
-  const result = await bridge.unsyncedExitGate.run(
-    { kind: "quit", timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS },
-    () => "proceed" as const,
-  );
-  return result ?? "stay-open";
 }
 
 /**

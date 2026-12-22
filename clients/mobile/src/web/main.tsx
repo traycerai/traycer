@@ -50,6 +50,7 @@ import {
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
+import { MobileConnectorReturns } from "../connector-returns";
 import { readPackagedIapKey } from "../iap-key";
 import { MobileRunnerHost } from "../mobile-runner-host";
 import { forwardScopeToNative } from "../native-crash-context";
@@ -197,10 +198,8 @@ function restrictFramesToSandboxLoader(): void {
 function bootstrap(): void {
   // Crash reporting comes up before anything that can fail, so a bootstrap
   // error below is the first thing it sees rather than the one it misses.
-  // It sits safely above the once-only deep-link read further down - that
-  // ordering rule is about nothing CONSUMING the launch URL first, and neither
-  // `init` nor the device and app info read after it reads anything of the
-  // kind. A `null` here (no DSN baked - every local build) leaves reporting
+  // Neither this nor the device and app info read handles deep links.
+  // A `null` here (no DSN baked - every local build) leaves reporting
   // off and gui-app's own `isInitialized()` gate false, exactly as before.
   // Android's native SDK counts app runs (`NativeCrashReporting.java`); iOS's
   // cannot without its installation id, so there the page counts them.
@@ -324,21 +323,19 @@ function bootstrap(): void {
     config.authnBaseUrl,
     config.environment === "dev",
   );
-  // Started FIRST, before anything else in bootstrap: a QR scanned by the
-  // system camera launches this app, and that launch URL is readable exactly
-  // once. Native-only for the same reason as the scheme registration below -
-  // a browser tab is never opened by the OS with a `traycer://` or
-  // universal-link URL, and has no plugin to read one from.
+  // Share one native launch read and listener. Start both before any await
+  // so links arriving during mounting are buffered for the right subscriber.
   const linkLoginDeepLinks = Capacitor.isNativePlatform()
     ? new MobileLinkLoginDeepLinks(App)
     : null;
-  linkLoginDeepLinks?.start();
-  // Everything above stays SYNCHRONOUS, and the deep-link read above stays
-  // first: a QR scanned by the system camera makes the launch URL readable
-  // exactly once, so nothing may await before it. Only the remainder - which
-  // needs a capability the OS has to be asked for - moves behind an await.
-  // `void`, because a bootstrap failure has nowhere to be reported to.
-  void mount({ pushRegistration, linkLoginDeepLinks });
+  const connectorReturns = Capacitor.isNativePlatform()
+    ? new MobileConnectorReturns(config)
+    : null;
+  linkLoginDeepLinks?.start(connectorReturns);
+  // The probe gates connector returns only. Sign-in and mounting the GUI
+  // must still work if the native bridge never answers.
+  void connectorReturns?.checkRegistration(AuthSession);
+  void mount({ pushRegistration, linkLoginDeepLinks, connectorReturns });
 }
 
 /**
@@ -354,6 +351,7 @@ function bootstrap(): void {
 async function mount(input: {
   readonly pushRegistration: MobilePushRegistration | null;
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
+  readonly connectorReturns: MobileConnectorReturns | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
   // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
@@ -422,6 +420,7 @@ async function mount(input: {
       ? new MobileDeviceDescriber()
       : null,
     linkLoginDeepLinks,
+    connectorReturns: input.connectorReturns,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation
     // worth preferring over the browser save APIs gui-app already falls back

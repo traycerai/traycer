@@ -29,12 +29,14 @@ export function CodePasteRestartNotice({
  *  paste-code UI. */
 const MASK_VISIBLE_SUFFIX_LENGTH = 4;
 
-/** Mirrors the CLI's own client-side check:
- *  trimmed text must contain `#` with
- *  non-empty parts on both sides. */
-function isValidPastedCode(code: string): boolean {
-  const hashIndex = code.indexOf("#");
-  return hashIndex > 0 && hashIndex < code.length - 1;
+// Google accepts a code or a full URL. Claude expects two nonempty parts
+// separated by #. Preserve Google's input for the receiving login attempt.
+function loginCode(value: string, isAntigravity: boolean): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (isAntigravity) return value;
+  const hashIndex = trimmed.indexOf("#");
+  return hashIndex > 0 && hashIndex < trimmed.length - 1 ? trimmed : null;
 }
 
 function maskCode(code: string): string {
@@ -83,14 +85,11 @@ export function CodePasteField({
   // An RPC error explicitly reopens the guard for a retry.
   const submitStartedRef = useRef(false);
 
-  const locked =
-    codePaste.phase === "submitting" || codePaste.phase === "verifying";
-  const trimmed = rawCode.trim();
+  const locked = codePaste.phase !== "idle";
   const isAntigravity = codePaste.providerId === "antigravity";
-  const isValid = isAntigravity
-    ? trimmed.length > 0
-    : isValidPastedCode(trimmed);
-  const showFormatHint = !locked && trimmed.length > 0 && !isValid;
+  const prepared = loginCode(rawCode, isAntigravity);
+  const showFormatHint =
+    !locked && rawCode.trim().length > 0 && prepared === null;
   const displayValue =
     locked && lastSubmittedCode !== null
       ? maskCode(lastSubmittedCode)
@@ -109,11 +108,8 @@ export function CodePasteField({
   // Idempotent under disabled/locked so a stray Enter (or a paste racing an
   // already-in-flight submit) can never re-submit or resubmit a code that
   // already went out.
-  const submit = (code: string): void => {
-    if (disabled || locked) return;
-    if (submitStartedRef.current) return;
-    if (isAntigravity ? code.trim().length === 0 : !isValidPastedCode(code))
-      return;
+  const submit = (code: string | null): void => {
+    if (disabled || locked || submitStartedRef.current || code === null) return;
     submitStartedRef.current = true;
     setLastSubmittedCode(code);
     codePaste.submit(code);
@@ -128,7 +124,7 @@ export function CodePasteField({
           !visibleLabel && "sr-only",
         )}
       >
-        Paste the code
+        {isAntigravity ? "Paste the code or final URL" : "Paste the code"}
       </label>
       <div className="flex items-center gap-2">
         <Input
@@ -137,7 +133,7 @@ export function CodePasteField({
           autoComplete="off"
           spellCheck={false}
           className="min-w-0 flex-1"
-          placeholder="Paste code"
+          placeholder={isAntigravity ? "Paste code or final URL" : "Paste code"}
           value={displayValue}
           disabled={disabled}
           readOnly={locked}
@@ -151,14 +147,12 @@ export function CodePasteField({
             if (locked) return;
             event.preventDefault();
             const text = event.clipboardData.getData("text");
-            const pasted = isAntigravity ? text : text.trim();
-            setRawCode(pasted);
+            setRawCode(text);
             codePaste.touch();
-            submit(pasted);
+            submit(loginCode(text, isAntigravity));
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter")
-              submit(isAntigravity ? rawCode : trimmed);
+            if (event.key === "Enter") submit(prepared);
           }}
           font="mono"
           size="sm"
@@ -168,17 +162,13 @@ export function CodePasteField({
           size="icon-sm"
           variant="secondary"
           aria-label="Submit code"
-          disabled={disabled || locked || !isValid}
-          onClick={() => submit(isAntigravity ? rawCode : trimmed)}
+          disabled={disabled || locked || prepared === null}
+          onClick={() => submit(prepared)}
         >
-          {codePaste.phase !== "idle" ? (
-            <MutedAgentSpinner />
-          ) : (
-            <ArrowRight className="size-3.5" />
-          )}
+          {locked ? <MutedAgentSpinner /> : <ArrowRight className="size-3.5" />}
         </Button>
       </div>
-      {showFormatHint && !isAntigravity ? (
+      {showFormatHint ? (
         <p className="text-ui-xs text-muted-foreground">
           The code should look like <code>abc123#xyz789</code>.
         </p>

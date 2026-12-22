@@ -348,7 +348,7 @@ describe("team Providers usage sign-in", () => {
     const listReadCount = harness.paramsOf("providers.list").length;
     const hostPicker = screen
       .getAllByRole("combobox")
-      .find((picker) => picker.textContent === "Use another host");
+      .find((picker) => picker.textContent === "Change reporting host");
     expect(hostPicker).toBeTruthy();
     if (hostPicker === undefined) throw new Error("host picker is missing");
     await userEvent.click(hostPicker);

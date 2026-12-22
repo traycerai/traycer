@@ -22,6 +22,7 @@ export function supportBridgeQueryScopeId(
 }
 
 export const runnerMutationKeys = {
+  connectorLaunch: () => ["runner.connectorLaunch"] as const,
   requestHostRespawn: () => ["runner.requestHostRespawn"] as const,
   forceRestartUnresponsiveHost: () =>
     ["runner.forceRestartUnresponsiveHost"] as const,

@@ -1,7 +1,8 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   notifyManager,
   queryOptions,
+  replaceEqualDeep,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -18,12 +19,19 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import {
-  noteSandboxListReadStarted,
-  releaseAnsweredDestroysCoveredByList,
-} from "@/hooks/sandboxes/record-answered-destroy-state";
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
+import * as setup from "./use-sandbox-setup-held";
+import { releaseAnsweredDestroysCoveredByList } from "@/hooks/sandboxes/record-answered-destroy-state";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+
+// A retry can resume after the account has changed and changed back.
+// TanStack keeps this failure only until the next independent fetch.
+const retryIsCurrent = new WeakMap<Error, () => boolean>();
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
@@ -51,18 +59,16 @@ function sandboxRowAnswerUpdate(
   client: QueryClient,
   queryKey: readonly unknown[],
   row: SandboxSummary,
-): {
-  readonly previous: SandboxListResponse;
-  readonly updatedAt: number;
-} | null {
-  const previous = client.getQueryData<SandboxListResponse | null>(queryKey);
-  const state = client.getQueryState(queryKey);
-  if (previous === undefined || previous === null || state === undefined)
-    return null;
+) {
+  const query = client
+    .getQueryCache()
+    .find<SandboxListResponse | null>({ queryKey, exact: true });
+  const previous = query?.state.data;
+  if (!query || !previous) return null;
   const cached = previous.sandboxes.find((item) => item.id === row.id);
   if (cached === undefined || cached.lastTransitionAt > row.lastTransitionAt)
     return null;
-  return { previous, updatedAt: state.dataUpdatedAt };
+  return { previous, query };
 }
 
 /**
@@ -94,7 +100,15 @@ export async function recordSandboxRowAnswer(
   };
   const provenance = listReadStarts.get(current.previous);
   if (provenance !== undefined) listReadStarts.set(next, provenance);
-  client.setQueryData(queryKey, next, { updatedAt: current.updatedAt });
+  // A row answer cannot clear a failed list read, even if both reads
+  // finished in the same millisecond. Keep normal wake notifications otherwise.
+  if (current.query.state.status === "error") {
+    current.query.setState({ data: next });
+  } else {
+    client.setQueryData(queryKey, next, {
+      updatedAt: current.query.state.dataUpdatedAt,
+    });
+  }
 }
 
 export function sandboxListQueryOptions(
@@ -113,27 +127,56 @@ export function sandboxListQueryOptions(
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
     queryFn: async (context) => {
+      clearOnAccountChange(setup.resetSandboxSetupOwner);
+      const previous = context.client.getQueryState(
+        context.queryKey,
+      )?.fetchFailureReason;
+      if (
+        previous instanceof Error &&
+        (userId !== signedInUserId() ||
+          retryIsCurrent.get(previous)?.() === false)
+      )
+        return null;
       const sentAt = Date.now();
-      const sequence = noteSandboxListReadStarted();
-      const result = await auth.listSandboxes();
+      const read = setup.beginSandboxListRead(userId);
+      const result = await auth.listSandboxes().catch((error: unknown) => {
+        // Even a non-Error rejection needs an identity for the retry fence.
+        const failure =
+          error instanceof Error
+            ? error
+            : new Error("Could not load sandboxes.", { cause: error });
+        retryIsCurrent.set(failure, read.current);
+        throw failure;
+      });
+      // Consume the signal only after the shared request so the last
+      // observer can unmount without cancelling the transport.
+      const aborted = context.signal.aborted;
+      if (!read.sameLifetime()) return null;
+      // A cancelled transport can still deliver a response. Its send stamp
+      // identifies delivery without granting the answer authority.
       if (result.kind === "ok") {
-        listReadStarts.set(result.response, { sentAt, sequence });
-        // Read the signal only after the shared request finishes. Consuming
-        // it at start would cancel the read when its last observer leaves.
-        if (userId !== signedInUserId() || context.signal.aborted) {
-          return result.response;
+        listReadStarts.set(result.response, {
+          sentAt,
+          sequence: read.sequence,
+        });
+      }
+      if (aborted || !read.current()) return null;
+      if (result.kind === "ok") {
+        if (userId === signedInUserId()) {
+          const rows = result.response.sandboxes;
+          releaseAnsweredDestroysCoveredByList(rows, read.sequence);
+          setup.recordSetupRead(rows, read.sequence);
+          if (read.current() && userId === signedInUserId())
+            recordListedDestroys(rows);
         }
-        releaseAnsweredDestroysCoveredByList(
-          result.response.sandboxes,
-          sequence,
-        );
-        recordListedDestroys(result.response.sandboxes);
         return result.response;
       }
       // Thrown, never `{ sandboxes: [] }`: an empty list would read as "every
       // sandbox is gone", and the pickers and host list treat a missing
       // answer as unknown (they fail closed), which is the truth here.
-      throw new Error(sandboxFailureMessage(result));
+      const failure = new Error(sandboxFailureMessage(result));
+      retryIsCurrent.set(failure, read.current);
+      throw failure;
     },
     enabled,
     // The response identity owns its provenance, including identical-list refetches.
@@ -158,9 +201,19 @@ export function useSandboxReadsEnabled(): boolean {
  * "none are burst".
  */
 export function useSandboxList(
-  active: boolean | void,
+  active: boolean | void | "history",
 ): UseQueryResult<SandboxListResponse | null> {
-  return useQuery(useSignedInSandboxList(active !== false));
+  return useQuery({
+    ...useSignedInSandboxList(active !== false),
+    ...(active === "history"
+      ? {
+          retry: false,
+          refetchOnMount: false,
+          refetchOnReconnect: false,
+          refetchOnWindowFocus: false,
+        }
+      : {}),
+  });
 }
 
 /**
@@ -220,4 +273,101 @@ export function useSandboxListSelection<T>(
     refetchInterval,
     refetchIntervalInBackground: false,
   });
+}
+
+type SandboxListProjection<T> = (list: SandboxListResponse | null) => T;
+type SandboxLookup = "hostId" | "id";
+
+interface SandboxListScope {
+  readonly auth: AuthService | null;
+  readonly userId: string | null;
+  readonly active: boolean;
+}
+
+function useSignedInListScope(active: boolean): SandboxListScope {
+  const auth = useHostBinding()?.auth ?? null;
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  return { auth, userId, active };
+}
+
+/** Only this observer's projection can be shared. Every answer keeps its own read evidence. */
+function useSandboxListProjection<T>(
+  { auth, userId, active }: SandboxListScope,
+  project: SandboxListProjection<T>,
+): SandboxListProjection<T> {
+  const viewer = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+    currentViewerGeneration,
+  );
+  // Even a batched switch away and back must start with a fresh selection.
+  const scope = useMemo(
+    () => ({ auth, userId, viewer, active, project }),
+    [auth, userId, viewer, active, project],
+  );
+  // Pass the whole scope so React Compiler cannot narrow this memo to project.
+  return useMemo(() => sandboxListSelector(scope), [scope]);
+}
+
+function sandboxListSelector<T>({
+  project,
+}: SandboxListScope & {
+  readonly viewer: number;
+  readonly project: SandboxListProjection<T>;
+}): SandboxListProjection<T> {
+  let last: T | undefined;
+  return (list) => {
+    last = replaceEqualDeep(last, project(list));
+    return last;
+  };
+}
+
+export function useSandboxRowSelect(
+  scope: SandboxListScope,
+  field: SandboxLookup,
+  id: string | null,
+): SandboxListProjection<SandboxSummary | undefined> {
+  const project = useCallback(
+    (list: SandboxListResponse | null) =>
+      id === null
+        ? undefined
+        : list?.sandboxes.find((row) => row[field] === id),
+    [field, id],
+  );
+  return useSandboxListProjection(scope, project);
+}
+
+export function useSandboxRow(
+  field: SandboxLookup,
+  id: string | null,
+  active: boolean,
+): SandboxSummary | undefined {
+  const scope = useSignedInListScope(active);
+  const select = useSandboxRowSelect(scope, field, id);
+  // Track data even with no target, or the observer listens to every fetch.
+  return useQuery({ ...useSignedInSandboxList(active), select }).data;
+}
+
+const orderedRows = (list: SandboxListResponse | null) =>
+  list === null ? null : list.sandboxes;
+
+export function useSandboxRows(): UseQueryResult<
+  readonly SandboxSummary[] | null
+> {
+  const scope = useSignedInListScope(true);
+  const select = useSandboxListProjection(scope, orderedRows);
+  return useQuery({ ...useSignedInSandboxList(true), select });
+}
+
+export function useSandboxHostListed(hostId: string): boolean {
+  const { data } = useQuery({
+    ...useSignedInSandboxList(true),
+    select: (list) =>
+      list?.sandboxes.some((row) => row.hostId === hostId) ?? false,
+  });
+  return data === true;
+}
+
+export function useSandboxListAnswered(): UseQueryResult<boolean> {
+  return useQuery({ ...useSignedInSandboxList(true), select: () => true });
 }

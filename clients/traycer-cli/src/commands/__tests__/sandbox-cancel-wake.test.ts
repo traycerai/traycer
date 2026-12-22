@@ -132,6 +132,9 @@ describe("traycer sandbox cancel-wake", () => {
       operationId: OPERATION_ID,
       outcome: "cancelled",
     });
+    expect(result.human).toBe(
+      `Cancelled the requested wait for ${SANDBOX_ID}.`,
+    );
     expect(cancelMock).toHaveBeenCalledExactlyOnceWith(
       config.serverBaseUrl,
       "tok",
@@ -166,7 +169,7 @@ describe("traycer sandbox cancel-wake", () => {
         operationId: OPERATION_ID,
         outcome: "cancelled",
       },
-      human: `Cancelled the capacity wait for ${SANDBOX_ID}.`,
+      human: `Cancelled the requested wait for ${SANDBOX_ID}.`,
       exitCode: 0,
     });
     expect(cancelMock).toHaveBeenCalledTimes(1);
@@ -204,11 +207,14 @@ describe("traycer sandbox cancel-wake", () => {
     const replay = await command(makeCtx());
 
     expect(replay).toEqual(first);
+    expect(replay.human).toBe(
+      `Cancelled the requested wait for ${SANDBOX_ID}.`,
+    );
     expect(listMock).not.toHaveBeenCalled();
     expect(verbMock).not.toHaveBeenCalled();
   });
 
-  it("rereads the row once on a 409 and ends with its state, sending no second cancel or wake", async () => {
+  it("rereads the row once on a 409 and points to the wait list when the row is not replaced by another wait, sending no second cancel or wake", async () => {
     cancelMock.mockResolvedValue(
       refused(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
     );
@@ -225,8 +231,9 @@ describe("traycer sandbox cancel-wake", () => {
       cancelSandboxWakeCommand(SANDBOX_ID, OPERATION_ID)(makeCtx()),
     );
 
-    expect(error.message).toContain("starting");
-    expect(error.message).not.toContain("cancelled");
+    expect(error.message).toBe(
+      "traycer: That wake is no longer waiting. Check `traycer sandbox waits`.",
+    );
     expect(cancelMock).toHaveBeenCalledTimes(1);
     expect(listMock).toHaveBeenCalledTimes(1);
     expect(verbMock).not.toHaveBeenCalled();
@@ -254,7 +261,7 @@ describe("traycer sandbox cancel-wake", () => {
     );
 
     expect(error.message).toContain(
-      "A different wake is waiting for capacity.",
+      "A different start or resume is waiting for room.",
     );
     expect(cancelMock).toHaveBeenCalledTimes(1);
     expect(verbMock).not.toHaveBeenCalled();
@@ -400,6 +407,9 @@ describe("traycer sandbox waits", () => {
       ],
     });
     expect(result.human).toContain(
+      `${SANDBOX_ID} · Waiting for room in this region`,
+    );
+    expect(result.human).toContain(
       `traycer sandbox cancel-wake ${SANDBOX_ID} ${OPERATION_ID}`,
     );
     expect(result.human).not.toContain("sbx_2");
@@ -445,7 +455,7 @@ describe("traycer sandbox waits", () => {
     const result = await listSandboxWaitsCommand(makeCtx());
 
     expect(result.data).toEqual({ waits: [] });
-    expect(result.human).toContain("No sandbox is waiting");
+    expect(result.human).toContain("No sandbox is waiting for room.");
   });
 });
 

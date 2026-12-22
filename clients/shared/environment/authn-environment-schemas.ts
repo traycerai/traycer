@@ -88,6 +88,7 @@ const authnMcpCredentialSchema = lazySchema(() =>
 const authnMcpServerSchema = lazySchema(() =>
   z.object({
     id: z.string().min(1),
+    updatedAt: epochMsSchema.optional(),
     name: z.string().min(1).max(128),
     transport: z.enum(["http", "stdio"]),
     url: z.string().nullable(),
@@ -97,6 +98,15 @@ const authnMcpServerSchema = lazySchema(() =>
     toolToggles: z.record(z.string(), z.record(z.string(), z.boolean())),
     status: z.string().optional(),
     authType: z.enum(["NO_AUTH", "PAT", "OAUTH"]).optional(),
+    managedGithub: z
+      .object({
+        linkId: z.string().uuid(),
+        ownershipGeneration: z.string().uuid(),
+        revision: z.number().int().positive(),
+        nativeKey: z.string().min(1),
+        accountLogin: z.string().min(1),
+      })
+      .optional(),
     credentials: z.object({
       pat: authnMcpCredentialSchema,
       customHeaders: authnMcpCredentialSchema,
@@ -146,6 +156,20 @@ export const authnSecretRowSchema = lazySchema(() =>
   }),
 );
 export type AuthnSecretRow = z.infer<typeof authnSecretRowSchema>;
+
+/** Older authn versions ignore the view and return full rows. */
+export const authnConnectorSecretsSchema = lazySchema(() =>
+  z.object({
+    secrets: z.array(
+      authnSecretRowSchema.pick({
+        id: true,
+        name: true,
+        kind: true,
+        hosts: true,
+      }),
+    ),
+  }),
+);
 
 export const authnSecretsListSchema = lazySchema(() =>
   z.object({

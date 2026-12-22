@@ -503,21 +503,39 @@ describe("screencast input transport", () => {
   );
 
   it("replays a wheel before a tap on the same reliable channel", () => {
-    const { controller, overlay, sent, channels } = videoChannels();
-    touchScroll(overlay, 240, 300, 40);
-    touchTap(overlay, 200, 300);
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const { controller, overlay, sent, channels } = videoChannels();
+      touchAt(overlay, "pointerDown", {
+        clientX: 240,
+        clientY: 300,
+        buttons: 1,
+      });
+      vi.advanceTimersByTime(16);
+      touchAt(overlay, "pointerMove", {
+        clientX: 240,
+        clientY: 340,
+        buttons: 1,
+      });
+      // Rest before lifting. The first tap during a fling only stops momentum.
+      vi.advanceTimersByTime(100);
+      touchAt(overlay, "pointerUp", { clientX: 240, clientY: 340, buttons: 0 });
+      touchTap(overlay, 200, 300);
 
-    controller.noteArmed(1);
+      controller.noteArmed(1);
 
-    expect(kinds(sent)).toEqual([
-      "arm",
-      "pointer:wheel",
-      "pointer:down",
-      "pointer:up",
-    ]);
-    expect(channels.sends).toEqual(
-      sent.slice(1).map((frame) => ({ frame, label: "input-reliable" })),
-    );
+      expect(kinds(sent)).toEqual([
+        "arm",
+        "pointer:wheel",
+        "pointer:down",
+        "pointer:up",
+      ]);
+      expect(channels.sends).toEqual(
+        sent.slice(1).map((frame) => ({ frame, label: "input-reliable" })),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends each discrete once per seq across a switchover", () => {

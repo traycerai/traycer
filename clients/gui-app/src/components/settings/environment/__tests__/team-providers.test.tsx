@@ -51,10 +51,19 @@ import {
   publishSettingsApi,
   railButton,
   railPieces,
-  accessibleName,
   profileTriggerName,
   handlers,
 } from "./team-providers-test-support";
+
+function phoneProviderButton(providerId: string): HTMLButtonElement {
+  const button = document.querySelector<HTMLButtonElement>(
+    `[data-settings-provider-id="${providerId}"]`,
+  );
+  if (button === null) {
+    throw new Error(`Provider ${providerId} is missing from the phone list`);
+  }
+  return button;
+}
 
 const apiKeyPageHost = vi.hoisted(
   (): { hostId: string | null; viewerId: string } => ({
@@ -162,10 +171,8 @@ describe("Provider settings for an environment", () => {
     seedLegacyProviderRecords(harness, source);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    expect(
-      await screen.findByRole("combobox", { name: "Provider" }),
-    ).toBeTruthy();
-    expect(screen.getByText("in Acme · no hosts yet")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
+    expect(screen.getByText("in this team")).toBeTruthy();
     const rail = await screen.findByRole("navigation", {
       name: "Providers",
     });
@@ -200,7 +207,7 @@ describe("Provider settings for an environment", () => {
     expect(within(rail).queryByRole("button", { name: /^Codex/ })).toBeNull();
     expect(screen.getByText("OpenAI's Codex CLI.")).toBeTruthy();
     await userEvent.clear(search);
-    await userEvent.click(railButton("Claude Code"));
+    await userEvent.click(phoneProviderButton("claude-code"));
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(railButton("Codex").getAttribute("aria-current")).toBeNull();
     expect(railButton("Claude Code")).toBeTruthy();
@@ -229,6 +236,8 @@ describe("Provider settings for an environment", () => {
     ).toBeTruthy();
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
 
+    await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
+
     await act(async () => {
       plans.resolve({ plans: [] });
       await plans.promise;
@@ -240,6 +249,9 @@ describe("Provider settings for an environment", () => {
       within(rail).getByRole("button", { name: /^Command Code/ }),
     ).toBeTruthy();
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
+    expect(
+      screen.getByRole("tab", { name: "Env", selected: true }),
+    ).toBeTruthy();
     expect(harness.paramsOf("environment.plans.list").length).toBeGreaterThan(
       0,
     );
@@ -469,6 +481,8 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
+    await screen.findByRole("navigation", { name: "Providers" });
+    await userEvent.click(phoneProviderButton("claude-code"));
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
     await userEvent.click(
       await screen.findByRole("textbox", {
@@ -577,9 +591,8 @@ describe("Provider settings for an environment", () => {
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Cursor/ }),
-    );
+    await screen.findByRole("navigation", { name: "Providers" });
+    await userEvent.click(phoneProviderButton("cursor"));
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
 
     const subtitle = await screen.findByTestId("team-provider-env-subtitle");
@@ -759,9 +772,8 @@ describe("Provider settings for an environment", () => {
     );
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^OpenCode/ }),
-    );
+    await screen.findByRole("navigation", { name: "Providers" });
+    await userEvent.click(phoneProviderButton("opencode"));
     await userEvent.click(
       await screen.findByRole("tab", { name: "Model Providers" }),
     );
@@ -771,9 +783,7 @@ describe("Provider settings for an environment", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Codex/ }),
-    );
+    await userEvent.click(railButton("Codex"));
 
     await waitFor(() => {
       expect(screen.queryByRole("tab", { name: "Model Providers" })).toBeNull();
@@ -853,41 +863,50 @@ describe("Provider settings for an environment", () => {
     }
   });
 
-  it("lists every rail row in the Provider select, including one that is not configured", async () => {
-    const harness = mountTeamPage(
-      poolSource("editor"),
-      handlers(() => []),
-    );
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+  it("lists every provider on the phone before opening its detail", async () => {
+    // The phone's provider list is built only at a phone width.
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    });
+    try {
+      const harness = mountTeamPage(
+        poolSource("editor"),
+        handlers(() => []),
+      );
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    const rail = await screen.findByRole("navigation", { name: "Providers" });
-    const trigger = screen.getByRole("combobox", { name: "Provider" });
-    let wrapper: HTMLElement | null = trigger;
-    let phone = false;
-    while (wrapper !== null) {
-      if (wrapper.className.includes("md:hidden")) {
-        phone = true;
-        break;
+      await screen.findByRole("navigation", { name: "Providers" });
+      expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
+      const phoneClaude = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[data-settings-provider-id="claude-code"]',
+        ),
+      ).find((button) => button.closest('[class*="md:hidden"]') !== null);
+      if (phoneClaude === undefined) {
+        throw new Error("Claude Code is missing from the phone provider list");
       }
-      wrapper = wrapper.parentElement;
-    }
-    expect(phone).toBe(true);
-    const railNames = within(rail)
-      .getAllByRole("button")
-      .filter((button) => button.hasAttribute("data-settings-provider-id"))
-      .map((button) => {
-        const title = button.querySelector(":scope > span");
-        return title instanceof HTMLElement ? accessibleName(title) : "";
+      const phoneCommandCode = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[data-settings-provider-id="commandcode"]',
+        ),
+      ).find((button) => button.closest('[class*="md:hidden"]') !== null);
+      if (phoneCommandCode === undefined) {
+        throw new Error("Command Code is missing from the phone provider list");
+      }
+      await userEvent.click(phoneClaude);
+      const back = await screen.findByTestId("providers-phone-back");
+      expect(back.parentElement?.textContent).toContain("Claude Code");
+      expect(
+        harness.paramsOf("environment.configuration.items").length,
+      ).toBeGreaterThan(0);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: previousWidth,
       });
-    await userEvent.click(trigger);
-    const options = (await screen.findAllByRole("option")).map((option) =>
-      accessibleName(option),
-    );
-    expect(options).toEqual(railNames);
-    expect(options).toContain("Command Code");
-    expect(
-      harness.paramsOf("environment.configuration.items").length,
-    ).toBeGreaterThan(0);
+    }
   });
 
   it("keeps a manual provider pick while a linked sign-in waits for hosts", async () => {

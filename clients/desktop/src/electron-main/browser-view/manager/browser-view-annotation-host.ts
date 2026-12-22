@@ -1,3 +1,5 @@
+import { guestVisibleUrl } from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../../config";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import type {
   BrowserAnnotationAttachResultInput,
@@ -85,7 +87,7 @@ export class BrowserViewAnnotationHost {
       // The attach reads the guest's pixels, which needs a drawn frame.
       webContents: {
         id: guest.id,
-        getURL: () => guest.getURL(),
+        getURL: () => guestVisibleUrl(guest.getURL(), config),
         getTitle: () => guest.getTitle(),
         capturePage: () =>
           this.drawHolds.withHold(entry, () =>

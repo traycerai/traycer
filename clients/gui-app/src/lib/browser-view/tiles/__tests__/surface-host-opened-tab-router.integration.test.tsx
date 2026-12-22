@@ -1,7 +1,10 @@
 import "../../../../../__tests__/test-browser-apis";
-import { cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createElement, useEffect } from "react";
+import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
+import { goBack, goForward } from "@/lib/commands/actions/history-navigation";
+import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { renderNestedFocusFixture } from "@/__tests__/nested-focus-router-harness";
@@ -98,6 +101,80 @@ describe("surfaceHostOpenedTab with the real nested-focus router", () => {
     cleanup();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     setEpicSurfaceVisibility(EPIC, PRESENTING_TAB, false);
+  });
+
+  it("lets Back and Forward pass a browser tab that disappeared from the host", async () => {
+    const { paneId, sourceInstanceId } = seedCanvases();
+    const popup = makeBrowserSessionTileRef({
+      hostId: HOST,
+      sessionId: SESSION,
+      tabId: "gone",
+    });
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(PRESENTING_TAB, popup);
+    store.closeCanvasTab(PRESENTING_TAB, paneId, popup.instanceId);
+
+    function CloseMissingTab() {
+      const close = useCloseCanvasTileWithNestedFocus(
+        PRESENTING_TAB,
+        paneId,
+        popup.instanceId,
+      );
+      return (
+        <button onClick={() => close("automatic")}>Inventory ready</button>
+      );
+    }
+
+    const view = renderNestedFocusFixture(
+      EPIC,
+      PRESENTING_TAB,
+      <CloseMissingTab />,
+    );
+    const { router } = view;
+    const ready = await view.findByRole("button", { name: "Inventory ready" });
+    const previous = router.history.location.href;
+    const visit = (instanceId: string) =>
+      router.navigate({
+        to: "/epics/$epicId/$tabId",
+        params: { epicId: EPIC, tabId: PRESENTING_TAB },
+        search: normalizeEpicFocusSearch({
+          focusPaneId: paneId,
+          focusTileInstanceId: instanceId,
+        }),
+      });
+    await act(async () => {
+      await visit(popup.instanceId);
+      await visit(sourceInstanceId);
+      await visit(popup.instanceId);
+      await visit(sourceInstanceId);
+    });
+    const sourceHref = router.history.location.href;
+    await act(async () => {
+      const loaded = new Promise<void>((resolve) => {
+        const unsubscribe = router.subscribe("onLoad", () => {
+          unsubscribe();
+          resolve();
+        });
+      });
+      goBack(router);
+      await loaded;
+    });
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[PRESENTING_TAB]
+        ?.tilesByInstanceId[popup.instanceId],
+    ).toEqual(popup);
+    fireEvent.click(ready);
+    expect(router.history.location.href).toBe(sourceHref);
+    expect(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[PRESENTING_TAB]?.[
+        popup.instanceId
+      ],
+    ).toBeUndefined();
+    act(() => goBack(router));
+    expect(router.history.location.href).toBe(previous);
+    act(() => goForward(router));
+    expect(router.history.location.href).toBe(sourceHref);
+    view.unmount();
   });
 
   it("mutates the presenter canvas and commits its popup focus to persistent history", async () => {

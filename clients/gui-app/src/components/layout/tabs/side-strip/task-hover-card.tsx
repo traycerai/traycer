@@ -288,6 +288,7 @@ function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
         task.id,
         taskChatRowOf(chat, handle.store.getState().chatRecordStarters),
         handle.hostId,
+        null,
       );
     },
     {

@@ -6,6 +6,7 @@
  * added into it: the claimed ones the user record carries, then the ones still
  * open to claim.
  */
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import type { AuthenticatedUserCampaignCredit } from "@traycer/protocol/auth";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
 import { formatDistanceStrict } from "date-fns";
@@ -188,12 +189,9 @@ function CreditsBody(props: {
 }): ReactNode {
   if (props.pending) {
     return (
-      <div
-        className="flex items-center gap-2 text-ui-sm text-muted-foreground"
-        data-testid="credits-loading"
-      >
-        <MutedAgentSpinner /> Loading credits
-      </div>
+      <SettingsPageLoading testId="credits-loading">
+        Loading credits…
+      </SettingsPageLoading>
     );
   }
   if (props.error) {

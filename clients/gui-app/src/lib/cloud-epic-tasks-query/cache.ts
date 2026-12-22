@@ -16,8 +16,23 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
 import {
+  cloudListTasksRequestSchema,
+  type CloudTaskFilters,
+} from "@traycer/protocol/host/organization/schemas";
+import type { ListCloudTasksRequest } from "@/lib/cloud-epic-tasks-query/query";
+import {
+  cloudEpicTasksHasPendingReopen,
+  cloudEpicTasksHasPendingResetReopen,
+  cloudEpicTasksKeptFetchCommits,
+  cloudEpicTasksKeptPagesResetEpoch,
+  cloudEpicTasksPageIdentityFromQueryKey,
   deletedCloudEpicTasksPageEpicIdsForScope,
+  endCloudEpicTasksKeptPagesRead,
+  endCloudEpicTasksKeptPagesReadsForScope,
   invalidateCloudEpicTasksPagesForDeletedEpics,
+  markCloudEpicTasksNextDispatchKeepsPages,
+  markCloudEpicTasksNextDispatchResetsPages,
+  readCloudEpicTasksFirstPageKeepingPages,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
   isCloudEpicTasksQueryKey,
@@ -413,15 +428,371 @@ export function reconcileAuthoritativeEpicTitleInCloudTaskCaches(
   void restartCurrentTasksPinReads(queryClient, scope);
 }
 
+/**
+ * Clears active kept-pages holds in `scope` and records a resetting reopen
+ * mark on every cached `cloud.listTasks` query in `scope` independently of
+ * TanStack's `isInvalidated` flag, so neither a later title cache patch nor an
+ * older local-first follow-up can consume the reset before a fresh read
+ * commits.
+ */
+export function markCloudEpicTasksResettingInvalidationForScope(
+  queryClient: QueryClient,
+  scope: CloudEpicTasksCacheScope,
+): void {
+  endCloudEpicTasksKeptPagesReadsForScope(scope.hostId, scope.userId);
+  const queries = queryClient.getQueryCache().findAll({
+    predicate: (query) =>
+      cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope),
+  });
+  for (const query of queries) {
+    const identity = cloudEpicTasksPageIdentityFromQueryKey(query.queryKey);
+    if (identity !== null) {
+      markCloudEpicTasksNextDispatchResetsPages(identity);
+    }
+  }
+}
+
 export async function rereadEpicTitlesFromHost(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
 ): Promise<void> {
+  markCloudEpicTasksResettingInvalidationForScope(queryClient, scope);
   const predicate = (query: Query): boolean =>
     cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
     epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope);
   await queryClient.cancelQueries({ predicate }, { revert: false });
+  // Mark again synchronously before invalidating: a History marker arriving
+  // during the async cancel above could otherwise start a fresh kept-pages
+  // hold that `invalidateQueries` would inherit.
+  markCloudEpicTasksResettingInvalidationForScope(queryClient, scope);
   await queryClient.invalidateQueries({ predicate });
+}
+
+/**
+ * Whether `filters` ask for a server-side organization filter (labels or task
+ * kind). Such lists use `organization.history`, and a label catalog or
+ * task-label change alters which rows belong on every page.
+ */
+export function hasOrganizationFilters(
+  filters: CloudTaskFilters | null,
+): boolean {
+  return Boolean(filters?.labelNames?.length || filters?.taskKinds?.length);
+}
+
+/**
+ * Orders where newer activity or creation pushes older rows off the bottom of
+ * page 1 without reshuffling every page boundary: `recent` and `created-desc`,
+ * with no organization filter. `relevance`, `last-viewed`, `oldest`, title
+ * sorts, and organization-filtered lists still reset.
+ */
+export function cloudEpicTasksRequestKeepsPages(
+  request: ListCloudTasksRequest,
+): boolean {
+  return (
+    !hasOrganizationFilters(request.filters) &&
+    (request.sort === "recent" || request.sort === "created-desc")
+  );
+}
+
+function cloudEpicTasksRequestFromQueryKey(
+  queryKey: readonly unknown[],
+): ListCloudTasksRequest | null {
+  const parsed = cloudListTasksRequestSchema.safeParse(queryKey[3]);
+  if (!parsed.success || parsed.data.cursor !== undefined) return null;
+  const {
+    cursor: _cursor,
+    localFirstPhase: _localFirstPhase,
+    ...request
+  } = parsed.data;
+  return request;
+}
+
+interface ActiveHistoryInvalidationRefresh {
+  readonly startEpoch: number;
+  pendingFollowUp: boolean;
+}
+
+const activeHistoryInvalidationRefreshes = new WeakMap<
+  Query,
+  ActiveHistoryInvalidationRefresh
+>();
+
+/** Read through a call: another marker sets the flag while a refetch is awaited. */
+function followUpRequested(state: ActiveHistoryInvalidationRefresh): boolean {
+  return state.pendingFollowUp;
+}
+
+function markInactiveQueryStaleKeepingPages(
+  queryClient: QueryClient,
+  query: Query,
+  identity: string,
+): void {
+  // Preserve an unstarted raw resetting invalidation (no reopen intent entry)
+  // instead of turning it into a kept-pages reopen. Recorded `"reset"` intents
+  // keep their reset priority inside `markCloudEpicTasksNextDispatchKeepsPages`
+  // while still advancing freshness coverage.
+  if (
+    query.state.fetchStatus === "idle" &&
+    query.state.isInvalidated &&
+    !cloudEpicTasksHasPendingReopen(identity)
+  ) {
+    return;
+  }
+  markCloudEpicTasksNextDispatchKeepsPages(identity);
+  if (!query.state.isInvalidated) {
+    void queryClient.invalidateQueries({
+      queryKey: query.queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+  }
+}
+
+function queryStillCurrentForKeptRefresh(
+  queryClient: QueryClient,
+  query: Query,
+  identity: string,
+  startEpoch: number,
+): boolean {
+  return (
+    cloudEpicTasksKeptPagesResetEpoch(identity) === startEpoch &&
+    queryClient.getQueryCache().get(query.queryHash) === query
+  );
+}
+
+async function awaitInFlightFetch(query: Query): Promise<void> {
+  if (query.state.fetchStatus !== "idle" && query.promise !== undefined) {
+    await query.promise.catch(() => undefined);
+  }
+}
+
+function executeKeptRefetch(
+  queryClient: QueryClient,
+  query: Query,
+  identity: string,
+): Promise<boolean> {
+  const previousPromise = query.promise;
+  return readCloudEpicTasksFirstPageKeepingPages(identity, async () => {
+    const refetchPromise = queryClient.refetchQueries(
+      { queryKey: query.queryKey, exact: true, type: "active" },
+      { cancelRefetch: false },
+    );
+    const dispatched = query.promise !== previousPromise;
+    await refetchPromise;
+    // TanStack's `refetchQueries` resolves immediately when a fetch enters
+    // `"paused"` (e.g., retry paused while the document is hidden). Wait on
+    // the retryer promise itself so the driver yields instead of spinning.
+    if (query.state.fetchStatus === "paused" && query.promise !== undefined) {
+      await query.promise.catch(() => undefined);
+    }
+    return dispatched;
+  });
+}
+
+async function runKeptRefreshStep(input: {
+  readonly queryClient: QueryClient;
+  readonly query: Query;
+  readonly identity: string;
+  readonly state: ActiveHistoryInvalidationRefresh;
+}): Promise<void> {
+  const { queryClient, query, identity, state } = input;
+  if (
+    !queryStillCurrentForKeptRefresh(
+      queryClient,
+      query,
+      identity,
+      state.startEpoch,
+    )
+  ) {
+    return;
+  }
+  // Wait for any already-in-flight or paused fetch (which may have read an
+  // older snapshot, be a manual refresh, or be paused while the document is
+  // hidden) without cancelling it.
+  await awaitInFlightFetch(query);
+  if (
+    !queryStillCurrentForKeptRefresh(
+      queryClient,
+      query,
+      identity,
+      state.startEpoch,
+    )
+  ) {
+    return;
+  }
+  state.pendingFollowUp = false;
+  if (!query.isActive()) {
+    markInactiveQueryStaleKeepingPages(queryClient, query, identity);
+    return;
+  }
+  const beforeCommits = cloudEpicTasksKeptFetchCommits(identity);
+  const beforeErrors = query.state.errorUpdateCount;
+  const dispatched = await executeKeptRefetch(queryClient, query, identity);
+  if (
+    !queryStillCurrentForKeptRefresh(
+      queryClient,
+      query,
+      identity,
+      state.startEpoch,
+    )
+  ) {
+    return;
+  }
+  const committed = cloudEpicTasksKeptFetchCommits(identity) > beforeCommits;
+  const errored = query.state.errorUpdateCount > beforeErrors;
+  if (errored) {
+    // Terminal error leaves the query invalidated (`isInvalidated: true`).
+    // Keep the reopen intent so a later mount/recovery read preserves retained
+    // pages unless an explicit reset supersedes it.
+    markCloudEpicTasksNextDispatchKeepsPages(identity);
+  }
+  if (!query.isActive()) {
+    if (!committed || followUpRequested(state)) {
+      markInactiveQueryStaleKeepingPages(queryClient, query, identity);
+    }
+    return;
+  }
+  if (errored) {
+    if (followUpRequested(state)) {
+      return runKeptRefreshStep(input);
+    }
+    return;
+  }
+  if ((dispatched && !committed) || followUpRequested(state)) {
+    return runKeptRefreshStep(input);
+  }
+}
+
+async function driveActiveHistoryInvalidationRefresh(input: {
+  readonly queryClient: QueryClient;
+  readonly query: Query;
+  readonly identity: string;
+  readonly state: ActiveHistoryInvalidationRefresh;
+}): Promise<void> {
+  const { query, state } = input;
+  try {
+    await runKeptRefreshStep(input);
+  } finally {
+    if (activeHistoryInvalidationRefreshes.get(query) === state) {
+      activeHistoryInvalidationRefreshes.delete(query);
+    }
+  }
+}
+
+function enlistQueryInHistoryInvalidationRefresh(
+  queryClient: QueryClient,
+  query: Query,
+): void {
+  const request = cloudEpicTasksRequestFromQueryKey(query.queryKey);
+  const identity = cloudEpicTasksPageIdentityFromQueryKey(query.queryKey);
+  if (
+    request === null ||
+    identity === null ||
+    !cloudEpicTasksRequestKeepsPages(request)
+  ) {
+    if (identity !== null) endCloudEpicTasksKeptPagesRead(identity);
+    void queryClient.invalidateQueries({
+      queryKey: query.queryKey,
+      exact: true,
+    });
+    return;
+  }
+  const currentEpoch = cloudEpicTasksKeptPagesResetEpoch(identity);
+  const active = activeHistoryInvalidationRefreshes.get(query);
+  if (active !== undefined && active.startEpoch === currentEpoch) {
+    active.pendingFollowUp = true;
+    return;
+  }
+  if (query.isActive()) {
+    const state: ActiveHistoryInvalidationRefresh = {
+      startEpoch: currentEpoch,
+      pendingFollowUp: false,
+    };
+    activeHistoryInvalidationRefreshes.set(query, state);
+    void driveActiveHistoryInvalidationRefresh({
+      queryClient,
+      query,
+      identity,
+      state,
+    });
+    return;
+  }
+  markInactiveQueryStaleKeepingPages(queryClient, query, identity);
+}
+
+/**
+ * Starts or enlists an active follow-up refresh for one query when a committed
+ * fetch left a newer pending reopen mark uncovered (e.g., History mounted and
+ * joined an older cold, resetting, or kept prefetch while a newer marker or
+ * resetting invalidation arrived).
+ */
+export function followUpUncoveredHistoryInvalidation(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  identity: string,
+): void {
+  if (!cloudEpicTasksHasPendingReopen(identity)) return;
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  if (query === undefined || !query.isActive()) return;
+  if (cloudEpicTasksHasPendingResetReopen(identity)) {
+    // Another continuation on the settled fetch (such as
+    // `epic-access-coordinator`'s `pendingHistoryRechecks`) may already have
+    // dispatched the post-reset refetch; do not cancel or duplicate it.
+    if (query.state.fetchStatus !== "idle") return;
+    void queryClient.invalidateQueries(
+      { queryKey, exact: true },
+      { cancelRefetch: false },
+    );
+    return;
+  }
+  enlistQueryInHistoryInvalidationRefresh(queryClient, query);
+}
+
+/**
+ * Refreshes every cached `cloud.listTasks` query in `scope` when an account
+ * History invalidation marker moves:
+ * - Active kept-pages-eligible queries refetch in place while keeping retained
+ *   "Show more" tails, coalescing follow-up markers that arrive mid-flight and
+ *   preserving staleness (or retrying on observer handoff) if an unmount aborts
+ *   the fetch before it commits.
+ * - Inactive kept-pages-eligible queries are marked stale (`refetchType:
+ *   "none"`) with a kept-pages reopen mark so reopening History refreshes page
+ *   1 without collapsing retained tails - unless an earlier resetting
+ *   invalidation already marked the query stale.
+ * - Non-eligible queries (organization-filtered or non-append-top sorts) are
+ *   invalidated normally so their retained tails reset.
+ */
+export function refreshCloudEpicTasksOnHistoryInvalidation(
+  queryClient: QueryClient,
+  scope: CloudEpicTasksCacheScope,
+): void {
+  const queries = queryClient.getQueryCache().findAll({
+    predicate: (query) =>
+      cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope),
+  });
+  for (const query of queries) {
+    enlistQueryInHistoryInvalidationRefresh(queryClient, query);
+  }
+}
+
+/**
+ * Invalidates only organization-filtered `cloud.listTasks` queries in `scope`
+ * when label catalog or task labels change. Unfiltered lists overlay labels
+ * client-side and do not need a refetch.
+ */
+export function invalidateOrganizationFilteredCloudEpicTasks(
+  queryClient: QueryClient,
+  scope: CloudEpicTasksCacheScope,
+): void {
+  void queryClient.invalidateQueries({
+    predicate: (query) => {
+      if (!cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope)) {
+        return false;
+      }
+      const request = cloudEpicTasksRequestFromQueryKey(query.queryKey);
+      return request !== null && hasOrganizationFilters(request.filters);
+    },
+  });
 }
 
 /**

@@ -134,6 +134,8 @@ describe("cloud sync status", () => {
       freshness: undefined,
       peerSpeaksDurabilityLegs: true,
       artifactSync: undefined,
+      liveUpdatesDelayed: undefined,
+      outboundSyncBlocked: undefined,
     };
     expect(
       legacyControlEventOf({

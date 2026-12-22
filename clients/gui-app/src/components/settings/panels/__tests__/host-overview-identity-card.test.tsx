@@ -209,7 +209,6 @@ describe("<HostSettingsPanel /> Overview identity card — rename affordance and
           duplicateShortId: "0203",
           duplicateNameCount: 3,
           versionFacts: null,
-          overrideEntries: [],
         }}
       >
         <HostSettingsPanel />
@@ -217,10 +216,9 @@ describe("<HostSettingsPanel /> Overview identity card — rename affordance and
     );
     const header = await screen.findByTestId("host-identity-name-row");
     await within(header).findByText("Studio Mac");
-    const name = screen.getByTestId("host-overview-name-row");
-    expect(name.textContent).toContain("3 hosts share this name");
-    expect(name.textContent).toContain("0203");
-    fireEvent.click(within(name).getByRole("button", { name: "Rename…" }));
+    expect(screen.getByText("3 hosts share this name")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Rename…" })).toBeNull();
+    fireEvent.click(within(header).getByRole("button", { name: "Edit name" }));
     const input = await screen.findByTestId<HTMLInputElement>(
       "host-overview-name-input",
     );

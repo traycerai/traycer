@@ -33,7 +33,8 @@ import {
   sandboxSummariesPending,
   sandboxSummariesUnread,
 } from "@/components/settings/host-scope/host-scope-status";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import { useSandboxRows } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -183,14 +184,6 @@ function mutationTakesHostDown(kind: MutationKind): boolean {
   }
 }
 
-/** The list's latest read failed after the answer its cached rows came from. */
-function sandboxListReadFailed(state: {
-  readonly errorUpdatedAt: number;
-  readonly dataUpdatedAt: number;
-}): boolean {
-  return state.errorUpdatedAt > state.dataUpdatedAt;
-}
-
 export function useHostOptions(): HostOptions {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
@@ -322,9 +315,9 @@ export function useHostOptions(): HostOptions {
   // `null` until the control plane answers, and kept at the last good answer
   // through a failed refetch: a picker must never learn "not burst" from a
   // list that did not come back.
-  const sandboxListQuery = useSandboxList();
-  const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
-  const sandboxListFailed = sandboxListReadFailed(sandboxListQuery);
+  const sandboxListQuery = useSandboxRows();
+  const sandboxes = sandboxListQuery.data ?? null;
+  const sandboxListFailed = sandboxListQuery.isError;
 
   const hosts = useMemo(
     () =>
@@ -397,8 +390,9 @@ export function useHostOptions(): HostOptions {
         authQueryKeys.registeredHosts(binding.auth, userId),
       );
       const listKey = sandboxQueryKeys.list(binding.auth, userId);
-      const sandboxes =
-        queryClient.getQueryData<typeof sandboxListQuery.data>(listKey);
+      const sandboxes = queryClient.getQueryData<SandboxListResponse | null>(
+        listKey,
+      );
       const listState = queryClient.getQueryState(listKey);
       const installed =
         management === null
@@ -425,8 +419,7 @@ export function useHostOptions(): HostOptions {
         localHostSettingUp,
         localHostTerminalRunNote,
         sandboxes: sandboxes?.sandboxes ?? null,
-        sandboxListFailed:
-          listState !== undefined && sandboxListReadFailed(listState),
+        sandboxListFailed: listState?.status === "error",
         nowMs,
       });
     },

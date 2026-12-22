@@ -14,13 +14,13 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
 import {
-  RequestShell,
+  ProposalRequestShell,
   type RenderProposalRequest,
 } from "./segments/request-shell";
-import { outcomeLook } from "./segments/request-look";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -29,6 +29,10 @@ import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
+import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
 import {
   WorkingVerbContext,
   pickWorkingVerb,
@@ -739,54 +743,25 @@ function courierRequestItem(
     segment.request === undefined &&
     segment.agentMessageSend === null
   ) {
-    const renderRequest: RenderProposalRequest = ({
-      kind,
-      readOnly,
-      subject,
-      verdict,
-      body,
-      footer,
-    }) => {
-      const muted =
-        verdict === "Dismissed" ||
-        verdict === "Removed" ||
-        verdict === "Disconnected" ||
-        verdict === "Paused";
+    const renderRequest: RenderProposalRequest = (request) => (
+      <CourierRequestBubble
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={request.subject}
+      >
+        <ProposalRequestShell request={request} askedAt={segment.startedAt} />
+      </CourierRequestBubble>
+    );
+    if (segment.deferredTriggerProposal !== undefined) {
       return (
-        <CourierRequestBubble
-          blockId={blockId}
-          quotedBlockId={segment.id}
-          text={subject}
-        >
-          <RequestShell
-            readOnly={readOnly}
-            label={
-              kind === "Trigger" ? "Proposed trigger" : "Proposed connector"
-            }
-            kind={kind}
-            askedAt={segment.startedAt}
-            aside={null}
-            footer={footer}
-            settled={
-              verdict === null
-                ? null
-                : {
-                    ...outcomeLook(muted ? "skipped" : "answered"),
-                    verdict,
-                    subject,
-                    mono: false,
-                    at: null,
-                    answerLink: null,
-                    notice: null,
-                    facts: null,
-                  }
-            }
-          >
-            {body}
-          </RequestShell>
-        </CourierRequestBubble>
+        <DeferredTriggerProposal
+          key={itemKey}
+          blockId={segment.id}
+          proposal={segment.deferredTriggerProposal}
+          renderRequest={renderRequest}
+        />
       );
-    };
+    }
     if (segment.triggerProposal !== undefined) {
       return (
         <TriggerProposalLive
@@ -1024,6 +999,7 @@ function CourierTextItem({
         react={<CourierSendReactPicker blockId={segment.id} />}
         edit={null}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
+        rowId={liftedFrom === null ? messageId : null}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
           <CourierMessageDetailsButton
@@ -1830,7 +1806,10 @@ function AssistantMetaTooltip({
           )}
           <AssistantSpeedMetaRow meta={meta} />
           {meta.costUsd !== null && meta.costUsd > 0 ? (
-            <AssistantMetaRow label="Cost" value={formatUsd(meta.costUsd)} />
+            <AssistantMetaRow
+              label={meta.costEstimated ? "Est. cost" : "Cost"}
+              value={formatAssistantCost(meta.costUsd, meta.costEstimated)}
+            />
           ) : null}
         </>
       )}
@@ -1848,6 +1827,11 @@ function AssistantMetaTooltip({
       />
     </div>
   );
+}
+
+function formatAssistantCost(costUsd: number, estimated: boolean): string {
+  const formatted = formatUsd(costUsd);
+  return estimated && !formatted.startsWith("<") ? `~${formatted}` : formatted;
 }
 
 function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {
@@ -1978,6 +1962,43 @@ function AssistantStoppedSection({
   );
 }
 
+function assistantRunVerb(
+  runState: ChatMessageRunState,
+  waitingForRetirement: boolean,
+  runVerb: string | null,
+  messageId: string,
+): string {
+  if (runState === "stopping") return "Stopping";
+  if (waitingForRetirement) return "Waiting";
+  return runVerb ?? pickWorkingVerb(messageId);
+}
+
+function assistantRunTooltip(
+  meta: AssistantTurnMeta | null,
+  waitingForRetirement: boolean,
+): ReactNode {
+  if (meta === null) return RETIREMENT_HOLD_SHORT;
+  // No Timing on the pre-turn indicator: this row's `createdAt` is a
+  // synthetic list anchor ("newest row + 1ms"), not an instant the turn
+  // actually started at, and the live counter beside it already answers
+  // how long the turn has been going.
+  const metaTooltip = (
+    <AssistantMetaTooltip
+      meta={meta}
+      stopped={null}
+      startedAt={null}
+      completedAt={null}
+    />
+  );
+  if (!waitingForRetirement) return metaTooltip;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div>{RETIREMENT_HOLD_SHORT}</div>
+      {metaTooltip}
+    </div>
+  );
+}
+
 function AssistantRunIndicator({
   runState,
   createdAt,
@@ -1995,14 +2016,18 @@ function AssistantRunIndicator({
 }) {
   // The tile latches the send-seeded verb across the host row remount.
   const runVerb = use(WorkingVerbContext);
+  const retirementHeld = use(ChatRetirementHoldContext);
   // A bot's conversation draws no run indicator: the line above its message
   // box says the bot is working.
   const courierSkin = useCourierSkin();
   if (courierSkin) return null;
-  const verb =
-    runState === "stopping"
-      ? "Stopping"
-      : (runVerb ?? pickWorkingVerb(messageId));
+  const waitingForRetirement = runState !== "stopping" && retirementHeld;
+  const verb = assistantRunVerb(
+    runState,
+    waitingForRetirement,
+    runVerb,
+    messageId,
+  );
   const indicator = (
     <div
       data-testid="assistant-run-indicator"
@@ -2037,21 +2062,10 @@ function AssistantRunIndicator({
       />
     </div>
   );
-  if (meta === null) return indicator;
+  if (meta === null && !waitingForRetirement) return indicator;
   return (
     <TooltipWrapper
-      label={
-        // No Timing on the pre-turn indicator: this row's `createdAt` is a
-        // synthetic list anchor ("newest row + 1ms"), not an instant the turn
-        // actually started at, and the live counter beside it already answers
-        // how long the turn has been going.
-        <AssistantMetaTooltip
-          meta={meta}
-          stopped={null}
-          startedAt={null}
-          completedAt={null}
-        />
-      }
+      label={assistantRunTooltip(meta, waitingForRetirement)}
       side="top"
       align="start"
       sideOffset={6}
@@ -2288,6 +2302,7 @@ export function AssistantSegment({
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
           triggerProposal={segment.triggerProposal}
+          deferredTriggerProposal={segment.deferredTriggerProposal}
           sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           personNextSteps={

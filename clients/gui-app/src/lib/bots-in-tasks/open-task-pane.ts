@@ -5,10 +5,12 @@ import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
+import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
+import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { displayTitle } from "@/lib/display-title";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
@@ -40,27 +42,31 @@ export interface TaskChatOpen {
  * pane when the task has none.
  *
  * No-op when the task has no open header tab, or its session is not live.
- * Does not activate a different header tab.
+ * Does not activate a different header tab. `mobileTarget` is the phone's tile
+ * to open it in instead ({@link openInMobileTile}).
  */
-export function openThread(taskId: string, chatId: string): void {
+export function openThread(
+  taskId: string,
+  chatId: string,
+  mobileTarget: MobileTileOpenTarget | null,
+): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
   const chats = handle.store.getState().chats.byId;
   const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : undefined;
-  openInSidePane(
+  const node = taskChatTileRef({
     taskId,
-    taskChatTileRef({
-      taskId,
-      chatId,
-      name:
-        chat === undefined || chat.title.length === 0
-          ? NEW_THREAD_TITLE
-          : chat.title,
-      ownerHostId: chat === undefined ? null : chat.hostId,
-      ownerUserId: chat === undefined ? null : chat.userId,
-      sessionHostId: handle.hostId,
-    }),
-  );
+    chatId,
+    name:
+      chat === undefined || chat.title.length === 0
+        ? NEW_THREAD_TITLE
+        : chat.title,
+    ownerHostId: chat === undefined ? null : chat.hostId,
+    ownerUserId: chat === undefined ? null : chat.userId,
+    sessionHostId: handle.hostId,
+  });
+  if (openInMobileTile(taskId, node, mobileTarget)) return;
+  openInSidePane(taskId, node);
 }
 
 /** How long a created thread is waited on to reach the task's rows. */
@@ -232,6 +238,41 @@ function isTabOfChat(
 
 function knownOwnersAgree(left: string | null, right: string | null): boolean {
   return left === null || right === null || left === right;
+}
+
+/**
+ * Opens `node` in the phone's tile `mobileTarget` names, and says whether it
+ * did: only where two tiles fit, for a tile of `taskId` on screen. Otherwise
+ * it opens nothing, and the caller opens `node` in its own pane.
+ */
+export function openInMobileTile(
+  taskId: string,
+  node: EpicCanvasTileRef,
+  mobileTarget: MobileTileOpenTarget | null,
+): boolean {
+  const tabs = useEpicCanvasStore.getState();
+  if (
+    mobileTarget === null ||
+    tabs.activeTabId !== mobileTarget.tabId ||
+    tabs.tabsById[mobileTarget.tabId]?.epicId !== taskId ||
+    !readMobileTwoTilesFit()
+  ) {
+    return false;
+  }
+  openTileWithNavigation(
+    {
+      node,
+      target: { tabId: mobileTarget.tabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement: null,
+      dedupe: true,
+      source: "direct_ui",
+    },
+    readNestedFocusNavigation() ?? commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user", mobileTarget },
+  );
+  return true;
 }
 
 /**

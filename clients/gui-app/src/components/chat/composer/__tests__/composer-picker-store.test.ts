@@ -627,6 +627,17 @@ describe("composer picker store", () => {
     expect(store.getState().textOnly).toBe(false);
   });
 
+  it("keeps the current chat through close and reset", () => {
+    const store = createComposerPickerStore();
+    store.getState().setOwnChatId("chat-1");
+    open(store, "src", NOOP_COMMIT);
+
+    store.getState().close();
+    expect(store.getState().ownChatId).toBe("chat-1");
+    store.getState().reset();
+    expect(store.getState().ownChatId).toBe("chat-1");
+  });
+
   it("updateRange ignores no-op updates", () => {
     const store = createComposerPickerStore();
     open(store, "src", NOOP_COMMIT);

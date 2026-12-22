@@ -207,17 +207,18 @@ describe("provider-pack-map", () => {
     expect(packIdForHarness("non-existent-harness")).toBeNull();
   });
 
-  it("maps PROVIDERS_WITHOUT_BUNDLED_BINARY (hermes, commandcode, amp, cursor) to null", () => {
+  it("maps Amp to its managed pack and the remaining no-bundle providers to null", () => {
     expect([...PROVIDERS_WITHOUT_BUNDLED_BINARY_VALUES].sort()).toEqual([
-      "amp",
       "commandcode",
       "cursor",
       "hermes",
     ]);
-    expect(PROVIDERS_WITHOUT_BUNDLED_BINARY.size).toBe(4);
+    expect(PROVIDERS_WITHOUT_BUNDLED_BINARY.size).toBe(3);
     for (const id of PROVIDERS_WITHOUT_BUNDLED_BINARY_VALUES) {
       expect(PROVIDER_PACK_ID[id]).toBeNull();
     }
+    expect(PROVIDER_PACK_ID.amp).toBe("amp");
+    expect(packsForProvider("amp")).toEqual(["amp"]);
   });
 
   it("maps shared opencode / opencode2 pack helpers, claude-code -> claude, and antigravity personal vs team packs", () => {

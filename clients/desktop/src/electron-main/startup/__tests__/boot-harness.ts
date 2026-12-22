@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
@@ -33,6 +32,7 @@ const shell = vi.hoisted(() => ({
   nextWebContentsId: 1,
   quitCompleted: 0,
   quitRequests: 0,
+  connectorAttemptRegistrations: 0,
   installing: false,
   relocationMoves: 0,
   quitStayedOpen: 0,
@@ -186,6 +186,11 @@ vi.mock("../../app/jumplist-commands", () => ({
 vi.mock("../../auth/deep-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/deep-link")>()),
   registerDeepLinkHandling: () => undefined,
+}));
+vi.mock("../../ipc/connector-attempt-ipc", () => ({
+  registerConnectorAttemptIpc: () => {
+    shell.connectorAttemptRegistrations += 1;
+  },
 }));
 vi.mock("../../tray/tray", () => ({
   DesktopTrayController: class {},
@@ -560,6 +565,7 @@ vi.mock("../../auth/bearer-verifier", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/bearer-verifier")>()),
   createDesktopBearerVerifier: () => ({
     verify: () => Promise.resolve(null),
+    warm: () => Promise.resolve(),
   }),
 }));
 
@@ -606,9 +612,7 @@ export function invoke(
   return Promise.resolve(
     handler(
       {
-        sender: Object.assign(new EventEmitter(), {
-          id: window.webContents.id,
-        }),
+        sender: window.webContents,
         senderFrame: { parent: null },
       },
       ...args,
@@ -621,7 +625,6 @@ export const WORDS: UnsyncedEditsSnapshotEntry = {
   title: "Words no server has confirmed",
   queueSize: 3,
   isDirty: true,
-  workRevision: "words-1",
   unsyncable: false,
 };
 
@@ -645,6 +648,7 @@ export async function bootTwoWindows(
 ): Promise<Rig> {
   const { runDesktopStartup } = await import("../desktop-startup");
   await runDesktopStartup();
+  expect(shell.connectorAttemptRegistrations).toBe(1);
   const [first] = bootWindows();
   await invoke(RunnerHostInvoke.windowsRequestNew, first, null);
   const [windowA, windowB] = bootWindows();
@@ -661,6 +665,7 @@ export async function bootOneWindow(
 ): Promise<FakeRenderer> {
   const { runDesktopStartup } = await import("../desktop-startup");
   await runDesktopStartup();
+  expect(shell.connectorAttemptRegistrations).toBe(1);
   const [window] = bootWindows();
   const renderer = new FakeRenderer(window, invoke);
   await renderer.push(rows);
@@ -674,6 +679,7 @@ export async function bootOneWindow(
 export async function bootUnreadyWindow(): Promise<FakeRenderer> {
   const { runDesktopStartup } = await import("../desktop-startup");
   await runDesktopStartup();
+  expect(shell.connectorAttemptRegistrations).toBe(1);
   const [window] = bootWindows();
   return new FakeRenderer(window, invoke);
 }
@@ -795,6 +801,7 @@ export function useBootHarness(): void {
     shell.nextWebContentsId = 1;
     shell.quitCompleted = 0;
     shell.quitRequests = 0;
+    shell.connectorAttemptRegistrations = 0;
     shell.quitStayedOpen = 0;
     shell.installing = false;
     shell.relocationMoves = 0;

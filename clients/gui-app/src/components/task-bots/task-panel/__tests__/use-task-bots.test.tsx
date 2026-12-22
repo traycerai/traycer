@@ -41,8 +41,9 @@ import {
   NotificationIndicatorsContext,
 } from "@/components/notifications/notification-indicator-context";
 import {
+  __resetAgentActivityStoreForTests,
   __setHostAgentActivityStateForTests,
-  useAgentActivityStore,
+  getEpicAgentActivity,
 } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
@@ -63,6 +64,7 @@ import {
   useArchivedTaskBots,
   useFrontBotChatId,
   useInFrontOnCanvas,
+  useOpenTaskFailedCount,
   useOpenTaskAgentsOutsideBots,
   useOpenTaskBotAgents,
   useOpenTaskBots,
@@ -171,6 +173,7 @@ afterEach(() => {
   cleanup();
   disposeAllChatSessions();
   coolAllEpics();
+  __resetAgentActivityStoreForTests();
   __resetHostNotificationsStoreForTests();
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
 });
@@ -389,7 +392,6 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       useAppLocalNotificationsStore.getState().reset();
       useAppLocalNotificationsStore.getState().deactivateIdentity();
     });
-    useAgentActivityStore.getState().resetHost(HOST_A);
   });
 
   it("does not add per-task Map entries for empty tasks sharing the empty rows", () => {
@@ -701,6 +703,95 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     expect(secondBots()).toBe(cleared);
   });
 
+  it("ignores doing and awaiting reply changes but responds to working changes", () => {
+    const writeActivity = (
+      working: string[],
+      turn: string[],
+      awaitingReplies: string[],
+      doing: string,
+    ) => {
+      __setHostAgentActivityStateForTests(
+        HOST_A,
+        {
+          [EPIC_ID]: {
+            working,
+            turn,
+            awaitingReplies,
+            doing: { [CHAT_ID]: doing },
+          },
+        },
+        "local",
+        null,
+      );
+    };
+    writeActivity([CHAT_ID], [CHAT_ID], [], "Starting");
+    const task = renderTask([bot(CHAT_ID, HOST_A)]);
+    const bots = task.bots();
+
+    act(() => {
+      writeActivity([CHAT_ID], [CHAT_ID], [], "Reading");
+    });
+    expect(task.bots()).toBe(bots);
+
+    act(() => {
+      writeActivity([CHAT_ID], [CHAT_ID], [CHAT_ID], "Reading");
+    });
+    expect(task.bots()).toBe(bots);
+
+    act(() => {
+      writeActivity([], [], [CHAT_ID], "");
+    });
+    expect(task.stateOf(CHAT_ID).activity).toBe("idle");
+  });
+
+  it("shares merged activity and summaries while two hosts report the same runs", () => {
+    const frame = (
+      hostId: string,
+      working: string[],
+      otherTaskAgent: string,
+      awaitingReplies: string[],
+    ) => {
+      act(() => {
+        __setHostAgentActivityStateForTests(
+          hostId,
+          {
+            [EPIC_ID]: { working, turn: working, awaitingReplies },
+            "another-task": { working: [otherTaskAgent], turn: [] },
+          },
+          "local",
+          null,
+        );
+      });
+    };
+    frame(HOST_A, [CHAT_ID], "other-a", []);
+    frame(HOST_B, [OTHER_BOT_ID], "other-b", []);
+    const task = renderTask([bot(CHAT_ID, HOST_A), bot(OTHER_BOT_ID, HOST_B)]);
+    const bots = task.bots();
+    const merged = getEpicAgentActivity(EPIC_ID);
+    expect(merged.working).toEqual(new Set([CHAT_ID, OTHER_BOT_ID]));
+
+    frame(HOST_A, [CHAT_ID], "changed-a", []);
+    expect(getEpicAgentActivity(EPIC_ID)).toBe(merged);
+    expect(task.bots()).toBe(bots);
+    frame(HOST_B, [OTHER_BOT_ID], "changed-b", []);
+    expect(getEpicAgentActivity(EPIC_ID)).toBe(merged);
+    expect(task.bots()).toBe(bots);
+
+    frame(HOST_A, [CHAT_ID, OTHER_BOT_ID], "changed-a", []);
+    expect(getEpicAgentActivity(EPIC_ID)).toBe(merged);
+    expect(task.bots()).toBe(bots);
+    frame(HOST_B, [OTHER_BOT_ID], "changed-b", [OTHER_BOT_ID]);
+    const waiting = getEpicAgentActivity(EPIC_ID);
+    expect(waiting.awaitingReplies?.has(OTHER_BOT_ID)).toBe(true);
+    expect(waiting.working).toBe(merged.working);
+    expect(waiting.turn).toBe(merged.turn);
+    expect(task.bots()).toBe(bots);
+
+    frame(HOST_A, [], "changed-a", []);
+    expect(task.stateOf(CHAT_ID).activity).toBe("idle");
+    expect(task.stateOf(OTHER_BOT_ID).activity).toBe("working");
+  });
+
   it("does not, once that failure is read", () => {
     const { stateOf } = renderTask([bot(CHAT_ID, HOST_A)]);
     answer([
@@ -753,8 +844,8 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     });
   });
 
-  it("reads Failed for an unread failed turn of one of the bot's threads", () => {
-    const { stateOf } = renderTask([
+  it("keeps Failed for an unread failed turn of a thread on the thread, while keeping the task failed", () => {
+    const { bots, handle, stateOf } = renderTask([
       bot(CHAT_ID, HOST_A),
       chatProjection(THREAD_ID, {
         title: "A thread",
@@ -777,8 +868,25 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     expect(stateOf(CHAT_ID)).toMatchObject({
       activity: "idle",
       needsYou: null,
-      failed: true,
+      failed: false,
     });
+    expect(bots()[0].threads[0]).toMatchObject({
+      failed: true,
+      failedHostIds: [HOST_A],
+    });
+    const { result: taskFailedCount } = renderHook(
+      () => useOpenTaskFailedCount(EPIC_ID),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <NotificationIndicatorsContext.Provider value={indicators}>
+            <EpicSessionContext.Provider value={handle}>
+              {props.children}
+            </EpicSessionContext.Provider>
+          </NotificationIndicatorsContext.Provider>
+        ),
+      },
+    );
+    expect(taskFailedCount.current).toBe(1);
   });
 
   it("reads Working and Failed together while a newer turn runs", () => {

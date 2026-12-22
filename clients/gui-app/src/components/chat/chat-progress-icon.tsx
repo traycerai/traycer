@@ -10,7 +10,9 @@ import type { IndicatorRunningKind } from "@/components/notifications/notificati
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import { useAgentActivityCoverage } from "@/stores/agent-activity-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -19,6 +21,17 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { RETIREMENT_HOLD_SHORT } from "@/components/chat/composer/chat-retirement-hold-context";
+/**
+ * Optional rolled-up status from child workers of this chat (e.g. a thread
+ * tab reflecting a worker spawned under it), merged with the chat's own live
+ * activity and notification indicators.
+ */
+export interface ChatProgressRollup {
+  readonly activity: "working" | "waiting" | "idle";
+  readonly needsYou: NeedsYouReason | null;
+  readonly failed: boolean;
+}
+
 interface ChatProgressIconProps {
   readonly epicId: string;
   readonly chatId: string;
@@ -40,6 +53,19 @@ interface ChatProgressIconProps {
    * when no notification status, running state, or read-only lock replaces it.
    */
   readonly defaultIcon: ReactNode | undefined;
+  /** Optional rolled-up status from child workers under this chat. */
+  readonly rollup?: ChatProgressRollup | null;
+  /**
+   * When `false`, withholds live running, notification, and rolled-up status
+   * indicators and draws only the resting/read-only icon. Defaults to `true`.
+   */
+  readonly liveStatusAllowed?: boolean;
+  /**
+   * `glyph`: the status glyph in the icon's slot, the resting icon when
+   * nothing holds. `dot`: the status as a dot after a title, and nothing at
+   * rest, where the tab's own icon says the rest.
+   */
+  readonly presentation: "glyph" | "dot";
 }
 
 export function ChatProgressIcon(props: ChatProgressIconProps) {
@@ -86,6 +112,7 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
     },
     props.hostId,
   );
+  const liveStatusAllowed = props.liveStatusAllowed ?? true;
   if (handle === null) {
     return (
       <ChatProgressPresentation
@@ -102,6 +129,9 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
         mutedClassName={props.mutedClassName}
         testId={props.testId}
         defaultIcon={props.defaultIcon}
+        rollup={props.rollup ?? null}
+        liveStatusAllowed={liveStatusAllowed}
+        presentation={props.presentation}
       />
     );
   }
@@ -115,6 +145,9 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
       testId={props.testId}
       subjectId={props.chatId}
       defaultIcon={props.defaultIcon}
+      rollup={props.rollup ?? null}
+      liveStatusAllowed={liveStatusAllowed}
+      presentation={props.presentation}
     />
   );
 }
@@ -128,6 +161,9 @@ function ChatProgressIconWithHandle(props: {
   readonly testId: string;
   readonly subjectId: string;
   readonly defaultIcon: ReactNode | undefined;
+  readonly rollup: ChatProgressRollup | null;
+  readonly liveStatusAllowed: boolean;
+  readonly presentation: "glyph" | "dot";
 }) {
   // `useStore(api, selector)` instead of `props.handle.store(...)`: the
   // bound-store call form isn't recognizable as a hook to the React Compiler,
@@ -167,8 +203,48 @@ function ChatProgressIconWithHandle(props: {
       mutedClassName={props.mutedClassName}
       testId={props.testId}
       defaultIcon={props.defaultIcon}
+      rollup={props.rollup}
+      liveStatusAllowed={props.liveStatusAllowed}
+      presentation={props.presentation}
     />
   );
+}
+
+function mergeChatProgressRollup(
+  indicatorState: NotificationIndicatorState,
+  running: IndicatorRunningKind,
+  rollup: ChatProgressRollup | null,
+): {
+  readonly indicatorState: NotificationIndicatorState;
+  readonly running: IndicatorRunningKind;
+} {
+  if (rollup === null) {
+    return { indicatorState, running };
+  }
+  const mergedIndicator: NotificationIndicatorState = {
+    ...indicatorState,
+    unreadFailure: indicatorState.unreadFailure || rollup.failed,
+    unreadNonTerminalFailure:
+      hasUnreadNonTerminalFailure(indicatorState) || rollup.failed,
+    pendingInterview:
+      indicatorState.pendingInterview || rollup.needsYou === "reply",
+    pendingApproval:
+      indicatorState.pendingApproval ||
+      rollup.needsYou === "approval" ||
+      rollup.needsYou === "secret",
+    unreadDone:
+      indicatorState.unreadDone &&
+      !rollup.failed &&
+      rollup.needsYou === null &&
+      rollup.activity === "idle",
+  };
+  let mergedRunning: IndicatorRunningKind = running;
+  if (rollup.activity === "working") {
+    mergedRunning = "turn";
+  } else if (rollup.activity === "waiting" && mergedRunning === false) {
+    mergedRunning = "background";
+  }
+  return { indicatorState: mergedIndicator, running: mergedRunning };
 }
 
 function ChatProgressPresentation(props: {
@@ -182,10 +258,15 @@ function ChatProgressPresentation(props: {
   readonly mutedClassName: string;
   readonly testId: string;
   readonly defaultIcon: ReactNode | undefined;
+  readonly rollup: ChatProgressRollup | null;
+  readonly liveStatusAllowed: boolean;
+  readonly presentation: "glyph" | "dot";
 }) {
   const icon = useChatIconDisplay(props.className, props.mutedClassName);
   let idleIcon: ReactNode;
-  if (props.isReadOnly) {
+  if (props.presentation === "dot") {
+    idleIcon = null;
+  } else if (props.isReadOnly) {
     idleIcon = (
       <ReadOnlyChatIcon
         chatId={props.subjectId}
@@ -200,22 +281,38 @@ function ChatProgressPresentation(props: {
       <EPIC_NODE_ICONS.chat className={icon.className} style={icon.style} />
     );
   }
+  if (!props.liveStatusAllowed) {
+    return idleIcon;
+  }
+  const merged = mergeChatProgressRollup(
+    props.indicatorState,
+    props.running,
+    props.rollup,
+  );
   return (
     <NotificationIndicatorIcon
-      state={props.indicatorState}
-      running={props.running}
+      state={merged.indicatorState}
+      running={merged.running}
       activityCoverage={props.activityCoverage}
       subjectId={props.subjectId}
       testIdPrefix={props.testId}
-      className={icon.className}
-      style={icon.style}
-      runningTitle={
-        props.retirementHeld ? RETIREMENT_HOLD_SHORT : "Agent in progress"
-      }
+      // A dot keeps to its 8px slot and takes no chat tint.
+      className={props.presentation === "dot" ? "size-2" : icon.className}
+      style={props.presentation === "dot" ? undefined : icon.style}
+      runningTitle={runningTitleOf(props.retirementHeld, props.presentation)}
       defaultIcon={idleIcon}
       agentSurface="gui"
+      presentation={props.presentation}
     />
   );
+}
+
+function runningTitleOf(
+  retirementHeld: boolean,
+  presentation: "glyph" | "dot",
+): string {
+  if (retirementHeld) return RETIREMENT_HOLD_SHORT;
+  return presentation === "dot" ? "Running" : "Agent in progress";
 }
 
 /** The lock a chat shows the person who cannot write in it, naming its kind. */

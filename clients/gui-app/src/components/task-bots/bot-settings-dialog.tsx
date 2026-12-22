@@ -16,6 +16,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
+import { BotPrivacyField } from "@/components/task-bots/bot-privacy";
 import {
   useBotMentions,
   type BotMentionsForm,
@@ -1007,6 +1008,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
                 mascot={mascot}
                 disabled={ownLocked || !appearanceSupported}
                 onChange={setMascot}
+              />
+              <BotPrivacyField
+                epicId={epicId}
+                chat={chat}
+                canEditTask={canEditTask}
               />
               <BotSkillsField taskId={epicId} chatId={chat.id} />
             </div>

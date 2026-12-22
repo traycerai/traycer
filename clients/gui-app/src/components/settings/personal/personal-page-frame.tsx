@@ -44,7 +44,7 @@ import {
   type CloudConfigurationTarget,
 } from "@/components/settings/environment/configuration-source-boundary";
 import { hostRunsPersonal } from "@/components/settings/environment/environment-picker-model";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -207,14 +207,7 @@ function PersonalSourceFrame(props: {
 }): ReactNode {
   const runs = useWindowHostRunsPersonal();
   if (runs === null) {
-    return (
-      <AgentSpinningDots
-        className={undefined}
-        testId="personal-source-loading"
-        variant={undefined}
-        tone="muted"
-      />
-    );
+    return <SettingsPageLoading testId="personal-source-loading" />;
   }
   if (runs) {
     return (

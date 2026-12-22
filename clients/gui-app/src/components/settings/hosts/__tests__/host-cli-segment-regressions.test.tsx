@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -361,7 +362,7 @@ describe("HostCliSegment regressions", () => {
     await user.click(screen.getByRole("button", { name: "Add custom path" }));
     const input = screen.getByLabelText("Custom path");
     await user.type(input, "/opt/claude");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: /^Save for / }));
     await waitFor(() => {
       expect(pathWrites(harness)).toHaveLength(1);
     });
@@ -402,7 +403,7 @@ describe("HostCliSegment regressions", () => {
     await user.type(input, "/opt/");
     view.rerender(<HostCliSegment {...cliProps} overrides={[refreshed]} />);
     await user.type(input, "draft");
-    const save = screen.getByRole("button", { name: "Save" });
+    const save = screen.getByRole("button", { name: /^Save for / });
     await user.click(save);
     await screen.findByText(/Changed by another member/);
     expect(input).toHaveProperty("value", "/opt/draft");
@@ -573,7 +574,7 @@ describe("HostCliSegment regressions", () => {
     expect(screen.getByTestId("host-cli-version-check-offline")).toBeTruthy();
     expect(harness.paramsOf("providers.detectVersion")).toEqual([]);
     vi.useRealTimers();
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Save for / }));
     expect(await screen.findByText(/no longer have access/)).toBeTruthy();
     expect(screen.getByLabelText("Custom path")).toHaveProperty(
       "value",
@@ -614,7 +615,7 @@ describe("HostCliSegment regressions", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));
     const input = screen.getByLabelText("Custom path");
-    const save = screen.getByRole("button", { name: "Save" });
+    const save = screen.getByRole("button", { name: /^Save for / });
     const awaitDetectedVersion = async (): Promise<void> => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(250);
@@ -744,6 +745,7 @@ describe("HostCliSegment regressions", () => {
     });
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId={PERSONAL_ENVIRONMENT_ID}
         hostId={NEXT_HOST_ID}
         canEdit
@@ -815,9 +817,19 @@ describe("HostCliSegment regressions", () => {
     render(<HostCliSegment {...cliProps} overrides={[row]} />, {
       wrapper: harness.Wrapper,
     });
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Use Acme's value" }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Use default" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Use the Acme default?",
+    });
+    expect(within(dialog).getByTestId("use-default-current").textContent).toBe(
+      "/opt/first",
+    );
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Use the managed Claude Code CLI on Alpha",
+      }),
+    );
     await screen.findByText(/no longer have access/);
     expect(
       harness.cloudRequests
@@ -854,9 +866,16 @@ describe("HostCliSegment regressions", () => {
         text: JSON.stringify({ code: "revision_conflict", current: row }),
       }),
     );
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Use Acme's value" }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Use default" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Use the Acme default?",
+    });
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Use the managed Claude Code CLI on Alpha",
+      }),
+    );
     expect((await screen.findByRole("status")).textContent).toBe(
       "Changed by another member a moment ago",
     );
@@ -961,7 +980,7 @@ describe("HostCliSegment regressions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));
     const input = screen.getByLabelText("Custom path");
     fireEvent.change(input, { target: { value: path } });
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: /^Save for / })).toHaveProperty(
       "disabled",
       false,
     );
@@ -978,7 +997,7 @@ describe("HostCliSegment regressions", () => {
       screen.getByTestId("host-provider-menu-trigger").textContent,
     ).toContain("Grok");
     vi.useRealTimers();
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Save for / }));
     await waitFor(() =>
       expect(screen.queryByLabelText("Custom path")).toBeNull(),
     );
@@ -1186,6 +1205,7 @@ function ProvidersQueueHarness(props: {
               }}
             >
               <HostProvidersTab
+                layout="menu"
                 environmentId={PERSONAL_ENVIRONMENT_ID}
                 hostId={hostId}
                 canEdit

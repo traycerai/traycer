@@ -206,19 +206,28 @@ export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
     (state) => state.chatRecordStarters,
     EMPTY_CHAT_RECORD_STARTERS,
   );
-  return useMemo(() => {
-    const cached = rowsByChats.get(chats);
-    if (cached !== undefined && cached.starters === starters) {
-      return cached.rows;
-    }
-    const rows: TaskChatRow[] = [];
-    for (const id of chats.allIds) {
-      if (!Object.hasOwn(chats.byId, id)) continue;
-      rows.push(taskChatRowOf(chats.byId[id], starters));
-    }
-    rowsByChats.set(chats, { starters, rows });
-    return rows;
-  }, [chats, starters]);
+  return useMemo(() => taskChatRows(chats, starters), [chats, starters]);
+}
+
+/**
+ * A task's `chats` as rows, its starters read from `starters`: the same rows
+ * for the same slices, whoever reads them.
+ */
+export function taskChatRows(
+  chats: ChatsSlice,
+  starters: Readonly<Record<string, string>>,
+): ReadonlyArray<TaskChatRow> {
+  const cached = rowsByChats.get(chats);
+  if (cached !== undefined && cached.starters === starters) {
+    return cached.rows;
+  }
+  const rows: TaskChatRow[] = [];
+  for (const id of chats.allIds) {
+    if (!Object.hasOwn(chats.byId, id)) continue;
+    rows.push(taskChatRowOf(chats.byId[id], starters));
+  }
+  rowsByChats.set(chats, { starters, rows });
+  return rows;
 }
 
 /** Starts each thread among `bots` this device has not met yet as read. */
@@ -324,15 +333,21 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
 }
 
 /**
- * How many of the open task's bots show an unread failure, as their rows read
- * it: a bot whose own chat, a thread or a worker it lists failed
- * (`TaskBotState.failed`, the same value the bot row's Failed shows). Reads
- * without meeting the task's threads, so a row that only shows the task
- * leaves its threads unread.
+ * How many of the open task's conversations (bots and their threads) show an
+ * unread failure, as their rows read it: a bot whose own chat or direct worker
+ * failed (`TaskBotState.failed`), plus each thread whose own chat or worker
+ * failed (`TaskThreadSummary.failed`). Reads without meeting the task's
+ * threads, so a row that only shows the task leaves its threads unread.
  */
 export function useOpenTaskFailedCount(epicId: string): number {
-  return useOpenTaskBotSummaries(epicId).filter((bot) => bot.state.failed)
-    .length;
+  let count = 0;
+  for (const bot of useOpenTaskBotSummaries(epicId)) {
+    if (bot.state.failed) count += 1;
+    for (const thread of bot.threads) {
+      if (thread.failed) count += 1;
+    }
+  }
+  return count;
 }
 
 /**

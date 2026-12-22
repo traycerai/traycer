@@ -107,7 +107,7 @@ describe("proposalCardView", () => {
     expect(
       view({
         services: success([
-          row("github", part("connected"), part("connected")),
+          row("sentry", part("connected"), part("connected")),
         ]),
       }),
     ).toEqual({ kind: "hidden" });
@@ -187,9 +187,65 @@ describe("proposalCardView", () => {
     ).toEqual({ kind: "connected", name: "Slack" });
     expect(
       view({
-        catalogueId: "github",
-        services: success([row("github", part("connected"), null)]),
+        catalogueId: "linear",
+        services: success([row("linear", part("connected"), null)]),
       }),
-    ).toEqual({ kind: "connected", name: "GitHub" });
+    ).toEqual({ kind: "connected", name: "Linear" });
+  });
+
+  describe("GitHub", () => {
+    // A native row carries its accounts; the released shape has none.
+    function nativeGithub(
+      events: ProposalConnectorPart,
+    ): ProposalListedConnector {
+      const native = {
+        catalogueId: "github",
+        tools: null,
+        events,
+        github: { accounts: [] },
+      };
+      return native;
+    }
+
+    it("is dismiss-only on the released shape, whatever its tools and events say", () => {
+      for (const events of [null, part("connected"), part("disconnected")]) {
+        for (const tools of [part("connected"), part("disconnected")]) {
+          expect(
+            view({
+              catalogueId: "github",
+              services: success([row("github", tools, events)]),
+            }),
+          ).toEqual({ kind: "dismiss-only", name: "GitHub" });
+        }
+      }
+    });
+
+    it("shows connected from an aggregate connected native row", () => {
+      expect(
+        view({
+          catalogueId: "github",
+          services: success([nativeGithub(part("connected"))]),
+        }),
+      ).toEqual({ kind: "connected", name: "GitHub" });
+    });
+
+    it.each(["disconnected", "awaiting_approval"])(
+      "offers connect from a %s native row, as ready as the caller says",
+      (status) => {
+        for (const connectReady of [true, false]) {
+          expect(
+            view({
+              catalogueId: "github",
+              connectReady,
+              services: success([nativeGithub(part(status))]),
+            }),
+          ).toEqual({
+            kind: "connect",
+            name: "GitHub",
+            connectEnabled: connectReady,
+          });
+        }
+      },
+    );
   });
 });

@@ -197,8 +197,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 29 removes the root-state transfer calls and direct root mutations,
  * scopes endpoint-change refresh requests to refused task lanes, and carries
  * the status stream's own handshake evidence.
+ *
+ * Version 30 adds the remote archive confirmation variant. A v29 worker
+ * would dispatch it as a confirmed removal.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 29;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 30;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -616,6 +619,11 @@ export type WorkerToMainEvent =
 /** Renderer-confirmed results of this person's own writes, apart from the host stream's deltas. */
 export type ConfirmedChatMutation =
   | { readonly kind: "upsert"; readonly record: CompatibleChatRecordSummary }
+  | {
+      readonly kind: "remote-archive";
+      readonly record: CompatibleChatRecordSummary;
+      readonly viewerListFailed?: true;
+    }
   | {
       readonly kind: "remove";
       readonly ownerUserId: string;

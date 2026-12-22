@@ -1,8 +1,10 @@
+import type { GithubChoice } from "@/hooks/environment/use-github-connect";
 import { ChatViewerContext } from "../chat-status-capabilities";
 import { createContext, useContext } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { BotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import type { WaitingTriggers } from "@/stores/chats/waiting-triggers";
 
 export interface ConnectRequest {
   readonly blockId: string;
@@ -11,13 +13,23 @@ export interface ConnectRequest {
   readonly viewer: BotConnectorViewer;
 }
 
+export interface ProposalConfirmation {
+  /** Null when the account was no longer offered on return. */
+  readonly installKey: string | null;
+  readonly github: GithubChoice | null;
+  readonly environmentId: string;
+}
+
 export interface TriggerProposalSession {
   readonly bot: ConnectorBotKey;
   readonly hostId: string;
+  readonly waitingTriggers?: WaitingTriggers | undefined;
   readonly canEdit: boolean;
   readonly connecting: boolean;
   readonly connect: (request: ConnectRequest) => void;
-  readonly confirmation: (request: ConnectRequest) => readonly string[] | null;
+  readonly confirmation: (
+    request: ConnectRequest,
+  ) => ProposalConfirmation | null;
 }
 
 export const TriggerProposalContext =

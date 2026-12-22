@@ -46,10 +46,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
@@ -83,7 +80,6 @@ const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
   providers: [] as ReadonlyArray<ProviderCliState>,
   catalogue: undefined as SandboxCatalogue | undefined,
-  sandboxes: [] as ReadonlyArray<SandboxSummary>,
   /** The host the chat's tab is bound to. */
   tabHostId: "host-local",
   /** This renderer's own host id; `null` where it knows no local host. */
@@ -169,9 +165,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: { sandboxes: answers.sandboxes },
-  }),
+  useSandboxRow: () => undefined,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: () => null }),
@@ -493,7 +487,6 @@ beforeEach(() => {
   queryClient = new QueryClient();
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
-  answers.sandboxes = [];
   answers.tabHostId = "host-local";
   answers.localHostId = null;
   answers.document = null;

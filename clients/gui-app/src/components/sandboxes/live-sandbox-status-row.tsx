@@ -45,6 +45,7 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
+  suspendTarget,
   useSandboxOperation,
   type SandboxRowOperation,
   type SandboxRowVerb,
@@ -132,6 +133,7 @@ export function LiveSandboxStatusRow(
       notice={
         notice === null ? null : (
           <SandboxCardNotice
+            canSuspend={offer.rest === "suspend"}
             summary={summary}
             operation={notice}
             onConfirm={dialog.set}
@@ -354,6 +356,7 @@ function SandboxStatusRowButtons(props: {
 /** The card's notice, with the line and remedies every sandbox surface shows. */
 function SandboxCardNotice(props: {
   readonly summary: SandboxSummary;
+  readonly canSuspend: boolean;
   readonly operation: SandboxRowOperation;
   /** Opens the card's confirmation, which a pod's Retry asks again in. */
   readonly onConfirm: (dialog: "stop" | "destroy") => void;
@@ -367,6 +370,7 @@ function SandboxCardNotice(props: {
   const destroy = useSandboxDestroy(summary);
   return (
     <SandboxOperationFailure
+      suspendTarget={suspendTarget(summary, props.canSuspend)}
       sandboxId={summary.id}
       name={summary.displayName}
       configuration={configuration ?? undefined}

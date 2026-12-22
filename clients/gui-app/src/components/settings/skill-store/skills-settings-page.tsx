@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
-import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
 import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -156,12 +155,7 @@ function PersonalSkillsPendingOrFailed(props: {
           onRetry={props.personal.retry}
         />
       ) : (
-        <AgentSpinningDots
-          className={undefined}
-          testId="skills-page-loading"
-          variant={undefined}
-          tone="muted"
-        />
+        <SettingsPageLoading testId="skills-page-loading" />
       )}
     </SkillsPageShell>
   );
@@ -214,11 +208,6 @@ function PickedSkillsPage(props: {
         pick={props.pick}
         canAdd={canAdd}
         adding={adding}
-        teamHandle={
-          canAdd && !environment.personal
-            ? (descriptor.providerHandle ?? null)
-            : null
-        }
         onAdd={() => setAddingIn(environmentId)}
         onCloseAdd={() => setAddingIn(null)}
       />
@@ -230,7 +219,6 @@ function PickedSkillsPageShell(props: {
   readonly pick: SkillsPick;
   readonly canAdd: boolean;
   readonly adding: boolean;
-  readonly teamHandle: string | null;
   readonly onAdd: () => void;
   readonly onCloseAdd: () => void;
 }): ReactNode {
@@ -239,35 +227,7 @@ function PickedSkillsPageShell(props: {
   return (
     <SkillsPageShell
       description={reachLine}
-      actions={
-        <div className="flex items-center gap-2">
-          {props.pick.kind === "environment" ? (
-            <SetForOneHostButton
-              tab="providers"
-              providerId={null}
-              segment="skills"
-              focusKey={null}
-              returnTo={{
-                section: "skills",
-                label: "Skills",
-                providerId: null,
-              }}
-              scope={{
-                kinds: ["skill_provider_toggle", "host_skill"],
-                exactKey: null,
-                keyPrefix: null,
-                keys: null,
-                envOs: null,
-              }}
-              hostFilterLabel="Skills"
-              providerOff={false}
-              providerDisplayName={null}
-              selectedOs="any"
-            />
-          ) : null}
-          <AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />
-        </div>
-      }
+      actions={<AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />}
     >
       {props.pick.kind === "bot" ? (
         // Each pick, whoever stored it, is compared with a read made after
@@ -292,11 +252,7 @@ function PickedSkillsPageShell(props: {
         onChangeNewSkills={() => newSkillsControlRef.current?.open()}
       />
       {props.adding ? (
-        <AddSkillDialog
-          pick={props.pick}
-          teamHandle={props.teamHandle}
-          onClose={props.onCloseAdd}
-        />
+        <AddSkillDialog pick={props.pick} onClose={props.onCloseAdd} />
       ) : null}
     </SkillsPageShell>
   );

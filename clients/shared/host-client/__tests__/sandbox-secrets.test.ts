@@ -94,7 +94,7 @@ describe("fetchSandboxGrantsViaHttp", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({
         method: "GET",
         headers: {
@@ -113,7 +113,7 @@ describe("fetchSandboxGrantsViaHttp", () => {
     await fetchSandboxGrantsViaHttp(`${BASE}/`, BEARER, ENV_ID, HOST_ID);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -124,7 +124,7 @@ describe("fetchSandboxGrantsViaHttp", () => {
     await fetchSandboxGrantsViaHttp(`${BASE}/gateway`, BEARER, ENV_ID, HOST_ID);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      `${BASE}/gateway/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/gateway/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -343,7 +343,7 @@ describe("an environment id of null (Personal)", () => {
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      `${BASE}/api/v3/environments/${PERSONAL_ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/api/v3/environments/${PERSONAL_ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({ method: "GET" }),
     );
   });

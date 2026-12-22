@@ -1,5 +1,4 @@
 import {
-  openConnectorAuthorization,
   connectorHandOver,
   ALL_METHODS,
   OWNED_MCP_SECRET,
@@ -18,7 +17,6 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { notifyManager } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -28,8 +26,8 @@ import {
   CONNECTOR_CATALOGUE,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
 } from "@traycer/protocol/environment/connector-catalogue";
-import { HOST_METHOD_POLL_TABLE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
@@ -44,10 +42,26 @@ import {
   serviceOnlyCases,
   SELECTED_TOOLS_SERVER_ID,
   CONNECTOR_SERVICES_PATH,
-  GITHUB_ACTION_SNAPSHOT,
+  TOOLS_ACTION_SNAPSHOT,
   EMPTY_ACTION_SNAPSHOT,
+  githubAccount,
+  githubRow,
+  managedGithubServer,
 } from "./environment-connectors-support";
+import {
+  WIRE_LAUNCH_NONCE,
+  connectorReturnSteps,
+  mountConnectorReturns,
+  wireRefusal,
+  type ConnectorReturnWire,
+  type ConnectorReturnWireOptions,
+} from "./connector-return-runtime-test-support";
 
+const BASE = "/api/v3/environments/env-a";
+const BROWSER_SIGN_IN_UNAVAILABLE =
+  "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
+const REVISION_CONFLICT_LINE =
+  "This connector changed. Refresh Connectors and try again.";
 const CREATED_ACTION_SNAPSHOT = {
   tools: {
     serverId: SELECTED_TOOLS_SERVER_ID,
@@ -55,43 +69,83 @@ const CREATED_ACTION_SNAPSHOT = {
   },
   install: null,
 } as const;
-const BROWSER_SIGN_IN_UNAVAILABLE =
-  "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
 
-/** The snapshot of a disconnected GitHub row: its created server's, or the absence. */
-function disconnectedSnapshot(created: boolean) {
-  if (created) return CREATED_ACTION_SNAPSHOT;
-  return EMPTY_ACTION_SNAPSHOT;
+/** The tools server's snapshot, with the events install once that part is connected. */
+function linearActionSnapshot(eventsConnected: boolean) {
+  return {
+    tools: TOOLS_ACTION_SNAPSHOT.tools,
+    install: eventsConnected
+      ? {
+          installKey: LINEAR_INSTALL_ID,
+          ownershipGeneration: "44444444-4444-4444-8444-444444444444",
+          credentialRevision: 1,
+        }
+      : null,
+  };
 }
 
+/** Where in the request log a request first appears, so two can be ordered. */
+function requestIndex(
+  harness: TeamPageHarness,
+  method: string,
+  path: string,
+): number {
+  return harness.cloudRequests.findIndex(
+    (request) =>
+      request.method === method && new URL(request.url).pathname === path,
+  );
+}
+
+function postPaths(harness: TeamPageHarness): string[] {
+  return harness.cloudRequests
+    .filter((request) => request.method === "POST")
+    .map((request) => new URL(request.url).pathname);
+}
+
+const LINEAR_INSTALL_ID = "33333333-3333-4333-8333-333333333333";
+
+/** Linear's row: a tools server and an events install, each connected or not. */
 function combinedConnectorAnswer(
   toolsStatus: "connected" | "disconnected",
   eventsStatus: "connected" | "disconnected",
 ) {
+  const eventsConnected = eventsStatus === "connected";
   return {
     connectors: [
       {
-        catalogueId: "github",
+        catalogueId: "linear",
         tools: {
           status: toolsStatus,
           serverId: SELECTED_TOOLS_SERVER_ID,
         },
         events: {
-          kind: "managed_elsewhere",
           status: eventsStatus,
-          installs: [],
+          installs: eventsConnected
+            ? [
+                {
+                  id: LINEAR_INSTALL_ID,
+                  environmentId: "env-a",
+                  provider: "linear",
+                  vendorAccountId: null,
+                  vendorAccountLabel: null,
+                  botAddress: null,
+                  status: "connected",
+                  statusReason: null,
+                },
+              ]
+            : [],
         },
-        actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+        actionSnapshot: linearActionSnapshot(eventsConnected),
       },
     ],
   };
 }
 
-function disconnectedGithubServiceAnswer() {
+function disconnectedToolsServiceAnswer(catalogueId: string) {
   return {
     connectors: [
       {
-        catalogueId: "github",
+        catalogueId,
         tools: { status: "disconnected", serverId: null },
         events: null,
         actionSnapshot: EMPTY_ACTION_SNAPSHOT,
@@ -100,10 +154,13 @@ function disconnectedGithubServiceAnswer() {
   } as const;
 }
 
-function exposeDisconnectedGithubService(harness: TeamPageHarness): void {
+function exposeDisconnectedToolsService(
+  harness: TeamPageHarness,
+  catalogueId: string,
+): void {
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
     status: 200,
-    text: JSON.stringify(disconnectedGithubServiceAnswer()),
+    text: JSON.stringify(disconnectedToolsServiceAnswer(catalogueId)),
   }));
 }
 
@@ -225,10 +282,10 @@ describe("Unified catalogue service rows", () => {
     async ({ toolsStatus, eventsStatus, connected }) => {
       negotiateMethods(ALL_METHODS);
       const entry = CONNECTOR_CATALOGUE.find(
-        (candidate) => candidate.id === "github",
+        (candidate) => candidate.id === "linear",
       );
       if (entry === undefined)
-        throw new Error("GitHub is missing from the catalogue.");
+        throw new Error("Linear is missing from the catalogue.");
 
       const selected = declaredServer({
         serverId: SELECTED_TOOLS_SERVER_ID,
@@ -242,8 +299,8 @@ describe("Unified catalogue service rows", () => {
         },
       });
       const sameUrlCustom = declaredServer({
-        serverId: "srv-custom-github-copy",
-        name: "Work GitHub custom",
+        serverId: "srv-custom-linear-copy",
+        name: "Work Linear custom",
         url: entry.url,
         credential: {
           kind: "oauth",
@@ -289,7 +346,7 @@ describe("Unified catalogue service rows", () => {
       const selectedListItem = selectedRow.closest("li");
       if (selectedListItem === null)
         throw new Error("The selected catalogue server row was not rendered.");
-      const customRow = serverRow("Work GitHub custom");
+      const customRow = serverRow("Work Linear custom");
 
       expect(
         within(selectedListItem).getByRole("button", {
@@ -323,10 +380,10 @@ describe("Unified catalogue service rows", () => {
   it("hides cached MCP and custom rows while the same viewer is unverified, then restores them under authorization", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "linear",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Linear is missing from the catalogue.");
 
     const selected = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
@@ -341,7 +398,7 @@ describe("Unified catalogue service rows", () => {
     });
     const sameUrlCustom = declaredServer({
       serverId: "srv-unverified-custom-copy",
-      name: "Cached custom GitHub",
+      name: "Cached custom Linear",
       url: entry.url,
       credential: {
         kind: "oauth",
@@ -379,7 +436,7 @@ describe("Unified catalogue service rows", () => {
     const selectedRow = selectedName.closest("li");
     if (selectedRow === null)
       throw new Error("The selected catalogue server row was not rendered.");
-    expect(serverRow("Cached custom GitHub")).toBeTruthy();
+    expect(serverRow("Cached custom Linear")).toBeTruthy();
     expect(
       within(selectedRow).getByRole("button", { name: "Disconnect" }),
     ).toBeTruthy();
@@ -395,7 +452,7 @@ describe("Unified catalogue service rows", () => {
     await waitFor(() => {
       expect(screen.queryByText(entry.name, { exact: true })).toBeNull();
       expect(
-        screen.queryByText("Cached custom GitHub", { exact: true }),
+        screen.queryByText("Cached custom Linear", { exact: true }),
       ).toBeNull();
     });
 
@@ -404,7 +461,7 @@ describe("Unified catalogue service rows", () => {
     const restoredRow = restoredName.closest("li");
     if (restoredRow === null)
       throw new Error("The authorized catalogue row was not restored.");
-    expect(serverRow("Cached custom GitHub")).toBeTruthy();
+    expect(serverRow("Cached custom Linear")).toBeTruthy();
     expect(
       within(restoredRow).getByRole("button", { name: "Disconnect" }),
     ).toBeTruthy();
@@ -413,13 +470,13 @@ describe("Unified catalogue service rows", () => {
     );
   });
 
-  it("disconnects a connected GitHub service with one atomic request", async () => {
+  it("disconnects a connected Linear service with one atomic request", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "linear",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Linear is missing from the catalogue.");
     const selected = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
       name: entry.id,
@@ -448,7 +505,7 @@ describe("Unified catalogue service rows", () => {
       status: 200,
       text: JSON.stringify(combinedConnectorAnswer("connected", "connected")),
     }));
-    const disconnectPath = `${CONNECTOR_SERVICES_PATH}/github/disconnect`;
+    const disconnectPath = `${CONNECTOR_SERVICES_PATH}/linear/disconnect`;
     harness.cloudResponses.set(`POST ${disconnectPath}`, () => ({
       status: 200,
       text: JSON.stringify({ status: "disconnected" }),
@@ -477,7 +534,9 @@ describe("Unified catalogue service rows", () => {
         request.method === "POST" &&
         new URL(request.url).pathname === disconnectPath,
     );
-    expect(posted?.body).toEqual({ actionSnapshot: GITHUB_ACTION_SNAPSHOT });
+    expect(posted?.body).toEqual({
+      actionSnapshot: linearActionSnapshot(true),
+    });
     expect(
       harness.cloudRequests.some(
         (request) =>
@@ -496,10 +555,10 @@ describe("Unified catalogue service rows", () => {
   it("keeps Disconnect after a revision conflict and does not post that snapshot again", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "linear",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Linear is missing from the catalogue.");
     const selected = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
       name: entry.id,
@@ -528,7 +587,7 @@ describe("Unified catalogue service rows", () => {
       status: 200,
       text: JSON.stringify(combinedConnectorAnswer("connected", "connected")),
     }));
-    const disconnectPath = `${CONNECTOR_SERVICES_PATH}/github/disconnect`;
+    const disconnectPath = `${CONNECTOR_SERVICES_PATH}/linear/disconnect`;
     harness.cloudResponses.set(`POST ${disconnectPath}`, () => ({
       status: 409,
       text: JSON.stringify({ code: "revision_conflict" }),
@@ -555,386 +614,76 @@ describe("Unified catalogue service rows", () => {
         new URL(request.url).pathname === disconnectPath,
     );
     expect(posts).toHaveLength(1);
-    expect(posts[0]?.body).toEqual({ actionSnapshot: GITHUB_ACTION_SNAPSHOT });
+    expect(posts[0]?.body).toEqual({
+      actionSnapshot: linearActionSnapshot(true),
+    });
   });
 });
 
-describe("Connector sign-in", () => {
-  it.each([false, true])(
-    "creates a connector and can stop waiting after connection: %s",
-    async (stopAfterConnection) => {
-      negotiateMethods(ALL_METHODS);
-      const entry = CONNECTOR_CATALOGUE.find(
-        (candidate) => candidate.id === "github",
-      );
-      if (entry === undefined)
-        throw new Error("GitHub is missing from the catalogue.");
+type ListMode = "open" | "held" | "recovered" | "failing";
 
-      const base = "/api/v3/environments/env-a";
-      const declarations: EnvironmentMcpServerDeclaration[] = [];
-      const statuses = new Map<string, string>();
-      const serverId = SELECTED_TOOLS_SERVER_ID;
-      const authorizationUrl =
-        "https://github.example.test/oauth/authorize?state=opaque";
-      let relayPatPresent = false;
-      let pendingListReads = 0;
-      let pollingStarted = false;
-      let firstPollResolved = false;
-      let secondPollResolved = false;
-      let firstPendingListRead: (() => void) | undefined;
-      let secondPendingListRead: (() => void) | undefined;
-      const firstPollRead = new Promise<void>((resolve) => {
-        firstPendingListRead = resolve;
-      });
-      const secondPollRead = new Promise<void>((resolve) => {
-        secondPendingListRead = resolve;
-      });
-      const authnServer = (declaration: EnvironmentMcpServerDeclaration) =>
-        oauthAuthnServer(
-          declaration,
-          statuses.get(declaration.serverId) ?? "DISCONNECTED",
-          relayPatPresent,
-        );
+/** How the failed-list variant answers every MCP list read, and when. */
+interface ListControl {
+  mode: ListMode;
+  readonly held: PromiseWithResolvers<void>;
+}
 
-      const harness = mountSignedInTeamPage(
-        poolSource("editor"),
-        handlers({
-          servers: () => declarations,
-          hostServers: [],
-        }),
-      );
-      const createBodies: unknown[] = [];
-      harness.cloudResponses.set(`POST ${base}/mcp-servers`, (request) => {
-        createBodies.push(request.body);
-        const declaration = declaredServer({
-          serverId,
-          name: entry.id,
-          url: entry.url,
-          item: null,
-          credential: {
-            kind: "oauth",
-            secretId: null,
-            secretName: null,
-            owned: false,
-          },
-        });
-        declarations.push(declaration);
-        statuses.set(serverId, "DISCONNECTED");
-        return {
-          status: 201,
-          text: JSON.stringify({ server: authnServer(declaration) }),
-        };
-      });
-      harness.cloudResponses.set(
-        `POST ${base}/mcp-servers/${serverId}/connect`,
-        () => {
-          statuses.set(serverId, "CONNECTING");
-          pendingListReads = 0;
-          pollingStarted = false;
-          const declaration = declarations.at(0);
-          if (declaration === undefined)
-            throw new Error("Connector was not created.");
-          return {
-            status: 200,
-            text: JSON.stringify({
-              server: authnServer(declaration),
-              authorizationUrl,
-            }),
-          };
-        },
-      );
-      const listConnectors = (): { status: number; text: string } => {
-        if (pollingStarted && pendingListReads < 2) {
-          pendingListReads += 1;
-          if (pendingListReads === 1) {
-            statuses.set(serverId, "CONNECTED");
-            relayPatPresent = true;
-            firstPollResolved = true;
-            firstPendingListRead?.();
-          } else {
-            const declaration = declarations.at(0);
-            if (declaration !== undefined) {
-              declarations[0] = {
-                ...declaration,
-                item: {
-                  key: entry.id,
-                  revision: 4,
-                  toolToggles: {},
-                  offFor: [],
-                },
-              };
-            }
-            secondPollResolved = true;
-            secondPendingListRead?.();
-          }
-        }
-        return {
-          status: 200,
-          text: JSON.stringify({ servers: declarations.map(authnServer) }),
-        };
-      };
-      harness.cloudResponses.set(`GET ${base}/mcp-servers`, listConnectors);
-      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
-        const connected = statuses.get(serverId) === "CONNECTED";
-        const created = declarations.some((row) => row.serverId === serverId);
-        return {
-          status: 200,
-          text: JSON.stringify({
-            connectors: [
-              {
-                catalogueId: entry.id,
-                tools: connected
-                  ? { status: "connected", serverId }
-                  : {
-                      status: "disconnected",
-                      serverId: created ? serverId : null,
-                    },
-                events: null,
-                actionSnapshot: connected
-                  ? {
-                      tools: {
-                        serverId,
-                        updatedAt: "2026-12-12T08:30:00.000Z",
-                      },
-                      install: null,
-                    }
-                  : disconnectedSnapshot(created),
-              },
-            ],
-          }),
-        };
-      });
+/**
+ * The failed-list variant after the refusal: the page keeps its rows while
+ * every list read is held, then reads the gate, recovers on Retry, and a later
+ * failing read must not bring the fallback guidance back.
+ */
+async function expectFailedListGateThenRecovery(
+  harness: TeamPageHarness,
+  list: ListControl,
+): Promise<void> {
+  try {
+    await screen.findByText("Linear", { exact: true });
+  } finally {
+    list.held.resolve();
+  }
+  expect(
+    await screen.findByText(/Couldn't read .*MCP servers\./u),
+  ).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.getAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
 
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      const catalogueRow = (await screen.findAllByRole("listitem")).find(
-        (row) => row.textContent.includes(entry.name),
-      );
-      if (catalogueRow === undefined)
-        throw new Error("GitHub catalogue row was not rendered.");
-      const fetchStart = harness.cloudRequests.length;
-      vi.useFakeTimers();
-      notifyManager.setScheduler((callback) => {
-        callback();
-      });
-      const openedAuthorization = new Promise<void>((resolve) => {
-        openConnectorAuthorization.mockImplementation(() => {
-          resolve();
-          return Promise.resolve(undefined);
-        });
-      });
-      vi.spyOn(document, "hasFocus").mockReturnValue(true);
-      await act(async () => {
-        fireEvent.click(
-          within(catalogueRow).getByRole("button", { name: "Connect" }),
-        );
-        await openedAuthorization;
-      });
-      expect(openConnectorAuthorization).toHaveBeenCalledWith(
-        authorizationUrl,
-        "auth",
-        null,
-      );
-      expect(createBodies).toHaveLength(1);
-      expect(
-        CONNECTOR_CATALOGUE.every((candidate) =>
-          /^[a-z][a-z0-9-]{0,63}$/u.test(candidate.id),
-        ),
-      ).toBe(true);
-      expect(createBodies[0]).toMatchObject({
-        name: entry.id,
-        transport: "http",
-        url: entry.url,
-        oauth: true,
-        catalogueId: entry.id,
-        actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-      });
-      expect(declarations[0]?.item).toBeNull();
-      const writes = authnWritesSince(harness, fetchStart);
-      expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
-        { method: "POST", path: `${base}/mcp-servers` },
-        { method: "POST", path: `${base}/mcp-servers/${serverId}/connect` },
-      ]);
-      expect(writes.at(1)?.body).toEqual({
-        catalogueId: entry.id,
-        actionSnapshot: CREATED_ACTION_SNAPSHOT,
-      });
-      const listQuery = harness.queryClient
-        .getQueryCache()
-        .findAll({
-          predicate: (query) =>
-            query.queryKey.includes(
-              "environment.configuration.mcpServers.list",
-            ),
-        })
-        .at(0);
-      if (listQuery === undefined)
-        throw new Error("Connector list query was not cached.");
-      const intervalMs =
-        HOST_METHOD_POLL_TABLE["environment.configuration.mcpServers.list"].poll
-          .intervalMs;
-      expect(intervalMs).toBe(5_000);
-      expect(listQuery.getObserversCount()).toBeGreaterThan(0);
-      pollingStarted = true;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(intervalMs);
-      });
-      expect(firstPollResolved).toBe(true);
-      await act(async () => {
-        await firstPollRead;
-      });
-      const connectedRow = serverRow(entry.name);
-      expect(within(connectedRow).getByText("Connected")).toBeTruthy();
-      expect(within(connectedRow).queryByText("Connecting")).toBeNull();
-      expect(authnWritesSince(harness, fetchStart)).toEqual(writes);
-      const stop = screen.getByRole("button", { name: "Stop waiting" });
-      const disconnect = within(connectedRow).getByRole("button", {
-        name: "Disconnect",
-      });
-      expect(disconnect).toHaveProperty("disabled", true);
-      if (stopAfterConnection) {
-        act(() => {
-          fireEvent.click(stop);
-        });
-        expect(
-          screen.queryByRole("button", { name: "Stop waiting" }),
-        ).toBeNull();
-        expect(disconnect).toHaveProperty("disabled", false);
-        expect(connectorHandOver).not.toHaveBeenCalled();
-        return;
-      }
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(intervalMs);
-      });
-      expect(secondPollResolved).toBe(true);
-      await act(async () => {
-        await secondPollRead;
-      });
-      expect(pendingListReads).toBe(2);
-      expect(within(connectedRow).getByText("Connected")).toBeTruthy();
-      expect(within(connectedRow).queryByText("Connecting")).toBeNull();
-      expect(
-        within(connectedRow).getByRole("button", { name: "Disconnect" }),
-      ).toBeTruthy();
-      expect(listQuery.state.data).toMatchObject([
-        {
-          serverId,
-          oauthConnected: true,
-          item: { key: entry.id, revision: 4 },
-        },
-      ]);
-      expect(declarations[0]?.item?.key).toBe(entry.id);
-    },
+  list.mode = "recovered";
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Linear", { exact: true });
+  await waitFor(() =>
+    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull(),
   );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // The failed press still owns its row: one guidance line, inside Asana's.
+  expect(
+    within(serverRow("Asana")).getByText(BROWSER_SIGN_IN_UNAVAILABLE),
+  ).toBeTruthy();
+  expect(screen.getAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
 
-  it("ignores a stale browser-open rejection after Stop waiting", async () => {
-    negotiateMethods(ALL_METHODS);
-    const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
-    );
-    if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
-    let rejectFirstOpen: ((reason: unknown) => void) | undefined;
-    let resolveSecondOpen: (() => void) | undefined;
-    const firstOpen = new Promise<void>((_resolve, reject) => {
-      rejectFirstOpen = reject;
+  list.mode = "failing";
+  await act(async () => {
+    await harness.queryClient.invalidateQueries({
+      predicate: (query) =>
+        query.queryKey.includes("environment.configuration.mcpServers.list"),
     });
-    const secondOpen = new Promise<void>((resolve) => {
-      resolveSecondOpen = resolve;
-    });
-    const firstOpenStarted = new Promise<void>((resolve) => {
-      openConnectorAuthorization.mockImplementationOnce(() => {
-        resolve();
-        return firstOpen;
-      });
-    });
-    const secondOpenStarted = new Promise<void>((resolve) => {
-      openConnectorAuthorization.mockImplementationOnce(() => {
-        resolve();
-        return secondOpen;
-      });
-    });
-    const firstOpenSettled = firstOpen.catch(() => undefined);
-    const declaration = declaredServer({
-      serverId: "srv-unfinished-github",
-      name: entry.id,
-      url: entry.url,
-      item: null,
-      credential: {
-        kind: "oauth",
-        secretId: null,
-        secretName: null,
-        owned: false,
-      },
-    });
-    let status = "DISCONNECTED";
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({ servers: () => [declaration], hostServers: [] }),
-    );
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/mcp-servers",
-      () => ({
-        status: 200,
-        text: JSON.stringify({
-          servers: [oauthAuthnServer(declaration, status, false)],
-        }),
-      }),
-    );
-    harness.cloudResponses.set(
-      `POST /api/v3/environments/env-a/mcp-servers/${declaration.serverId}/connect`,
-      () => {
-        status = "CONNECTING";
-        return {
-          status: 200,
-          text: JSON.stringify({
-            server: oauthAuthnServer(declaration, status, false),
-            authorizationUrl: "https://github.example.test/oauth/authorize",
-          }),
-        };
-      },
-    );
-
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove GitHub" });
-    const row = serverRow("GitHub");
-    fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
-    await firstOpenStarted;
-    expect(
-      await screen.findByRole("button", { name: "Stop waiting" }),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
-
-    expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
-    fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
-    await secondOpenStarted;
-    rejectFirstOpen?.(new Error("stale browser open"));
-    await act(async () => {
-      await firstOpenSettled;
-    });
-
-    expect(
-      await screen.findByRole("button", { name: "Stop waiting" }),
-    ).toBeTruthy();
-    expect(within(row).getByText("Connecting")).toBeTruthy();
-    expect(screen.queryByText("Couldn't connect. Try again.")).toBeNull();
-    expect(
-      harness.cloudRequests.some((request) =>
-        new URL(request.url).pathname.endsWith("/disconnect"),
-      ),
-    ).toBe(false);
-    expect(openConnectorAuthorization).toHaveBeenCalledTimes(2);
-    resolveSecondOpen?.();
-    await secondOpen;
   });
+  expect(
+    await screen.findByText(/Couldn't read .*MCP servers\./u),
+  ).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
+}
 
+describe("Connector sign-in", () => {
   it("keeps a query-bearing custom URL separate and suffixes a colliding native name", async () => {
     negotiateMethods(ALL_METHODS);
-    openConnectorAuthorization.mockResolvedValue(undefined);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "notion",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Notion is missing from the catalogue.");
     const custom = declaredServer({
       serverId: "srv-custom-query",
       name: entry.id,
@@ -944,24 +693,23 @@ describe("Connector sign-in", () => {
       poolSource("editor"),
       handlers({ servers: () => [custom], hostServers: [] }),
     );
+    const createdId = "660e8400-e29b-41d4-a716-446655440001";
     let createdCatalogue = false;
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
       status: 200,
       text: JSON.stringify({
         connectors: [
           {
-            catalogueId: "github",
-            tools: createdCatalogue
-              ? {
-                  status: "disconnected",
-                  serverId: "660e8400-e29b-41d4-a716-446655440001",
-                }
-              : { status: "disconnected", serverId: null },
+            catalogueId: "notion",
+            tools: {
+              status: "disconnected",
+              serverId: createdCatalogue ? createdId : null,
+            },
             events: null,
             actionSnapshot: createdCatalogue
               ? {
                   tools: {
-                    serverId: "660e8400-e29b-41d4-a716-446655440001",
+                    serverId: createdId,
                     updatedAt: "2026-12-12T08:31:00.000Z",
                   },
                   install: null,
@@ -971,16 +719,20 @@ describe("Connector sign-in", () => {
         ],
       }),
     }));
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/mcp-servers",
-      () => ({
-        status: 200,
-        text: JSON.stringify({ servers: [authnMcpServer(custom)] }),
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: createdCatalogue
+          ? [
+              authnMcpServer(custom),
+              oauthAuthnServer(created, "DISCONNECTED", false),
+            ]
+          : [authnMcpServer(custom)],
       }),
-    );
+    }));
     let createBody: unknown;
     const created = declaredServer({
-      serverId: "660e8400-e29b-41d4-a716-446655440001",
+      serverId: createdId,
       name: `${entry.id}-2`,
       url: entry.url,
       credential: {
@@ -990,29 +742,17 @@ describe("Connector sign-in", () => {
         owned: false,
       },
     });
-    harness.cloudResponses.set(
-      "POST /api/v3/environments/env-a/mcp-servers",
-      (request) => {
-        createBody = request.body;
-        createdCatalogue = true;
-        return {
-          status: 201,
-          text: JSON.stringify({
-            server: oauthAuthnServer(created, "DISCONNECTED", false),
-          }),
-        };
-      },
-    );
-    harness.cloudResponses.set(
-      "POST /api/v3/environments/env-a/mcp-servers/660e8400-e29b-41d4-a716-446655440001/connect",
-      () => ({
-        status: 200,
+    harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, (request) => {
+      createBody = request.body;
+      createdCatalogue = true;
+      return {
+        status: 201,
         text: JSON.stringify({
-          server: oauthAuthnServer(created, "CONNECTING", false),
-          authorizationUrl: "https://github.example.test/oauth/authorize",
+          server: oauthAuthnServer(created, "DISCONNECTED", false),
         }),
-      }),
-    );
+      };
+    });
+    const { wire, runtime } = await mountConnectorReturns(harness, {});
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const catalogueRow = await waitFor(() => {
@@ -1024,42 +764,62 @@ describe("Connector sign-in", () => {
             within(row).queryByRole("button", { name: "Connect" }) !== null,
         );
       if (found === undefined) {
-        throw new Error("GitHub catalogue row was hidden by the custom URL.");
+        throw new Error("Notion catalogue row was hidden by the custom URL.");
       }
       return found;
     });
+    const requestStart = harness.cloudRequests.length;
     fireEvent.click(
       within(catalogueRow).getByRole("button", { name: "Connect" }),
     );
 
-    await waitFor(() => expect(createBody).toBeDefined());
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(createBody).toMatchObject({
       name: `${entry.id}-2`,
       catalogueId: entry.id,
       url: entry.url,
       actionSnapshot: EMPTY_ACTION_SNAPSHOT,
     });
-    expect(openConnectorAuthorization).toHaveBeenCalledWith(
-      "https://github.example.test/oauth/authorize",
-      "auth",
-      null,
-    );
+    // The capability read comes before the server is created.
+    expect(
+      requestIndex(harness, "GET", `${BASE}/connector-returns/capabilities`),
+    ).toBeGreaterThanOrEqual(requestStart);
+    expect(
+      requestIndex(harness, "GET", `${BASE}/connector-returns/capabilities`),
+    ).toBeLessThan(requestIndex(harness, "POST", `${BASE}/mcp-servers`));
+    expect(wire.prepares().at(0)?.body).toMatchObject({
+      purpose: "tools",
+      selection: {
+        catalogueId: "notion",
+        part: "tools",
+        serverId: createdId,
+        actionSnapshot: {
+          tools: { serverId: createdId, updatedAt: "2026-12-12T08:31:00.000Z" },
+          install: null,
+        },
+      },
+    });
+    expect(postPaths(harness)).toEqual([
+      `${BASE}/mcp-servers`,
+      `${BASE}/connector-returns/mcp/prepare`,
+      `${BASE}/connector-returns/mcp/start`,
+    ]);
   });
 
   it("matches an existing connector by URL host case and trailing slash", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "notion",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Notion is missing from the catalogue.");
     const parsedUrl = new URL(entry.url);
     const existingUrl = entry.url
       .replace(parsedUrl.hostname, parsedUrl.hostname.toUpperCase())
       .replace(/\/+$/u, "");
     const declaration = declaredServer({
-      serverId: "srv-existing-github",
-      name: "Work GitHub gateway",
+      serverId: "srv-existing-notion",
+      name: "Work Notion gateway",
       url: existingUrl,
       credential: {
         kind: "oauth",
@@ -1069,7 +829,7 @@ describe("Connector sign-in", () => {
       },
     });
     const suffixedDeclaration = declaredServer({
-      serverId: "srv-existing-github-2",
+      serverId: "srv-existing-notion-2",
       name: `${entry.id}-2`,
       url: existingUrl,
       credential: {
@@ -1099,7 +859,7 @@ describe("Connector sign-in", () => {
       }),
     );
     harness.cloudResponses.set(
-      "POST /api/v3/environments/env-a/mcp-servers/srv-existing-github/disconnect",
+      "POST /api/v3/environments/env-a/mcp-servers/srv-existing-notion/disconnect",
       () => ({
         status: 200,
         text: JSON.stringify({
@@ -1112,15 +872,15 @@ describe("Connector sign-in", () => {
 
     const rows = await screen.findAllByRole("listitem");
     const customRow = rows.find((row) =>
-      row.textContent.includes("Work GitHub gateway"),
+      row.textContent.includes("Work Notion gateway"),
     );
     if (customRow === undefined)
-      throw new Error("Custom GitHub connector was not rendered.");
+      throw new Error("Custom Notion connector was not rendered.");
     const suffixedRow = rows.find((row) =>
-      row.textContent.includes("GitHub 2"),
+      row.textContent.includes("Notion 2"),
     );
     if (suffixedRow === undefined)
-      throw new Error("Suffixed GitHub connector was not labeled.");
+      throw new Error("Suffixed Notion connector was not labeled.");
     expect(
       within(customRow).getByRole("button", { name: "Disconnect" }),
     ).toBeTruthy();
@@ -1143,7 +903,7 @@ describe("Connector sign-in", () => {
           (request) =>
             request.method === "POST" &&
             new URL(request.url).pathname ===
-              "/api/v3/environments/env-a/mcp-servers/srv-existing-github/disconnect",
+              "/api/v3/environments/env-a/mcp-servers/srv-existing-notion/disconnect",
         ),
       ).toBe(true);
       expect(
@@ -1156,8 +916,8 @@ describe("Connector sign-in", () => {
     negotiateMethods(ALL_METHODS);
     const declaration = declaredServer({
       serverId: "srv-legacy-oauth",
-      name: "Legacy GitHub",
-      url: "https://api.githubcopilot.com/mcp",
+      name: "Legacy Notion",
+      url: "https://mcp.notion.com/mcp",
       credential: {
         kind: "oauth",
         secretId: null,
@@ -1181,8 +941,8 @@ describe("Connector sign-in", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    await screen.findByRole("button", { name: "Remove Legacy GitHub" });
-    const row = serverRow("Legacy GitHub");
+    await screen.findByRole("button", { name: "Remove Legacy Notion" });
+    const row = serverRow("Legacy Notion");
     expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
     expect(
       within(row).getByRole("button", { name: "Disconnect" }),
@@ -1255,409 +1015,16 @@ describe("Connector sign-in", () => {
     },
   );
 
-  it("shows and clears the fixed-client guidance in the existing row's token editor", async () => {
+  it("opens the credential editor on a custom credential conflict without changing credentials", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "notion",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Notion is missing from the catalogue.");
     const declaration = declaredServer({
-      serverId: "existing-github",
-      name: entry.id,
-      url: entry.url,
-      item: null,
-    });
-    let saved = false;
-    const wire = () => {
-      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
-      return saved
-        ? {
-            ...server,
-            authType: "PAT" as const,
-            credentials: {
-              ...server.credentials,
-              pat: { present: true, secretId: null },
-            },
-          }
-        : server;
-    };
-    const base = "/api/v3/environments/env-a";
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({ servers: () => [declaration], hostServers: [] }),
-    );
-    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
-      status: 200,
-      text: JSON.stringify({ servers: [wire()] }),
-    }));
-    harness.cloudResponses.set(
-      `POST ${base}/mcp-servers/${declaration.serverId}/connect`,
-      () => ({
-        status: 409,
-        text: JSON.stringify({ code: "oauth_client_unconfigured" }),
-      }),
-    );
-    harness.cloudResponses.set(
-      `PATCH ${base}/mcp-servers/${declaration.serverId}`,
-      () => {
-        saved = true;
-        return { status: 200, text: JSON.stringify({ server: wire() }) };
-      },
-    );
-    harness.cloudResponses.set(`PUT ${base}/items/mcp_server`, () => ({
-      status: 200,
-      text: "{}",
-    }));
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove GitHub" });
-    const fetchStart = harness.cloudRequests.length;
-    await userEvent.click(
-      within(serverRow("GitHub")).getByRole("button", { name: "Connect" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByLabelText("Web address")).toHaveProperty(
-      "value",
-      entry.url,
-    );
-    expect(within(dialog).getByLabelText("Secret value")).toBeTruthy();
-    expect(within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
-    expect(screen.queryAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
-    expect(authnWritesSince(harness, fetchStart)).toEqual([
-      {
-        method: "POST",
-        path: `${base}/mcp-servers/${declaration.serverId}/connect`,
-        body: {},
-      },
-    ]);
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "synthetic-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
-  });
-
-  it("adds a token to the row created before a fixed-client Connect refusal", async () => {
-    negotiateMethods(ALL_METHODS);
-    const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
-    );
-    if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
-    let declaration = declaredServer({
-      serverId: "770e8400-e29b-41d4-a716-446655440002",
-      name: entry.id,
-      url: entry.url,
-      item: null,
-    });
-    let created = false;
-    let saved = false;
-    let connectRefused = false;
-    let createAttempts = 0;
-    let resolveCreatedList:
-      | ((answer: { status: number; text: string }) => void)
-      | undefined;
-    let signalCreatedListRead: (() => void) | undefined;
-    const createdListReadStarted = new Promise<void>((resolve) => {
-      signalCreatedListRead = resolve;
-    });
-    const heldCreatedListRead = new Promise<{ status: number; text: string }>(
-      (resolve) => {
-        resolveCreatedList = resolve;
-      },
-    );
-    const base = "/api/v3/environments/env-a";
-    const wire = () => {
-      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
-      return saved
-        ? {
-            ...server,
-            authType: "PAT" as const,
-            credentials: {
-              ...server.credentials,
-              pat: { present: true, secretId: null },
-            },
-          }
-        : server;
-    };
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => (created ? [declaration] : []),
-        hostServers: [],
-      }),
-    );
-    const createdTokenSnapshot = {
-      tools: {
-        serverId: declaration.serverId,
-        updatedAt: "2026-12-12T08:31:00.000Z",
-      },
-      install: null,
-    };
-    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
-      status: 200,
-      text: JSON.stringify({
-        connectors: [
-          {
-            catalogueId: "linear",
-            tools: { status: "disconnected", serverId: null },
-            events: null,
-            actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-          },
-          {
-            catalogueId: "github",
-            tools: created
-              ? { status: "disconnected", serverId: declaration.serverId }
-              : { status: "disconnected", serverId: null },
-            events: null,
-            actionSnapshot: created
-              ? createdTokenSnapshot
-              : EMPTY_ACTION_SNAPSHOT,
-          },
-        ],
-      }),
-    }));
-    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => {
-      if (connectRefused) {
-        signalCreatedListRead?.();
-        return heldCreatedListRead;
-      }
-      return {
-        status: 200,
-        text: JSON.stringify({ servers: created ? [wire()] : [] }),
-      };
-    });
-    harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
-      createAttempts += 1;
-      created = true;
-      return { status: 201, text: JSON.stringify({ server: wire() }) };
-    });
-    harness.cloudResponses.set(
-      `POST ${base}/mcp-servers/${declaration.serverId}/connect`,
-      () => {
-        connectRefused = true;
-        return {
-          status: 409,
-          text: JSON.stringify({ code: "oauth_client_unconfigured" }),
-        };
-      },
-    );
-    harness.cloudResponses.set(
-      `PATCH ${base}/mcp-servers/${declaration.serverId}`,
-      () => {
-        saved = true;
-        return { status: 200, text: JSON.stringify({ server: wire() }) };
-      },
-    );
-    harness.cloudResponses.set(`PUT ${base}/items/mcp_server`, () => {
-      declaration = {
-        ...declaration,
-        item: { key: entry.id, revision: 5, toolToggles: {}, offFor: [] },
-      };
-      return { status: 200, text: "{}" };
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const row = (await screen.findAllByRole("listitem")).find((item) =>
-      item.textContent.includes(entry.name),
-    );
-    if (row === undefined)
-      throw new Error("GitHub catalogue row was not rendered.");
-    const linearConnect = () => {
-      const linear = screen
-        .getAllByRole("listitem")
-        .find((item) => item.textContent.includes("Linear"));
-      if (!linear) throw new Error("Missing Linear row");
-      return within(linear).getByRole("button", { name: "Connect" });
-    };
-    expect(linearConnect()).toHaveProperty("disabled", false);
-    const fetchStart = harness.cloudRequests.length;
-    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
-    await createdListReadStarted;
-    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-    expect(linearConnect()).toHaveProperty("disabled", true);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(createAttempts).toBe(1);
-    expect(
-      authnWritesSince(harness, fetchStart).filter(
-        (write) =>
-          write.method === "POST" && write.path === `${base}/mcp-servers`,
-      ),
-    ).toHaveLength(1);
-    if (resolveCreatedList === undefined)
-      throw new Error("Created server list refetch did not start.");
-    resolveCreatedList({
-      status: 200,
-      text: JSON.stringify({ servers: [wire()] }),
-    });
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByLabelText("Web address")).toHaveProperty(
-      "value",
-      entry.url,
-    );
-    await waitFor(() => {
-      expect(
-        JSON.stringify(
-          harness.queryClient.getQueriesData({
-            queryKey: ["environment", "connector-services"],
-          }),
-        ),
-      ).toContain("2026-12-12T08:31:00.000Z");
-    });
-    await userEvent.type(
-      within(dialog).getByLabelText("Secret value"),
-      "test-token",
-    );
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(
-        authnWritesSince(harness, fetchStart).map(({ method, path }) => ({
-          method,
-          path,
-        })),
-      ).toEqual([
-        { method: "POST", path: `${base}/mcp-servers` },
-        {
-          method: "POST",
-          path: `${base}/mcp-servers/${declaration.serverId}/connect`,
-        },
-        {
-          method: "PATCH",
-          path: `${base}/mcp-servers/${declaration.serverId}`,
-        },
-        { method: "PUT", path: `${base}/items/mcp_server` },
-      ]),
-    );
-    const writes = authnWritesSince(harness, fetchStart);
-    expect(writes[0]?.body).toMatchObject({
-      catalogueId: entry.id,
-      actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-    });
-    expect(writes[1]?.body).toEqual({
-      catalogueId: entry.id,
-      actionSnapshot: createdTokenSnapshot,
-    });
-    expect(writes[2]?.body).toMatchObject({
-      catalogueId: entry.id,
-      actionSnapshot: createdTokenSnapshot,
-    });
-  });
-
-  it.each([
-    { label: "omits the created server", listFailure: false },
-    { label: "fails to reload the server list", listFailure: true },
-  ])(
-    "keeps browser sign-in guidance when Connect cannot reload a created server and the list $label",
-    async ({ listFailure }) => {
-      negotiateMethods(ALL_METHODS);
-      const entry = CONNECTOR_CATALOGUE.find(
-        (candidate) => candidate.id === "github",
-      );
-      if (entry === undefined)
-        throw new Error("GitHub is missing from the catalogue.");
-      const declaration = declaredServer({
-        serverId: SELECTED_TOOLS_SERVER_ID,
-        name: entry.id,
-        url: entry.url,
-        item: null,
-      });
-      let created = false;
-      let connectRefused = false;
-      let createAttempts = 0;
-      const base = "/api/v3/environments/env-a";
-      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
-      const harness = mountSignedInTeamPage(
-        poolSource("editor"),
-        handlers({ servers: () => [], hostServers: [] }),
-      );
-      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
-        status: 200,
-        text: JSON.stringify({
-          connectors: [
-            {
-              catalogueId: entry.id,
-              tools: {
-                status: "disconnected",
-                serverId: created ? declaration.serverId : null,
-              },
-              events: null,
-              actionSnapshot: created
-                ? CREATED_ACTION_SNAPSHOT
-                : EMPTY_ACTION_SNAPSHOT,
-            },
-          ],
-        }),
-      }));
-      harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => {
-        if (connectRefused && listFailure)
-          return { status: 500, text: JSON.stringify({}) };
-        return {
-          status: 200,
-          text: JSON.stringify({
-            servers: created && !connectRefused ? [server] : [],
-          }),
-        };
-      });
-      harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
-        createAttempts += 1;
-        created = true;
-        return { status: 201, text: JSON.stringify({ server }) };
-      });
-      harness.cloudResponses.set(
-        `POST ${base}/mcp-servers/${declaration.serverId}/connect`,
-        () => {
-          connectRefused = true;
-          return {
-            status: 409,
-            text: JSON.stringify({ code: "oauth_client_unconfigured" }),
-          };
-        },
-      );
-
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      const row = (await screen.findAllByRole("listitem")).find((item) =>
-        item.textContent.includes(entry.name),
-      );
-      if (row === undefined)
-        throw new Error("GitHub catalogue row was not rendered.");
-      await userEvent.click(
-        within(row).getByRole("button", { name: "Connect" }),
-      );
-
-      expect(await screen.findByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
-      if (listFailure) {
-        expect(
-          await screen.findByText(/Couldn't read .*MCP servers\./u),
-        ).toBeTruthy();
-        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-      } else {
-        expect(
-          await screen.findByText("Couldn't read this connector. Try again."),
-        ).toBeTruthy();
-      }
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(createAttempts).toBe(1);
-      expect(
-        authnWritesSince(harness, 0).filter(
-          (write) =>
-            write.method === "POST" && write.path === `${base}/mcp-servers`,
-        ),
-      ).toHaveLength(1);
-    },
-  );
-
-  it("opens the credential editor on a header conflict without changing credentials", async () => {
-    negotiateMethods(ALL_METHODS);
-    openConnectorAuthorization.mockResolvedValue(undefined);
-    const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
-    );
-    if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
-    const declaration = declaredServer({
-      serverId: "srv-github-with-headers",
-      name: "Work GitHub gateway",
+      serverId: "770e8400-e29b-41d4-a716-446655440010",
+      name: "Work Notion gateway",
       url: entry.url,
       credential: {
         kind: "oauth",
@@ -1676,7 +1043,7 @@ describe("Connector sign-in", () => {
     const customHeaderSecret = {
       ...OWNED_MCP_SECRET,
       secretId: "custom-header-secret",
-      name: "MCP_SRVGITHUBWITHHEADERS_Headers",
+      name: `MCP_${declaration.serverId.replace(/-/g, "").toUpperCase()}_Headers`,
       destinations: [new URL(entry.url).host],
     };
     const harness = mountSignedInTeamPage(poolSource("editor"), {
@@ -1686,49 +1053,57 @@ describe("Connector sign-in", () => {
         removed: [],
       }),
     });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/mcp-servers",
-      () => ({ status: 200, text: JSON.stringify({ servers: [response()] }) }),
-    );
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: [response()] }),
+    }));
     let patchBody: unknown;
     harness.cloudResponses.set(
-      `PATCH /api/v3/environments/env-a/mcp-servers/${declaration.serverId}`,
+      `PATCH ${BASE}/mcp-servers/${declaration.serverId}`,
       (request) => {
         patchBody = request.body;
-        Object.assign(declaration, { name: "My GitHub gateway" });
+        Object.assign(declaration, { name: "My Notion gateway" });
         return { status: 200, text: JSON.stringify({ server: response() }) };
       },
     );
-    harness.cloudResponses.set(
-      `POST /api/v3/environments/env-a/mcp-servers/${declaration.serverId}/connect`,
-      () => ({
-        status: 409,
-        text: JSON.stringify({ code: "connector_credential_conflict" }),
-      }),
-    );
+    const { wire, runtime } = await mountConnectorReturns(harness, {
+      prepare: () => wireRefusal(409, "connector_credential_conflict", null),
+    });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Remove Work GitHub gateway" });
-    const row = serverRow("Work GitHub gateway");
+    await screen.findByRole("button", { name: "Remove Work Notion gateway" });
+    const row = serverRow("Work Notion gateway");
     fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
 
     const dialog = await screen.findByRole("dialog");
     const nameInput = within(dialog).getByLabelText<HTMLInputElement>("Name");
-    expect(nameInput.value).toBe("Work GitHub gateway");
+    expect(nameInput.value).toBe("Work Notion gateway");
     expect(nameInput.disabled).toBe(false);
     expect(
       await screen.findByText(
         "Remove the existing credential before connecting.",
       ),
     ).toBeTruthy();
-    expect(
-      harness.cloudRequests.some(
-        (request) =>
-          request.method === "POST" &&
-          new URL(request.url).pathname ===
-            `/api/v3/environments/env-a/mcp-servers/${declaration.serverId}/connect`,
-      ),
-    ).toBe(true);
+    // A custom server presses with its own id and revision; a catalogue id
+    // never stands in for it.
+    expect(wire.prepares().at(0)?.body).toMatchObject({
+      purpose: "tools",
+      selection: {
+        catalogueId: null,
+        part: "tools",
+        serverId: declaration.serverId,
+        offer: { tools: "disconnected", events: null },
+        actionSnapshot: {
+          tools: {
+            serverId: declaration.serverId,
+            updatedAt: "1970-01-01T00:00:00.010Z",
+          },
+          install: null,
+        },
+      },
+    });
+    expect(wire.starts()).toEqual([]);
+    expect(runtime.opened).toEqual([]);
     expect(
       harness.cloudRequests.some(
         (request) =>
@@ -1754,21 +1129,20 @@ describe("Connector sign-in", () => {
       within(dialog).getByRole("combobox", { name: "Secret" }).textContent,
     ).toContain(customHeaderSecret.name);
     await userEvent.clear(nameInput);
-    await userEvent.type(nameInput, "My GitHub gateway");
+    await userEvent.type(nameInput, "My Notion gateway");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(patchBody).toMatchObject({ name: "My GitHub gateway" }),
+      expect(patchBody).toMatchObject({ name: "My Notion gateway" }),
     );
     expect(patchBody).not.toHaveProperty("pat");
     expect(patchBody).not.toHaveProperty("patSecretId");
     expect(patchBody).not.toHaveProperty("customHeaders");
-    expect(response().credentials.customHeaders).toEqual({
-      present: true,
-      secretId: "custom-header-secret",
-    });
     expect(
-      await screen.findByRole("button", { name: "Remove My GitHub gateway" }),
+      await screen.findByRole("button", { name: "Remove My Notion gateway" }),
     ).toBeTruthy();
+    expect(
+      screen.queryByText("Remove the existing credential before connecting."),
+    ).toBeNull();
   });
 
   it.each([
@@ -2055,10 +1429,10 @@ describe("Connector sign-in", () => {
   it("shows and clears the fixed-client guidance in the new-server fallback form", async () => {
     negotiateMethods(ALL_METHODS);
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "asana",
     );
     if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Asana is missing from the catalogue.");
     const serverId = "770e8400-e29b-41d4-a716-446655440003";
     let declaration = declaredServer({
       serverId,
@@ -2067,7 +1441,6 @@ describe("Connector sign-in", () => {
       item: null,
     });
     let created = false;
-    let createAttempts = 0;
     let saved = false;
     const wire = () => {
       const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
@@ -2089,47 +1462,38 @@ describe("Connector sign-in", () => {
         hostServers: [],
       }),
     );
-    exposeDisconnectedGithubService(harness);
-    harness.cloudResponses.set(
-      "POST /api/v3/environments/env-a/mcp-servers",
-      () => {
-        createAttempts += 1;
-        if (createAttempts === 1)
-          return {
-            status: 409,
-            text: JSON.stringify({ code: "oauth_client_unconfigured" }),
-          };
-        created = true;
-        saved = true;
-        return { status: 201, text: JSON.stringify({ server: wire() }) };
-      },
-    );
-    harness.cloudResponses.set(
-      "PUT /api/v3/environments/env-a/items/mcp_server",
-      () => {
-        saved = true;
-        declaration = {
-          ...declaration,
-          item: { key: entry.id, revision: 5, toolToggles: {}, offFor: [] },
-        };
-        return { status: 200, text: "{}" };
-      },
-    );
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/mcp-servers",
-      () => ({
-        status: 200,
-        text: JSON.stringify({ servers: created ? [wire()] : [] }),
-      }),
-    );
+    exposeDisconnectedToolsService(harness, entry.id);
+    harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => {
+      created = true;
+      saved = true;
+      return { status: 201, text: JSON.stringify({ server: wire() }) };
+    });
+    harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, () => {
+      saved = true;
+      declaration = {
+        ...declaration,
+        item: { key: entry.id, revision: 5, toolToggles: {}, offFor: [] },
+      };
+      return { status: 200, text: "{}" };
+    });
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: created ? [wire()] : [] }),
+    }));
+    // The deployment has no fixed client for Asana: the refusal comes from the
+    // capability read, before any server is created.
+    const { wire: returns, runtime } = await mountConnectorReturns(harness, {
+      fixedMcpCatalogueIds: [],
+    });
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const githubRow = (await screen.findAllByRole("listitem")).find((row) =>
+    const asanaRow = (await screen.findAllByRole("listitem")).find((row) =>
       row.textContent.includes(entry.name),
     );
-    if (githubRow === undefined)
-      throw new Error("GitHub catalogue row was not rendered.");
-    fireEvent.click(within(githubRow).getByRole("button", { name: "Connect" }));
+    if (asanaRow === undefined)
+      throw new Error("Asana catalogue row was not rendered.");
+    const requestStart = harness.cloudRequests.length;
+    fireEvent.click(within(asanaRow).getByRole("button", { name: "Connect" }));
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByLabelText("Name")).toHaveProperty(
@@ -2144,6 +1508,12 @@ describe("Connector sign-in", () => {
     expect(within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
     expect(screen.queryAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
     expect(toast.error).not.toHaveBeenCalled();
+    expect(connectorReturnSteps(harness, requestStart)).toEqual([
+      "GET capabilities",
+    ]);
+    expect(postPaths(harness)).toEqual([]);
+    expect(returns.prepares()).toEqual([]);
+    expect(runtime.opened).toEqual([]);
     await userEvent.type(
       within(dialog).getByLabelText("Secret value"),
       "synthetic-token",
@@ -2151,6 +1521,637 @@ describe("Connector sign-in", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
+    expect(postPaths(harness)).toEqual([`${BASE}/mcp-servers`]);
+  });
+
+  it("shows and clears the fixed-client guidance in the existing row's token editor", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "asana",
+    );
+    if (entry === undefined)
+      throw new Error("Asana is missing from the catalogue.");
+    const declaration = declaredServer({
+      serverId: "770e8400-e29b-41d4-a716-446655440001",
+      name: entry.id,
+      url: entry.url,
+      item: null,
+    });
+    let saved = false;
+    const wire = () => {
+      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
+      return saved
+        ? {
+            ...server,
+            authType: "PAT" as const,
+            credentials: {
+              ...server.credentials,
+              pat: { present: true, secretId: null },
+            },
+          }
+        : server;
+    };
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [declaration], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: [wire()] }),
+    }));
+    harness.cloudResponses.set(
+      `PATCH ${BASE}/mcp-servers/${declaration.serverId}`,
+      () => {
+        saved = true;
+        return { status: 200, text: JSON.stringify({ server: wire() }) };
+      },
+    );
+    harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, () => ({
+      status: 200,
+      text: "{}",
+    }));
+    const { wire: returns } = await mountConnectorReturns(harness, {
+      prepare: () => wireRefusal(409, "oauth_client_unconfigured", null),
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Remove Asana" });
+    const fetchStart = harness.cloudRequests.length;
+    await userEvent.click(
+      within(serverRow("Asana")).getByRole("button", { name: "Connect" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Web address")).toHaveProperty(
+      "value",
+      entry.url,
+    );
+    expect(within(dialog).getByLabelText("Secret value")).toBeTruthy();
+    expect(within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
+    expect(screen.queryAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
+    expect(
+      authnWritesSince(harness, fetchStart).map(({ method, path }) => ({
+        method,
+        path,
+      })),
+    ).toEqual([
+      { method: "POST", path: `${BASE}/connector-returns/mcp/prepare` },
+    ]);
+    expect(returns.prepares().at(0)?.body).toMatchObject({
+      selection: { catalogueId: null, serverId: declaration.serverId },
+    });
+    await userEvent.type(
+      within(dialog).getByLabelText("Secret value"),
+      "synthetic-token",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
+  });
+
+  describe("a server created before a fixed-client refusal", () => {
+    const createdId = "770e8400-e29b-41d4-a716-446655440002";
+
+    /** Asana's row with no server yet; the refusal comes from prepare, after the create. */
+    async function mountCreatedBeforeRefusal() {
+      negotiateMethods(ALL_METHODS);
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === "asana",
+      );
+      if (entry === undefined)
+        throw new Error("Asana is missing from the catalogue.");
+      let declaration = declaredServer({
+        serverId: createdId,
+        name: entry.id,
+        url: entry.url,
+        item: null,
+      });
+      let created = false;
+      let saved = false;
+      let refused = false;
+      const held = Promise.withResolvers<{ status: number; text: string }>();
+      const listRead = Promise.withResolvers<void>();
+      const wireServer = () => {
+        const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
+        return saved
+          ? {
+              ...server,
+              authType: "PAT" as const,
+              credentials: {
+                ...server.credentials,
+                pat: { present: true, secretId: null },
+              },
+            }
+          : server;
+      };
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => (created ? [declaration] : []),
+          hostServers: [],
+        }),
+      );
+      const createdSnapshot = {
+        tools: { serverId: createdId, updatedAt: "2026-12-12T08:31:00.000Z" },
+        install: null,
+      };
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: "linear",
+              tools: { status: "disconnected", serverId: null },
+              events: null,
+              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+            },
+            {
+              catalogueId: entry.id,
+              tools: {
+                status: "disconnected",
+                serverId: created ? createdId : null,
+              },
+              events: null,
+              actionSnapshot: created ? createdSnapshot : EMPTY_ACTION_SNAPSHOT,
+            },
+          ],
+        }),
+      }));
+      harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => {
+        if (refused) {
+          listRead.resolve();
+          return held.promise;
+        }
+        return {
+          status: 200,
+          text: JSON.stringify({ servers: created ? [wireServer()] : [] }),
+        };
+      });
+      harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => {
+        created = true;
+        return { status: 201, text: JSON.stringify({ server: wireServer() }) };
+      });
+      harness.cloudResponses.set(
+        `PATCH ${BASE}/mcp-servers/${createdId}`,
+        () => {
+          saved = true;
+          return {
+            status: 200,
+            text: JSON.stringify({ server: wireServer() }),
+          };
+        },
+      );
+      harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, () => {
+        declaration = {
+          ...declaration,
+          item: { key: entry.id, revision: 5, toolToggles: {}, offFor: [] },
+        };
+        return { status: 200, text: "{}" };
+      });
+      const signIn = controlTeamSignIn(harness);
+      const returns = await mountConnectorReturns(harness, {
+        prepare: () => {
+          refused = true;
+          return wireRefusal(409, "oauth_client_unconfigured", null);
+        },
+      });
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const row = (await screen.findAllByRole("listitem")).find((item) =>
+        item.textContent.includes(entry.name),
+      );
+      if (row === undefined)
+        throw new Error("Asana catalogue row was not rendered.");
+      return {
+        harness,
+        row,
+        entry,
+        createdSnapshot,
+        signIn,
+        ...returns,
+        release: () =>
+          held.resolve({
+            status: 200,
+            text: JSON.stringify({ servers: [wireServer()] }),
+          }),
+        listReadStarted: listRead.promise,
+      };
+    }
+
+    function linearConnect(): HTMLElement {
+      const linear = screen
+        .getAllByRole("listitem")
+        .find((item) => item.textContent.includes("Linear"));
+      if (!linear) throw new Error("Missing Linear row");
+      return within(linear).getByRole("button", { name: "Connect" });
+    }
+
+    it("adds a token to the created row once its list read returns", async () => {
+      const mounted = await mountCreatedBeforeRefusal();
+      const { harness, row, entry, createdSnapshot, wire } = mounted;
+      expect(linearConnect()).toHaveProperty("disabled", false);
+      const fetchStart = harness.cloudRequests.length;
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+      await mounted.listReadStarted;
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+      // The lookup holds every other press until the created server is read.
+      expect(linearConnect()).toHaveProperty("disabled", true);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        authnWritesSince(harness, fetchStart).filter(
+          (write) =>
+            write.method === "POST" && write.path === `${BASE}/mcp-servers`,
+        ),
+      ).toHaveLength(1);
+      mounted.release();
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByLabelText("Web address")).toHaveProperty(
+        "value",
+        entry.url,
+      );
+      expect(
+        within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE),
+      ).toBeTruthy();
+      expect(screen.queryAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(
+        1,
+      );
+      await waitFor(() => {
+        expect(
+          JSON.stringify(
+            harness.queryClient.getQueriesData({
+              queryKey: ["environment", "connector-services"],
+            }),
+          ),
+        ).toContain(createdSnapshot.tools.updatedAt);
+      });
+      await userEvent.type(
+        within(dialog).getByLabelText("Secret value"),
+        "test-token",
+      );
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Save" }),
+      );
+      await waitFor(() =>
+        expect(
+          authnWritesSince(harness, fetchStart).map(({ method, path }) => ({
+            method,
+            path,
+          })),
+        ).toEqual([
+          { method: "POST", path: `${BASE}/mcp-servers` },
+          { method: "POST", path: `${BASE}/connector-returns/mcp/prepare` },
+          { method: "PATCH", path: `${BASE}/mcp-servers/${createdId}` },
+          { method: "PUT", path: `${BASE}/items/mcp_server` },
+        ]),
+      );
+      const writes = authnWritesSince(harness, fetchStart);
+      expect(writes[0]?.body).toMatchObject({
+        catalogueId: entry.id,
+        actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+      });
+      expect(wire.prepares().at(0)?.body).toMatchObject({
+        selection: {
+          catalogueId: entry.id,
+          serverId: createdId,
+          actionSnapshot: createdSnapshot,
+        },
+      });
+      expect(writes[2]?.body).toMatchObject({
+        catalogueId: entry.id,
+        actionSnapshot: createdSnapshot,
+      });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
+    });
+
+    it("does not open the token editor for a held lookup once the originating sign-in has ended", async () => {
+      const mounted = await mountCreatedBeforeRefusal();
+      const { harness, row, signIn } = mounted;
+      const listFetching = () =>
+        harness.queryClient.isFetching({
+          predicate: (query) =>
+            query.queryKey.includes(
+              "environment.configuration.mcpServers.list",
+            ),
+        });
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+      await mounted.listReadStarted;
+      expect(listFetching()).toBeGreaterThan(0);
+
+      // Only the sign-in that pressed ends; the page stays visible.
+      signIn.reenter();
+      mounted.release();
+      await waitFor(() => expect(listFetching()).toBe(0));
+      await act(async () => {
+        await harness.queryClient.invalidateQueries({
+          queryKey: ["environment", "connector-services"],
+        });
+      });
+      // An enabled Linear press shows the lookup released its hold.
+      await waitFor(() =>
+        expect(linearConnect()).toHaveProperty("disabled", false),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeNull();
+    });
+  });
+
+  it.each([
+    { label: "omits the created server", listFailure: false },
+    { label: "fails to reload the server list", listFailure: true },
+  ])(
+    "keeps browser sign-in guidance when the created server cannot be reloaded and the list $label",
+    async ({ listFailure }) => {
+      negotiateMethods(ALL_METHODS);
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === "asana",
+      );
+      if (entry === undefined)
+        throw new Error("Asana is missing from the catalogue.");
+      const declaration = declaredServer({
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        name: entry.id,
+        url: entry.url,
+        item: null,
+      });
+      let created = false;
+      let refused = false;
+      const list: ListControl = {
+        mode: "open",
+        held: Promise.withResolvers<void>(),
+      };
+      const server = oauthAuthnServer(declaration, "DISCONNECTED", false);
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({ servers: () => [], hostServers: [] }),
+      );
+      const linear = {
+        catalogueId: "linear",
+        tools: { status: "disconnected", serverId: null },
+        events: null,
+        actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+      };
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: entry.id,
+              tools: {
+                status: "disconnected",
+                serverId: created ? declaration.serverId : null,
+              },
+              events: null,
+              actionSnapshot: created
+                ? CREATED_ACTION_SNAPSHOT
+                : EMPTY_ACTION_SNAPSHOT,
+            },
+            // Only the failed-list variant offers a second connector, so its
+            // row proves the page is on its rows, not the gate.
+            ...(refused && listFailure ? [linear] : []),
+          ],
+        }),
+      }));
+      harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, async () => {
+        if (list.mode === "held") {
+          await list.held.promise;
+          return { status: 500, text: JSON.stringify({}) };
+        }
+        if (list.mode === "failing")
+          return { status: 500, text: JSON.stringify({}) };
+        if (list.mode === "recovered")
+          return {
+            status: 200,
+            text: JSON.stringify({ servers: [server] }),
+          };
+        return {
+          status: 200,
+          text: JSON.stringify({
+            servers: created && !refused ? [server] : [],
+          }),
+        };
+      });
+      harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => {
+        created = true;
+        return { status: 201, text: JSON.stringify({ server }) };
+      });
+      const { wire } = await mountConnectorReturns(harness, {
+        prepare: () => {
+          refused = true;
+          if (listFailure) list.mode = "held";
+          return wireRefusal(409, "oauth_client_unconfigured", null);
+        },
+      });
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const row = (await screen.findAllByRole("listitem")).find((item) =>
+        item.textContent.includes(entry.name),
+      );
+      if (row === undefined)
+        throw new Error("Asana catalogue row was not rendered.");
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+
+      if (listFailure) {
+        await expectFailedListGateThenRecovery(harness, list);
+      } else {
+        expect(
+          await screen.findByText(BROWSER_SIGN_IN_UNAVAILABLE),
+        ).toBeTruthy();
+        expect(
+          await screen.findByText("Couldn't read this connector. Try again."),
+        ).toBeTruthy();
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(wire.prepares()).toHaveLength(1);
+      expect(wire.starts()).toEqual([]);
+      expect(
+        postPaths(harness).filter((path) => path === `${BASE}/mcp-servers`),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("connects first-time Linear from the visit when tools has no server id yet", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "linear",
+    );
+    if (entry === undefined)
+      throw new Error("Linear is missing from the catalogue.");
+    const declaration = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      item: null,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    let created = false;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "linear",
+            tools: {
+              status: "disconnected",
+              serverId: created ? SELECTED_TOOLS_SERVER_ID : null,
+            },
+            events: null,
+            actionSnapshot: created
+              ? CREATED_ACTION_SNAPSHOT
+              : EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: created
+          ? [oauthAuthnServer(declaration, "DISCONNECTED", false)]
+          : [],
+      }),
+    }));
+    harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => {
+      created = true;
+      return {
+        status: 201,
+        text: JSON.stringify({
+          server: oauthAuthnServer(declaration, "DISCONNECTED", false),
+        }),
+      };
+    });
+    const { wire, runtime } = await mountConnectorReturns(harness, {});
+    render(
+      <EnvironmentMcpServersPage
+        visit={{
+          environmentId: "env-a",
+          catalogueId: "linear",
+          onReturn: () => undefined,
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
+    const continueInBrowser = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    if (!(continueInBrowser instanceof HTMLButtonElement)) {
+      throw new Error("Continue in browser is not a button");
+    }
+    await waitFor(() => expect(continueInBrowser.disabled).toBe(false));
+    await userEvent.click(continueInBrowser);
+
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+    expect(postPaths(harness)).toEqual([
+      `${BASE}/mcp-servers`,
+      `${BASE}/connector-returns/mcp/prepare`,
+      `${BASE}/connector-returns/mcp/start`,
+    ]);
+    expect(
+      requestIndex(harness, "GET", `${BASE}/connector-returns/capabilities`),
+    ).toBeLessThan(requestIndex(harness, "POST", `${BASE}/mcp-servers`));
+    expect(wire.prepares().at(0)?.body).toMatchObject({
+      purpose: "tools",
+      selection: {
+        catalogueId: "linear",
+        part: "tools",
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        actionSnapshot: CREATED_ACTION_SNAPSHOT,
+      },
+    });
+  });
+
+  it("creates a no-sign-in catalogue server with one POST carrying the rendered absence fence and no server id", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "context7",
+    );
+    if (entry === undefined)
+      throw new Error("Context7 is missing from the catalogue.");
+    const createdId = "880e8400-e29b-41d4-a716-446655440020";
+    const created = declaredServer({
+      serverId: createdId,
+      name: entry.id,
+      url: entry.url,
+      item: null,
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: entry.id,
+            tools: { status: "disconnected", serverId: null },
+            events: null,
+            actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: [] }),
+    }));
+    harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => ({
+      status: 201,
+      text: JSON.stringify({ server: authnMcpServer(created) }),
+    }));
+    harness.cloudResponses.set(`PUT ${BASE}/items/mcp_server`, () => ({
+      status: 200,
+      text: "{}",
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = (await screen.findAllByRole("listitem")).find((item) =>
+      item.textContent.includes(entry.name),
+    );
+    if (row === undefined)
+      throw new Error("Context7 catalogue row was not rendered.");
+    await userEvent.click(within(row).getByRole("button", { name: "Add" }));
+
+    // The hand-over is the create's last effect; the checks below follow it.
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    const writes = authnWritesSince(harness, 0);
+    expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: "POST", path: `${BASE}/mcp-servers` },
+      { method: "PUT", path: `${BASE}/items/mcp_server` },
+    ]);
+    expect(writes[0]?.body).toMatchObject({
+      name: entry.id,
+      transport: "http",
+      url: entry.url,
+      catalogueId: entry.id,
+      actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+    });
+    expect(writes[0]?.body).not.toHaveProperty("serverId");
+    expect(writes[1]?.body).toEqual({
+      key: entry.id,
+      os: null,
+      value: { mcpServerId: createdId, toolToggles: {} },
+      revision: null,
+      upload: null,
+    });
+    // This catalogue entry needs no sign-in: no return is read or started.
+    expect(connectorReturnSteps(harness, 0)).toEqual([]);
   });
 
   it("keeps Add custom connected to the existing HTTP and command form", async () => {
@@ -2181,14 +2182,13 @@ describe("Connector sign-in", () => {
 
 describe("one press creates then connects", () => {
   const OTHER_TOOLS_SERVER_ID = "880e8400-e29b-41d4-a716-446655440003";
-  const base = "/api/v3/environments/env-a";
 
-  function githubEntry() {
+  function notionEntry() {
     const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
+      (candidate) => candidate.id === "notion",
     );
     if (entry === undefined) {
-      throw new Error("GitHub is missing from the catalogue.");
+      throw new Error("Notion is missing from the catalogue.");
     }
     return entry;
   }
@@ -2206,130 +2206,14 @@ describe("one press creates then connects", () => {
     };
   }
 
-  it("connects first-time Linear from the visit when tools has no server id yet", async () => {
-    negotiateMethods(ALL_METHODS);
-    openConnectorAuthorization.mockResolvedValue(undefined);
-    const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "linear",
-    );
-    if (entry === undefined)
-      throw new Error("Linear is missing from the catalogue.");
-    const declaration = declaredServer({
-      serverId: SELECTED_TOOLS_SERVER_ID,
-      name: entry.id,
-      url: entry.url,
-      item: null,
-      credential: {
-        kind: "oauth",
-        secretId: null,
-        secretName: null,
-        owned: false,
-      },
-    });
-    let created = false;
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({ servers: () => [], hostServers: [] }),
-    );
-    const base = "/api/v3/environments/env-a";
-    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
-      status: 200,
-      text: JSON.stringify({
-        connectors: [
-          {
-            catalogueId: "linear",
-            tools: {
-              status: "disconnected",
-              serverId: created ? SELECTED_TOOLS_SERVER_ID : null,
-            },
-            events: null,
-            actionSnapshot: created
-              ? freshSnapshot(SELECTED_TOOLS_SERVER_ID)
-              : EMPTY_ACTION_SNAPSHOT,
-          },
-        ],
-      }),
-    }));
-    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
-      status: 200,
-      text: JSON.stringify({
-        servers: created
-          ? [oauthAuthnServer(declaration, "DISCONNECTED", false)]
-          : [],
-      }),
-    }));
-    harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
-      created = true;
-      return {
-        status: 201,
-        text: JSON.stringify({
-          server: oauthAuthnServer(declaration, "DISCONNECTED", false),
-        }),
-      };
-    });
-    harness.cloudResponses.set(
-      `POST ${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
-      () => ({
-        status: 200,
-        text: JSON.stringify({
-          server: oauthAuthnServer(declaration, "CONNECTING", false),
-          authorizationUrl: "https://linear.app/oauth/authorize",
-        }),
-      }),
-    );
-    render(
-      <EnvironmentMcpServersPage
-        visit={{
-          environmentId: "env-a",
-          catalogueId: "linear",
-          onReturn: () => undefined,
-        }}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
-    const continueInBrowser = await screen.findByRole("button", {
-      name: "Continue in browser",
-    });
-    if (!(continueInBrowser instanceof HTMLButtonElement)) {
-      throw new Error("Continue in browser is not a button");
-    }
-    await waitFor(() => expect(continueInBrowser.disabled).toBe(false));
-    await userEvent.click(continueInBrowser);
-
-    await waitFor(() => {
-      expect(
-        harness.cloudRequests.some(
-          (request) =>
-            request.method === "POST" &&
-            new URL(request.url).pathname ===
-              `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
-        ),
-      ).toBe(true);
-    });
-    expect(
-      harness.cloudRequests
-        .filter((request) => request.method === "POST")
-        .map((request) => new URL(request.url).pathname),
-    ).toEqual([
-      `${base}/mcp-servers`,
-      `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
-    ]);
-    expect(openConnectorAuthorization).toHaveBeenCalledWith(
-      "https://linear.app/oauth/authorize",
-      "auth",
-      null,
-    );
-  });
-
-  async function pressGithubConnect(input: {
+  async function pressNotionConnect(input: {
     readonly createStatus: 201 | 401 | 409;
     readonly services: "match" | "other" | "absent";
-    readonly connectStatus?: 200 | 401 | 409;
-    readonly switchSignIn?: boolean;
-  }): Promise<TeamPageHarness> {
+    readonly prepare: ConnectorReturnWireOptions["prepare"];
+    readonly switchSignIn: boolean;
+  }) {
     negotiateMethods(ALL_METHODS);
-    const entry = githubEntry();
+    const entry = notionEntry();
     const declaration = declaredServer({
       serverId: SELECTED_TOOLS_SERVER_ID,
       name: entry.id,
@@ -2345,7 +2229,12 @@ describe("one press creates then connects", () => {
     let created = false;
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
-      handlers({ servers: () => [], hostServers: [] }),
+      // The server list shows the created server once the create has answered.
+      handlers({
+        servers: () =>
+          created && input.createStatus === 201 ? [declaration] : [],
+        hostServers: [],
+      }),
     );
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
       const serverId = servicesServerId(input.services);
@@ -2355,7 +2244,7 @@ describe("one press creates then connects", () => {
         text: JSON.stringify({
           connectors: [
             {
-              catalogueId: "github",
+              catalogueId: "notion",
               tools: {
                 status: "disconnected",
                 serverId: show ? serverId : null,
@@ -2370,15 +2259,11 @@ describe("one press creates then connects", () => {
       };
     });
     const signIn = input.switchSignIn ? controlTeamSignIn(harness) : null;
-    harness.cloudResponses.set(`POST ${base}/mcp-servers`, () => {
+    harness.cloudResponses.set(`POST ${BASE}/mcp-servers`, () => {
       created = true;
       signIn?.reenter();
-      if (input.createStatus === 409) {
-        return {
-          status: 409,
-          text: JSON.stringify({ code: "revision_conflict" }),
-        };
-      }
+      if (input.createStatus === 409)
+        return wireRefusal(409, "revision_conflict", null);
       if (input.createStatus === 401) return { status: 401, text: "{}" };
       return {
         status: 201,
@@ -2387,139 +2272,165 @@ describe("one press creates then connects", () => {
         }),
       };
     });
-    harness.cloudResponses.set(
-      `POST ${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
-      () => {
-        if (input.connectStatus === 401) return { status: 401, text: "{}" };
-        return {
-          status: input.connectStatus ?? 200,
-          text:
-            input.connectStatus === 409
-              ? JSON.stringify({ code: "revision_conflict" })
-              : JSON.stringify({
-                  server: oauthAuthnServer(declaration, "CONNECTING", false),
-                  authorizationUrl:
-                    "https://github.example.test/oauth/authorize",
-                }),
-        };
-      },
-    );
+    const returns = await mountConnectorReturns(harness, {
+      prepare: input.prepare,
+    });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = (await screen.findAllByRole("listitem")).find((item) =>
       item.textContent.includes(entry.name),
     );
     if (row === undefined) {
-      throw new Error("GitHub catalogue row was not rendered.");
+      throw new Error("Notion catalogue row was not rendered.");
     }
     fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
-    return harness;
+    return { harness, row, ...returns };
   }
 
-  function postPaths(harness: TeamPageHarness): string[] {
-    return harness.cloudRequests
-      .filter((request) => request.method === "POST")
-      .map((request) => new URL(request.url).pathname);
-  }
-
-  it("stops after a create conflict and does not connect", async () => {
-    const harness = await pressGithubConnect({
-      createStatus: 409,
-      services: "absent",
+  it("creates the server after the capability read, prepares its fresh snapshot, and starts once", async () => {
+    const { harness, wire, runtime } = await pressNotionConnect({
+      createStatus: 201,
+      services: "match",
+      prepare: null,
+      switchSignIn: false,
     });
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+    expect(postPaths(harness)).toEqual([
+      `${BASE}/mcp-servers`,
+      `${BASE}/connector-returns/mcp/prepare`,
+      `${BASE}/connector-returns/mcp/start`,
+    ]);
     expect(
-      await screen.findByText(
-        "This connector changed. Refresh Connectors and try again.",
-      ),
-    ).toBeTruthy();
-    expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
+      requestIndex(harness, "GET", `${BASE}/connector-returns/capabilities`),
+    ).toBeLessThan(requestIndex(harness, "POST", `${BASE}/mcp-servers`));
+    expect(wire.prepares().at(0)?.body).toMatchObject({
+      selection: {
+        catalogueId: "notion",
+        part: "tools",
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        actionSnapshot: freshSnapshot(SELECTED_TOOLS_SERVER_ID),
+      },
+    });
+    expect(wire.starts()).toHaveLength(1);
   });
 
-  it("preserves a sign-in refusal for an empty create 401 and does not connect", async () => {
-    const harness = await pressGithubConnect({
+  it("stops waiting through the attempt's own cancel and returns the row to Connect", async () => {
+    const { row, wire, runtime } = await pressNotionConnect({
+      createStatus: 201,
+      services: "match",
+      prepare: null,
+      switchSignIn: false,
+    });
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+    expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
+    await userEvent.click(
+      await within(row).findByRole("button", { name: "Cancel" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        wire.attemptCalls().filter((call) => call.operation === "cancel"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy(),
+    );
+    expect(wire.starts()).toHaveLength(1);
+    expect(runtime.saved()).toEqual([]);
+  });
+
+  it("stops after a create conflict and does not prepare", async () => {
+    const { harness, wire } = await pressNotionConnect({
+      createStatus: 409,
+      services: "absent",
+      prepare: null,
+      switchSignIn: false,
+    });
+    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(postPaths(harness)).toEqual([`${BASE}/mcp-servers`]);
+    expect(wire.capabilityReads()).toBe(1);
+    expect(wire.prepares()).toEqual([]);
+  });
+
+  it("preserves a sign-in refusal for an empty create 401 and does not prepare", async () => {
+    const { harness, wire } = await pressNotionConnect({
       createStatus: 401,
       services: "absent",
+      prepare: null,
+      switchSignIn: false,
     });
 
     expect(
       await screen.findByText("Sign in to Traycer again to connect."),
     ).toBeTruthy();
-    expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
+    expect(postPaths(harness)).toEqual([`${BASE}/mcp-servers`]);
+    expect(wire.prepares()).toEqual([]);
   });
 
   it("stops when the fresh row is a different server", async () => {
-    const harness = await pressGithubConnect({
+    const { harness, wire } = await pressNotionConnect({
       createStatus: 201,
       services: "other",
+      prepare: null,
+      switchSignIn: false,
     });
-    expect(
-      await screen.findByText("Couldn't connect. Try again."),
-    ).toBeTruthy();
-    expect(postPaths(harness)).toEqual([`${base}/mcp-servers`]);
+    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(postPaths(harness)).toEqual([`${BASE}/mcp-servers`]);
+    expect(wire.prepares()).toEqual([]);
   });
 
-  it("stops when the sign-in changes before connect", async () => {
-    const mounted = await pressGithubConnect({
+  it("stops when the sign-in changes before prepare", async () => {
+    const { harness, wire } = await pressNotionConnect({
       createStatus: 201,
       services: "match",
+      prepare: null,
       switchSignIn: true,
     });
-    await waitFor(() => {
-      const postIndex = mounted.cloudRequests.findIndex(
-        (request) => request.method === "POST",
-      );
-      expect(postIndex).toBeGreaterThanOrEqual(0);
+    await waitFor(() =>
       expect(
-        mounted.cloudRequests.slice(postIndex + 1).some((request) => {
-          return (
-            request.method === "GET" &&
-            new URL(request.url).pathname === CONNECTOR_SERVICES_PATH
-          );
-        }),
-      ).toBe(true);
-    });
-    expect(postPaths(mounted)).toEqual([`${base}/mcp-servers`]);
-  });
-
-  it("stops after a connect conflict and does not resend", async () => {
-    const harness = await pressGithubConnect({
-      createStatus: 201,
-      services: "match",
-      connectStatus: 409,
-    });
-    expect(
-      await screen.findByText(
-        "This connector changed. Refresh Connectors and try again.",
-      ),
-    ).toBeTruthy();
-    expect(postPaths(harness)).toEqual([
-      `${base}/mcp-servers`,
-      `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
-    ]);
-    const connect = harness.cloudRequests.find(
-      (request) =>
-        request.method === "POST" &&
-        new URL(request.url).pathname.endsWith("/connect"),
+        requestIndex(harness, "POST", `${BASE}/mcp-servers`),
+      ).toBeGreaterThanOrEqual(0),
     );
-    expect(connect?.body).toEqual({
-      catalogueId: "github",
-      actionSnapshot: freshSnapshot(SELECTED_TOOLS_SERVER_ID),
-    });
+    // The press has finished once nothing is mutating: it stopped, not waited.
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(postPaths(harness)).toEqual([`${BASE}/mcp-servers`]);
+    expect(wire.prepares()).toEqual([]);
   });
 
-  it("preserves a sign-in refusal for an empty tools Connect 401 without retrying", async () => {
-    const harness = await pressGithubConnect({
+  it("stops after a prepare conflict and does not resend or start", async () => {
+    const { harness, wire } = await pressNotionConnect({
       createStatus: 201,
       services: "match",
-      connectStatus: 401,
+      prepare: () => wireRefusal(409, "revision_conflict", null),
+      switchSignIn: false,
+    });
+    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(postPaths(harness)).toEqual([
+      `${BASE}/mcp-servers`,
+      `${BASE}/connector-returns/mcp/prepare`,
+    ]);
+    expect(wire.prepares().at(0)?.body).toMatchObject({
+      selection: { actionSnapshot: freshSnapshot(SELECTED_TOOLS_SERVER_ID) },
+    });
+    expect(wire.starts()).toEqual([]);
+  });
+
+  it("preserves a sign-in refusal for an empty prepare 401 without retrying", async () => {
+    const { harness, wire } = await pressNotionConnect({
+      createStatus: 201,
+      services: "match",
+      prepare: () => ({ status: 401, text: "{}" }),
+      switchSignIn: false,
     });
 
     expect(
       await screen.findByText("Sign in to Traycer again to connect."),
     ).toBeTruthy();
     expect(postPaths(harness)).toEqual([
-      `${base}/mcp-servers`,
-      `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`,
+      `${BASE}/mcp-servers`,
+      `${BASE}/connector-returns/mcp/prepare`,
     ]);
+    expect(wire.prepares()).toHaveLength(1);
+    expect(wire.starts()).toEqual([]);
   });
 });
 
@@ -2657,5 +2568,165 @@ describe("connector marks", () => {
     const customRow = serverRow("Team tools");
     expect(customRow.querySelectorAll("img")).toHaveLength(0);
     expect(within(customRow).getByText("T", { exact: true })).toBeTruthy();
+  });
+});
+
+describe("GitHub servers beside the generic sign-in", () => {
+  /** The closest element around a server's name and its Remove button. */
+  function serverCard(name: string): HTMLElement {
+    let node = screen.getByRole("button", {
+      name: `Remove ${name}`,
+    }).parentElement;
+    while (node !== null && within(node).queryByText(name) === null)
+      node = node.parentElement;
+    if (node === null) throw new Error(`No card around ${name}.`);
+    return node;
+  }
+
+  function mountGithubPage(
+    servers: EnvironmentMcpServerDeclaration[],
+    listed: unknown[],
+    connectors: unknown[],
+  ) {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => servers, hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: listed }),
+    }));
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({ connectors }),
+    }));
+    return harness;
+  }
+
+  /** The reads the page needed happened; nothing reached the connect-return wire or any write. */
+  function expectNothingStarted(
+    harness: TeamPageHarness,
+    wire: ConnectorReturnWire,
+  ): void {
+    expect(
+      requestIndex(harness, "GET", `${BASE}/mcp-servers`),
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      requestIndex(harness, "GET", CONNECTOR_SERVICES_PATH),
+    ).toBeGreaterThanOrEqual(0);
+    expect(wire.capabilityReads()).toBe(0);
+    expect(wire.prepares()).toEqual([]);
+    expect(wire.starts()).toEqual([]);
+    expect(connectorReturnSteps(harness, 0)).toEqual([]);
+    expect(postPaths(harness)).toEqual([]);
+  }
+
+  const githubEntry = CONNECTOR_CATALOGUE.find(
+    (candidate) => candidate.id === "github",
+  );
+  if (githubEntry === undefined)
+    throw new Error("GitHub is missing from the catalogue.");
+
+  it.each([
+    { label: "catalogue address", url: githubEntry.url },
+    {
+      label: "custom toolset address",
+      url: "https://api.githubcopilot.com/mcp/readonly",
+    },
+  ])(
+    "gives a legacy GitHub server at its $label no token form and no browser sign-in",
+    async ({ url }) => {
+      const declaration = declaredServer({
+        serverId: "srv-legacy-github",
+        name: "Old GitHub",
+        url,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      const harness = mountGithubPage(
+        [declaration],
+        [oauthAuthnServer(declaration, "CONNECTED", true)],
+        [githubRow([], false)],
+      );
+      const { wire } = await mountConnectorReturns(harness, {});
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await screen.findByRole("button", { name: "Remove Old GitHub" });
+      const card = serverCard("Old GitHub");
+
+      expect(
+        within(card).getByRole("button", { name: /^Old GitHub/u }),
+      ).toHaveProperty("disabled", true);
+      for (const name of ["Connect", "Disconnect"]) {
+        expect(within(card).queryByRole("button", { name })).toBeNull();
+      }
+      expect(screen.queryByLabelText("Secret value")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expectNothingStarted(harness, wire);
+    },
+  );
+
+  it.each([
+    "https://api.githubcopilot.com/mcp/",
+    "https://api.githubcopilot.com/mcp/readonly",
+  ])(
+    "refuses %s in the custom connector form with the Connectors line and starts nothing",
+    async (address) => {
+      const harness = mountGithubPage([], [], []);
+      const { wire } = await mountConnectorReturns(harness, {});
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add custom" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.type(within(dialog).getByLabelText("Name"), "gh");
+      await userEvent.type(
+        within(dialog).getByLabelText("Web address"),
+        address,
+      );
+
+      expect(
+        within(dialog).getByText(GITHUB_ACCOUNT_COPY.reserved),
+      ).toBeTruthy();
+      expect(within(dialog).queryByLabelText("Credential")).toBeNull();
+      expect(
+        within(dialog).getByRole("button", { name: "Add" }),
+      ).toHaveProperty("disabled", true);
+      expect(
+        harness.paramsOf("environment.configuration.mcpServers.put"),
+      ).toEqual([]);
+      expect(wire.capabilityReads()).toBe(0);
+      expect(connectorReturnSteps(harness, 0)).toEqual([]);
+      expect(postPaths(harness)).toEqual([]);
+    },
+  );
+
+  it("keeps a managed GitHub account's server out of the generic list and starts nothing", async () => {
+    const account = githubAccount(1, {});
+    const managed = managedGithubServer(account);
+    const harness = mountGithubPage(
+      [],
+      [managed],
+      [githubRow([account], false)],
+    );
+    const { wire } = await mountConnectorReturns(harness, {});
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByText(/octo-1/u);
+
+    expect(screen.queryByRole("switch", { name: managed.name })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: `Remove ${managed.name}` }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: `Connect ${managed.name}` }),
+    ).toBeNull();
+    expectNothingStarted(harness, wire);
   });
 });

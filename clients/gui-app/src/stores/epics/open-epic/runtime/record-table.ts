@@ -468,7 +468,7 @@ export interface RecordTable<TRow, TSlice> {
    */
   retainedRow(rowKey: string): TRow | null;
   /** Update retained presentation facts without changing their content sequence. */
-  mapRetainedRows(mapper: (row: TRow) => TRow): void;
+  mapRetainedRows(mapper: (row: TRow) => TRow | null): void;
   /**
    * The ingest counter as it stands now - the value a list request captures at
    * dispatch and passes back as `issuedAtSeq`. Monotonic, per session; every
@@ -540,6 +540,11 @@ export interface RecordTable<TRow, TSlice> {
   ): RecordTablePublication<TSlice> | null;
   /** A single authoritative list row, retaining snapshot supersession rules. */
   applyPointRead(row: TRow): RecordTablePublication<TSlice> | null;
+  /** A confirmed point write that leaves the content and recency revisions alone. */
+  applyPointReadOverlay(
+    row: TRow,
+    overlay: (held: TRow | undefined) => TRow | null,
+  ): RecordTablePublication<TSlice> | null;
   /** Remove a retained identity without announcing an id-wide retraction. */
   removeRow(rowKey: string): RecordTablePublication<TSlice> | null;
   /**
@@ -812,8 +817,12 @@ export function createRecordTable<TRow, TSlice>(
       for (const [key, row] of rows) {
         const next = mapper(row);
         if (next === row) continue;
-        accountRow(key, next);
-        rows.set(key, next);
+        if (next === null) {
+          dropRow(key);
+        } else {
+          accountRow(key, next);
+          rows.set(key, next);
+        }
       }
     },
     ingestSeq: () => ingestSeq,
@@ -969,6 +978,20 @@ export function createRecordTable<TRow, TSlice>(
       const held = rows.get(key);
       const rule = admission(row, held, "snapshot");
       if (rule !== null) setRow(key, plane.landedRow(row, held, rule), rule);
+      return recompute(false);
+    },
+    applyPointReadOverlay(row, overlay) {
+      if (isAbsorbed(row)) return null;
+      hooks.onRowServed(row);
+      const key = plane.rowKey(row);
+      const held = rows.get(key);
+      const next = overlay(held);
+      if (next !== null) {
+        const raisedWatermark =
+          held !== undefined &&
+          plane.watermarkOf(next) > plane.watermarkOf(held);
+        setRow(key, next, raisedWatermark ? "watermark" : "refinement");
+      }
       return recompute(false);
     },
     removeRow(rowKey) {

@@ -4,10 +4,16 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 import { PersonalPageHeaderStatus } from "@/components/settings/personal/personal-page-frame";
 import { SettingsPhoneScopeLine } from "@/components/settings/settings-phone-scope-line";
 
+// 1536px: a wide page fills the Settings pane up to a window of about 2300px,
+// and on a 2560px screen its detail beside the list stays near 1150px, where a
+// row's label and its control still read as one line.
+const WIDE_PANEL_MAX_WIDTH = "max-w-[96rem]";
+
 interface SettingsPanelShellProps {
   title: string;
   /** An information mark beside the title, where the page explains itself in a tooltip instead of a line. */
   titleInfo?: ReactNode;
+  scopeControl?: ReactNode;
   description?: ReactNode;
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
@@ -18,6 +24,12 @@ interface SettingsPanelShellProps {
    * height follows the modal/route scroll container, never overflowing it.
    */
   fillHeight?: boolean;
+  /**
+   * Widen the column past the standard `max-w-5xl` to `WIDE_PANEL_MAX_WIDTH`,
+   * for a two-pane page whose detail beside a list needs the room. Relaxed
+   * density only: the compact modal keeps the standard column.
+   */
+  wide?: boolean;
   /** Extra classes for the body card - e.g. a `max-h-*` cap under `fillHeight`. */
   bodyClassName?: string;
   children: ReactNode;
@@ -30,6 +42,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     description,
     headerAction,
     fillHeight,
+    wide,
     bodyClassName,
     children,
   } = props;
@@ -38,7 +51,8 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     <section
       data-settings-panel-shell
       className={cn(
-        "mx-auto w-full max-w-5xl",
+        "mx-auto w-full",
+        wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
         // Phone gutters are tighter than the desktop panel's; the compact
         // (modal) density has its own, narrower pair.
         compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
@@ -73,6 +87,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           {/* A Personal page's header content (Secrets' Details, the page's
               notices); nothing on any other page. */}
           <PersonalPageHeaderStatus />
+          {props.scopeControl}
         </div>
         {headerAction === undefined ? null : (
           <div className="shrink-0">{headerAction}</div>

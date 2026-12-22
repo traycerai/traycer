@@ -84,6 +84,7 @@ const FULL_META: AssistantTurnMeta = {
   serviceTier: "fast",
   serviceTierLabel: "Fast",
   costUsd: 0.42,
+  costEstimated: false,
 };
 
 /** The turn's segments as the bots view draws them. */
@@ -260,6 +261,29 @@ describe("a bot's bubble Message details", () => {
     expect(
       within(card).getByRole("button", { name: "Open in Detailed view" }),
     ).toBeTruthy();
+  });
+
+  it("labels model-priced cost as Est. cost with ~ unless formatted with <", async () => {
+    mountBubble({
+      meta: { ...FULL_META, costUsd: 0.7833, costEstimated: true },
+      skin: true,
+      scrollToBlock: null,
+    });
+    const card = await openCard();
+
+    expect(within(card).queryByText("Cost")).toBeNull();
+    expect(valueOf(card, "Est. cost")).toBe("~$0.7833");
+  });
+
+  it("omits ~ on sub-threshold estimated costs so it does not print ~<", async () => {
+    mountBubble({
+      meta: { ...FULL_META, costUsd: 0.00001, costEstimated: true },
+      skin: true,
+      scrollToBlock: null,
+    });
+    const card = await openCard();
+
+    expect(valueOf(card, "Est. cost")).toBe("<$0.0001");
   });
 
   it("sits in the line's actions after Reply and before Copy text", () => {

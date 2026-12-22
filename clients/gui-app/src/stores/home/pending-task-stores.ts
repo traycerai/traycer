@@ -1,3 +1,5 @@
+import type { ExternalToast } from "sonner";
+import { withFollowUpNotice } from "@/lib/persist/phone-draft-journal";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   retireNewTaskOpening,
@@ -8,6 +10,7 @@ import {
 import {
   composerDraftRowIsForeign,
   readComposerDraftSnapshot,
+  replaceForeignComposerDraft,
   recordComposerAuthoredEdit,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -42,10 +45,11 @@ function heldBlocks(held: JsonContent | null): JsonContent[] {
 }
 
 /** The task was created; what was typed in its box meanwhile was not stored. */
-function reportFollowUpNotSaved(): void {
+function reportFollowUpNotSaved(options: ExternalToast | undefined): void {
   reportableErrorToast(
     "Couldn't save your follow-up.",
     {
+      ...options,
       description:
         "It is still in the message box. Send it before you close this window.",
     },
@@ -122,18 +126,32 @@ export const pendingTaskStores: TaskReservationStores = {
     const joined = draftWithBoxBelow(prior.content, typed, selection);
     try {
       const store = useComposerDraftStore.getState();
-      if (
-        prior.draftId !== null &&
-        composerDraftRowIsForeign(prior, task.hostId)
-      )
-        store.detachDraftIdentity(address);
-      store.replaceDraft(address, joined.content, joined.selection);
+      const replace = () => {
+        if (
+          prior.draftId !== null &&
+          composerDraftRowIsForeign(prior, task.hostId)
+        )
+          replaceForeignComposerDraft(
+            address,
+            joined.content,
+            joined.selection,
+          );
+        else store.replaceDraft(address, joined.content, joined.selection);
+      };
+      if (task.userId === null) replace();
+      else
+        withFollowUpNotice(
+          task.userId,
+          address,
+          reportFollowUpNotSaved,
+          replace,
+        );
       recordComposerAuthoredEdit(address);
     } catch {
       // The task exists, so a storage error must not undo its placement. The
       // draft's row in memory is written before it is stored, so the box
       // still shows the text; only a reload would lose it.
-      reportFollowUpNotSaved();
+      reportFollowUpNotSaved(undefined);
     }
   },
   retireOpening: retireNewTaskOpening,

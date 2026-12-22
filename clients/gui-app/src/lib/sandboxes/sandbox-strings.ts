@@ -32,7 +32,7 @@ import {
  */
 export const CONSEQUENCES_WORDING_VERSION = 4;
 
-export const WAITING_FOR_CAPACITY = "Waiting for capacity";
+export const WAITING_FOR_CAPACITY = "Waiting for room in this region";
 
 /**
  * A rest a wake fell back to because it failed: `Stopped after a failed
@@ -796,27 +796,56 @@ export const RESUMING_TAKING_LONGER =
   "Resuming sandbox is taking longer than usual";
 
 export const STEP_CREATING = "Creating sandbox";
-export const STEP_BOOTING = "Booting";
 export const STEP_RESUMING = "Resuming";
 export function stepApplyingSettings(configuration: string): string {
   return `Applying ${configuration}'s settings`;
 }
 export const STEP_DELIVERING = "Delivering your message";
+export const STEP_OPENING_TERMINAL = "Opening your terminal";
+
+function awakeChargeClause(
+  configuration: SandboxConfigurationCopy,
+  personal: "You" | "you",
+): string {
+  const payer =
+    configuration.kind === "team"
+      ? `${configuration.teamName} pays`
+      : `${personal} pay`;
+  return `${payer} while it is awake`;
+}
+
+export function sandboxAwakeChargeSentence(
+  configuration: SandboxConfigurationCopy | null,
+): string {
+  return configuration === null
+    ? "Charges apply while it is awake."
+    : `${awakeChargeClause(configuration, "You")}.`;
+}
 
 /**
- * The taking-longer detail: `Last step: Booting, reported 3:50 ago · …`.
- * `awake` once the sandbox has woken: compute is charged from then on.
+ * The taking-longer detail: `Last step: Starting sandbox, reported 3:50 ago · …`.
+ * `awake` once the sandbox has woken: charges start then.
+ * `messageWaits` is `false` for a start that only opens a terminal.
  */
-export function takingLongerDetail(
-  step: string,
-  age: string,
-  awake: boolean,
-): string {
-  return `Last step: ${step}, reported ${age} ago · your message waits · ${awake ? "compute is charged while it is awake" : "nothing is billed until it is awake"}`;
+export function takingLongerDetail(input: {
+  readonly step: string;
+  readonly age: string;
+  readonly awake: boolean;
+  readonly messageWaits: boolean;
+  readonly configuration: SandboxConfigurationCopy;
+}): string {
+  const { step, age, awake, messageWaits, configuration } = input;
+  const waits = messageWaits ? " · your message waits" : "";
+  const billing = awake
+    ? awakeChargeClause(configuration, "you")
+    : "nothing is billed until it is awake";
+  return `Last step: ${step}, reported ${age} ago${waits} · ${billing}`;
 }
 
 export const KEEP_WAITING = "Keep waiting";
 export const CANCEL_AND_KEEP_THE_DRAFT = "Cancel and keep the draft";
+export const CANCEL = "Cancel";
+export const DONT_OPEN_TERMINAL = "Don’t open terminal";
 
 export function couldntStartLine(name: string): string {
   return `Couldn't start ${name}`;

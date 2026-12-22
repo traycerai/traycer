@@ -2,7 +2,7 @@ import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cos
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
-  SandboxListResponse,
+  SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import { subscribeChatTurnCompletions } from "@/lib/chats/chat-turn-completions";
@@ -12,7 +12,7 @@ import {
   useCachedSandboxCosts,
   useSandboxCosts,
 } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxRows } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAuthService, useHostBinding } from "@/lib/host";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
@@ -23,9 +23,11 @@ import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
  * the list query hands out a new object on every refetch, and keying an
  * effect on that identity would invalidate on every liveness tick.
  */
-function burnSignature(list: SandboxListResponse | null | undefined): string {
-  if (list === null || list === undefined) return "";
-  return list.sandboxes
+function burnSignature(
+  rows: readonly SandboxSummary[] | null | undefined,
+): string {
+  if (rows === null || rows === undefined) return "";
+  return rows
     .map((s) => `${s.id}:${s.state}:${s.frozen ? "f" : "t"}`)
     .sort()
     .join("|");
@@ -37,14 +39,14 @@ function burnSignature(list: SandboxListResponse | null | undefined): string {
  * was read, so a disagreement means the answer predates a freeze or a thaw.
  */
 function frozenDisagreement(
-  list: SandboxListResponse | null | undefined,
+  rows: readonly SandboxSummary[] | null | undefined,
   costs: UserSandboxCost | null,
 ): string {
-  if (list === null || list === undefined || costs === null) return "";
+  if (rows === null || rows === undefined || costs === null) return "";
   const costFrozen = new Map(
     costs.sandboxes.map((row) => [row.sandboxId, row.frozen]),
   );
-  return list.sandboxes
+  return rows
     .filter((s) => {
       const frozen = costFrozen.get(s.id);
       return frozen !== undefined && frozen !== s.frozen;
@@ -149,14 +151,14 @@ function notifyOwnerChanged(registry: OwnerRegistry): void {
 export function useSandboxCostsObserver(): void {
   const isOwner = useIsOwner(observerOwners, "sandbox-costs-observer");
   const queryClient = useQueryClient();
-  // Through the nullable binding, as `useSandboxList` reads it: this half is
+  // Through the nullable binding, as `useSandboxRows` reads it: this half is
   // mounted by the host list whatever its size, including on a surface with
   // no host runtime, where no list can load and there is nothing to observe.
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
-  const list = useSandboxList().data;
-  const signature = burnSignature(list);
-  const disagreement = frozenDisagreement(list, useCachedSandboxCosts());
+  const rows = useSandboxRows().data;
+  const signature = burnSignature(rows);
+  const disagreement = frozenDisagreement(rows, useCachedSandboxCosts());
 
   useEffect(() => {
     if (!isOwner || auth === null) return undefined;

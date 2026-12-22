@@ -1,3 +1,4 @@
+import { isGuestCookie } from "@traycer/protocol/host/browser/connector-guest-policy";
 import type {
   ClearStorageDataOptions,
   Cookie,
@@ -147,6 +148,7 @@ export async function captureBrowserPrimaryProfile(
   const browserSession = dependencies.getSession();
   await browserSession.cookies.flushStore();
   const cookies = (await browserSession.cookies.get({}))
+    .filter(isGuestCookie)
     .map(toStorageCookie)
     .map(toProtocolStorageCookie);
   return {
@@ -470,12 +472,16 @@ export function browserStorageCookies(
  * good. Failing loudly is the safe direction on that path and the wrong one
  * here.
  */
-export function safeStorageCookie(cookie: Cookie): DesktopStorageCookie | null {
+function normalizeStorageCookie(cookie: Cookie): DesktopStorageCookie | null {
   try {
     return toStorageCookie(cookie);
   } catch {
     return null;
   }
+}
+
+export function safeStorageCookie(cookie: Cookie): DesktopStorageCookie | null {
+  return isGuestCookie(cookie) ? normalizeStorageCookie(cookie) : null;
 }
 
 /** What one host observation did to the jar it was merged into. */
@@ -522,6 +528,7 @@ export async function mergeObservedProfileCookies(
   let applied = 0;
   const refused: BrowserCookieKey[] = [];
   for (const cookie of cookies) {
+    if (!isGuestCookie(cookie)) continue;
     // The key as the CALLER claimed it, not as the schema would normalise it:
     // the claim the applier recorded was spelled this way, so a release has to
     // be spelled the same way to find it.
@@ -747,7 +754,8 @@ export async function removeBrowserSiteCookies(
   domain: string,
   cookies: BrowserSiteCookieRemover,
 ): Promise<number> {
-  const inScope = await listBrowserSiteCookies(domain, cookies);
+  // Site clear includes local bindings deliberately excluded from guest transport.
+  const inScope = await siteCookies(domain, cookies, normalizeStorageCookie);
   for (const cookie of inScope) {
     await removeBrowserCookie(cookie, cookies);
   }
@@ -766,14 +774,22 @@ export async function removeBrowserSiteCookies(
  * request to that one host would carry, and misses every cookie set on a host
  * under the site (`www.`, `accounts.`).
  */
-export async function listBrowserSiteCookies(
+async function siteCookies(
   domain: string,
   cookies: Pick<BrowserSiteCookieRemover, "get">,
+  normalize: (cookie: Cookie) => DesktopStorageCookie | null,
 ): Promise<readonly DesktopStorageCookie[]> {
   return (await cookies.get({}))
     .filter((cookie) => cookieDomainInScope(cookie.domain ?? "", domain))
-    .map((cookie) => safeStorageCookie(cookie))
+    .map(normalize)
     .filter((cookie) => cookie !== null);
+}
+
+export function listBrowserSiteCookies(
+  domain: string,
+  cookies: Pick<BrowserSiteCookieRemover, "get">,
+): Promise<readonly DesktopStorageCookie[]> {
+  return siteCookies(domain, cookies, safeStorageCookie);
 }
 
 /**
@@ -817,7 +833,10 @@ function originHost(origin: string): string | null {
 }
 
 function parseStorageState(value: ProtocolStorageState): DesktopStorageState {
-  return desktopStorageStateSchema.parse(value);
+  return desktopStorageStateSchema.parse({
+    ...value,
+    cookies: value.cookies.filter(isGuestCookie),
+  });
 }
 
 export function toCookieSetDetails(

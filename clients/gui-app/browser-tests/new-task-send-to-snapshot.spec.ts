@@ -62,6 +62,12 @@ interface SendFrames {
   stopped: boolean;
 }
 
+interface ReservedChat {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly tabId: string;
+}
+
 // `window.__instantTaskSend` and `window.__newTaskRealScreen` are declared by
 // `instant-task-send.spec.ts`, from the fixture's own types.
 declare global {
@@ -70,6 +76,10 @@ declare global {
       readonly deliverChatSnapshot: () => void;
       readonly transport: () => readonly string[];
       readonly storeChatDraft: (text: string) => void;
+      readonly storedComposerRows: (address: ReservedChat) => Promise<{
+        row: string | null;
+        other: string[];
+      }>;
       readonly deliverBotRecord: () => void;
       readonly deliverChatReply: (text: string) => void;
       readonly deliverFollowUpQueued: () => void;
@@ -240,23 +250,28 @@ async function acknowledge(
   );
 }
 
-/** The stored chat drafts (composer rows), as stored. */
-async function storedComposerRows(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const key = Object.keys(window.localStorage).find((candidate) =>
-      candidate.endsWith(":composer-drafts-by-task"),
-    );
-    return key === undefined ? "" : (window.localStorage.getItem(key) ?? "");
-  });
-}
-
-/** The ids among `ids` a stored chat draft names. */
-async function composerRowsNaming(
+/** No second copy under a different owner, address, or the retired root. */
+async function storedComposerRow(
   page: Page,
-  ids: readonly string[],
-): Promise<readonly string[]> {
-  const rows = await storedComposerRows(page);
-  return ids.filter((id) => rows.includes(id));
+  reservation: ReservedChat,
+): Promise<string | null> {
+  const { row, other } = await page.evaluate((address) => {
+    const chat = window.__newTaskChat;
+    if (!chat) throw new Error("Missing new task chat fixture");
+    return chat.storedComposerRows(address);
+  }, reservation);
+  const stray = other.join("\n");
+  for (const marker of [
+    reservation.epicId,
+    reservation.chatId,
+    reservation.tabId,
+    EARLIER,
+    UNSENT,
+    AFTER_THE_ANSWER,
+  ]) {
+    expect(stray).not.toContain(marker);
+  }
+  return row;
 }
 
 /** The task's message box, as the person sees it. */
@@ -497,7 +512,7 @@ test("a new task's box takes text only before the host answers, nothing it does 
       ids,
     ),
   ).toEqual(["epic.create"]);
-  expect(await composerRowsNaming(page, ids)).toEqual([]);
+  expect(await storedComposerRow(page, reservation)).toBeNull();
   expect(await claimsForTask(page, reservation)).toBe(0);
   expect(await chatTransport(page)).toEqual([]);
   expect(
@@ -531,8 +546,8 @@ test("a new task's box takes text only before the host answers, nothing it does 
   await expect(box).toBeFocused();
   expect(await caretOffset(box)).toBe(UNSENT.length - CARET_BACK);
   await expect
-    .poll(() => composerRowsNaming(page, [reservation.chatId]))
-    .toEqual([reservation.chatId]);
+    .poll(() => storedComposerRow(page, reservation))
+    .toContain(UNSENT);
 
   const record = await stopRecording(page);
   for (const name of Object.keys(KEPT) as KeptPart[]) {
@@ -593,6 +608,9 @@ for (const storedFirst of [false, true]) {
     if (!storedFirst) await storeEarlier();
     await nextFrames(page, 5);
     await expect(box).toHaveText(UNSENT);
+    const before = await storedComposerRow(page, reservation);
+    expect(before).toContain(EARLIER);
+    expect(before).not.toContain(UNSENT);
 
     await acknowledge(page, reservation);
     await nextFrames(page, 10);
@@ -603,8 +621,10 @@ for (const storedFirst of [false, true]) {
     expect(await caretOffset(box)).toBe(
       EARLIER.length + UNSENT.length - CARET_BACK,
     );
-    const rows = await storedComposerRows(page);
+    const rows = await storedComposerRow(page, reservation);
+    if (rows === null) throw new Error("Missing saved follow-up");
     expect(rows.split(EARLIER).length - 1).toBe(1);
+    expect(rows.indexOf(EARLIER)).toBeLessThan(rows.indexOf(UNSENT));
     expect(rows.split(UNSENT).length - 1).toBe(1);
   });
 }
@@ -635,9 +655,10 @@ test("a draft the chat holds when its box is drawn stays out of the box until th
   await page.keyboard.type(" and more");
   await expect(box).toHaveText(`${EARLIER} and more`);
   await expect
-    .poll(() => storedComposerRows(page))
+    .poll(() => storedComposerRow(page, reservation))
     .toContain(`${EARLIER} and more`);
-  const rows = await storedComposerRows(page);
+  const rows = await storedComposerRow(page, reservation);
+  if (rows === null) throw new Error("Missing saved chat draft");
   expect(rows.split(EARLIER).length - 1).toBe(1);
 });
 
@@ -656,7 +677,9 @@ test("a new task's box with no draft stored and nothing typed at the answer can 
 
   // The first keystroke stores the chat's first draft row.
   await page.keyboard.type(AFTER_THE_ANSWER);
-  await expect.poll(() => storedComposerRows(page)).toContain(AFTER_THE_ANSWER);
+  await expect
+    .poll(() => storedComposerRow(page, reservation))
+    .toContain(AFTER_THE_ANSWER);
   await page.keyboard.press("ControlOrMeta+z");
   await expect(box).toHaveText("");
 });
@@ -777,19 +800,14 @@ test("a quit before the host answers leaves no chat draft stored under the task"
   await expect(box).toBeFocused();
   await page.keyboard.type(UNSENT);
   await nextFrames(page, 5);
+  expect(await storedComposerRow(page, reservation)).toBeNull();
 
   await page.reload();
   await expect(
     page.locator('[data-visible="true"] [data-testid="composer-editor"]'),
   ).toBeVisible();
 
-  expect(
-    await composerRowsNaming(page, [
-      reservation.epicId,
-      reservation.chatId,
-      reservation.tabId,
-    ]),
-  ).toEqual([]);
+  expect(await storedComposerRow(page, reservation)).toBeNull();
 });
 
 test("a task's first snapshot that holds an artifact lists it in the frame it lands, while the first message is still on its way", async ({

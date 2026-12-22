@@ -715,19 +715,7 @@ function subagentChildLine(
 ): SubagentCardLine | null {
   switch (child.kind) {
     case "tool": {
-      const proposal = child.triggerProposal ?? child.connectorProposal;
-      if (proposal !== undefined) {
-        if (proposal.dismissed) return null;
-        const proposed = connectorCatalogueName(proposal.catalogueId);
-        return proposed === null ? null : endTruncated(proposed);
-      }
-      const name = genericToolRowName(child.toolName);
-      const input = toolHeaderLine(
-        child.toolName,
-        child.inputSummary,
-        child.inputDetail,
-      );
-      return endTruncated(input === null ? name : `${name} · ${input}`);
+      return subagentToolLine(child);
     }
     case "file_change":
       return { text: child.filePath, cutFrom: "start" };
@@ -1291,4 +1279,28 @@ function WorkflowResultTotals(props: {
       {parts.join(" · ")}
     </p>
   );
+}
+
+function subagentToolLine(
+  child: Extract<SubagentChildSegment, { kind: "tool" }>,
+): SubagentCardLine | null {
+  const proposal =
+    child.deferredTriggerProposal ??
+    child.triggerProposal ??
+    child.connectorProposal;
+  if (proposal !== undefined) {
+    if (
+      "state" in proposal ? proposal.state === "dismissed" : proposal.dismissed
+    )
+      return null;
+    const proposed = connectorCatalogueName(proposal.catalogueId);
+    return proposed === null ? null : endTruncated(proposed);
+  }
+  const name = genericToolRowName(child.toolName);
+  const input = toolHeaderLine(
+    child.toolName,
+    child.inputSummary,
+    child.inputDetail,
+  );
+  return endTruncated(input === null ? name : `${name} · ${input}`);
 }

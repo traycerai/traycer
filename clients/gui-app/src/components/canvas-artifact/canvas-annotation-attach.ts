@@ -10,7 +10,12 @@ import {
   createComposerImagePreparationSession,
   prepareComposerImageBytesOrRefuse,
 } from "@/lib/composer/composer-image-preparation";
+import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
+import {
+  draftOwnerLifetimeCurrent,
+  type DraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   useCanvasSelectionStore,
@@ -153,13 +158,21 @@ export async function attachCanvasAnnotation(input: {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
   readonly crop: ImageBytes | null;
-}): Promise<CanvasAnnotationRecord> {
-  return placeCanvasAnnotationCrop(input.record, input.crop, (record) => {
-    useComposerDraftStore
-      .getState()
-      .addBrowserAnnotation(input.address, record);
-    return record;
-  });
+  readonly lifetime: DraftOwnerLifetime | null;
+}): Promise<CanvasAnnotationRecord | null> {
+  const { lifetime } = input;
+  if (lifetime === null || !draftOwnerLifetimeCurrent(lifetime)) return null;
+  return placeCanvasAnnotationCrop(
+    input.record,
+    input.crop,
+    (record) => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, record);
+      return record;
+    },
+    () => draftOwnerLifetimeCurrent(lifetime),
+  );
 }
 
 /**
@@ -172,7 +185,9 @@ export async function placeCanvasAnnotationCrop<Placed>(
   record: CanvasAnnotationRecord,
   crop: ImageBytes | null,
   place: (record: CanvasAnnotationRecord) => Placed,
-): Promise<Placed> {
+  isCurrent: () => boolean,
+): Promise<Placed | null> {
+  if (!isCurrent()) return null;
   if (crop === null) return place(record);
   const write = startImageWrite();
   try {
@@ -182,9 +197,14 @@ export async function placeCanvasAnnotationCrop<Placed>(
       `canvas-selection-${record.annotationId}.png`,
       "image/png",
     );
+    if (!isCurrent()) return null;
     if (prepared.kind === "refused")
       throw new Error("The selected region could not be attached.");
     const imageHash = await write.put(prepared.image.bytes);
+    if (!isCurrent()) {
+      scheduleLandingImageReconcile();
+      return null;
+    }
     return place({
       ...record,
       imageHash,

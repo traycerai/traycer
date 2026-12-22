@@ -550,9 +550,9 @@ describe("the task panel's Bots list while chats carry a reason", () => {
                 hostId: HOST,
                 ownerUserId: TEAM_RECORD_OWNER,
               }}
+              thread={null}
               worker={null}
               fallback={null}
-              botStateTile={null}
             />
           </EpicSessionContext>
         </TooltipProvider>,
@@ -708,7 +708,8 @@ describe("unread replies on set-aside rows", () => {
 
     const bot = rowOf("set-aside");
     expect(bot.textContent).toContain(", unread");
-    expect(bot.querySelector(".font-semibold")).not.toBeNull();
+    expect(bot.querySelector(".font-bold")).not.toBeNull();
+    expect(bot.querySelector(".font-semibold")).toBeNull();
     expect(
       within(bot)
         .getAllByRole("button")
@@ -724,7 +725,8 @@ describe("unread replies on set-aside rows", () => {
     if (thread === undefined)
       throw new Error("set-aside thread row is missing");
     expect(thread.textContent).toContain(", unread");
-    expect(thread.className).toContain("font-semibold");
+    expect(thread.className).toContain("font-bold");
+    expect(thread.className).not.toContain("font-semibold");
     expect(
       within(thread).getByRole("button", { name: "Report issue" }),
     ).toBeTruthy();

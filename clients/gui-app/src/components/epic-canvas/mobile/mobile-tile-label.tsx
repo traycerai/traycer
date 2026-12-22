@@ -248,9 +248,9 @@ function MobileTileIcon(props: {
     <TaskChatTabIcon
       epicId={props.epicId}
       tab={chat}
+      thread={null}
       worker={props.worker}
       fallback={props.icon}
-      botStateTile={null}
     />
   );
 }

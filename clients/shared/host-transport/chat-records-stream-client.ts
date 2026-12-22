@@ -1,10 +1,11 @@
 import {
   hostChatRecordsSubscribeServerFrameSchemaV112,
   hostChatRecordsSubscribeServerFrameSchemaV113,
+  hostChatRecordsSubscribeServerFrameSchemaV114,
   type ChatRecordRemovalReasonV112,
-  type ChatRecordSummaryStreamV113,
+  type ChatRecordSummaryStreamV114,
   type ChatRecordWatermark,
-  type HostChatRecordsSubscribeServerFrameV113,
+  type HostChatRecordsSubscribeServerFrameV114,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -46,7 +47,7 @@ export type ChatRecordDelta =
        * row with `pendingMove: true`; the upsert that completes the conversion
        * carries the same id with `false`.
        */
-      readonly record: ChatRecordSummaryStreamV113;
+      readonly record: ChatRecordSummaryStreamV114;
     }
   | {
       readonly kind: "remove";
@@ -97,7 +98,7 @@ export interface ChatRecordsStreamClientOptions {
 type ParsedFrame =
   | {
       readonly success: true;
-      readonly data: HostChatRecordsSubscribeServerFrameV113;
+      readonly data: HostChatRecordsSubscribeServerFrameV114;
     }
   | { readonly success: false };
 
@@ -112,7 +113,7 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 13;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 14;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
@@ -134,6 +135,9 @@ function parseNegotiatedFrame(
     return { success: false };
   }
   if (negotiated.minor === CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING) {
+    return hostChatRecordsSubscribeServerFrameSchemaV114.safeParse(envelope);
+  }
+  if (negotiated.minor === 13) {
     return hostChatRecordsSubscribeServerFrameSchemaV113.safeParse(envelope);
   }
   if (negotiated.minor === 12) {

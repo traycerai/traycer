@@ -11,6 +11,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LivePulse } from "@/components/ui/live-pulse";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import {
   chatFindSubagentChatResultUnitId,
   chatFindSubagentChatTaskUnitId,
@@ -69,6 +71,7 @@ interface SubagentChatViewProps {
  */
 export function SubagentChatView(props: SubagentChatViewProps) {
   const { bottomInset, drillIn, messages, scrollRef, transcriptRef } = props;
+  const readingWidth = useReadingWidthStyle();
   const { openId } = drillIn;
   const sectionRef = useRef<HTMLElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -115,7 +118,13 @@ export function SubagentChatView(props: SubagentChatViewProps) {
         className="min-h-0 flex-1 overflow-y-auto"
         style={{ paddingBottom: bottomInset }}
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 py-4">
+        <div
+          className={cn(
+            "mx-auto flex w-full flex-col gap-3 px-6 py-4",
+            readingWidth.className,
+          )}
+          style={{ maxWidth: readingWidth.maxWidth }}
+        >
           {card === null ? (
             <p className="m-0 text-ui-sm text-muted-foreground">
               This subagent is no longer in the loaded transcript.

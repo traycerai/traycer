@@ -42,7 +42,11 @@ import type {
   NotificationSenderMark,
 } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { DesktopMenuSnapshot } from "../ipc-contracts/window-types";
-import type { DesktopSystemWake } from "../ipc-contracts/host-types";
+import type {
+  DesktopHostListFetchResult,
+  DesktopSystemWake,
+  RegisteredHostsPush,
+} from "../ipc-contracts/host-types";
 import type {
   ActivateInstalledOk,
   ApplyStagedOk,
@@ -221,6 +225,10 @@ import type {
   SandboxPatchRequest,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+import type {
+  ConnectorReturnDelivery,
+  ConnectorReturnStore,
+} from "@traycer-clients/shared/platform/connector-return";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import type {
   DesktopAppUpdateCheckIntent,
@@ -276,7 +284,7 @@ export interface DesktopPreloadBridge {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
     hostId: string,
@@ -387,6 +395,7 @@ export interface DesktopPreloadBridge {
     timeoutMs: number,
     waitForCapacity: boolean | void,
     answerOnceRecorded: boolean | void,
+    force: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   cancelSandboxWake?(
     bearerToken: string,
@@ -452,6 +461,12 @@ export interface DesktopPreloadBridge {
   openMicrophoneSettings(): Promise<void>;
   openFullDiskAccessSettings(): Promise<void>;
   beginAuthAttempt(): void;
+  readonly connectorReturnScheme?: string | null;
+  readonly connectorReturnStore?: ConnectorReturnStore;
+  onConnectorReturn?(
+    handler: (delivery: ConnectorReturnDelivery) => void,
+  ): Disposable;
+  setConnectorReturnOwners?(attemptIds: readonly string[]): void;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -479,7 +494,7 @@ export interface DesktopPreloadBridge {
   onLocalHostChange(handler: (snapshot: LocalHostSnapshot | null) => void): {
     dispose: () => void;
   };
-  onRegisteredHostsChange(handler: (push: RegisteredHostsChange) => void): {
+  onRegisteredHostsChange(handler: (push: RegisteredHostsPush) => void): {
     dispose: () => void;
   };
   onLocalHostUnresponsive(
@@ -770,6 +785,7 @@ export interface DesktopPlatformBridge {
     onPqSignal(handler: (entry: HostPqKeySignal) => void): {
       dispose: () => void;
     };
+    verify(hostId: string, code: string): Promise<boolean>;
     snapshotPqSignals(): Promise<readonly HostPqKeySignal[]>;
   };
   display: {
@@ -1065,6 +1081,12 @@ export class DesktopRunnerHost implements IRunnerHost {
     (event: SystemResumeEvent) => void
   >();
   private readonly bridgeSubscriptions: Disposable[] = [];
+  private readonly adoptedListings = new WeakMap<
+    HostListResponse,
+    { readonly fence: number; readonly revision: number }
+  >();
+  private adoptedListingFenceSeq = 0;
+  private latestFleetRevision = 0;
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
@@ -1081,8 +1103,24 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.platform = options.bridge.platform;
     this.bridgeSubscriptions.push(
       this.platform.hostKeyPin.onPqSignal((signal) => {
+        this.adoptedListingFenceSeq += 1;
         applyHostPqKeySignal(signal);
       }),
+      toDisposable(
+        this.windows.authSession.onChange(() => {
+          this.adoptedListingFenceSeq += 1;
+        }),
+      ),
+      toDisposable(
+        this.bridge.onRegisteredHostsChange((push) => {
+          if (
+            typeof push.fleetRevision === "number" &&
+            push.fleetRevision > this.latestFleetRevision
+          ) {
+            this.latestFleetRevision = push.fleetRevision;
+          }
+        }),
+      ),
     );
     const badgeApp = options.bridge.platform.app;
     this.appIconBadge = {
@@ -1259,12 +1297,19 @@ export class DesktopRunnerHost implements IRunnerHost {
   }
 
   /**
-   * Never: main fetches every listing and the renderer receives a clone, so
-   * no listing object here is one main's fleet adopted.
+   * True only for a response object returned by `listRegisteredHosts` that
+   * main's selection fleet already adopted (e.g. a verification-triggered read
+   * joined across IPC), and only while neither the auth session, host-key pin
+   * state, nor the fleet's published registry revision has moved past it.
+   * Every other listing and every clone returns `false`.
    */
   fleetHoldsListing(listing: HostListResponse): boolean {
-    void listing;
-    return false;
+    const adopted = this.adoptedListings.get(listing);
+    return (
+      adopted !== undefined &&
+      adopted.fence === this.adoptedListingFenceSeq &&
+      adopted.revision >= this.latestFleetRevision
+    );
   }
 
   /**
@@ -1274,7 +1319,14 @@ export class DesktopRunnerHost implements IRunnerHost {
   onRegisteredHostsChange(
     handler: (push: RegisteredHostsChange) => void,
   ): Disposable | null {
-    return toDisposable(this.bridge.onRegisteredHostsChange(handler));
+    return toDisposable(
+      this.bridge.onRegisteredHostsChange((push) => {
+        handler({
+          identityKey: push.identityKey,
+          response: push.response,
+        });
+      }),
+    );
   }
 
   openMicrophoneSettings(): Promise<void> {
@@ -1301,8 +1353,21 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.validateAuthTokenIdentity(token);
   }
 
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
-    return this.bridge.listRegisteredHosts(bearerToken);
+  verifyHostKey(hostId: string, code: string): Promise<boolean> {
+    return this.platform.hostKeyPin.verify(hostId, code);
+  }
+
+  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+    const fence = this.adoptedListingFenceSeq;
+    const result = await this.bridge.listRegisteredHosts(bearerToken);
+    if (result.kind !== "ok") return result;
+    if (typeof result.adoptedInFleetRevision === "number") {
+      this.adoptedListings.set(result.response, {
+        fence,
+        revision: result.adoptedInFleetRevision,
+      });
+    }
+    return { kind: "ok", response: result.response };
   }
 
   listUserSessions(
@@ -1625,9 +1690,17 @@ export class DesktopRunnerHost implements IRunnerHost {
     timeoutMs: number,
     waitForCapacity: boolean | void,
     answerOnceRecorded: boolean | void,
+    force: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
     const wait = waitForCapacity === true && this.supportsCapacityWait();
+    if (verb === "suspend" && force === true)
+      return this.bridge.runSandboxVerb(
+        ...args,
+        false,
+        answerOnceRecorded,
+        true,
+      );
     return answerOnceRecorded === true
       ? this.bridge.runSandboxVerb(...args, wait, true)
       : wait
@@ -1695,6 +1768,26 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   beginAuthAttempt(): void {
     this.bridge.beginAuthAttempt();
+  }
+
+  get connectorReturnStore(): ConnectorReturnStore | null {
+    return this.bridge.connectorReturnStore ?? null;
+  }
+
+  get connectorReturnScheme(): string | null {
+    return this.bridge.connectorReturnScheme ?? null;
+  }
+
+  onConnectorReturn(
+    handler: (delivery: ConnectorReturnDelivery) => void,
+  ): Disposable {
+    return (
+      this.bridge.onConnectorReturn?.(handler) ?? { dispose: () => undefined }
+    );
+  }
+
+  setConnectorReturnOwners(attemptIds: readonly string[]): void {
+    this.bridge.setConnectorReturnOwners?.(attemptIds);
   }
 
   onAuthCallback(handler: () => void): Disposable {

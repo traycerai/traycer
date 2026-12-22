@@ -52,6 +52,7 @@ import {
   coolAllEpics,
   titleWarmEpic,
   warmEpic,
+  warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   MobileExpandedStripFitsContext,
@@ -796,12 +797,12 @@ async function renderStrip(
   return screen.findByTestId("side-tab-strip");
 }
 
-async function renderCloudPhoneStrip(): Promise<HTMLElement> {
+async function renderCloudPhoneStrip(
+  strip: StripOptions,
+): Promise<HTMLElement> {
   render(
     <NotificationFeedModeContext.Provider value="cloud">
-      <RouterProvider
-        router={buildRouter("/elsewhere", PHONE_EXPANDED_STRIP, undefined)}
-      />
+      <RouterProvider router={buildRouter("/elsewhere", strip, undefined)} />
     </NotificationFeedModeContext.Provider>,
   );
   return screen.findByTestId("side-tab-strip");
@@ -1257,7 +1258,9 @@ describe("<SideTabStrip />", () => {
       await renderStrip("/elsewhere", LEFT_STRIP);
 
       const tile = screen.getByTestId("tab-epic-e-fix-login");
-      expect(tile.textContent).toBe("FL");
+      expect(
+        within(tile).getByTestId("side-tab-monogram-chip").textContent,
+      ).toBe("FL");
       expect(within(tile).getByTestId("side-tab-accent").dataset.accent).toBe(
         "false",
       );
@@ -1332,7 +1335,7 @@ describe("<SideTabStrip />", () => {
         pendingApprovals: [],
       });
       try {
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
         const row = screen.getByTestId("tab-epic-e-alpha");
         expect(within(row).queryByTestId("side-tab-needs-you-ping")).toBeNull();
       } finally {
@@ -2415,6 +2418,7 @@ describe("<SideTabStrip />", () => {
             runningTitle="Running"
             defaultIcon={null}
             agentSurface="gui"
+            presentation="glyph"
           />
         </TooltipProvider>,
       );
@@ -2445,7 +2449,8 @@ describe("<SideTabStrip />", () => {
         ]);
         const radar = screen.getByTestId("strip-agent-c-radar");
         const name = radar.querySelector(".header-tab-title-text");
-        expect(name?.className).toContain("font-semibold");
+        expect(name?.className).toContain("font-bold");
+        expect(name?.className).not.toContain("font-semibold");
         expect(radar.getAttribute("aria-label")).toBe("Radar, unread, running");
         expect(radar.dataset.status).toBe("turn");
         expect(
@@ -2465,6 +2470,7 @@ describe("<SideTabStrip />", () => {
           ".header-tab-title-text",
         );
         expect(agentIds(rerenderedGroup)).toEqual(orderBefore);
+        expect(rerenderedName?.className).not.toContain("font-bold");
         expect(rerenderedName?.className).not.toContain("font-semibold");
         expect(rerenderedRadar.getAttribute("aria-label")).toBe(
           "Radar, running",
@@ -3474,7 +3480,9 @@ describe("<SideTabStrip />", () => {
         within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
           "side-tab-title",
         );
+      expect(titleOf("e-alpha").className).not.toContain("font-bold");
       expect(titleOf("e-alpha").className).not.toContain("font-semibold");
+      expect(titleOf("e-beta").className).not.toContain("font-bold");
       expect(titleOf("e-beta").className).not.toContain("font-semibold");
 
       indicatorState.value = {
@@ -3490,7 +3498,8 @@ describe("<SideTabStrip />", () => {
         });
       });
       for (const epic of ["e-alpha", "e-beta"]) {
-        expect(titleOf(epic).className).toContain("font-semibold");
+        expect(titleOf(epic).className).toContain("font-bold");
+        expect(titleOf(epic).className).not.toContain("font-semibold");
         expect(titleOf(epic).textContent.match(/, unread/g)).toHaveLength(1);
       }
       indicatorState.value = {
@@ -3506,6 +3515,7 @@ describe("<SideTabStrip />", () => {
         });
       });
       for (const epic of ["e-alpha", "e-beta"]) {
+        expect(titleOf(epic).className).not.toContain("font-bold");
         expect(titleOf(epic).className).not.toContain("font-semibold");
         expect(titleOf(epic).textContent).not.toContain(", unread");
       }
@@ -3762,15 +3772,22 @@ describe("<SideTabStrip />", () => {
           });
         };
 
+        expect(titleOf("e-gamma").className).not.toContain("font-bold");
+        expect(titleOf("e-epsilon").className).not.toContain("font-bold");
+        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
+        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
         expect(titleOf("e-gamma").className).not.toContain("font-semibold");
         expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
         update(true, true);
         for (const epic of ["e-gamma", "e-epsilon"]) {
-          expect(titleOf(epic).className).toContain("font-semibold");
+          expect(titleOf(epic).className).toContain("font-bold");
+          expect(titleOf(epic).className).not.toContain("font-semibold");
           expect(titleOf(epic).textContent.match(/, unread/g)).toHaveLength(1);
         }
         update(false, false);
+        expect(titleOf("e-gamma").className).not.toContain("font-bold");
         expect(titleOf("e-gamma").className).not.toContain("font-semibold");
+        expect(titleOf("e-epsilon").className).not.toContain("font-bold");
         expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
         expect(titleOf("e-gamma").textContent).not.toContain(", unread");
         expect(titleOf("e-epsilon").textContent).not.toContain(", unread");
@@ -3836,9 +3853,13 @@ describe("<SideTabStrip />", () => {
           within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
             "side-tab-title",
           ).className;
+        expect(title("e-gamma")).not.toContain("font-bold");
         expect(title("e-gamma")).not.toContain("font-semibold");
-        expect(title("e-delta")).toContain("font-semibold");
+        expect(title("e-delta")).toContain("font-bold");
+        expect(title("e-delta")).not.toContain("font-semibold");
+        expect(title("e-epsilon")).not.toContain("font-bold");
         expect(title("e-epsilon")).not.toContain("font-semibold");
+        expect(title("e-beta")).not.toContain("font-bold");
         expect(title("e-beta")).not.toContain("font-semibold");
         expect(screen.getByTestId("tab-epic-e-zeta").className).toContain(
           "text-muted-foreground",
@@ -3956,6 +3977,9 @@ describe("<SideTabStrip />", () => {
         expect(screen.queryByTestId("side-strip-needs-you")).toBeNull();
         const prompt = screen.getByTestId("strip-needs-you-prompt");
         expect(prompt.textContent).toContain("Release task");
+        expect(
+          prompt.querySelector(".header-tab-title-text")?.className,
+        ).not.toContain("font-bold");
         expect(
           prompt.querySelector(".header-tab-title-text")?.className,
         ).not.toContain("font-semibold");
@@ -4529,7 +4553,7 @@ describe("<SideTabStrip />", () => {
         ]);
       });
 
-      it("draws a needs-you pill, a failed pill, both, and none on the phone strip's rows", async () => {
+      it("draws the same needs-you and failed counts on collapsed phone tiles", async () => {
         openEpicTabs(["Alpha", "Beta", "Gamma", "Delta"]);
         useCloudNotificationsStore.getState().reset();
         const rows = [
@@ -4560,7 +4584,7 @@ describe("<SideTabStrip />", () => {
           chats: {},
         };
 
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
         const pills = (id: string) => {
           const row = screen.getByTestId(`tab-epic-${id}`);
           const read = (testId: string) => {
@@ -4590,6 +4614,27 @@ describe("<SideTabStrip />", () => {
           failed: ["1", "Failed"],
         });
         expect(pills("e-delta")).toEqual({ needs: null, failed: null });
+
+        cleanup();
+        await renderCloudPhoneStrip(PHONE_RAIL_STRIP);
+        const gammaTile = screen.getByTestId("tab-epic-e-gamma");
+        expect(
+          within(gammaTile).getByTestId("side-tab-tile-needs-you-ping").dataset[
+            "pingCount"
+          ],
+        ).toBe("1");
+        expect(
+          within(gammaTile).getByTestId("side-tab-tile-failed-ping").dataset[
+            "pingCount"
+          ],
+        ).toBe("1");
+        const deltaTile = screen.getByTestId("tab-epic-e-delta");
+        expect(
+          within(deltaTile).queryByTestId("side-tab-tile-needs-you-ping"),
+        ).toBeNull();
+        expect(
+          within(deltaTile).queryByTestId("side-tab-tile-failed-ping"),
+        ).toBeNull();
       });
 
       it("leaves a late waiting bit out of a phone row's glyph and meter", async () => {
@@ -4634,7 +4679,7 @@ describe("<SideTabStrip />", () => {
         );
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const alpha = screen.getByTestId("tab-epic-e-alpha");
           expect(
             within(alpha).queryByTestId("side-tab-needs-you-ping"),
@@ -4694,7 +4739,7 @@ describe("<SideTabStrip />", () => {
         };
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const ping = within(
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
@@ -4728,7 +4773,7 @@ describe("<SideTabStrip />", () => {
         };
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const ping = within(
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
@@ -4821,7 +4866,7 @@ describe("<SideTabStrip />", () => {
         });
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const group = screen.getByTestId("strip-agent-group");
           const answeredAgent = within(group).getByTestId(
             "strip-agent-chat-live-a",
@@ -4882,7 +4927,7 @@ describe("<SideTabStrip />", () => {
         };
 
         try {
-          await renderCloudPhoneStrip();
+          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
           const alpha = screen.getByTestId("tab-epic-e-alpha");
           expect(
             within(alpha).queryByTestId("side-tab-failed-ping"),
@@ -4978,7 +5023,7 @@ describe("<SideTabStrip />", () => {
         });
         useCloudNotificationsStore.setState({ connectionState: "connected" });
 
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
 
         try {
           const alpha = screen.getByTestId("tab-epic-e-alpha");
@@ -5016,7 +5061,7 @@ describe("<SideTabStrip />", () => {
         needsYouRenderProbe.rowCalls = {};
         needsYouRenderProbe.countMapCalls = 0;
 
-        await renderCloudPhoneStrip();
+        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
         const alpha = screen.getByTestId("tab-epic-e-alpha");
         const beta = screen.getByTestId("tab-epic-e-beta");
         const betaPing = within(beta).getByTestId("side-tab-needs-you-ping");
@@ -5156,7 +5201,8 @@ describe("<SideTabStrip />", () => {
         const title = within(
           screen.getByTestId("tab-epic-e-delta"),
         ).getByTestId("side-tab-title");
-        expect(title.className).toContain("font-semibold");
+        expect(title.className).toContain("font-bold");
+        expect(title.className).not.toContain("font-semibold");
         expect(title.textContent.match(/, unread/g)).toHaveLength(1);
       });
 
@@ -5176,7 +5222,8 @@ describe("<SideTabStrip />", () => {
 
         const alpha = screen.getByTestId("tab-epic-e-alpha");
         const title = within(alpha).getByTestId("side-tab-title");
-        expect(title.className).toContain("font-semibold");
+        expect(title.className).toContain("font-bold");
+        expect(title.className).not.toContain("font-semibold");
         expect(within(alpha).getByTestId("side-tab-failed-ping")).toBeTruthy();
 
         indicatorState.value = {
@@ -5189,6 +5236,7 @@ describe("<SideTabStrip />", () => {
           });
         });
 
+        expect(title.className).not.toContain("font-bold");
         expect(title.className).not.toContain("font-semibold");
         expect(title.textContent).not.toContain(", unread");
         expect(within(alpha).getByTestId("side-tab-failed-ping")).toBeTruthy();
@@ -5653,7 +5701,8 @@ describe("<SideTabStrip />", () => {
         const alpha = screen.getByTestId("tab-epic-e-alpha");
         const title = within(alpha).getByTestId("side-tab-title");
         const close = within(alpha).getByTestId("tab-close-epic-e-alpha");
-        expect(title.className).toContain("font-semibold");
+        expect(title.className).toContain("font-bold");
+        expect(title.className).not.toContain("font-semibold");
         expect(title.textContent.match(/, unread/g)).toHaveLength(1);
         expect(close.parentElement?.dataset.revealed).toBe("always");
         expect(alpha.querySelector('[data-status-glyph="done"]')).toBeNull();
@@ -5689,7 +5738,7 @@ describe("<SideTabStrip />", () => {
       });
     });
 
-    it("has a rail tile say what its task needs with the corner badge alone, its meter counting agents", async () => {
+    it("marks an unread rail tile with bold monogram letters while its meter counts agents", async () => {
       setBeta({ ...NONE, flags: { unreadDone: true }, turn: 1, background: 1 });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
@@ -5697,11 +5746,11 @@ describe("<SideTabStrip />", () => {
         useSideTabStripStore.setState({ collapsed: true });
       });
       const tile = screen.getByTestId("tab-epic-e-beta");
-      expect(
-        within(tile)
-          .getByTestId("side-tab-rail-badge")
-          .getAttribute("data-kind"),
-      ).toBe("unread");
+      const unreadLetters = within(tile).getByTestId(
+        "side-tab-monogram-chip",
+      ).firstElementChild;
+      expect(unreadLetters?.classList.contains("font-bold")).toBe(true);
+      expect(unreadLetters?.classList.contains("text-foreground")).toBe(true);
       expect(pipsOf(tile)).toEqual(["turn", "background"]);
 
       vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -6337,6 +6386,107 @@ describe("<SideTabStrip />", () => {
         chats: {},
       };
     }
+
+    function tilePingReading(
+      row: HTMLElement,
+      testId: string,
+    ): { readonly count: number; readonly words: string } | null {
+      const ping = within(row).queryByTestId(testId);
+      if (ping === null) return null;
+      const count = ping.dataset["pingCount"];
+      if (count === undefined) throw new Error(`${testId} has no count`);
+      return {
+        count: Number(count),
+        words: ping.querySelector(".sr-only")?.textContent ?? "",
+      };
+    }
+
+    function expectTilePingReadings(
+      row: HTMLElement,
+      needsYou: { readonly count: number; readonly words: string } | null,
+      failed: { readonly count: number; readonly words: string } | null,
+    ): void {
+      expect(tilePingReading(row, "side-tab-tile-needs-you-ping")).toEqual(
+        needsYou,
+      );
+      expect(tilePingReading(row, "side-tab-tile-failed-ping")).toEqual(failed);
+    }
+
+    it.each(["host-a", "host-b"] as const)(
+      "updates desktop and phone rail counts when tab host is %s and chats are on host-a",
+      async (tabHostId) => {
+        setSideStripView("activity");
+        useSideTabStripStore.setState({ collapsed: true });
+        openEpicTabs(["Alpha"]);
+        warmEpicAtHost("e-alpha", [BOT, OTHER_BOT], tabHostId);
+        indicatorState.value = {
+          epics: {
+            "e-alpha": {
+              ...NO_FLAGS,
+              pendingApproval: true,
+              unreadFailure: true,
+            },
+          },
+          chats: {},
+        };
+        hostsAnswered.state.pending.add("host-a");
+        hostsAnswered.changed();
+
+        await renderStrip("/elsewhere", LEFT_STRIP);
+        const desktopTile = screen.getByTestId("tab-epic-e-alpha");
+        await waitFor(() => {
+          expectTilePingReadings(desktopTile, null, {
+            count: 1,
+            words: "Failed",
+          });
+        });
+
+        settleChats("e-alpha", [BOT.id, OTHER_BOT.id]);
+        await waitFor(() => {
+          expectTilePingReadings(desktopTile, null, {
+            count: 2,
+            words: "2 failed",
+          });
+        });
+
+        settleChats("e-alpha", []);
+        await waitFor(() => {
+          expectTilePingReadings(desktopTile, null, null);
+        });
+
+        cleanup();
+        hostsAnswered.state.pending.add("host-a");
+        hostsAnswered.state.answers.delete("host-a");
+        hostsAnswered.changed();
+        await renderStrip("/elsewhere", PHONE_RAIL_STRIP);
+        const phoneTile = screen.getByTestId("tab-epic-e-alpha");
+        await waitFor(() => {
+          expectTilePingReadings(
+            phoneTile,
+            { count: 1, words: "Needs you" },
+            { count: 1, words: "Failed" },
+          );
+        });
+
+        settleChats("e-alpha", [BOT.id, OTHER_BOT.id]);
+        await waitFor(() => {
+          expectTilePingReadings(
+            phoneTile,
+            { count: 1, words: "Needs you" },
+            { count: 2, words: "2 failed" },
+          );
+        });
+
+        settleChats("e-alpha", []);
+        await waitFor(() => {
+          expectTilePingReadings(
+            phoneTile,
+            { count: 1, words: "Needs you" },
+            null,
+          );
+        });
+      },
+    );
 
     it("shows the Failed ping while a task without a session has an unread failure, and not once it is read", async () => {
       openEpicTabs(["Alpha"]);

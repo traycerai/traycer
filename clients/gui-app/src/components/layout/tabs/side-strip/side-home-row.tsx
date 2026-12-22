@@ -10,6 +10,7 @@ import {
 } from "./side-tab-row";
 import { NO_LIVE_AGENTS } from "./side-tab-live-agents";
 import {
+  NO_TILE_COUNTS,
   SIDE_FIXED_ROW_ICON_CLASS,
   SIDE_FIXED_ROW_TONE,
 } from "./side-strip-tokens";
@@ -87,10 +88,11 @@ function SideHomeRowBody(props: SideHomeRowProps): ReactNode {
       titleIcon={titleIcon}
       tile={{ kind: "icon", icon }}
       badge={null}
+      counts={NO_TILE_COUNTS}
       agents={NO_LIVE_AGENTS}
       status={null}
       section={align === "task-rows" ? SIDE_FIXED_ROW_TONE : null}
-      unread={false}
+      unread={null}
       disclosure={null}
       title={HOME_LABEL}
       hoverCardBody={HOME_LABEL}

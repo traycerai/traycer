@@ -1,4 +1,8 @@
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { hostCarriesChatPrivacyHierarchy } from "@/lib/chats/chat-privacy-hierarchy";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 
@@ -58,4 +62,24 @@ export function useCloudChatVisibilitySupport(): CloudChatVisibilitySupport {
 export function useChatSharingDefaultSupported(): boolean {
   const epicHostId = useEpicSessionHostId();
   return useHostSupportsMethod(epicHostId, SET_CHAT_SHARING_DEFAULT_METHOD);
+}
+
+/**
+ * Whether the Epic session's host passes privacy down a bot's chats through
+ * (see `hostCarriesChatPrivacyHierarchy`). The list's `sharingDefault` says
+ * whether the server keeps the hierarchy for this task, so a surface also
+ * reads that before it offers anything.
+ */
+export function useChatPrivacyHierarchyHost(
+  client: HostClient<HostRpcRegistry> | null,
+): boolean {
+  const listVersion = useHostNegotiatedMethodVersion(
+    client,
+    "epic.listCloudChats",
+  );
+  const setVersion = useHostNegotiatedMethodVersion(
+    client,
+    SET_CLOUD_CHAT_VISIBILITY_METHOD,
+  );
+  return hostCarriesChatPrivacyHierarchy(listVersion, setVersion);
 }

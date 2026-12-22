@@ -98,6 +98,7 @@ import {
 } from "@/stores/notifications/cloud-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useA2aReviewQueueStore } from "@/stores/a2a-review/a2a-review-queue-store";
 import {
@@ -561,6 +562,7 @@ beforeEach(async () => {
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
     originUnavailable: false,
     originUnavailableHostLabel: null,

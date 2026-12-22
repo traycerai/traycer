@@ -639,6 +639,7 @@ function selectEpicSyncPillState(
     // about where the work is going - `s5-mirror-first-serving`.
     cloudFreshness: s.cloudFreshness ?? undefined,
     artifactSync: s.artifactSync ?? undefined,
+    outboundSyncBlocked: s.outboundSyncBlocked,
   });
 }
 
@@ -650,6 +651,16 @@ export function useEpicArtifactSyncReading(): ArtifactSyncReading {
   );
   const pillState = useEpicSyncPillState();
   return { rooms, waitingNewArtifacts, pillState };
+}
+
+/** Whether live invalidations for the open epic are currently delayed. */
+export function useEpicLiveUpdatesDelayed(): boolean {
+  return useEpicStore((s) => s.liveUpdatesDelayed);
+}
+
+/** Whether outbound sync for the open epic is blocked by a refusal. */
+export function useEpicOutboundSyncBlocked(): boolean {
+  return useEpicStore((s) => s.outboundSyncBlocked);
 }
 
 /**

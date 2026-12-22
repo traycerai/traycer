@@ -68,6 +68,19 @@ describe("classifyImportCookie: __Host- prefix", () => {
     );
     expect(scope).toBeNull();
   });
+
+  it("never imports the connector-return launch binding into the desktop jar", () => {
+    const binding = row({
+      name: "__Host-connector-return-state",
+      secure: true,
+      path: "/",
+    });
+
+    expect(classifyImportCookie(binding, NOW_SECONDS)).toBeNull();
+    expect(
+      normalizeImportCookie(binding, "synthetic-test", NOW_SECONDS),
+    ).toBeNull();
+  });
 });
 
 describe("classifyImportCookie: __Secure- prefix", () => {

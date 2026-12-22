@@ -1,6 +1,9 @@
+import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
-import { useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import type { SandboxPolicyTarget } from "@traycer/protocol/host/sandbox-egress";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -68,6 +71,7 @@ import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
+  suspendTarget,
   type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -96,14 +100,17 @@ import {
   WINDOWS_SANDBOX_LIMITATION,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useSandboxEgressEvents } from "@/hooks/sandboxes/use-sandbox-egress-events";
+import {
+  useSandboxEgressEvents,
+  type SandboxPolicyObservation,
+} from "@/hooks/sandboxes/use-sandbox-egress-events";
 import { useSandboxGrants } from "@/hooks/sandboxes/use-sandbox-grants-query";
 import {
   sandboxRouteAddresses,
   SANDBOX_STAND_IN_CLAUSE,
   sandboxHasBrokeredGrant,
   sandboxGrantViews,
-  sandboxGitHubLine,
+  sandboxGitHubReadLines,
   type SandboxGrantView,
 } from "@/lib/sandboxes/sandbox-grants-view";
 import { useSandboxRepairGuestConfiguration } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
@@ -703,7 +710,11 @@ function SandboxWithdrawalNotice(props: {
 function SandboxGuestConfigFailure(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
-  const failure = sandboxGuestConfigFailure(props.summary);
+  const { summary } = useSetupSummary(
+    props.summary,
+    useSandboxList(false).isError,
+  );
+  const failure = sandboxGuestConfigFailure(summary);
   if (failure === null) return null;
   return (
     <p
@@ -900,7 +911,14 @@ function SandboxSecretsSection(props: {
     summary,
     props.hostState,
   );
+  // Query retains the last success on error. A previous list can include
+  // private names removed without a change to the grant set's version.
   const grantsSummary = grants.data ?? null;
+  const github = sandboxGitHubReadLines(
+    grantsSummary?.github ?? null,
+    grants.isError,
+    grants.fetchStatus === "paused",
+  );
   if (summary.phase === null && grantsSummary === null) return null;
   const configurationId = props.teamOwned
     ? summary.environmentId
@@ -942,6 +960,7 @@ function SandboxSecretsSection(props: {
           </div>
         ) : null}
         <SandboxGrantsList
+          github={github}
           summary={grantsSummary}
           routes={routes}
           readiness={readiness}
@@ -949,7 +968,11 @@ function SandboxSecretsSection(props: {
       </section>
       {summary.phase === null ? null : (
         <SandboxNetworkEvents
-          key={summary.hostId}
+          key={JSON.stringify([summary.environmentId, summary.hostId])}
+          ready={
+            sandboxHostVouches(props.hostState) && summary.phase === "ready"
+          }
+          grants={grants}
           hostId={summary.hostId}
           awake={props.state === "awake" && !props.frozen}
           routeAddresses={sandboxRouteAddresses(grantsSummary)}
@@ -960,6 +983,7 @@ function SandboxSecretsSection(props: {
 }
 
 function SandboxGrantsList(props: {
+  readonly github: readonly string[];
   readonly summary: SandboxGrantsSummary | null;
   readonly readiness: SandboxSecretsReadiness | null;
   readonly routes: SandboxSummary["routes"];
@@ -968,7 +992,7 @@ function SandboxGrantsList(props: {
     props.summary === null
       ? []
       : sandboxGrantViews(props.summary, props.routes);
-  const github = props.summary?.github ?? null;
+  const { github } = props;
   return (
     <div
       className="flex min-w-0 flex-col gap-2"
@@ -1007,13 +1031,17 @@ function SandboxGrantsList(props: {
           ))}
         </ul>
       )}
-      {github === null ? null : (
-        <p
+      {github.length === 0 ? null : (
+        <div
           className="wrap-anywhere text-muted-foreground"
           data-testid="sandbox-card-github"
         >
-          {sandboxGitHubLine(github)}
-        </p>
+          <ul>
+            {github.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -1090,15 +1118,117 @@ function SandboxGrantRow(props: {
   );
 }
 
+function samePolicyBinding(
+  a: SandboxPolicyTarget,
+  b: SandboxPolicyTarget,
+): boolean {
+  return (
+    a.registrationGen === b.registrationGen &&
+    a.bindingGeneration === b.bindingGeneration &&
+    a.sharingGeneration === b.sharingGeneration
+  );
+}
+
+function usableGrants(
+  grants: UseQueryResult<SandboxGrantsSummary | null>,
+  renewing: boolean,
+): boolean {
+  return (
+    grants.isEnabled &&
+    grants.isSuccess &&
+    (grants.fetchStatus === "idle" ||
+      (renewing && grants.fetchStatus === "fetching"))
+  );
+}
+
+function usePolicyStatus(
+  applied: SandboxPolicyObservation | null,
+  grants: UseQueryResult<SandboxGrantsSummary | null>,
+): "applied" | "pending" | "unconfirmed" {
+  const { refetch, isEnabled } = grants;
+  // Even with cancelRefetch, TanStack can join an in-flight first read.
+  // Drain it before starting the read for this observation. Do not cancel
+  // the effect as the query goes through fetching, error and retry states.
+  const firstInFlight = useEffectEvent(
+    () => grants.data === undefined && grants.fetchStatus !== "idle",
+  );
+  const [checked, setChecked] = useState<SandboxPolicyObservation | null>(null);
+  useEffect(() => {
+    if (!isEnabled || !applied?.isFresh()) return;
+    let live = true;
+    const check = async () => {
+      if (firstInFlight()) await refetch({ cancelRefetch: false });
+      if (!live || !applied.isFresh()) return;
+      await refetch({ cancelRefetch: true });
+    };
+    // Any successful focus or retry read after this point also began
+    // after the observation. Compare the current tuple on every render.
+    void check().then(
+      () => {
+        if (live && applied.isFresh()) setChecked(applied);
+      },
+      () => {
+        if (live) setChecked(null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [applied, isEnabled, refetch]);
+  // During an identical renewal, the prior independently checked pair can
+  // remain visible only through its own deadline, even if the new GET stalls.
+  useEffect(() => {
+    if (!checked || checked === applied || !checked.isFresh()) return;
+    const timer = window.setTimeout(
+      () => {
+        setChecked((prior) => (prior === checked ? null : prior));
+      },
+      Math.max(0, checked.remainingMs()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [applied, checked]);
+  const target = grants.data?.policyTarget;
+  if (
+    !target ||
+    !applied?.isFresh() ||
+    !checked ||
+    !checked.isFresh() ||
+    checked.policyRevision !== applied.policyRevision ||
+    !samePolicyBinding(checked, applied) ||
+    !usableGrants(grants, checked !== applied) ||
+    !samePolicyBinding(applied, target) ||
+    applied.policyRevision > target.policyRevision
+  )
+    return "unconfirmed";
+  return applied.policyRevision === target.policyRevision
+    ? "applied"
+    : "pending";
+}
+
 function SandboxNetworkEvents(props: {
+  readonly ready: boolean;
+  readonly grants: UseQueryResult<SandboxGrantsSummary | null>;
   readonly hostId: string;
   readonly awake: boolean;
   readonly routeAddresses: ReadonlyMap<string, string>;
 }): ReactNode {
-  const events = useSandboxEgressEvents(props.awake ? props.hostId : null);
+  const { events, applied } = useSandboxEgressEvents(
+    props.awake ? props.hostId : null,
+  );
+  const status = usePolicyStatus(props.ready ? applied : null, props.grants);
   const lines = sandboxCardEgressEventLines(events);
-  if (lines.length === 0) return null;
-  return (
+  let policyLabel = "Unconfirmed";
+  if (status === "applied" && applied)
+    policyLabel = `Last confirmed revision ${applied.policyRevision}`;
+  else if (status === "pending" && props.grants.data?.policyTarget)
+    policyLabel = `Waiting for revision ${props.grants.data.policyTarget.policyRevision}`;
+  const policy = props.awake ? (
+    <p className="text-ui-xs" data-policy-state={status}>
+      Network policy · {policyLabel}
+    </p>
+  ) : null;
+  if (lines.length === 0) return policy;
+  const recent = (
     <section
       className="min-w-0 border-t border-border/50 pt-3 text-ui-xs"
       aria-label="Recent network events"
@@ -1119,6 +1249,12 @@ function SandboxNetworkEvents(props: {
         ))}
       </ul>
     </section>
+  );
+  return (
+    <>
+      {policy}
+      {recent}
+    </>
   );
 }
 
@@ -1339,7 +1475,11 @@ function SandboxHeaderActionSet(props: {
     | ((primary: ReactNode, menuItems: ReactNode) => ReactNode)
     | null;
 }): ReactNode {
-  const { summary, sandbox } = props;
+  const { sandbox } = props;
+  const { summary } = useSetupSummary(
+    props.summary,
+    useSandboxList(false).isError,
+  );
   const canEdit = useCanEditConfiguration();
   const canEditNow = useCanEditConfigurationNow();
   const actions = sandboxCardActions(
@@ -1435,6 +1575,7 @@ function SandboxHeaderActionSet(props: {
         </span>
       ) : null}
       <SandboxOperationFailure
+        suspendTarget={suspendTarget(summary, actions.includes("suspend"))}
         sandboxId={summary.id}
         name={summary.displayName}
         hostId={summary.hostId}

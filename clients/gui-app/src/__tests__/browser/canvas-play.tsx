@@ -151,6 +151,8 @@ interface PlayProbe {
   readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
   readonly makeBoardBThreadOlder: () => void;
+  /** Seeds quoted, bare, whole-canvas, resolved, and double-digit threads. */
+  readonly seedSidebarPinLayout: () => void;
   /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
   readonly rewriteBoardA: () => void;
   /** Holds reads of reloaded board bytes in `readSpan` until released. */
@@ -639,6 +641,50 @@ probeWindow.__playProbe = {
         },
       },
     }),
+  seedSidebarPinLayout: () => {
+    const wholeThread: CommentThreadWire = {
+      threadId: "thread-whole",
+      resolved: false,
+      createdAt: 1,
+      comments: [],
+      data: { createdByUserId: "user-1", anchorKind: "artifact" },
+    };
+    const resolvedFillers: CommentThreadWire[] = Array.from(
+      { length: 8 },
+      (_unused, index) => ({
+        ...elementThread(`thread-resolved-${String(index + 1)}`, BOARD_A_PATH),
+        resolved: true,
+        createdAt: 3 + index,
+      }),
+    );
+    epicHandle.store.setState({
+      commentThreads: {
+        byArtifactId: {
+          [ARTIFACT_ID]: [
+            {
+              ...THREAD_B,
+              createdAt: 0,
+              data: {
+                ...THREAD_B.data,
+                quotedText: "Board B headline",
+              },
+            },
+            wholeThread,
+            { ...THREAD_A, createdAt: 2 },
+            ...resolvedFillers,
+            {
+              ...THREAD_POINT,
+              createdAt: 11,
+              data: {
+                ...THREAD_POINT.data,
+                label: "Canvas spacing",
+              },
+            },
+          ],
+        },
+      },
+    });
+  },
   addSecondThreadOnBoardA: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {

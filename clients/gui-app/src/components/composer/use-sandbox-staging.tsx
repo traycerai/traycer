@@ -336,7 +336,8 @@ export function useSandboxStaging(input: {
     () => (reads ? input.hosts.filter(isEnvironmentComputer) : []),
     [input.hosts, reads],
   );
-  const computerStatuses = useRegisteredHostEnvironmentStatuses(computers);
+  const computerStatuses =
+    useRegisteredHostEnvironmentStatuses(computers).statuses;
   const remembered = useSandboxShapeMemoryStore((s) => s.byHost);
   const lastConfigurationByHost = useSandboxShapeMemoryStore(
     (s) => s.lastConfigurationByHost,

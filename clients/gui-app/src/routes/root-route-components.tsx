@@ -262,13 +262,10 @@ export function RootSurface(props: {
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
   // One quit bridge for every shell, mounted above the split: sign-in and the
-  // tour render without `AppShell`, and a window that never answers the quit's
-  // fresh read leaves Quit asking for the system box. Answering from the live
-  // registry (it holds nothing for a signed-out window, and reports whatever a
-  // mixed window still holds) means the bridge must not be remounted when the
-  // window moves between the shells: a fence it holds across a sign-in or a
-  // sign-out is the same fence. Inside `HostReadyGate`, so a window whose host
-  // is not ready still answers nothing and gets the one box.
+  // tour render without `AppShell`, and keeping a single bridge mounted across
+  // shell transitions preserves its lifecycle readiness and snapshot state
+  // while answering from the live registry (empty when signed out, and
+  // reporting whatever a mixed window still holds). Inside `HostReadyGate`.
   return (
     <>
       <QuitInterceptBridge />

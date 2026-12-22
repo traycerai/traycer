@@ -30,6 +30,7 @@ export const DEVICE_PREFERENCE_LISTS: Readonly<
   "worktree-tiers": { ...membership, field: "tierFilters" },
   "folded-sections": { ...membership, field: "foldedSectionKeys" },
   "notification-categories": { ...membership, field: "categories" },
+  "notification-severities": { ...membership, field: "severities" },
   "palette-recents": {
     field: "recentIds",
     cap: 8,

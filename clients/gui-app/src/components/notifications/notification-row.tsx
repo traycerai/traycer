@@ -37,7 +37,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
 import {
   NotificationChatMark,
-  NotificationMarkBadge,
+  NotificationMarkDot,
+  type NotificationMarkDotTone,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
@@ -59,6 +60,7 @@ import {
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
 import {
   type NotificationEvent,
@@ -333,6 +335,7 @@ export const NotificationRow = memo(function NotificationRow(
   const originUnavailable = originUnavailability !== null;
   const glyph = notificationRowGlyph(row);
   const Icon = glyph.icon;
+  const markDot = notificationMarkDotTone(row);
   const motionProps = rowMotionProps({
     feedId: row.feedId,
     shouldReduceMotion,
@@ -399,9 +402,7 @@ export const NotificationRow = memo(function NotificationRow(
           chat={notificationChatOf(row.payload, row.chatSender ?? null)}
           className="size-4"
           badge={
-            <NotificationMarkBadge>
-              <Icon className={cn("size-2.5", glyph.colorClassName)} />
-            </NotificationMarkBadge>
+            markDot === null ? null : <NotificationMarkDot tone={markDot} />
           }
           fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
         />
@@ -780,6 +781,24 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
     return { icon: semanticIcon, colorClassName: NEUTRAL_COLOR };
   }
   return hostKindGlyph(row.hostKind);
+}
+
+/**
+ * The dot a notification's chat mark wears, as the sidebar marks a task:
+ * red for a failure (a stalled agent included), amber for a pending prompt
+ * still waiting on the person, and none for anything else, a finished turn
+ * or an answered prompt included.
+ */
+function notificationMarkDotTone(
+  row: MergedNotificationRow,
+): NotificationMarkDotTone | null {
+  if (row.severity === "failure" || row.hostKind === "agent.stalled") {
+    return "failed";
+  }
+  if (row.resolvedAt !== null || row.hostKind === null) return null;
+  return HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(row.hostKind)
+    ? "needs-you"
+    : null;
 }
 
 const NEUTRAL_BELL: RowGlyph = { icon: Bell, colorClassName: NEUTRAL_COLOR };

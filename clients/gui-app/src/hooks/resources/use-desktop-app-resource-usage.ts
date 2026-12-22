@@ -54,7 +54,9 @@ export function useDesktopAppResourceUsage(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-function subscribeDesktopAppResourceUsage(listener: () => void): () => void {
+export function subscribeDesktopAppResourceUsage(
+  listener: () => void,
+): () => void {
   desktopAppResourceListeners.add(listener);
   if (desktopAppResourceListeners.size === 1) {
     sampleDesktopAppResourceUsage();
@@ -86,7 +88,7 @@ function subscribeDesktopAppResourceUsage(listener: () => void): () => void {
   };
 }
 
-function getDesktopAppResourceSnapshot(): DesktopAppResourceUsage | null {
+export function getDesktopAppResourceSnapshot(): DesktopAppResourceUsage | null {
   return desktopAppResourceSnapshot;
 }
 

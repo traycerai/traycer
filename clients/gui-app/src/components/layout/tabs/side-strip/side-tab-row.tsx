@@ -21,7 +21,7 @@ import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import { MonogramChip } from "../monogram-chip";
 import type { SideTabTile } from "../tab-identity";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
-import { SideTabRailBadge } from "./side-tab-rail-badge";
+import { TaskCountPings, type TaskCounts } from "./count-ping";
 import type { RailBadgeKind } from "./rail-badge-kind";
 import {
   SIDE_TAB_ACCENT_BAR_CLASS,
@@ -35,7 +35,7 @@ import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_DROP_LINE_SEAT_CLASS,
   SIDE_TAB_HOVER_CLASS,
-  SIDE_TAB_RAIL_BADGE_POSITION_CLASS,
+  SIDE_TAB_TILE_PINGS_POSITION_CLASS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_TWO_LINE_ROW_CLASS,
   SIDE_TAB_TWO_LINE_TRAILING_CLASS,
@@ -46,8 +46,10 @@ import {
   SIDE_TAB_TILE_HOVER_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
+  sideTabNameToneClass,
 } from "./side-strip-tokens";
 import { UnreadWord } from "./unread-word";
+import { useTouchPress } from "./use-touch-press";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -135,11 +137,13 @@ export interface SideTabRowProps {
   readonly titleIcon: ReactNode | null;
   /** The tab's tile: the collapsed row's content. */
   readonly tile: SideTabTile;
-  /**
-   * The one state that needs the user: the collapsed tile's badge, the
-   * meter's attention pip, and what starts the entry pulse.
-   */
+  /** The one state that needs the user: what starts the entry pulse. */
   readonly badge: RailBadgeKind | null;
+  /**
+   * The task's amber and red counts, drawn on the collapsed tile's corner as
+   * the expanded row draws them after its title.
+   */
+  readonly counts: TaskCounts;
   /** The task's live agents, drawn by the collapsed tile's meter. */
   readonly agents: SideTabLiveAgents;
   /** Expanded: the one trailing status, or `null` for a row with none. */
@@ -151,9 +155,11 @@ export interface SideTabRowProps {
   readonly section: SideRowSection | null;
   /**
    * Expanded: a bot in the task sent the person a message they have not read,
-   * so the title is bold, whatever the section's weight.
+   * so the title is bold, whatever the section's weight; read, the title is
+   * muted at rest. `null` for a row that is not a task's (Home, Settings,
+   * History, an empty half), whose title keeps the row's tone.
    */
-  readonly unread: boolean;
+  readonly unread: boolean | null;
   /** The chevron of a task with nested agents; `null` on every other row. */
   readonly disclosure: SideTabDisclosure | null;
   /**
@@ -250,6 +256,7 @@ export function SideTabRow(props: SideTabRowProps) {
   const phoneList = useMobileStripForm() !== null;
   const accent = tabAccentOf(props.colors, props.tile);
   const pulse = useWaitingPulse(props.badge);
+  const touchPress = useTouchPress(frame);
   const { ref: titleRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
     typeof props.title === "string" ? props.title : "",
   );
@@ -268,6 +275,7 @@ export function SideTabRow(props: SideTabRowProps) {
     >
       <div
         {...frame}
+        {...touchPress}
         onPointerEnter={(event) => {
           frame.onPointerEnter?.(event);
           measureReach(event.currentTarget);
@@ -306,13 +314,7 @@ export function SideTabRow(props: SideTabRowProps) {
           <SideTabAccent variant={props.variant} colors={accent} />
         ) : null}
         {collapsed ? (
-          <>
-            <MonogramChip tile={props.tile} tint={null} tinted={false} />
-            {/* The corner badge says what the task needs; the meter under it
-                counts agents only, so the tile says it once. */}
-            <SideTabMeter agents={props.agents} attention={null} size="tile" />
-            <CornerBadge badge={props.badge} />
-          </>
+          <CollapsedTileContent {...props} />
         ) : (
           (props.pairPreview ?? (
             <ExpandedContent {...props} titleRef={titleRef} />
@@ -530,13 +532,51 @@ function AccentPiece(props: { readonly color: string | undefined }) {
   );
 }
 
-function CornerBadge(props: { readonly badge: SideTabRowProps["badge"] }) {
-  if (props.badge === null) return null;
+/**
+ * The collapsed tile: its monogram, named for a screen reader as a task's
+ * tile, the agents' meter under it and the counts on its corner.
+ */
+function CollapsedTileContent(props: SideTabRowProps) {
+  return (
+    <>
+      <MonogramChip
+        tile={props.tile}
+        tint={null}
+        tinted={false}
+        unread={props.unread === true}
+      />
+      {/* The letters are hidden from a screen reader: a task's tile
+          says its name, and its unread reply, in words. */}
+      {props.unread !== null && typeof props.title === "string" ? (
+        <span className="sr-only">
+          {props.title}
+          {props.unread ? <UnreadWord /> : null}
+        </span>
+      ) : null}
+      {/* The corner pings say what the task needs; the meter under it
+          counts agents only, so the tile says it once. */}
+      <SideTabMeter agents={props.agents} attention={null} size="tile" />
+      <CornerPings counts={props.counts} />
+    </>
+  );
+}
+
+/**
+ * The tile's counts, one above the other on its right edge, half outside it,
+ * so two of them leave the monogram uncovered.
+ */
+function CornerPings(props: { readonly counts: SideTabRowProps["counts"] }) {
+  const { needsYou, failed } = props.counts;
+  if (needsYou === null && failed === null) return null;
   return (
     <span
-      className={cn(SIDE_TAB_RAIL_BADGE_POSITION_CLASS, "pointer-events-none")}
+      className={cn(SIDE_TAB_TILE_PINGS_POSITION_CLASS, "pointer-events-none")}
     >
-      <SideTabRailBadge kind={props.badge} testId="side-tab-rail-badge" />
+      <TaskCountPings
+        needsYou={needsYou}
+        failed={failed}
+        testIdPrefix="side-tab-tile"
+      />
     </span>
   );
 }
@@ -601,7 +641,14 @@ function ExpandedContent(
         SIDE_TAB_TITLE_CLASS,
         "flex min-w-0 items-center",
         detail === null && "flex-1",
-        props.unread && "font-semibold",
+        props.unread !== null &&
+          sideTabNameToneClass(
+            props.unread,
+            // The current pair's other half is on screen too.
+            props.active ||
+              props.shape === "on-screen-half" ||
+              props.session === "active",
+          ),
       )}
     >
       {typeof props.title === "string" ? (

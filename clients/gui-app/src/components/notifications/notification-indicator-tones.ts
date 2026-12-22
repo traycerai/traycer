@@ -92,6 +92,18 @@ export const NOTIFICATION_STATUS_TONES: Readonly<
   },
 };
 
+/** What a tone's dot is called, for its tooltip and a screen reader. */
+export const TONE_DOT_LABEL: Readonly<Record<NotificationStatusKind, string>> =
+  {
+    failure: "Failed",
+    interview: "Needs you",
+    "interview-resolved": "Needs you",
+    browser: "Needs you",
+    approval: "Needs you",
+    "approval-resolved": "Needs you",
+    done: "Unread",
+  };
+
 export const DONE_TONE = NOTIFICATION_STATUS_TONES.done;
 export const FAILURE_TONE = NOTIFICATION_STATUS_TONES.failure;
 export const TERMINAL_FAILURE_TONE: IndicatorTone = {
