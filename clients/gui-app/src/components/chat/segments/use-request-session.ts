@@ -175,6 +175,7 @@ export function updateRequestDraft(
 type CardSessionSlice = Pick<
   ChatSessionState,
   | "pendingRequests"
+  | "settledRequests"
   | "pendingActions"
   | "acceptedActions"
   | "access"
@@ -190,6 +191,7 @@ type CardSessionSlice = Pick<
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],
+  settledRequests: new Map(),
   pendingActions: {},
   acceptedActions: {},
   access: null,
@@ -207,6 +209,8 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
 /** What the chat's live session says about one request, for its card. */
 export interface RequestSession<K extends ChatRequest["kind"]> {
   readonly live: Extract<ChatRequest, { kind: K }> | null;
+  /** The settlement the stream told this client, kept once the request closes. */
+  readonly settlement: ChatRequest["settlement"];
   /** An answer or decision from here is in flight or accepted. */
   readonly busy: boolean;
   /** An interrupt for this request is in flight. */
@@ -284,6 +288,10 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     (state) =>
       state.pendingRequests.find((request) => request.id === requestId) ?? null,
   );
+  const settlement = useStore(
+    store,
+    (state) => state.settledRequests.get(requestId) ?? null,
+  );
   const busy = useStore(
     store,
     (state) => existingRequestActionId(state, requestId) !== null,
@@ -332,6 +340,7 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
   ): request is Extract<ChatRequest, { kind: K }> => request.kind === kind;
   return {
     live: live !== null && isKind(live) ? live : null,
+    settlement,
     busy,
     interrupting,
     interruptRefused,
