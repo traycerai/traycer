@@ -150,6 +150,12 @@ export class BrowserDebugSession {
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
   private viewportDensityOverride: BrowserViewportDensityOverride | null = null;
+  /**
+   * A clear of the phone density failed on a live attachment, so the page may
+   * still carry it. The next clear, a disposal or the last lease's release
+   * sends it again.
+   */
+  private viewportDensityClearOwed = false;
   private touchEmulation = false;
   private touchRevision = 0;
   private touchApplied: boolean | null = null;
@@ -1138,6 +1144,7 @@ export class BrowserDebugSession {
   ): Promise<void> {
     if (override !== null) {
       this.viewportDensityOverride = override;
+      this.viewportDensityClearOwed = false;
       this.forgetDeviceMetricsOverride();
       if (!this.isAttached()) return;
       await this.raceWithAttachmentEnd(
@@ -1150,26 +1157,35 @@ export class BrowserDebugSession {
       );
       return;
     }
-    const hadOverride = this.viewportDensityOverride !== null;
+    const owed =
+      this.viewportDensityOverride !== null || this.viewportDensityClearOwed;
     this.viewportDensityOverride = null;
+    this.viewportDensityClearOwed = false;
     // Sent on any attachment, as the set was: one another client attached
     // carries the override too.
-    if (!hadOverride || !this.isAttached()) return;
+    if (!owed || !this.isAttached()) return;
     const restored = this.deviceMetricsOverride;
-    await this.raceWithAttachmentEnd(
-      restored !== null
-        ? this.webContents.debugger.sendCommand(
-            SET_DEVICE_METRICS,
-            restored,
-            undefined,
-          )
-        : this.webContents.debugger.sendCommand(
-            CLEAR_DEVICE_METRICS,
-            {},
-            undefined,
-          ),
-      "Browser debugger detached during command",
-    );
+    try {
+      await this.raceWithAttachmentEnd(
+        restored !== null
+          ? this.webContents.debugger.sendCommand(
+              SET_DEVICE_METRICS,
+              restored,
+              undefined,
+            )
+          : this.webContents.debugger.sendCommand(
+              CLEAR_DEVICE_METRICS,
+              {},
+              undefined,
+            ),
+        "Browser debugger detached during command",
+      );
+    } catch (error) {
+      // A detach takes the override with it; a set made meanwhile owns it.
+      this.viewportDensityClearOwed =
+        this.viewportDensityOverride === null && this.isAttached();
+      throw error;
+    }
   }
 
   private async dispatchTouchGestureCommand(
@@ -1663,7 +1679,8 @@ export class BrowserDebugSession {
       this.queueTouchDisable(browserDebugger);
     }
     if (
-      this.viewportDensityOverride !== null &&
+      (this.viewportDensityOverride !== null ||
+        this.viewportDensityClearOwed) &&
       !this.attachedBySession &&
       browserDebugger !== null &&
       browserDebugger.isAttached()
@@ -1673,6 +1690,7 @@ export class BrowserDebugSession {
         .catch(() => undefined);
     }
     this.viewportDensityOverride = null;
+    this.viewportDensityClearOwed = false;
     this.touchEmulation = false;
     this.touchApplied = null;
     this.touchPending = null;
@@ -1784,7 +1802,8 @@ export class BrowserDebugSession {
     this.forgetDeviceMetricsOverride();
     if (this.bareLeases === 0) {
       if (
-        this.viewportDensityOverride !== null &&
+        (this.viewportDensityOverride !== null ||
+          this.viewportDensityClearOwed) &&
         !this.attachedBySession &&
         this.isAttached()
       ) {
@@ -1793,6 +1812,7 @@ export class BrowserDebugSession {
           .catch(() => undefined);
       }
       this.viewportDensityOverride = null;
+      this.viewportDensityClearOwed = false;
     }
     if (this.bareLeases > 0) {
       // A bare lease keeps the attachment. The interception the last full

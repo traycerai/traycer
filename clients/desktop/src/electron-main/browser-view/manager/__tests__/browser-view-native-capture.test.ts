@@ -1402,6 +1402,38 @@ describe("DesktopVideoHelperHost", () => {
     h.host.dispose();
   });
 
+  it("keeps the helper that replaced one still loading under the same id", async () => {
+    const h = createVideoHelperHarness();
+    const owner = Symbol("owner-replaced");
+    const open = {
+      helperId: "vh-same",
+      owner,
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url: "http://127.0.0.1:7777/browser-helper",
+      callbacks: h.callbacks,
+    };
+    const loading = new FakeHelperView();
+    loading.webContents.loadResult = new Promise<void>(() => undefined);
+    h.setNextView(loading);
+
+    const superseded = expect(h.host.openHelper(open)).rejects.toThrow(
+      "Video helper closed while loading.",
+    );
+    await loading.webContents.loadStarted.promise;
+    const replacement = h.host.openHelper(open);
+    await Promise.all([superseded, replacement]);
+
+    await expect(
+      h.host.sendCdp("vh-same", owner, "Runtime.evaluate", {
+        expression: "1",
+      }),
+    ).resolves.toEqual({});
+    expect(h.createdViews[1]?.webContents.closed).toBe(false);
+    expect(h.host.hasHelperWindow()).toBe(true);
+    expect(h.heldDraws.map((draw) => draw.releaseCount)).toEqual([1, 0]);
+    h.host.dispose();
+  });
+
   it("handles helper render-process-gone without destroying the guest webContents", async () => {
     const h = createVideoHelperHarness();
     const guestContents = new FakeWebContents();
