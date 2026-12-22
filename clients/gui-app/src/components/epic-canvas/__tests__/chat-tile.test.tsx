@@ -1,3 +1,4 @@
+import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
@@ -52,7 +53,18 @@ import {
   poolStatusLaneSnapshot,
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
+import {
+  setAppSuspended,
+  holdChatNotificationPresence,
+} from "@/lib/notifications/notification-presence";
+import {
+  useLayoutEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -1578,7 +1590,10 @@ import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/s
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import { useTabsStore } from "@/stores/tabs/store";
-import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import {
+  group as canvasGroup,
+  pane as canvasPane,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
 const EPIC_ID = "epic-chat-tile";
 const CHAT_TILE_TAB_ID = "tab-test";
@@ -4308,6 +4323,540 @@ describe("<ChatTile />", () => {
     draftImageResolverTestState.bytes = null;
     draftImageResolverTestState.calls.length = 0;
     resetNegotiatedManifests();
+  });
+
+  describe("switch receipts", () => {
+    const first = CHAT_ARTIFACT;
+    const second = { ...first, id: "chat-2", instanceId: "inst-chat-2" };
+    const chats = [first, second];
+
+    beforeEach(() => {
+      const reads = useThreadReadStore.getState();
+      const canvas = useEpicCanvasStore.getState();
+      onTestFinished(() => {
+        useThreadReadStore.setState(reads, true);
+        useEpicCanvasStore.setState(canvas, true);
+      });
+      useThreadReadStore.setState({
+        byChatId: {},
+        byViewer: {},
+        viewerId: "owner-1",
+      });
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      for (const node of chats) {
+        const tabId = node.id;
+        canvas.openEpicTabWithId(tabId, EPIC_ID, node.name);
+        useEpicCanvasStore.setState((s) => ({
+          canvasByTabId: {
+            ...s.canvasByTabId,
+            [tabId]: {
+              root: canvasPane("pane", [node.instanceId]),
+              activePaneId: "pane",
+              tilesByInstanceId: { [node.instanceId]: node },
+              sizesByGroupId: {},
+            },
+          },
+        }));
+      }
+      canvas.setActiveTab(first.id);
+    });
+
+    function stampFor(
+      at: number | { readonly first: number; readonly second: number },
+      id: string,
+    ): number {
+      if (typeof at === "number") return at;
+      return id === first.id ? at.first : at.second;
+    }
+
+    function publishRole(
+      at: number | { readonly first: number; readonly second: number },
+      role: {
+        readonly chatKind: "bot" | "thread" | "agent";
+        readonly threadOf: string | undefined;
+      },
+    ): void {
+      const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (!epic) throw new Error("missing task session");
+      const rows = chats.map(({ id }) =>
+        chatProjection(id, {
+          hostId: HOST_ID,
+          userId: "owner-1",
+          chatKind: role.chatKind,
+          threadOf: role.threadOf,
+          oldHistory: { version: 1, state: "new" },
+          updatedAt: stampFor(at, id),
+        }),
+      );
+      epic.store.setState({
+        chats: {
+          allIds: rows.map((row) => row.id),
+          byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+        },
+      });
+    }
+
+    function publish(
+      at: number | { readonly first: number; readonly second: number },
+    ): void {
+      publishRole(at, { chatKind: "bot", threadOf: undefined });
+    }
+
+    it("reads only the visible, focused tail before, during and after a switch, preserving the New divider", async () => {
+      for (const { id } of chats) {
+        noteChatCreatedHere(id);
+        onTestFinished(() => forgetChatCreatedHere(id));
+      }
+      chatHarness.installDeferred();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => client.clear());
+      const tree = (visible: string) =>
+        chatTileProviders(
+          client,
+          chats.map((node) => (
+            <PaneVisibilityContext key={node.id} value={visible === node.id}>
+              <ChatTile
+                node={node}
+                viewTabId={node.id}
+                tileId="pane"
+                isActive={visible === node.id}
+              />
+            </PaneVisibilityContext>
+          )),
+          HOST_ID,
+        );
+      const mounted = render(tree(first.id));
+      await advanceLegendListTime(0);
+      act(() => publish(5));
+      await waitFor(() => expect(chatHarness.streamCreations()).toBe(2));
+      const reads = () => useThreadReadStore.getState().byChatId;
+      // Unloaded sessions never advance the read store.
+      expect(reads()).toEqual({});
+      const messagesByChat: Record<string, Message[]> = {
+        [first.id]: [],
+        [second.id]: [],
+      };
+      function deliverAssistant(chatIndex: number, id: string, at: number) {
+        const reply = nextStepsAssistantMessage();
+        if (reply.role !== "assistant") throw new Error("expected assistant");
+        messagesByChat[id].push({
+          ...reply,
+          messageId: `${id}-msg-${String(at)}`,
+          turnId: `${id}-turn-${String(at)}`,
+          startedAt: at,
+          timestamp: at,
+          blocks: [
+            toolCallBlockSchema.parse({
+              type: "tool_call",
+              blockId: `${id}-block-${String(at)}`,
+              status: "completed",
+              timestamp: at,
+              startedAt: at,
+              toolName: "mcp__traycer_a2a__traycer_send_message",
+              error: null,
+              agentMessageSend: {
+                receiverAgentId: "person",
+                message: `Reply ${id} at ${String(at)}`,
+                responseId: null,
+                expectReply: false,
+              },
+              agentMessageReceipt: null,
+            }),
+          ],
+        });
+        const callbacks = chatHarness.callbacksAt(chatIndex);
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks,
+          chatId: id,
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: messagesByChat[id],
+          activeTurn: null,
+        });
+      }
+      function arrive(
+        at: number | { readonly first: number; readonly second: number },
+      ) {
+        chats.forEach(({ id }, index) => {
+          deliverAssistant(index, id, stampFor(at, id));
+        });
+        publish(at);
+      }
+      act(() => arrive(10));
+      expect(reads()).toEqual({ [first.id]: { lastSeenAt: 10 } });
+      // The tab store moves before the hosted surfaces exchange visibility.
+      // This hook runs once per session body, including discarded attempts.
+      const body = vi.spyOn(courierChatModule, "useDrawnOldHistory");
+      act(() => useEpicCanvasStore.getState().setActiveTab(second.id));
+      expect(body).not.toHaveBeenCalled();
+      act(() => arrive({ first: 25, second: 20 }));
+      expect(reads()).toEqual({ [first.id]: { lastSeenAt: 10 } });
+      const firstHandle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        first.id,
+        HOST_ID,
+      );
+      const secondHandle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        second.id,
+        HOST_ID,
+      );
+      if (!firstHandle || !secondHandle) throw new Error("missing sessions");
+      const firstVisibility = vi.spyOn(firstHandle, "setSurfaceVisibility");
+      const firstAttention = vi.spyOn(firstHandle, "setSurfaceAttending");
+      const visibility = vi.spyOn(secondHandle, "setSurfaceVisibility");
+      const attention = vi.spyOn(secondHandle, "setSurfaceAttending");
+      const seen = vi.fn();
+      onTestFinished(useThreadReadStore.subscribe(seen));
+      mounted.rerender(tree(second.id));
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 10 },
+        [second.id]: { lastSeenAt: 20 },
+      });
+      expect(firstVisibility).toHaveBeenCalledWith(first.id, false);
+      expect(firstAttention).toHaveBeenCalledWith(first.id, false);
+      expect(visibility).toHaveBeenCalledWith(second.id, true);
+      expect(attention).toHaveBeenCalledWith(second.id, true);
+      expect(seen).toHaveBeenCalledBefore(visibility);
+      expect(visibility).toHaveBeenCalledBefore(attention);
+      // A live receipt uses projection updatedAt with no per-message cap.
+      act(() => publish({ first: 25, second: 30 }));
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 10 },
+        [second.id]: { lastSeenAt: 30 },
+      });
+      // Returning to first draws the New divider above the bubble sent at 25,
+      // then marks first seen at 25; the next show clears the divider.
+      act(() => useEpicCanvasStore.getState().setActiveTab(first.id));
+      mounted.rerender(tree(first.id));
+      await settleLegendList();
+      expect(document.querySelector("[data-unread-divider]")?.textContent).toBe(
+        "New",
+      );
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+        [second.id]: { lastSeenAt: 30 },
+      });
+      act(() => useEpicCanvasStore.getState().setActiveTab(second.id));
+      mounted.rerender(tree(second.id));
+      act(() => useEpicCanvasStore.getState().setActiveTab(first.id));
+      mounted.rerender(tree(first.id));
+      await settleLegendList();
+      expect(document.querySelector("[data-unread-divider]")).toBeNull();
+      // Blur, hide tile while restoring focus, hide document, and suspend app.
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+        publish({ first: 40, second: 30 });
+      });
+      const beforeGates = {
+        [first.id]: { lastSeenAt: 25 },
+        [second.id]: { lastSeenAt: 30 },
+      };
+      expect(reads()).toEqual(beforeGates);
+      mounted.rerender(tree("none"));
+      act(() => {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        window.dispatchEvent(new Event("focus"));
+        publish({ first: 45, second: 30 });
+      });
+      expect(reads()).toEqual(beforeGates);
+      onTestFinished(() => {
+        setAppSuspended(false);
+        __setBrowserDocumentHiddenForTests(false);
+      });
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      mounted.rerender(tree(first.id));
+      act(() => publish({ first: 50, second: 30 }));
+      expect(reads()).toEqual(beforeGates);
+      act(() => {
+        setAppSuspended(true);
+        __setBrowserDocumentHiddenForTests(false);
+        publish({ first: 60, second: 30 });
+      });
+      expect(reads()).toEqual(beforeGates);
+      act(() => setAppSuspended(false));
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 60 },
+        [second.id]: { lastSeenAt: 30 },
+      });
+    });
+
+    it.each([false, true])(
+      "waits for a successful, hydrated tail (Detailed view %s)",
+      async (detailed) => {
+        setCourierDetailedView(first.id, detailed);
+        renderChatTile();
+        await waitForChatTileLoaded();
+        act(() =>
+          chatHarness
+            .callbacks()
+            .onWindowedSnapshot(poolWindowedSnapshot({ canAct: true })),
+        );
+        const handle = __getChatSessionRegistryForTests().peek(
+          EPIC_ID,
+          first.id,
+          HOST_ID,
+        );
+        if (!handle) throw new Error("missing session");
+        const { transcriptWindow } = handle.store.getState();
+        const before = useThreadReadStore.getState().byChatId;
+        act(() => {
+          handle.store.setState({
+            transcriptWindow: {
+              ...transcriptWindow,
+              rowCount: transcriptWindow.rowCount + 1,
+            },
+          });
+          publish(10);
+        });
+        expect(useThreadReadStore.getState().byChatId).toBe(before);
+        act(() => {
+          handle.store.setState({
+            transcriptWindow,
+            fatalClose: {
+              code: "CHAT_CLOSED",
+              reason: "gone",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+          publish(20);
+        });
+        expect(useThreadReadStore.getState().byChatId).toBe(before);
+        act(() => handle.store.setState({ fatalClose: null }));
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 20 },
+        });
+        // A thread advances on its updatedAt; a worker/agent chat never marks.
+        act(() => {
+          publishRole(30, { chatKind: "thread", threadOf: "bot-root" });
+        });
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 30 },
+        });
+        act(() => {
+          publishRole(40, { chatKind: "agent", threadOf: undefined });
+        });
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 30 },
+        });
+      },
+    );
+
+    it.each(["history", "switch", "blur"] as const)(
+      "rechecks live presence after layout invalidation (%s) before passive setup",
+      async (invalidation) => {
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        onTestFinished(() => client.clear());
+        function InvalidateInLayout() {
+          useLayoutEffect(() => {
+            if (invalidation === "history") {
+              return holdChatNotificationPresence(first.instanceId);
+            }
+            if (invalidation === "switch") {
+              useEpicCanvasStore.getState().setActiveTab(second.id);
+              return () => useEpicCanvasStore.getState().setActiveTab(first.id);
+            }
+            vi.spyOn(document, "hasFocus").mockReturnValue(false);
+            return () => {
+              vi.spyOn(document, "hasFocus").mockReturnValue(true);
+              window.dispatchEvent(new Event("focus"));
+            };
+          }, []);
+          return null;
+        }
+        const tile = chatTileTestTree(client, true, first);
+        const tree = (visible: boolean, blocked: boolean) => (
+          <PaneVisibilityContext value={visible}>
+            {tile}
+            {blocked ? <InvalidateInLayout /> : null}
+          </PaneVisibilityContext>
+        );
+        const mounted = render(tree(true, false));
+        await waitForChatTileLoaded();
+        const prior = useThreadReadStore.getState().byChatId;
+        mounted.rerender(tree(false, false));
+        act(() => publish(12));
+        mounted.rerender(tree(true, true));
+        expect(useThreadReadStore.getState().byChatId).toBe(prior);
+        mounted.rerender(tree(true, false));
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 12 },
+        });
+      },
+    );
+
+    it("preserves per-instance history holds, monotone timestamps, handle swaps and clean unmount across duplicate occurrences", async () => {
+      const twin = { ...first, instanceId: "inst-chat-1-twin" };
+      const splitCanvas = {
+        root: canvasGroup("split", "horizontal", [
+          canvasPane("pane-1", [first.instanceId]),
+          canvasPane("pane-2", [twin.instanceId]),
+        ]),
+        activePaneId: "pane-1",
+        tilesByInstanceId: {
+          [first.instanceId]: first,
+          [twin.instanceId]: twin,
+        },
+        sizesByGroupId: {},
+      };
+      useEpicCanvasStore.setState((s) => ({
+        canvasByTabId: {
+          ...s.canvasByTabId,
+          [first.id]: splitCanvas,
+        },
+      }));
+      const makeLiveHandle = (stamp: number) => {
+        const handle = createPublishedChatSessionHandle({
+          epicId: EPIC_ID,
+          chatId: first.id,
+          ownerUserId: "owner-1",
+          title: first.name,
+          createdAt: 0,
+          updatedAt: stamp,
+          conversion: convertReplicaChat(
+            [{ ...hostUserMessage(), timestamp: stamp }],
+            [],
+          ),
+        });
+        handle.store.setState({
+          access: { role: "owner", ownerUserId: "owner-1", canAct: true },
+          worktreeBinding: null,
+          missingWorktreePaths: [],
+        });
+        return handle;
+      };
+      const handleA = makeLiveHandle(1);
+      const handleB = makeLiveHandle(2);
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => client.clear());
+      const splitTree = (
+        primaryHandle: ChatSessionStoreHandle,
+        mountTwin: boolean,
+      ) =>
+        chatTileProviders(
+          client,
+          <>
+            <ChatTileSessionView
+              handle={primaryHandle}
+              node={first}
+              viewTabId={first.id}
+              tileId="pane-1"
+              isActive
+              currentEpicId={EPIC_ID}
+              ownerHostId={undefined}
+              restingSandbox={RESTING_COPY_SANDBOX}
+              readOnlyNotice={null}
+              isLiveSession
+              preContent={null}
+            />
+            {mountTwin ? (
+              <ChatTileSessionView
+                handle={primaryHandle}
+                node={twin}
+                viewTabId={first.id}
+                tileId="pane-2"
+                isActive={false}
+                currentEpicId={EPIC_ID}
+                ownerHostId={undefined}
+                restingSandbox={RESTING_COPY_SANDBOX}
+                readOnlyNotice={null}
+                isLiveSession
+                preContent={null}
+              />
+            ) : null}
+          </>,
+          HOST_ID,
+        );
+      const releaseHold = holdChatNotificationPresence(first.instanceId);
+      let holdActive = true;
+      onTestFinished(() => {
+        if (holdActive) releaseHold();
+      });
+      const mounted = render(splitTree(handleA, true));
+      await advanceLegendListTime(0);
+      act(() => publish(15));
+      // Active pane-1 holds inst-chat-1, which is reading history.
+      expect(useThreadReadStore.getState().byChatId).toEqual({});
+      // Selecting pane-2 switches active instance to twin (same chatId, no hold).
+      act(() => {
+        useEpicCanvasStore.setState((s) => ({
+          canvasByTabId: {
+            ...s.canvasByTabId,
+            [first.id]: {
+              ...splitCanvas,
+              activePaneId: "pane-2",
+            },
+          },
+        }));
+      });
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 15 },
+      });
+      holdActive = false;
+      act(() => releaseHold());
+      // Unmount twin and swap the remaining tile's session handle.
+      mounted.rerender(splitTree(handleB, false));
+      act(() => publish(25));
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+      });
+      // Older timestamps never write backwards.
+      const seenWrites = vi.fn();
+      onTestFinished(useThreadReadStore.subscribe(seenWrites));
+      act(() => publish(12));
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+      });
+      expect(seenWrites).not.toHaveBeenCalled();
+      // Unmount the last occurrence: no write on unmount and no stale listener.
+      mounted.unmount();
+      act(() => {
+        publish(99);
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+      });
+      expect(seenWrites).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [0, 50, null],
+      [7, 10, 7],
+      [17, 10, 10],
+    ] as const)(
+      "caps a copy at the held tail (%s) and projection (%s)",
+      async (tail, updatedAt, seenAt) => {
+        const handle = createPublishedChatSessionHandle({
+          epicId: EPIC_ID,
+          chatId: first.id,
+          ownerUserId: "owner-1",
+          title: first.name,
+          createdAt: 0,
+          updatedAt: 1,
+          conversion: convertReplicaChat(
+            tail ? [{ ...hostUserMessage(), timestamp: tail }] : [],
+            [],
+          ),
+        });
+        renderRestingCopy(handle, READ_ON_ITS_HOST);
+        await advanceLegendListTime(0);
+        act(() => publish(updatedAt));
+        expect(useThreadReadStore.getState().byChatId).toEqual(
+          seenAt === null ? {} : { [first.id]: { lastSeenAt: seenAt } },
+        );
+      },
+    );
   });
 
   it("does not render a thread header for a non-thread live chat tile", async () => {
