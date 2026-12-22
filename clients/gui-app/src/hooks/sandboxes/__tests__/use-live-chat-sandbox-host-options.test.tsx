@@ -351,7 +351,7 @@ it("asks for the list again for a sandbox that joins one whose read failed", asy
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   const asked = binding.auth.listSandboxes.mock.calls.length;
 
-  clock.mockReturnValue(now + 200);
+  // Seen at the same moment as the first, so only its id tells them apart.
   rerender({ sandboxes: [...first, { sandboxId: "joins-2", hostId: HOST }] });
 
   await waitFor(() =>

@@ -75,18 +75,17 @@ export function useSandboxPresences(
         (readSentAt === null || readSentAt < seenAt[index]),
     };
   });
-  // By when it was seen, so a sandbox that joins others the list predates asks
-  // again even where their read failed.
-  const newestUnlistedSeenAt = known.reduce(
-    (newest, row, index) =>
-      row.predatesSandbox ? Math.max(newest, seenAt[index]) : newest,
-    0,
-  );
+  // Which ones, not whether there are any: a sandbox that joins others the list
+  // predates asks again even where their read failed.
+  const predatedIds = known
+    .filter((row) => row.predatesSandbox)
+    .map((row) => row.sandboxId)
+    .join(" ");
   const { refetch } = list;
   useEffect(() => {
     // A joined read can answer with an older send time and still owe a refresh.
-    if (newestUnlistedSeenAt > 0) void refetch({ cancelRefetch: false });
-  }, [newestUnlistedSeenAt, readSentAt, refetch]);
+    if (predatedIds !== "") void refetch({ cancelRefetch: false });
+  }, [predatedIds, readSentAt, refetch]);
   // A row itself is asked for only once the list has answered without it and
   // nothing here already says how it ended.
   const ends = useSandboxEnds(
