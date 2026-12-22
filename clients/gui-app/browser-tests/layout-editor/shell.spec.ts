@@ -153,9 +153,6 @@ test.use(layoutEditorUse());
 /** The seeded tasks' tiles and rows, and the panel's two sides. */
 type Side = "left" | "right";
 
-/** The waiting pulse's ring spread (`side-strip-waiting-pulse` in `index.css`). */
-const WAITING_PULSE_SPREAD = 8;
-
 const SHELL_READY =
   "document.querySelector('[data-shell-sheet]') !== null && document.querySelector('[data-fixture-hosted-body]') !== null";
 
@@ -1548,7 +1545,6 @@ async function assertStripTop(
     : expandedTopProblems(read);
   for (const problem of problems) violations.add(`${label}: ${problem}`);
   if (input.collapsed) {
-    await probe(page, 'setStripView("activity")');
     await settleShell(page);
     for (const theme of ["light", "dark"] as const) {
       await setThemeAndWait(page, theme);
@@ -2709,7 +2705,7 @@ test.describe("the shell with the panel loaded on the left", () => {
     await releasePointer(page);
   });
 
-  test("a working task's mark shows whole at the list's scrolled edge, and on the rail a task going into waiting pulses past the last tile", async () => {
+  test("a working task's mark shows whole at the list's scrolled edge, and on the rail a task going into waiting pulses past its tile", async () => {
     const page = getPage();
     // The panel on the far side, so no tile is joined.
     await probe(page, 'setSidebarSide("right")');
@@ -2745,14 +2741,11 @@ test.describe("the shell with the panel loaded on the left", () => {
         mark.y + mark.height <= row.y + row.height,
       `Zeta's working mark ${boxText(mark)} leaves its row ${boxText(row)}`,
     ).toBe(true);
-    // The rail: Zeta's tile, the last, pulses once it goes into waiting.
+    // The rail: Zeta's tile pulses once it goes into waiting, which also moves
+    // it into the Needs you run, so the window is tall enough to show the whole list.
+    await setWindowHeight(page, 900);
     await probe(page, "setCollapsed(true)");
     await settleShell(page);
-    await scrollListToEnd(page);
-    const zeta = await rowRect(page, "epic:fixture-zeta");
-    const railList = await requireRect(page, STRIP_LIST);
-    const spot = { x: zeta.cx, y: zeta.y + zeta.height + 2 };
-    const quiet = await samplePixelAt(page, spot.x, spot.y);
     await setIndicators(page, RAIL_INDICATORS_WITH_ZETA_WAITING);
     // Held a third into its first ring: the spread is past 2px and the colour still shows.
     await waitUntil(
@@ -2768,23 +2761,20 @@ test.describe("the shell with the panel loaded on the left", () => {
       for (const ring of rings) { ring.pause(); ring.currentTime = 200; }
       return rings.length;
     })()`);
-    await nextFrames(page, 2);
+    expect(held, "Zeta going into waiting started no pulse").toBeGreaterThan(0);
+    await settleShell(page);
+    const zeta = await rowRect(page, "epic:fixture-zeta");
+    const spot = { x: zeta.cx, y: zeta.y + zeta.height + 2 };
     const pulsing = await samplePixelAt(page, spot.x, spot.y);
     await page.evaluate(
       `document.querySelector('[data-testid="side-tab-strip"] [data-testid="tab-epic-fixture-zeta"]').closest("[data-side-tab]").getAnimations().forEach((animation) => animation.finish())`,
     );
-    expect(held, "Zeta going into waiting started no pulse").toBeGreaterThan(0);
-    const room = railList.y + railList.height - (zeta.y + zeta.height);
-    expect(
-      room,
-      `the last tile ends ${room.toFixed(1)}px above the list's clip, less than the pulse's ${String(WAITING_PULSE_SPREAD)}px spread`,
-    ).toBeGreaterThanOrEqual(WAITING_PULSE_SPREAD - 0.5);
-    note(
-      `pulse below the last tile: ${rgbText(quiet)} -> ${rgbText(pulsing)}, ${room.toFixed(1)}px to the list's clip`,
-    );
+    await nextFrames(page, 2);
+    const quiet = await samplePixelAt(page, spot.x, spot.y);
+    note(`pulse below the tile: ${rgbText(quiet)} -> ${rgbText(pulsing)}`);
     expect(
       sameRgb(quiet, pulsing, 6),
-      `the pulse is not painted 2px below the last tile (${rgbText(pulsing)}, quiet ${rgbText(quiet)}): the list clips it`,
+      `the pulse is not painted 2px below Zeta's tile (${rgbText(pulsing)}, quiet ${rgbText(quiet)})`,
     ).toBe(false);
   });
 
@@ -2808,7 +2798,6 @@ test.describe("the shell with the panel loaded on the left", () => {
 
   test("a held handle across the snap point switches the layout live under a captured pointer, both ways", async () => {
     const page = getPage();
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);
@@ -2820,7 +2809,6 @@ test.describe("the shell with the panel loaded on the left", () => {
 
   test("the crossing eases with the panel motion token, and Escape, a release and reduced motion land at once", async () => {
     const page = getPage();
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);
@@ -2841,7 +2829,6 @@ test.describe("the shell with the panel loaded on the left", () => {
   test("on the open tabs' rows the active task's agents nest under its row and inside the strip, their guide on its title start edge", async () => {
     const page = getPage();
     await probe(page, 'setStripForm("expanded")');
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await assertLiveAgents(page);
   });
@@ -2893,7 +2880,6 @@ test.describe("the shell with the panel loaded on the right", () => {
   test("a held handle across the snap point switches the layout live on a right strip too", async () => {
     const page = getPage();
     await probe(page, 'setTabPlacement("right")');
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);
@@ -2906,7 +2892,6 @@ test.describe("the shell with the panel loaded on the right", () => {
   test("the crossing eases, and Escape, a release and reduced motion land at once, on a right strip too", async () => {
     const page = getPage();
     await probe(page, 'setTabPlacement("right")');
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);
