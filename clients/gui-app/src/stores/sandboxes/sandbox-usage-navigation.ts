@@ -9,11 +9,31 @@ interface SandboxUsageNavigation {
     readonly origin?: "card" | "task";
     readonly viewerId?: string | null;
   } | null;
+  readonly requestDialogCounts: Readonly<Record<string, number>>;
 }
 
 export const useSandboxUsageNavigation = create<SandboxUsageNavigation>(() => ({
   request: null,
+  requestDialogCounts: {},
 }));
+
+export function registerSandboxUsageRequestDialog(epicId: string): () => void {
+  useSandboxUsageNavigation.setState((state) => ({
+    requestDialogCounts: {
+      ...state.requestDialogCounts,
+      [epicId]: (state.requestDialogCounts[epicId] ?? 0) + 1,
+    },
+  }));
+  return () => {
+    useSandboxUsageNavigation.setState((state) => {
+      const next = (state.requestDialogCounts[epicId] ?? 0) - 1;
+      const counts = { ...state.requestDialogCounts };
+      if (next <= 0) delete counts[epicId];
+      else counts[epicId] = next;
+      return { requestDialogCounts: counts };
+    });
+  };
+}
 
 export function openSandboxUsage(
   epicId: string,

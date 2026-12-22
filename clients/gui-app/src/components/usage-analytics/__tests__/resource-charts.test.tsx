@@ -11,6 +11,7 @@ import type {
   HostSandboxResourcesResponse,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { LineSeriesOption } from "echarts/charts";
+import type { EChartsType } from "echarts/core";
 import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
 import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
 import { SandboxResourcesSummary } from "@/components/usage-analytics/sandbox-usage-summary";
@@ -1474,5 +1475,131 @@ describe("resource charts", () => {
       timezone: "UTC",
       enabled: true,
     });
+  });
+  function xAxisDateLabels(chart: EChartsType): Array<{
+    readonly text: string;
+    readonly left: number;
+    readonly right: number;
+  }> {
+    const labels: Array<{
+      readonly text: string;
+      readonly left: number;
+      readonly right: number;
+    }> = [];
+    for (const element of chart.getZr().storage.getDisplayList()) {
+      if (
+        (element.type !== "tspan" && element.type !== "text") ||
+        element.ignore ||
+        element.invisible
+      )
+        continue;
+      const text: unknown = element.style["text"];
+      if (typeof text !== "string" || text.length === 0) continue;
+      const rect = element.getBoundingRect().clone();
+      element.updateTransform();
+      rect.applyTransform(element.transform);
+      if (rect.y <= 100 || /^\d+(?:,\d+)*(?:\.\d+)?$/.test(text)) continue;
+      labels.push({
+        text,
+        left: rect.x,
+        right: rect.x + rect.width,
+      });
+    }
+    return labels;
+  }
+
+  it("keeps x-axis date labels inside the chart bounds on narrow hourly windows", async () => {
+    const start = Date.parse("2026-12-15T17:00:00Z");
+    const cases: ReadonlyArray<{
+      readonly length: number;
+      readonly width: number;
+      readonly peakValue: number;
+    }> = [
+      { length: 162, width: 185, peakValue: 5 },
+      { length: 168, width: 180, peakValue: 5 },
+      { length: 168, width: 190, peakValue: 5 },
+    ];
+    for (const scenario of cases) {
+      cleanup();
+      calls.options = [];
+      const at = Array.from(
+        { length: scenario.length },
+        (_, index) => start + index * 3_600_000,
+      );
+      const used = emptySeries(scenario.length);
+      used.avg[0] = scenario.peakValue;
+      used.peak[0] = scenario.peakValue;
+      used.sandboxes[0] = 1;
+      render(
+        <ResourceCharts
+          data={{
+            ...response,
+            grain: "hour",
+            at,
+            asleep: Array<boolean>(scenario.length).fill(false),
+            running: Array<number>(scenario.length).fill(1),
+            cpuUsed: used,
+            cpuGiven: emptySeries(scenario.length),
+            memoryUsed: emptySeries(scenario.length),
+            memoryGiven: emptySeries(scenario.length),
+            diskUsed: emptySeries(scenario.length),
+            diskGiven: emptySeries(scenario.length),
+            keptAsleep: emptySeries(scenario.length),
+          }}
+          loading={false}
+          unavailable={false}
+          retry={() => {}}
+          totals={false}
+          layout="detail"
+        />,
+      );
+      const rendered = await svgFor(calls.options[0], scenario.width, 132);
+      try {
+        const labels = xAxisDateLabels(rendered.chart);
+        expect(labels.length).toBeGreaterThan(0);
+        for (const label of labels) {
+          expect(label.left).toBeGreaterThanOrEqual(0);
+          expect(label.right).toBeLessThanOrEqual(scenario.width);
+        }
+      } finally {
+        rendered.chart.dispose();
+      }
+    }
+  });
+
+  it("shows one x-axis date label for a single-bucket window", async () => {
+    const start = Date.parse("2026-12-15T17:00:00Z");
+    render(
+      <ResourceCharts
+        data={{
+          ...response,
+          grain: "hour",
+          at: [start],
+          asleep: [false],
+          running: [1],
+          cpuUsed: { avg: [1], peak: [1], sandboxes: [1] },
+          cpuGiven: emptySeries(1),
+          memoryUsed: emptySeries(1),
+          memoryGiven: emptySeries(1),
+          diskUsed: emptySeries(1),
+          diskGiven: emptySeries(1),
+          keptAsleep: emptySeries(1),
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    const single = await svgFor(calls.options[0], 240, 132);
+    try {
+      const labels = xAxisDateLabels(single.chart);
+      expect(labels).toHaveLength(1);
+      expect(labels[0].left).toBeGreaterThanOrEqual(0);
+      expect(labels[0].right).toBeLessThanOrEqual(240);
+    } finally {
+      single.chart.dispose();
+    }
   });
 });

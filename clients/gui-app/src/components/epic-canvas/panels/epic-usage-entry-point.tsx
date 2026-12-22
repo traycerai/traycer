@@ -20,6 +20,7 @@ import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dial
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   clearSandboxUsage,
+  registerSandboxUsageRequestDialog,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -50,6 +51,10 @@ function EpicUsageRequestDialogBody(props: {
   const sessionClient = useHostClientForHostId(sessionHostId);
   // The overview a person goes back to from a sandbox's usage.
   const [overview, setOverview] = useState(false);
+  useEffect(
+    () => registerSandboxUsageRequestDialog(props.epicId),
+    [props.epicId],
+  );
   const request = useSandboxUsageNavigation((state) => state.request);
   const viewerId = useAuthStore((state) =>
     state.status === "signed-in"
@@ -167,24 +172,76 @@ function EpicUsageMenuDialogBody(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const target = useEpicUsageTarget();
-  // A sandbox picked in this dialog is a request the task's one request
-  // dialog (`EpicUsageRequestDialog`) opens on, with its way back to the
-  // overview: this one closes rather than stay under it.
-  const requested = useSandboxUsageNavigation(
-    (state) => state.request?.epicId === props.epicId,
+  const hasRequestDialog = useSandboxUsageNavigation(
+    (state) => (state.requestDialogCounts[props.epicId] ?? 0) > 0,
   );
+  const request = useSandboxUsageNavigation((state) => state.request);
+  const viewerId = useAuthStore((state) =>
+    state.status === "signed-in"
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
+  );
+  const matchingRequest = request?.epicId === props.epicId ? request : null;
+  const selectedSandboxId =
+    viewerId !== null && matchingRequest?.viewerId === viewerId
+      ? matchingRequest.sandboxId
+      : null;
   const { open, onOpenChange } = props;
+  // A sandbox picked in this dialog is a request the active task's one
+  // request dialog (`EpicUsageRequestDialog`) opens on, with its way back to
+  // the overview: while that dialog is mounted, this one closes rather than
+  // stay under it. When no request dialog is mounted (for example an inactive
+  // task's hover card), this dialog shows the picked sandbox itself.
   useEffect(() => {
-    if (open && requested) onOpenChange(false);
-  }, [onOpenChange, open, requested]);
+    if (open && hasRequestDialog && selectedSandboxId !== null)
+      onOpenChange(false);
+  }, [hasRequestDialog, onOpenChange, open, selectedSandboxId]);
+  useEffect(() => {
+    if (
+      open &&
+      !hasRequestDialog &&
+      matchingRequest !== null &&
+      (viewerId === null || matchingRequest.viewerId !== viewerId)
+    ) {
+      if (useSandboxUsageNavigation.getState().request === matchingRequest)
+        clearSandboxUsage();
+    }
+  }, [hasRequestDialog, matchingRequest, open, viewerId]);
+  const ownedRequestRef = useRef(matchingRequest);
+  const hasRequestDialogRef = useRef(hasRequestDialog);
+  useLayoutEffect(() => {
+    ownedRequestRef.current = open ? matchingRequest : null;
+    hasRequestDialogRef.current = hasRequestDialog;
+  }, [hasRequestDialog, matchingRequest, open]);
+  useEffect(
+    () => () => {
+      const current = ownedRequestRef.current;
+      if (
+        !hasRequestDialogRef.current &&
+        current !== null &&
+        useSandboxUsageNavigation.getState().request === current
+      )
+        clearSandboxUsage();
+    },
+    [],
+  );
   if (target === null) return null;
+  const clearOwnRequest = (): void => {
+    if (useSandboxUsageNavigation.getState().request?.epicId === props.epicId)
+      clearSandboxUsage();
+  };
   return (
     <EpicUsageDialog
       epicId={props.epicId}
       client={target.client}
-      open={props.open}
-      onOpenChange={props.onOpenChange}
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !hasRequestDialog) clearOwnRequest();
+        onOpenChange(next);
+      }}
       chatTitles={null}
+      selectedSandboxId={hasRequestDialog ? null : selectedSandboxId}
+      onSandboxOverview={hasRequestDialog ? () => undefined : clearOwnRequest}
     />
   );
 }

@@ -182,18 +182,23 @@ function option(
   }
   if (metric.write !== null)
     series.push(line("Write", values(metric.write, "avg"), writeColor));
+  const span = Math.max(1, data.at.length);
   return {
     animation: false,
     grid: { left: 4, right: 12, top: 12, bottom: 4, containLabel: true },
     xAxis: {
       type: "value",
       min: 0,
-      max: Math.max(1, data.at.length),
+      max: span,
+      interval: span,
       axisLabel: {
         color: "var(--muted-foreground)",
         fontSize: 10,
         hideOverlap: true,
+        alignMinLabel: "left",
+        alignMaxLabel: "right",
         formatter: (value: number) => {
+          if (data.at.length <= 1 && value > 0) return "";
           const index = Math.min(data.at.length - 1, Math.floor(value));
           return index < 0 ? "" : date(data.at[index], data.grain);
         },
