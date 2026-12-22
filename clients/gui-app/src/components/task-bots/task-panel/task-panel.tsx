@@ -577,6 +577,7 @@ function TaskPanelMoreMenuBody(props: {
         <>
           {dialog === "dashboard" ? (
             <TaskDashboardMenuDialog
+              viewTabId={tabId}
               epicId={epicId}
               open
               onOpenChange={closeDialog}

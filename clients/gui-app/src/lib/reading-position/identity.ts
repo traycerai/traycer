@@ -67,6 +67,7 @@ type NonDurableTileType =
   | "managed-command-output"
   | "blank"
   | "comm-graph"
+  | "dashboard"
   | "deleted-artifacts"
   // Opened at the message its line stands for, every time.
   | "agent-conversation"

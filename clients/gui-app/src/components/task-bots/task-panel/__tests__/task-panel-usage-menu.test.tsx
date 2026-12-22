@@ -1,3 +1,11 @@
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,6 +15,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -198,8 +207,19 @@ vi.mock(
           canvas === undefined || canvas.root === null
             ? []
             : collectPanes(canvas.root);
+        const dashboard = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+          (tile) => tile?.type === "dashboard",
+        );
         return (
           <div data-testid="tile-canvas-stub">
+            {dashboard?.type === "dashboard" ? (
+              <TabHostContext value={dashboard.hostId}>
+                <TaskDashboardTile
+                  epicId={dashboard.epicId}
+                  viewTabId={props.tabId}
+                />
+              </TabHostContext>
+            ) : null}
             {panes.map((pane) => (
               <div key={pane.id} data-testid="pane-stub" />
             ))}
@@ -384,6 +404,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useNewConversationModalOpenStore.getState().close();
+  useNewConversationModalStore.getState().resetForTests();
   clearSandboxUsage();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   __getOpenEpicRegistryForTests().disposeAll();
@@ -541,7 +563,7 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
-  it("opens Dashboard independently of Usage", async () => {
+  async function openDashboard() {
     recordNegotiatedHostMethods("host-test", [
       "host.usage.summary",
       "host.factory.metrics",
@@ -555,6 +577,68 @@ describe("the task panel's More menu, its groups", () => {
       await screen.findByRole("dialog", { name: "Dashboard" }),
     ).toBeDefined();
     expect(usageDialogs()).toHaveLength(0);
+  }
+
+  it("opens Dashboard independently of Usage and places it in the current task tab", async () => {
+    await openDashboard();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Open as tile" }));
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    if (!canvas) throw new Error("Missing canvas");
+    const dashboard = Object.values(canvas.tilesByInstanceId).find(
+      (tile) => tile?.type === "dashboard",
+    );
+    if (!dashboard) throw new Error("Missing dashboard tile");
+    expect(parseTileRef(serializeTileRef(dashboard))).toEqual(dashboard);
+    const tile = await screen.findByTestId("task-dashboard-tile");
+    expect(tile.textContent).toContain("Daily deliveries");
+    await userEvent
+      .setup()
+      .click(within(tile).getByRole("button", { name: "Ask for changes" }));
+    expect(
+      screen.getByPlaceholderText("Add a chart for reviews per day…"),
+    ).toBeTruthy();
+    expect(
+      within(tile).queryByRole("button", { name: "Open as tile" }),
+    ).toBeNull();
+  });
+
+  it("quotes the selected dashboard widget and request into the new bot draft", async () => {
+    await openDashboard();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", {
+        name: "Ask for changes to Daily deliveries",
+      }),
+    );
+    await user.type(
+      await screen.findByRole("textbox", { name: "Requested changes" }),
+      "Only show reviews",
+    );
+    await user.click(screen.getByRole("button", { name: "New bot" }));
+    expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
+      epicId: EPIC_ID,
+      tabId: TAB_ID,
+    });
+    const content =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content;
+    expect(content?.content).toMatchObject([
+      {
+        type: "blockquote",
+        content: [
+          {
+            content: [
+              {
+                text: "Task dashboard · Daily deliveries (widget ID: firstDeliveries) · 7 days",
+              },
+            ],
+          },
+        ],
+      },
+      { type: "paragraph", content: [{ text: "Only show reviews" }] },
+    ]);
   });
 
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
