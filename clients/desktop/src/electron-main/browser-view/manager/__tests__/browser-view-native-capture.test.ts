@@ -9,6 +9,7 @@ import {
   DesktopVideoHelperHost,
   type DesktopVideoHelperDebugger,
   type DesktopVideoHelperPartition,
+  type DesktopVideoHelperPermissions,
   type DesktopVideoHelperRuntime,
   type DesktopVideoHelperView,
   type DesktopVideoHelperWebContents,
@@ -992,16 +993,16 @@ describe("DesktopVideoHelperHost", () => {
 
   class FakeHelperPartition implements DesktopVideoHelperPartition {
     readonly configuredTargets: Array<{
-      readonly isHelperUrl: (url: string) => boolean;
+      readonly permissions: DesktopVideoHelperPermissions;
       readonly readTargetMainFrame: () => WebFrameMain | null;
     }> = [];
     clearHandlersCalls = 0;
 
     configureForTarget(
-      isHelperUrl: (url: string) => boolean,
+      permissions: DesktopVideoHelperPermissions,
       readTargetMainFrame: () => WebFrameMain | null,
     ): void {
-      this.configuredTargets.push({ isHelperUrl, readTargetMainFrame });
+      this.configuredTargets.push({ permissions, readTargetMainFrame });
     }
 
     clearHandlers(): void {
@@ -1209,7 +1210,7 @@ describe("DesktopVideoHelperHost", () => {
     ): boolean | undefined =>
       partition?.configuredTargets
         .at(-1)
-        ?.isHelperUrl(`http://127.0.0.1:${port}/`);
+        ?.permissions.allowsCheck("media", `http://127.0.0.1:${port}/`);
     expect([grants(partition0, 7001), grants(partition0, 7002)]).toEqual([
       true,
       false,
@@ -1252,9 +1253,12 @@ describe("DesktopVideoHelperHost", () => {
     h.host.dispose();
   });
 
-  it("grants permissions to the helper's own origin only, in the form Electron reports it", async () => {
+  /** A newly opened helper, with the permissions its partition was given. */
+  async function openedHelper(helperUrl: string): Promise<{
+    readonly host: DesktopVideoHelperHost;
+    readonly permissions: DesktopVideoHelperPermissions;
+  }> {
     const h = createVideoHelperHarness();
-    const helperUrl = "http://127.0.0.1:5123/session/browser-helper";
     await h.host.openHelper({
       helperId: "vh-origin",
       owner: Symbol("owner-origin"),
@@ -1265,6 +1269,12 @@ describe("DesktopVideoHelperHost", () => {
     const target = h.createdPartitions.get("video-helper-slot-0")
       ?.configuredTargets[0];
     if (target === undefined) throw new Error("expected a configured target");
+    return { host: h.host, permissions: target.permissions };
+  }
+
+  it("grants permissions to the helper's own origin only, in the form Electron reports it", async () => {
+    const helperUrl = "http://127.0.0.1:5123/session/browser-helper";
+    const { host, permissions } = await openedHelper(helperUrl);
 
     const answers = Object.fromEntries(
       [
@@ -1277,19 +1287,43 @@ describe("DesktopVideoHelperHost", () => {
         "https://127.0.0.1:5123/",
         "not a url",
         "",
-      ].map((url) => [url, target.isHelperUrl(url)]),
+      ].map((url) => [
+        url,
+        [
+          permissions.allowsCheck("media", url),
+          permissions.allowsRequest("display-capture", url),
+        ],
+      ]),
     );
 
     expect(answers).toEqual({
-      "http://127.0.0.1:5123/": true,
-      [helperUrl]: true,
-      "http://127.0.0.1:51234/": false,
-      "http://localhost:5123/": false,
-      "https://127.0.0.1:5123/": false,
-      "not a url": false,
-      "": false,
+      "http://127.0.0.1:5123/": [true, true],
+      [helperUrl]: [true, true],
+      "http://127.0.0.1:51234/": [false, false],
+      "http://localhost:5123/": [false, false],
+      "https://127.0.0.1:5123/": [false, false],
+      "not a url": [false, false],
+      "": [false, false],
     });
-    h.host.dispose();
+    host.dispose();
+  });
+
+  it("lets the helper page request no camera or microphone, and no other permission than the tab capture", async () => {
+    const helperUrl = "http://127.0.0.1:5123/session/browser-helper";
+    const { host, permissions } = await openedHelper(helperUrl);
+    const names = ["media", "display-capture", "geolocation", "notifications"];
+
+    // A `media` request is what `getUserMedia` makes for camera and microphone.
+    expect(
+      names.filter((name) => permissions.allowsRequest(name, helperUrl)),
+    ).toEqual(["display-capture"]);
+    // A `media` check opens no device.
+    expect(
+      names.filter((name) =>
+        permissions.allowsCheck(name, "http://127.0.0.1:5123/"),
+      ),
+    ).toEqual(["media"]);
+    host.dispose();
   });
 
   it("rejects non-loopback or non-/browser-helper URLs before holding draw or creating a window", async () => {

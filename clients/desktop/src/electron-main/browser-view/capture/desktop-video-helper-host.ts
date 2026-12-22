@@ -79,15 +79,25 @@ export interface DesktopVideoHelperWindow {
   onClosed(listener: () => void): void;
 }
 
-export interface DesktopVideoHelperPartition {
+/** What the helper page is allowed, by the origin or URL Electron reports. */
+export interface DesktopVideoHelperPermissions {
   /**
-   * `isHelperUrl` answers for the URL or origin Electron reports with a
-   * permission check or request. A granted media check is what makes the
-   * helper offer its real addresses on every interface instead of `.local`
-   * names a phone may not resolve.
+   * A granted `media` check opens no device. It is what makes the helper
+   * offer its real addresses on every interface instead of `.local` names a
+   * phone may not resolve.
    */
+  allowsCheck(permission: string, requestingOrigin: string): boolean;
+  /**
+   * A request is what opens a device or a capture. Only the capture of the
+   * tab is granted: the page runs code the host sends, and it must never
+   * reach this computer's camera or microphone.
+   */
+  allowsRequest(permission: string, requestingUrl: string): boolean;
+}
+
+export interface DesktopVideoHelperPartition {
   configureForTarget(
-    isHelperUrl: (url: string) => boolean,
+    permissions: DesktopVideoHelperPermissions,
     readTargetMainFrame: () => WebFrameMain | null,
   ): void;
   clearHandlers(): void;
@@ -103,7 +113,7 @@ export interface DesktopVideoHelperRuntime {
   scheduleTimeout(fn: () => void, delayMs: number): () => void;
 }
 
-interface CpuTickSnapshot {
+export interface CpuTickSnapshot {
   readonly busy: number;
   readonly total: number;
 }
@@ -120,28 +130,43 @@ function readCpuTicks(): CpuTickSnapshot {
   return { busy, total };
 }
 
-function createDefaultCpuShortageReader(): () => boolean {
-  let previous = readCpuTicks();
+/** The app's processes' CPU use since the last read, as Electron reports it. */
+function readAppCpuPercent(): number {
+  if (typeof app?.getAppMetrics !== "function") return 0;
+  let appPercent = 0;
+  for (const metric of app.getAppMetrics()) {
+    const percent = metric.cpu?.percentCPUUsage;
+    if (
+      typeof percent === "number" &&
+      Number.isFinite(percent) &&
+      percent > 0
+    ) {
+      appPercent += percent;
+    }
+  }
+  return appPercent;
+}
+
+/**
+ * Electron measures a process's usage since the last time it was asked, so
+ * the app's usage is read on every tick, and once at the start: a tick that
+ * skipped it would leave the next one averaging over several.
+ */
+export function createCpuShortageReader(
+  readTicks: () => CpuTickSnapshot,
+  readAppPercent: () => number,
+): () => boolean {
+  let previous = readTicks();
+  readAppPercent();
   return () => {
-    const next = readCpuTicks();
+    const next = readTicks();
+    const appPercent = readAppPercent();
     const busyDelta = next.busy - previous.busy;
     const totalDelta = next.total - previous.total;
     previous = next;
     const systemRatio = totalDelta > 0 ? busyDelta / totalDelta : 0;
     if (systemRatio >= SYSTEM_CPU_SHORT_RATIO) return true;
     if (systemRatio < APP_CPU_SHORT_SYSTEM_RATIO) return false;
-    if (typeof app?.getAppMetrics !== "function") return false;
-    let appPercent = 0;
-    for (const metric of app.getAppMetrics()) {
-      const percent = metric.cpu?.percentCPUUsage;
-      if (
-        typeof percent === "number" &&
-        Number.isFinite(percent) &&
-        percent > 0
-      ) {
-        appPercent += percent;
-      }
-    }
     // Electron divides each process's usage by the processor count, so the
     // sum is a share of the whole machine, not of one core.
     return appPercent * os.cpus().length >= APP_CPU_SHORT_PERCENT;
@@ -149,7 +174,10 @@ function createDefaultCpuShortageReader(): () => boolean {
 }
 
 function createDefaultRuntime(): DesktopVideoHelperRuntime {
-  const readCpuShortage = createDefaultCpuShortageReader();
+  const readCpuShortage = createCpuShortageReader(
+    readCpuTicks,
+    readAppCpuPercent,
+  );
   return {
     createHiddenWindow: () => {
       const win = new BrowserWindow({
@@ -180,23 +208,23 @@ function createDefaultRuntime(): DesktopVideoHelperRuntime {
     createPartition: (partitionName) => {
       const part = session.fromPartition(partitionName, { cache: false });
       return {
-        configureForTarget: (isHelperUrl, readTargetMainFrame) => {
+        configureForTarget: (permissions, readTargetMainFrame) => {
           part.setSSLConfig({ minVersion: "tls1.2" });
           part.setDevicePermissionHandler(() => false);
           part.setUSBProtectedClassesHandler(() => []);
           part.setBluetoothPairingHandler((_details, callback) => {
             callback({ confirmed: false });
           });
-          part.setPermissionCheckHandler(
-            (_wc, permission, requestingOrigin) => {
-              return permission === "media" && isHelperUrl(requestingOrigin);
-            },
+          part.setPermissionCheckHandler((_wc, permission, requestingOrigin) =>
+            permissions.allowsCheck(permission, requestingOrigin),
           );
           part.setPermissionRequestHandler(
             (_wc, permission, callback, details) => {
               callback(
-                (permission === "media" || permission === "display-capture") &&
-                  isHelperUrl(details.requestingUrl ?? ""),
+                permissions.allowsRequest(
+                  permission,
+                  details.requestingUrl ?? "",
+                ),
               );
             },
           );
@@ -437,7 +465,13 @@ export class DesktopVideoHelperHost {
       // compared parsed, never as text.
       const isHelperUrl = (url: string): boolean =>
         URL.canParse(url) && new URL(url).origin === allowedOrigin;
-      partition.configureForTarget(isHelperUrl, () => {
+      const permissions: DesktopVideoHelperPermissions = {
+        allowsCheck: (permission, requestingOrigin) =>
+          permission === "media" && isHelperUrl(requestingOrigin),
+        allowsRequest: (permission, requestingUrl) =>
+          permission === "display-capture" && isHelperUrl(requestingUrl),
+      };
+      partition.configureForTarget(permissions, () => {
         if (record.closed || input.entry.webContents.isDestroyed()) {
           return null;
         }
