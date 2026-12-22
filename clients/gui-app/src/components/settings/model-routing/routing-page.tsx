@@ -106,12 +106,16 @@ function SaveStatus(props: {
 }
 
 function ReadyRoutingPage(
-  props: RoutingPageProps & { readonly initial: RoutingSaved },
+  props: RoutingPageProps & {
+    readonly initial: RoutingSaved;
+    readonly readAt: number;
+  },
 ): ReactNode {
   const { store, computer, initial } = props;
   const { draft, edit, status, settle, checkAgain } = useRoutingEditor(
     store,
     initial,
+    props.readAt,
   );
   const providerNotice = useProviderNotice(computer.client);
   const readOnly = !store.canEdit;
@@ -289,5 +293,7 @@ export function RoutingPage(props: RoutingPageProps): ReactNode {
         />
       </div>
     );
-  return <ReadyRoutingPage {...props} initial={read.saved} />;
+  return (
+    <ReadyRoutingPage {...props} initial={read.saved} readAt={read.readAt} />
+  );
 }

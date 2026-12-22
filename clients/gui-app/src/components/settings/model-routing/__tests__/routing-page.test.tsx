@@ -160,7 +160,7 @@ function fakeStore(options: {
     writes,
     store: {
       key: `store-${String(storeCount)}`,
-      read: { kind: "ready", saved: options.saved },
+      read: { kind: "ready", saved: options.saved, readAt: 0 },
       canEdit: options.canEdit,
       prepareWrite,
       reread: options.reread,
@@ -426,6 +426,7 @@ describe("saving", () => {
           ...store,
           read: {
             kind: "ready",
+            readAt: 0,
             saved: {
               policy: policyWith({ tierGroups: [tier("theirs", ["opus"])] }),
               revision: 2,
@@ -634,6 +635,38 @@ describe("saving", () => {
     ]);
   });
 
+  it.each([
+    ["the first save while the read on hand is older", -1, true],
+    ["the defaults once a later read finds the item removed", 1, false],
+  ])("opens on %s", async (_name, readAfterSaveMs, changeShown) => {
+    const user = userEvent.setup();
+    const { store } = fakeStore({
+      saved: { policy: seededRoutingPolicy(), revision: null },
+      canEdit: true,
+      answer: accept,
+      reread: () => Promise.resolve(null),
+    });
+    const view = mount(store, NO_COMPUTER);
+    const before = master().getAttribute("aria-checked");
+    await user.click(master());
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    view.unmount();
+
+    mount(
+      {
+        ...store,
+        read: {
+          kind: "ready",
+          readAt: Date.now() + readAfterSaveMs * 1_000,
+          saved: { policy: seededRoutingPolicy(), revision: null },
+        },
+      },
+      NO_COMPUTER,
+    );
+
+    expect(master().getAttribute("aria-checked") !== before).toBe(changeShown);
+  });
+
   it("opens on a saved change that no read has shown yet", async () => {
     const user = userEvent.setup();
     const { store, writes } = editable(policyWith({}));
@@ -670,6 +703,7 @@ describe("saving", () => {
           ...store,
           read: {
             kind: "ready",
+            readAt: 0,
             saved: {
               policy: policyWith({ tierGroups: [tier("theirs", ["opus"])] }),
               revision: null,
@@ -854,6 +888,7 @@ describe("tiers", () => {
             ...store,
             read: {
               kind: "ready",
+              readAt: 0,
               saved: {
                 policy: policyWith({ tierGroups: [tier("standard", models)] }),
                 revision,

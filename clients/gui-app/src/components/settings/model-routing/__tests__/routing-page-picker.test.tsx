@@ -95,6 +95,7 @@ function mount(input: {
               key: `picker-${String((storeCount += 1))}`,
               read: {
                 kind: "ready",
+                readAt: 0,
                 saved: { policy: input.policy, revision: 1 },
               },
               canEdit: true,

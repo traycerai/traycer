@@ -28,6 +28,9 @@ import type { RoutingStore } from "./routing-store";
  */
 const unsettled = new Map<string, RoutingSaveQueue>();
 
+/** When each queue last learnt what is saved. */
+const savedAt = new WeakMap<RoutingSaveQueue, number>();
+
 /** The latest draft of each queue's page. */
 const drafts = new WeakMap<RoutingSaveQueue, RoutingDraft>();
 
@@ -36,20 +39,33 @@ function isOpen({ busy, status }: RoutingSaveQueueState): boolean {
   return busy || status.kind === "unknown";
 }
 
-function openQueue(key: string, initial: RoutingSaved): RoutingSaveQueue {
+function openQueue(
+  key: string,
+  initial: RoutingSaved,
+  readAt: number,
+): RoutingSaveQueue {
   const held = unsettled.get(key);
   if (held !== undefined) {
     const state = held.snapshot();
     const { revision } = state.saved;
+    // With no item there is no revision to compare: it may not have been saved
+    // yet when it was read, or have been removed since.
     const readIsBehind =
       revision !== null &&
-      (initial.revision === null || initial.revision < revision);
+      (initial.revision === null
+        ? readAt <= (savedAt.get(held) ?? 0)
+        : initial.revision < revision);
     if (isOpen(state) || readIsBehind) return held;
     unsettled.delete(key);
   }
   const queue = new RoutingSaveQueue(initial);
+  let saved = initial;
   queue.subscribe(() => {
     const state = queue.snapshot();
+    if (state.saved !== saved) {
+      saved = state.saved;
+      savedAt.set(queue, Date.now());
+    }
     if (isOpen(state) || state.saved.revision !== null)
       unsettled.set(key, queue);
     else if (unsettled.get(key) === queue) unsettled.delete(key);
@@ -107,8 +123,9 @@ function isNewer(incoming: RoutingSaved, saved: RoutingSaved): boolean {
 export function useRoutingEditor(
   store: RoutingStore,
   initial: RoutingSaved,
+  readAt: number,
 ): RoutingEditor {
-  const [queue] = useState(() => openQueue(store.key, initial));
+  const [queue] = useState(() => openQueue(store.key, initial, readAt));
   const state = useSyncExternalStore(
     queue.subscribe,
     queue.snapshot,

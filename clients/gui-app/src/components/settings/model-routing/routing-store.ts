@@ -32,7 +32,12 @@ import type {
 export type RoutingStoreRead =
   | { readonly kind: "loading" }
   | { readonly kind: "failed"; readonly retry: () => void }
-  | { readonly kind: "ready"; readonly saved: RoutingSaved };
+  | {
+      readonly kind: "ready";
+      readonly saved: RoutingSaved;
+      /** When this read was answered. */
+      readonly readAt: number;
+    };
 
 /**
  * Where the page's policy is saved: an environment's item, or a computer's own
@@ -151,7 +156,7 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
   );
   return {
     key,
-    read: storeRead(saved, bounded.failed, bounded.retry),
+    read: storeRead(saved, query.dataUpdatedAt, bounded.failed, bounded.retry),
     canEdit,
     prepareWrite,
     reread,
@@ -195,7 +200,7 @@ export function useComputerRoutingPolicy(): RoutingStore {
   }, [refetch]);
   return {
     key,
-    read: storeRead(saved, query.isError, () => {
+    read: storeRead(saved, query.dataUpdatedAt, query.isError, () => {
       void refetch();
     }),
     canEdit: data?.source !== "team",
@@ -206,10 +211,11 @@ export function useComputerRoutingPolicy(): RoutingStore {
 
 function storeRead(
   saved: RoutingSaved | null,
+  readAt: number,
   failed: boolean,
   retry: () => void,
 ): RoutingStoreRead {
-  if (saved !== null) return { kind: "ready", saved };
+  if (saved !== null) return { kind: "ready", saved, readAt };
   return failed ? { kind: "failed", retry } : { kind: "loading" };
 }
 

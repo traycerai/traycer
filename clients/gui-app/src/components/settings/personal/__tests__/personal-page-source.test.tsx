@@ -765,14 +765,15 @@ describe("PersonalPageFrame's source, one per pick", () => {
   it("shows who changed Personal's routing and their values after losing a write", async () => {
     const mine: FallbackPolicy = { ...seededRoutingPolicy(), enabled: true };
     const theirs: FallbackPolicy = { ...mine, maxWaitMinutes: 90 };
-    let item = fallbackItem(mine, 7);
+    // Past every revision an earlier test saved: revisions never go back.
+    let item = fallbackItem(mine, 17);
     mountPersonalRouting({
       "environment.configuration.items": () => ({ items: [item] }),
       "environment.configuration.items.put": () => {
-        item = fallbackItem(theirs, 8);
+        item = fallbackItem(theirs, 18);
         return {
           outcome: "conflict",
-          current: { revision: 8, changedBy: "Sam", changedAt: 2 },
+          current: { revision: 18, changedBy: "Sam", changedAt: 2 },
         };
       },
     });
