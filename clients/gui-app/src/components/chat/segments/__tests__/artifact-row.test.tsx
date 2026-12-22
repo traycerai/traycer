@@ -7,6 +7,12 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import {
+  DndContext,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 import type { ReactNode } from "react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
@@ -51,6 +57,15 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { mentionAttachmentFromAttrs } from "@/lib/composer/tiptap-json-content";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  readEpicCanvasDragSourceData,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import {
+  EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE,
+  EpicCanvasPointerSensor,
+} from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 
 const STAMP_SHA = "a".repeat(64);
@@ -507,6 +522,55 @@ function taskTree(
       </TooltipProvider>
     </QueryClientProvider>
   );
+}
+
+/** The root DndContext's two sensors around the row, reporting what a drag carries. */
+function DragSurface(props: {
+  readonly onDrag: (source: EpicCanvasDragSourceData | null) => void;
+  readonly children: ReactNode;
+}) {
+  const sensors = useSensors(
+    useSensor(EpicCanvasPointerSensor, {
+      activationConstraint: { distance: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE },
+    }),
+    useSensor(KeyboardSensor),
+  );
+  return (
+    <DndContext
+      sensors={sensors}
+      onDragStart={(event) =>
+        props.onDrag(readEpicCanvasDragSourceData(event.active.data.current))
+      }
+    >
+      {props.children}
+    </DndContext>
+  );
+}
+
+function openInPanelButton(): HTMLElement {
+  return screen.getByRole("button", { name: "Open in panel" });
+}
+
+/** A mouse press on Open in panel that moves past the drag distance. */
+function dragOpenInPanel(): void {
+  fireEvent.pointerDown(openInPanelButton(), {
+    pointerType: "mouse",
+    isPrimary: true,
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+  });
+  fireEvent.pointerMove(document, {
+    pointerType: "mouse",
+    clientX: 0,
+    clientY: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE * 4,
+  });
+  // A started drag makes dnd-kit stop every click on the document until a timer
+  // its release schedules. Run that here, so it cannot swallow a later test's.
+  vi.useFakeTimers();
+  fireEvent.pointerUp(document, { pointerType: "mouse" });
+  vi.runOnlyPendingTimers();
+  vi.useRealTimers();
 }
 
 function toolbarButtons(): (string | null)[] {
@@ -1399,6 +1463,113 @@ describe("<ArtifactRow />", () => {
           within(after).getByRole("button", { name: "Comments" }),
         ).toHaveProperty("disabled", false);
       });
+    });
+
+    describe("dragging Open in panel", () => {
+      function renderDraggableRow(viewTabId: string | null) {
+        const onDrag =
+          vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+        render(
+          <DragSurface onDrag={onDrag}>
+            {taskTree(
+              viewTabId,
+              scopeWithClient(makeArtifactReadClient(neverRespond)),
+              STAMP,
+            )}
+          </DragSurface>,
+        );
+        return onDrag;
+      }
+
+      it("carries the older version the card shows", () => {
+        serveChangedSinceCapture();
+        const onDrag = renderDraggableRow("tab-1");
+        expect(openInPanelButton().classList).toContain("cursor-grab");
+
+        dragOpenInPanel();
+
+        expect(onDrag.mock.calls).toMatchObject([
+          [
+            {
+              kind: CHAT_ARTIFACT_DND_TYPE,
+              epicId: "epic-1",
+              viewTabId: "tab-1",
+              artifact: {
+                id: ARTIFACT_ID,
+                type: "html",
+                name: "My Artifact",
+                hostId: "host-1",
+                shownHtmlVersion: {
+                  manifest: { files: STAMP.manifest.files, capturedAt: 1_000 },
+                  entryPath: "index.html",
+                },
+              },
+            },
+          ],
+        ]);
+      });
+
+      it("carries Latest once the reader picks it", async () => {
+        serveChangedSinceCapture();
+        const onDrag = renderDraggableRow("tab-1");
+        await pickFromVersionMenu(userEvent.setup(), /Latest/);
+
+        dragOpenInPanel();
+
+        expect(onDrag.mock.calls).toMatchObject([
+          [{ artifact: { shownHtmlVersion: null } }],
+        ]);
+      });
+
+      it.each(["[Enter]", "[Space]"])(
+        "opens the tile on %s instead of starting a drag",
+        async (key) => {
+          serveChangedSinceCapture();
+          const onDrag = renderDraggableRow("tab-1");
+          act(() => openInPanelButton().focus());
+
+          await userEvent.setup().keyboard(key);
+
+          expect(onDrag).not.toHaveBeenCalled();
+          expect(expandMocks.openTile).toHaveBeenCalledOnce();
+        },
+      );
+
+      it.each([
+        {
+          where: "in the expanded view",
+          viewTabId: "tab-1",
+          coarsePointer: false,
+          raised: true,
+        },
+        {
+          where: "with no owning view tab",
+          viewTabId: null,
+          coarsePointer: false,
+          raised: false,
+        },
+        {
+          where: "on a coarse pointer",
+          viewTabId: "tab-1",
+          coarsePointer: true,
+          raised: false,
+        },
+      ])(
+        "neither drags nor shows a grab cursor $where, and still opens on a click",
+        ({ viewTabId, coarsePointer, raised }) => {
+          serveChangedSinceCapture();
+          expandMocks.coarsePointer.current = coarsePointer;
+          const onDrag = renderDraggableRow(viewTabId);
+          if (raised) raiseCard();
+
+          dragOpenInPanel();
+
+          expect(onDrag).not.toHaveBeenCalled();
+          expect(openInPanelButton().classList).not.toContain("cursor-grab");
+          fireEvent.click(openInPanelButton());
+          expect(expandMocks.openTile).toHaveBeenCalledOnce();
+        },
+      );
     });
   });
 

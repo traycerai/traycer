@@ -38,6 +38,7 @@ import {
   type RectLike,
 } from "@/components/epic-canvas/dnd/dnd";
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
+import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
@@ -181,9 +182,14 @@ export function sourceToTileRef(
   if (source.kind === WORKSPACE_FILE_DND_TYPE) return source.ref;
   if (source.kind === CHAT_ARTIFACT_DND_TYPE) {
     // Mint a FRESH instanceId per call (constraint C2): the payload carries
-    // artifact identity only, so two drags of the same card never reuse an
-    // instanceId and collide in `tilesByInstanceId`.
-    return makeOpenableNodeRef({ ...source.artifact, instanceId: uuidv4() });
+    // none, so two drags of the same card never reuse an instanceId and collide
+    // in `tilesByInstanceId`.
+    const ref = makeOpenableNodeRef({
+      ...source.artifact,
+      instanceId: uuidv4(),
+    });
+    const { shownHtmlVersion } = source.artifact;
+    return shownHtmlVersion ? { ...ref, htmlVersion: shownHtmlVersion } : ref;
   }
   if (source.kind === ACTIVE_AGENT_DND_TYPE) {
     // The payload preserves the agent's bound host; never substitute the app's
@@ -511,10 +517,12 @@ function placeResolvedCanvasTile(
     readonly tile: EpicCanvasTileRef;
     readonly target: EpicCanvasDropTargetData;
     readonly preview: NonNullable<EpicCanvasDropPreview>;
+    /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
+    readonly adoptHtmlVersion: boolean;
   },
   navigateNested: NavigateNestedFocus,
 ): boolean {
-  const { epicId, tile, target, preview } = resolved;
+  const { epicId, tile, target, preview, adoptHtmlVersion } = resolved;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
@@ -542,23 +550,37 @@ function placeResolvedCanvasTile(
     const existing = findOpenTileInTab(viewTabId, tile);
     if (existing !== null) {
       const canvasStore = useEpicCanvasStore.getState();
+      adoptIntentHtmlVersion(
+        { node: tile, store: canvasStore, adoptHtmlVersion },
+        viewTabId,
+        existing.instanceId,
+      );
       navigateNested(
         epicId,
         viewTabId,
-        () =>
-          placement.kind === "tab"
-            ? canvasStore.prepareMoveActiveTabOnTabStripFocusTarget(viewTabId, {
-                sourcePaneId: existing.paneId,
-                tabId: existing.instanceId,
-                targetPaneId: placement.paneId,
-                targetIndex: placement.index ?? 0,
-              })
-            : canvasStore.prepareSplitPaneWithTabFocusTarget(viewTabId, {
-                sourcePaneId: existing.paneId,
-                tabId: existing.instanceId,
-                targetPaneId: placement.paneId,
-                position: placement.edge,
-              }),
+        () => {
+          if (placement.kind === "split") {
+            return canvasStore.prepareSplitPaneWithTabFocusTarget(viewTabId, {
+              sourcePaneId: existing.paneId,
+              tabId: existing.instanceId,
+              targetPaneId: placement.paneId,
+              position: placement.edge,
+            });
+          }
+          canvasStore.moveTabOnTabStrip(viewTabId, {
+            sourcePaneId: existing.paneId,
+            tabId: existing.instanceId,
+            targetPaneId: placement.paneId,
+            targetIndex: placement.index ?? 0,
+          });
+          // The moved tile comes to the front, as one the drop opened would.
+          // Often another tile is there: a press inside a chat fronts the chat.
+          return canvasStore.prepareSetActiveTileTabFocusTarget(
+            viewTabId,
+            placement.paneId,
+            existing.instanceId,
+          );
+        },
         "user",
       );
       return true;
@@ -648,6 +670,9 @@ export function commitResolvedCanvasDrop(
         tile,
         target: drop.target,
         preview: drop.preview,
+        adoptHtmlVersion:
+          drop.source.kind === CHAT_ARTIFACT_DND_TYPE &&
+          drop.source.artifact.shownHtmlVersion !== undefined,
       },
       navigateNested,
     );

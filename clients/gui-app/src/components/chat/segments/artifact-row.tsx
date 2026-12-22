@@ -1,6 +1,9 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { PanelsTopLeft, TextQuote } from "lucide-react";
-import { useArtifactExpansion } from "@/components/artifacts/artifact-expanded-context";
+import {
+  useArtifactExpanded,
+  useArtifactExpansion,
+} from "@/components/artifacts/artifact-expanded-context";
 import { appendArtifactMentionToDraft } from "@/components/chat/quote/append-artifact-quote-to-draft";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -14,6 +17,10 @@ import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-arti
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { useChatCollapsibleTileInstanceId } from "@/stores/chats/chat-find-force-store-context";
+import {
+  useArtifactDragSource,
+  type ArtifactDragIdentity,
+} from "@/components/epic-canvas/dnd/use-artifact-drag-source";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactDownloadButton } from "@/components/html-artifact/html-artifact-download-button";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -38,6 +45,7 @@ import type {
 } from "@/lib/sandbox/artifact-serving";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
+import { cn } from "@/lib/utils";
 import type { SandboxSize, SandboxStatus } from "@/lib/sandbox/bridge-host";
 import {
   artifactManifestsEqual,
@@ -546,15 +554,32 @@ function InlineArtifactActions(props: {
   readonly scope: ChatAttachmentScopeValue;
   readonly title: string;
   /**
-   * The version Open in panel opens the tile on: the one this card shows, or
-   * `null` (Latest) when that is the artifact's current version, so the tile
-   * reads as Latest and follows the next save instead of freezing on the
-   * bundle that happened to be current at the click.
+   * The version Open in panel opens the tile on, clicked or dragged: the one
+   * this card shows, or `null` (Latest) when that is the artifact's current
+   * version, so the tile reads as Latest and follows the next save instead of
+   * freezing on the bundle that happened to be current at the click.
    */
   readonly htmlVersion: HtmlArtifactVersionSelection | null;
 }) {
   const { openTile } = useEpicTileNavigation();
   const coarsePointer = useCoarsePointer();
+  const viewTabId = useEpicViewTabId();
+  // The expanded view covers the panes, so a drag would have nowhere to land.
+  const expanded = useArtifactExpanded();
+  const artifact: ArtifactDragIdentity = {
+    id: props.source.artifactId,
+    type: "html",
+    name: props.title,
+    hostId: props.scope.hostId,
+  };
+  const { isDraggable, setNodeRef, listeners, isDragging } =
+    useArtifactDragSource({
+      epicId: props.scope.epicId,
+      viewTabId,
+      identity: { ...artifact, shownHtmlVersion: props.htmlVersion },
+      enabled: !expanded,
+    });
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
     <>
       <HtmlArtifactDownloadButton
@@ -569,19 +594,22 @@ function InlineArtifactActions(props: {
         align={undefined}
       >
         <Button
+          ref={setNodeRef}
+          {...listeners}
+          // Enter and Space open the tile. The root KeyboardSensor's listener
+          // would make them start a drag instead.
+          onKeyDown={undefined}
           type="button"
           variant="ghost"
           size={coarsePointer ? "icon-touch" : "icon-sm"}
+          className={cn(isDraggable ? grabCursor : null)}
           aria-label="Open in panel"
           onClick={() => {
             openTile(
               {
                 node: {
-                  id: props.source.artifactId,
+                  ...artifact,
                   instanceId: crypto.randomUUID(),
-                  type: "html",
-                  name: props.title,
-                  hostId: props.scope.hostId,
                   ...(props.htmlVersion === null
                     ? {}
                     : { htmlVersion: props.htmlVersion }),
