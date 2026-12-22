@@ -8,7 +8,6 @@ import { chatFailureKey } from "@/stores/notifications/notification-indicator-st
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   use,
-  createContext,
   useCallback,
   useMemo,
   useRef,
@@ -39,18 +38,18 @@ import {
   makeOpenableNodeRef,
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { cn } from "@/lib/utils";
 import { useOpenTaskChatRows, useTaskNeedsYou } from "./use-task-bots";
 import { revealListedChat } from "./task-panel-reveal";
 import {
   AttentionContext,
-  taskAttention,
+  ChooserAttentionItems,
   orderAttention,
   nextAttention,
   type AttentionItem,
   type AttentionFilter,
   matchesAttention,
 } from "./task-attention";
+import { taskAttention } from "./task-attention-items";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 
 function useTaskAttention(epicId: string) {
@@ -290,8 +289,6 @@ function ReadyAttention({
   return <AttentionContext value={value}>{children}</AttentionContext>;
 }
 
-const ChooserItems = createContext<readonly AttentionItem[] | null>(null);
-
 // Both mobile choosers need the dots without registering a second set of shortcuts.
 export function TaskAttentionDots(props: Pick<Props, "epicId" | "children">) {
   return useMaybeOpenEpicHandle() === null ? (
@@ -309,26 +306,8 @@ function ReadyAttentionDots({
   children: ReactNode;
 }) {
   const items = useTaskAttention(epicId);
-  return <ChooserItems value={items}>{children}</ChooserItems>;
-}
-
-export function AttentionDot({ panelId }: { panelId: string }) {
-  const items = use(ChooserItems) ?? use(AttentionContext).items;
-  const panels = { chat: "bots", artifact: "artifacts", terminal: "terminals" };
-  const item = items.find((entry) => panels[entry.kind] === panelId);
-  if (!item) return null;
   return (
-    <span
-      aria-hidden
-      className={cn(
-        "absolute -end-0.5 -top-0.5 size-1.5 rounded-full",
-        {
-          "needs-you": "bg-warning",
-          failed: "bg-destructive",
-          unread: "bg-info",
-        }[item.tone],
-      )}
-    />
+    <ChooserAttentionItems value={items}>{children}</ChooserAttentionItems>
   );
 }
 

@@ -1,6 +1,4 @@
 import { createContext } from "react";
-import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
-import type { TaskChatRow } from "./task-bots-model";
 
 export const tones = ["needs-you", "failed", "unread"] as const;
 export type AttentionTone = (typeof tones)[number];
@@ -36,39 +34,11 @@ export const AttentionContext = createContext<Attention>({
   chats: new Map(),
   open: () => {},
 });
-export function taskAttention({
-  chats,
-  needsYou,
-  failures,
-  unread,
-  artifacts,
-}: {
-  chats: readonly Pick<TaskChatRow, "hostId" | "id" | "updatedAt">[];
-  needsYou: ReadonlyMap<string, unknown>;
-  failures: ReadonlyMap<string, boolean>;
-  unread: ReadonlyMap<string, boolean>;
-  artifacts: readonly { id: string; updatedAt: number }[];
-}): AttentionItem[] {
-  const items: AttentionItem[] = [];
-  for (const chat of chats) {
-    const key =
-      chat.hostId === null ? null : chatFailureKey(chat.hostId, chat.id);
-    let tone: AttentionTone | null = null;
-    if (needsYou.has(chat.id)) tone = "needs-you";
-    else if (key !== null && failures.get(key)) tone = "failed";
-    else if (key !== null && unread.get(key)) tone = "unread";
-    if (tone !== null)
-      items.push({
-        kind: "chat",
-        id: chat.id,
-        updatedAt: chat.updatedAt,
-        tone,
-      });
-  }
-  for (const { id, updatedAt } of artifacts)
-    items.push({ kind: "artifact", id, updatedAt, tone: "unread" });
-  return orderAttention(items);
-}
+
+/** The items a phone chooser draws its dots from, outside the task panel. */
+export const ChooserAttentionItems = createContext<
+  readonly AttentionItem[] | null
+>(null);
 
 export function orderAttention(items: AttentionItem[]) {
   return items.sort(

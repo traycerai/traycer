@@ -1,4 +1,4 @@
-import { AttentionDot } from "@/components/task-bots/task-panel/task-attention-scope";
+import { AttentionDot } from "@/components/task-bots/task-panel/attention-dot";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { railContentWidthPx } from "@/lib/layout/rail-content-width";
 import {
