@@ -154,7 +154,7 @@ import {
   sandboxListReadSentAt,
   sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
+import { useSandboxPresences } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useTaskSandboxRows } from "@/hooks/sandboxes/use-task-sandbox-rows";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
@@ -294,8 +294,6 @@ function renderAgentSandboxRow(summary: SandboxSummary): ReactNode {
   return (
     <LiveSandboxStatusRow
       summary={summary}
-      density="row"
-      creatingSince={null}
       readOnly={false}
       className={undefined}
       testId="live-sandbox-card"
@@ -527,7 +525,9 @@ describe("a sandbox press the server answers with its row", () => {
 
     const presence = renderHook(
       () =>
-        useSandboxPresence({ sandboxId: testRow("awake").id, hostId: HOST }),
+        useSandboxPresences([
+          { sandboxId: testRow("awake").id, hostId: HOST },
+        ])[0],
       {
         wrapper: ({ children }) => (
           <QueryClientProvider client={harness.queryClient}>

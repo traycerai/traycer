@@ -115,7 +115,6 @@ function SentCard(props: {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
-      sandbox={null}
       skillChange={null}
       error={null}
       agentMessageSend={{

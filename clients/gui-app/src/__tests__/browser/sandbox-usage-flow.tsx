@@ -251,8 +251,6 @@ export function Surface(): ReactNode {
         >
           <LiveSandboxStatusRow
             summary={row}
-            density="card"
-            creatingSince={null}
             readOnly={false}
             className="p-3"
             testId={undefined}
