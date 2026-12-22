@@ -10,6 +10,7 @@ import {
 } from "../task-bots-model";
 import { taskSearchIndex, taskSearchResults } from "../task-bots-search-model";
 import type { TeammateTaskBot } from "../teammate-task-chats";
+import type { ThreadsOfOwnBots } from "../use-teammate-task-bots";
 
 // Passthrough over the real classifier that counts the chats it reads.
 const classified = vi.hoisted(() => ({ count: 0 }));
@@ -174,6 +175,7 @@ function setup(
   chats: TaskChatRow[],
   artifactIds: string[] | null,
   teammates: TeammateTaskBot[],
+  threadsOfOwnBots: ThreadsOfOwnBots | null,
 ) {
   const bots: ReadonlyArray<TaskBotSummary> = summarizeTaskBots({
     chats,
@@ -200,6 +202,7 @@ function setup(
         uncheckedChatIds: [],
         bots,
         teammates,
+        threadsOfOwnBots: threadsOfOwnBots ?? new Map(),
         showArchived: options.showArchived,
       }),
       {
@@ -217,7 +220,7 @@ describe("taskSearchResults", () => {
       chat("agent", { parentId: "thread", title: "Test runner" }),
       thread("fresh", "bot", { title: "" }),
     ];
-    const search = setup(chats, [], []);
+    const search = setup(chats, [], [], null);
 
     const botSubject = search("build", titlesOnly(false)).inBots[0].subject;
     expect(botSubject.kind).toBe("bot");
@@ -248,6 +251,7 @@ describe("taskSearchResults", () => {
       ],
       [],
       [],
+      null,
     );
     const result = search("alpha", {
       ...titlesOnly(false),
@@ -270,7 +274,7 @@ describe("taskSearchResults", () => {
       bot("archived-bot", { title: "Old helper", archivedAt: 10 }),
       thread("archived-thread", "bot", { title: "Old review", archivedAt: 5 }),
     ];
-    const search = setup(chats, ["artifact-1"], []);
+    const search = setup(chats, ["artifact-1"], [], null);
     const result = search("unmatched-title", {
       ...titlesOnly(false),
       ownWords: messages("user", "archived-bot", "archived-thread"),
@@ -309,6 +313,7 @@ describe("taskSearchResults", () => {
       ],
       [],
       [],
+      null,
     );
 
     expect(
@@ -327,6 +332,7 @@ describe("taskSearchResults", () => {
       ],
       [],
       [],
+      null,
     );
 
     const emptyThreadMessage = search("archived", {
@@ -355,6 +361,7 @@ describe("taskSearchResults", () => {
       [bot("own-bot", { title: "Teammate phrase" })],
       [],
       [teammateBot()],
+      null,
     )("teammate", {
       ...titlesOnly(false),
       ownWords,
@@ -387,8 +394,51 @@ describe("taskSearchResults", () => {
         [],
         [],
         [teammateBot()],
+        null,
       )("review", titlesOnly(false)).inBots.map(({ subject }) => subject.kind),
     ).toEqual(["teammate-thread"]);
+  });
+
+  it("finds a colleague's thread of the person's own bot, and the person's own thread of a colleague's bot, once each", () => {
+    const colleagues = teammateBot();
+    const [theirs] = colleagues.threads;
+    const search = setup(
+      [
+        bot("my-bot", { title: "Builder" }),
+        thread("mine-on-theirs", "teammate-bot", { title: "My review" }),
+      ],
+      [],
+      [
+        {
+          ...colleagues,
+          threads: [
+            {
+              ...theirs,
+              identity: { ...theirs.identity, chatId: "mine-on-theirs" },
+              title: "My review",
+              isOwnedByViewer: true,
+            },
+          ],
+        },
+      ],
+      new Map([["my-bot", [{ ...theirs, threadOf: "my-bot" }]]]),
+    );
+
+    const found = search("review", titlesOnly(false));
+
+    expect(
+      [...found.inBots, ...found.other]
+        .map(({ subject }) => subject)
+        .map((subject) => [
+          subject.kind,
+          subject.kind === "teammate-thread"
+            ? subject.chat.identity.chatId
+            : null,
+        ]),
+    ).toContainEqual(["teammate-thread", "teammate-thread"]);
+    expect(
+      [...found.inBots, ...found.other].map(({ key }) => key),
+    ).toHaveLength(2);
   });
 
   it("matches a teammate's empty-title thread as New thread", () => {
@@ -398,6 +448,7 @@ describe("taskSearchResults", () => {
       [],
       [],
       [{ ...bot, threads: [{ ...thread, title: "" }] }],
+      null,
     )("new thread", titlesOnly(false));
 
     expect(
@@ -412,14 +463,19 @@ describe("taskSearchResults", () => {
       [],
       [],
       [unlabelledTeammateBot()],
+      null,
     )("planner", titlesOnly(false));
 
     expect(
       result.inBots.map(({ key, subject }) => [key, subject.kind]),
     ).toEqual([["task-search:teammate:unlabelled-bot", "teammate-bot"]]);
     expect(
-      setup([], [], [unlabelledTeammateBot()])("absent", titlesOnly(false))
-        .inBots,
+      setup(
+        [],
+        [],
+        [unlabelledTeammateBot()],
+        null,
+      )("absent", titlesOnly(false)).inBots,
     ).toEqual([]);
   });
 
@@ -435,6 +491,7 @@ describe("taskSearchResults", () => {
       ],
       ["artifact-1"],
       [],
+      null,
     );
     const everyChat = ["agent", "artifact-chat", "old-agent", "unknown"];
 
@@ -462,6 +519,7 @@ describe("taskSearchResults", () => {
       ],
       [],
       [],
+      null,
     );
 
     const result = search("runner", {
@@ -507,6 +565,7 @@ describe("taskSearchResults", () => {
       uncheckedChatIds: [],
       bots,
       teammates: [],
+      threadsOfOwnBots: new Map(),
       showArchived: false,
     });
     const built = classified.count;
@@ -526,6 +585,7 @@ describe("taskSearchResults", () => {
       [bot("bot", { title: "Builder" })],
       [],
       [teammateBot()],
+      null,
     )("  ", titlesOnly(false));
 
     expect(result).toEqual({ inBots: [], other: [] });

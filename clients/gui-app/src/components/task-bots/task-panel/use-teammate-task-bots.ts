@@ -1,9 +1,18 @@
-import { createContext, useMemo } from "react";
+import { createContext, useCallback, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import {
+  teammateTaskBots,
+  teammateThreadsOfOwnBots,
+  type TeammateTaskBot,
+} from "./teammate-task-chats";
 
 /**
  * The open task's teammates' bots, from the same cloud chat list the side
@@ -13,18 +22,77 @@ import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 export function useTeammateTaskBots(
   epicId: string,
 ): ReadonlyArray<TeammateTaskBot> {
+  const rows = useTaskCloudChats(epicId);
+  const artifactIds = useTaskArtifactIds();
+  const recorded = useRecordedChatKeys(epicId);
+  return useMemo(
+    () =>
+      rows === undefined
+        ? []
+        : teammateTaskBots(rows, { artifactIds }, recorded),
+    [artifactIds, recorded, rows],
+  );
+}
+
+/** Teammates' threads of the person's own bots, by the bot's chat id. */
+export type ThreadsOfOwnBots = ReadonlyMap<
+  string,
+  ReadonlyArray<CloudChatSummaryV14>
+>;
+
+const NO_THREADS: ThreadsOfOwnBots = new Map();
+
+/** The teammates' threads that go under the person's own bots, from the same list. */
+export function useTeammateThreadsOfOwnBots(epicId: string): ThreadsOfOwnBots {
+  const rows = useTaskCloudChats(epicId);
+  const recorded = useRecordedChatKeys(epicId);
+  return useMemo(
+    () =>
+      rows === undefined
+        ? NO_THREADS
+        : teammateThreadsOfOwnBots(rows, recorded),
+    [recorded, rows],
+  );
+}
+
+const NO_KEYS: ReadonlyArray<string> = [];
+const keysByChats = new WeakMap<ChatsSlice, ReadonlyArray<string>>();
+
+/** The row keys of a task's records, read once for each change of its chats. */
+function recordedChatKeys(
+  taskId: string,
+  chats: ChatsSlice,
+): ReadonlyArray<string> {
+  const cached = keysByChats.get(chats);
+  if (cached !== undefined) return cached;
+  const keys = Object.values(chats.byId).flatMap(({ id, userId }) =>
+    userId === null
+      ? []
+      : [cloudChatRowKey({ taskId, ownerUserId: userId, chatId: id })],
+  );
+  keysByChats.set(chats, keys);
+  return keys;
+}
+
+/** The same set until a chat is added or removed: a new title makes no new one. */
+function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
+  const select = useCallback(
+    (state: OpenEpicState) => recordedChatKeys(taskId, state.chats),
+    [taskId],
+  );
+  const keys = useMaybeEpicStore(useShallow(select), NO_KEYS);
+  return useMemo(() => new Set(keys), [keys]);
+}
+
+function useTaskCloudChats(
+  epicId: string,
+): ReadonlyArray<CloudChatSummaryV14> | undefined {
   const client = useEpicSessionHostClient();
-  const list = useCloudChatList({
+  return useCloudChatList({
     client,
     taskId: epicId,
     enabled: epicId.length > 0,
-  });
-  const rows = list.data?.chats;
-  const artifactIds = useTaskArtifactIds();
-  return useMemo(
-    () => (rows === undefined ? [] : teammateTaskBots(rows, { artifactIds })),
-    [artifactIds, rows],
-  );
+  }).data?.chats;
 }
 
 /**
@@ -55,3 +123,7 @@ export function useTaskArtifactIds(): ReadonlyArray<string> | null {
 export const TeammateTaskBotsContext = createContext<
   ReadonlyArray<TeammateTaskBot>
 >([]);
+
+/** Given beside {@link TeammateTaskBotsContext}; empty where no panel gives it. */
+export const TeammateThreadsOfOwnBotsContext =
+  createContext<ThreadsOfOwnBots>(NO_THREADS);

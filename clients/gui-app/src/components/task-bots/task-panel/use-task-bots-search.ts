@@ -27,7 +27,10 @@ import {
   type TaskSearchResults,
 } from "./task-bots-search-model";
 import { useOpenTaskChatRows } from "./use-task-bots";
-import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "./use-teammate-task-bots";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The message half of the search: the one answer the panel asks for. */
@@ -116,6 +119,7 @@ export function useTaskBotsSearch(input: {
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const teammates = use(TeammateTaskBotsContext);
+  const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const ownMatches = readyMatches(ownWords.status);
   // What the task holds, read once for every keystroke over it.
   const index = useMemo(
@@ -126,6 +130,7 @@ export function useTaskBotsSearch(input: {
         uncheckedChatIds,
         bots,
         teammates,
+        threadsOfOwnBots,
         showArchived,
       }),
     [
@@ -135,6 +140,7 @@ export function useTaskBotsSearch(input: {
       deletedArtifacts,
       showArchived,
       teammates,
+      threadsOfOwnBots,
       uncheckedChatIds,
     ],
   );

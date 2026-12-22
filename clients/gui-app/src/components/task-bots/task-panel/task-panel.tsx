@@ -81,7 +81,9 @@ import { useAddFolderAction } from "./use-add-folder-action";
 import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
   useTeammateTaskBots,
+  useTeammateThreadsOfOwnBots,
 } from "./use-teammate-task-bots";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
@@ -158,6 +160,7 @@ function TaskPanelBody(props: {
   useFocusFollowsPanel(tabRow, panelId);
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
+  const threadsOfOwnBots = useTeammateThreadsOfOwnBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
@@ -209,14 +212,16 @@ function TaskPanelBody(props: {
                 panelId={definition.id}
               >
                 <TeammateTaskBotsContext value={teammateBots}>
-                  <TaskPanelPanelBody
-                    epicId={epicId}
-                    tabId={tabId}
-                    panelId={definition.id}
-                    sessionHostId={sessionHostId}
-                    bots={bots}
-                    frontBotId={frontBotId}
-                  />
+                  <TeammateThreadsOfOwnBotsContext value={threadsOfOwnBots}>
+                    <TaskPanelPanelBody
+                      epicId={epicId}
+                      tabId={tabId}
+                      panelId={definition.id}
+                      sessionHostId={sessionHostId}
+                      bots={bots}
+                      frontBotId={frontBotId}
+                    />
+                  </TeammateThreadsOfOwnBotsContext>
                 </TeammateTaskBotsContext>
               </TaskPanelPanelContent>
             ))}

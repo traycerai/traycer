@@ -739,7 +739,12 @@ function TeammateResultRow(
   },
 ): ReactNode {
   const { subject } = props;
-  const line = useTeammateChatLine(props.epicId, subject.chat);
+  const teammate = useTeammateChatLine(props.epicId, subject.chat);
+  const threadLead = teammate.locked ? (
+    <Lock className="size-3.5" aria-hidden />
+  ) : (
+    <ThreadMark className="size-3.5" />
+  );
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(
     props.epicId,
@@ -757,7 +762,7 @@ function TeammateResultRow(
             size="sm"
           />
         ) : (
-          <Lock className="size-3.5" aria-hidden />
+          threadLead
         )
       }
       title={titleOf(subject)}
@@ -766,7 +771,7 @@ function TeammateResultRow(
       }
       line={
         words === null ? (
-          <TeammateLine line={line} />
+          <TeammateLine {...teammate} />
         ) : (
           <NotUpdatedLine words={words} inDrawer={inDrawer} />
         )

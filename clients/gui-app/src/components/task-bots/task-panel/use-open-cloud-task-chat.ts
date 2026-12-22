@@ -1,6 +1,11 @@
 import { use, useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { teammateChatLockTooltip } from "@/lib/chats/locked-row-copy";
+import {
+  TEAM_COMPUTER_LABEL,
+  teamChatLockTooltip,
+  teammateChatLockTooltip,
+} from "@/lib/chats/locked-row-copy";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -64,14 +69,32 @@ export function useOpenCloudTaskChat(
   );
 }
 
+/** A teammate's row's words, and whether the chat opens read-only. */
+export interface TeammateChatWords {
+  readonly line: string;
+  readonly locked: boolean;
+}
+
 /**
  * The side list's words for a teammate's chat: on whose computer it is, and
- * that it opens read-only.
+ * that it opens read-only. A chat on a team's computer opens live, as every
+ * member's does, while that computer can be reached.
  */
 export function useTeammateChatLine(
   epicId: string,
   chat: CloudChatSummaryV13,
-): string {
-  const name = useCollaboratorDisplayName(epicId, chat.identity.ownerUserId);
-  return teammateChatLockTooltip(name);
+): TeammateChatWords {
+  const { ownerUserId } = chat.identity;
+  const onTeamComputer = ownerUserId.startsWith("env_");
+  const name = useCollaboratorDisplayName(
+    onTeamComputer ? "" : epicId,
+    ownerUserId,
+  );
+  const entry = useHostDirectoryEntry(onTeamComputer ? chat.ownerHostId : null);
+  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
+  if (!onTeamComputer)
+    return { line: teammateChatLockTooltip(name), locked: true };
+  return cloudChatOpensLive(entry, servingWitnessPresent)
+    ? { line: TEAM_COMPUTER_LABEL, locked: false }
+    : { line: teamChatLockTooltip(), locked: true };
 }
