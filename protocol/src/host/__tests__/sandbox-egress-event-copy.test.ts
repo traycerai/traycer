@@ -16,7 +16,7 @@ describe("sandboxEgressEventCopyFor", () => {
   it("does not call an allowed connection a refusal", () => {
     expect(sandboxEgressEventCopyFor("egress_unlisted", SUBJECT)).toEqual({
       headline: "Not on your allowed list",
-      description: "A connection to example.com went through.",
+      description: "A connection to example.com was allowed.",
       failed: false,
     });
   });
@@ -28,9 +28,9 @@ describe("sandboxEgressEventCopyFor", () => {
       "A connection to example.com was refused.",
     ],
     [
-      "credential_revoked",
+      "ssh_key_not_granted",
       "Secret could not be used",
-      "A connection to example.com was refused because its secret could not be used.",
+      "A connection to example.com could not use its secret.",
     ],
     [
       "destination_not_public",
@@ -81,7 +81,7 @@ describe("sandboxEgressEventCopyFor", () => {
     ).toBe("A connection to a destination was refused.");
   });
 
-  it("has no copy for a code this build does not know", () => {
-    expect(sandboxEgressEventCopyFor("from_a_newer_host", SUBJECT)).toBeNull();
+  it.each(["from_a_newer_host", "http_404"])("has no copy for %s", (code) => {
+    expect(sandboxEgressEventCopyFor(code, SUBJECT)).toBeNull();
   });
 });

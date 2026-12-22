@@ -2344,7 +2344,7 @@ describe("secrets section", () => {
     expect(item.textContent).toContain("reported by the sandbox");
   });
 
-  it("shows a connection that went through without a warning", () => {
+  it("shows an allowed connection without a warning", () => {
     mocks.egressEvents = {
       events: [{ ...untrustedRefusalEvent(), code: "egress_unlisted" }],
       applied: null,
@@ -2356,7 +2356,7 @@ describe("secrets section", () => {
     expect(item.className).not.toContain("warning");
     expect(item.textContent).toContain("Not on your allowed list");
     expect(item.textContent).toContain(
-      "A connection to db.internal went through.",
+      "A connection to db.internal was allowed.",
     );
   });
 

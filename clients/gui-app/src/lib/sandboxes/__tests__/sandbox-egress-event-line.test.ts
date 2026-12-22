@@ -98,14 +98,14 @@ describe("sandboxEgressEventLine: egress.refused", () => {
     expect(line.reportedBySandbox).toBe(false);
   });
 
-  it("shows a connection the policy let through as a notice, not a refusal", () => {
+  it("shows a connection the policy allowed as a notice, not a refusal", () => {
     const line = sandboxEgressEventLine(
       refused("egress_unlisted", "example.com", false),
     );
 
     expect(line.tone).toBe("notice");
     expect(line.headline).toBe("Not on your allowed list");
-    expect(line.description).toBe("A connection to example.com went through.");
+    expect(line.description).toBe("A connection to example.com was allowed.");
   });
 
   it("shows a connection the policy blocked as a refusal", () => {
@@ -209,7 +209,7 @@ describe("sandboxEgressEventLine: egress.refused", () => {
     });
 
     expect(line.description).toBe(
-      "A connection to a destination did not go through. Retry shortly.",
+      "A connection to a destination could not use its secret.",
     );
   });
 });

@@ -9,6 +9,10 @@ import {
  * Every other code the host or the egress gateway reports has one of a few
  * kinds, because a person can act on the kind and not on the code.
  *
+ * A kind's line is true of the whole kind. The host announces an unlisted
+ * destination before it connects, and an SSH login can succeed after the
+ * agent declined to sign, so neither line says how the connection ended.
+ *
  * The transcript does not read this file. It looks up any error code a turn
  * ends with, and a word such as `draining` there is not always about a
  * sandbox's network.
@@ -16,7 +20,7 @@ import {
 export interface SandboxEgressEventCopy {
   readonly headline: string;
   readonly description: string;
-  /** False when the connection went through, so nothing went wrong. */
+  /** False when the policy allowed the connection, so nothing went wrong. */
   readonly failed: boolean;
 }
 
@@ -35,17 +39,18 @@ const TEMPORARY_FAULT: EventKind = {
   codes: [
     "agent_answer_oversized",
     "broker_unavailable",
+    "cancel_handle_unknown",
     "connector_capacity",
+    "credential_revoked",
     "draining",
     "gateway_unreachable",
+    "kill_handle_unknown",
     "quota_grant_sessions",
     "quota_route_sessions",
     "quota_sandbox_sessions",
     "relay_unanswered",
     "route_unknown",
-    "signing_clock_skew",
     "ssh_flow_closed",
-    "ssh_flow_unknown",
     "ssh_prologue_timeout",
     "ssh_sign_rate_exceeded",
     "stale_generation",
@@ -63,29 +68,30 @@ const EVENT_KINDS: readonly EventKind[] = [
   },
   {
     headline: "Not on your allowed list",
-    describe: (destination) => `A connection to ${destination} went through.`,
+    describe: (destination) => `A connection to ${destination} was allowed.`,
     failed: false,
     codes: ["egress_unlisted"],
   },
   {
     headline: "Secret could not be used",
     describe: (destination) =>
-      `A connection to ${destination} was refused because its secret could not be used.`,
+      `A connection to ${destination} could not use its secret.`,
     failed: true,
     codes: [
       "auth_source_mismatch",
       "client_certificate_unavailable",
-      "credential_revoked",
       "database_consent_missing",
       "database_not_in_grant",
       "endpoint_not_enrolled",
       "facade_token_unavailable",
       "foreign_credential",
-      "reauth_refused",
+      "signing_clock_skew",
       "signing_operation_excluded",
       "signing_operation_unknown",
       "signing_scope_not_granted",
       "ssh_flow_grant_mismatch",
+      "ssh_flow_unknown",
+      "ssh_host_key_mismatch",
       "ssh_key_not_granted",
       "ssh_login_not_granted",
       "token_virtualisation_failed",
@@ -103,7 +109,6 @@ const EVENT_KINDS: readonly EventKind[] = [
       "destination_not_public",
       "destination_unknown",
       "host_mismatch",
-      "ssh_host_key_mismatch",
     ],
   },
   {
@@ -118,7 +123,6 @@ const EVENT_KINDS: readonly EventKind[] = [
       "auth_switch_refused",
       "body_encoding_unsupported",
       "body_too_large",
-      "cancel_handle_unknown",
       "channel_binding_unavailable",
       "connector_version_unsupported",
       "datagram_backhaul_version_unsupported",
@@ -126,10 +130,10 @@ const EVENT_KINDS: readonly EventKind[] = [
       "extended_connect_unsupported",
       "h2c_upgrade_unsupported",
       "h3_route_not_admitted",
-      "kill_handle_unknown",
       "pipeline_hold_exceeded",
       "protocol_mismatch",
       "quic_migration_refused",
+      "reauth_refused",
       "replication_not_brokered",
       "shared_key_version_unsupported",
       "signing_body_too_large",
@@ -170,8 +174,11 @@ const KIND_BY_CODE: ReadonlyMap<string, EventKind> = new Map(
   ),
 );
 
-/** What a host reports when the gateway refused and its answer named no code. */
-const STATUS_ONLY_CODE = /^http_\d{3}$/;
+/**
+ * What a host reports when the gateway's answer named no code. Only a status
+ * that a retry can clear has a kind.
+ */
+const RETRYABLE_STATUS_CODE = /^http_(?:408|429|5\d\d)$/;
 
 /**
  * The copy for `code`, or `null` for one this build does not know, such as a
@@ -189,7 +196,7 @@ export function sandboxEgressEventCopyFor(
       failed: true,
     };
   }
-  const kind = STATUS_ONLY_CODE.test(code)
+  const kind = RETRYABLE_STATUS_CODE.test(code)
     ? TEMPORARY_FAULT
     : KIND_BY_CODE.get(code);
   if (kind === undefined) return null;

@@ -170,9 +170,9 @@ function isKnownRefusalCode(code: string): code is SandboxEgressRefusalCode {
 }
 
 /**
- * The row for `code`, or `null` for a code this build has no copy for (a
- * worker class's own, or one from a newer host): the caller shows the code
- * and whatever the channel said, never a guessed sentence.
+ * The row for `code`, or `null` for a code with no sentence of its own (a
+ * worker class's own, or one from a newer host): the caller words it another
+ * way, never with a guessed sentence.
  */
 export function sandboxEgressRefusalCopyFor(
   code: string,
