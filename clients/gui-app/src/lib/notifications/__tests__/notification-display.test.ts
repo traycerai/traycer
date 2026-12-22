@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
+  HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   dismissResolvedRequestNotificationToasts,
@@ -887,6 +888,14 @@ function aggregateDeliveryKey(keys: ReadonlyArray<string>): string {
 const N1_KEY = feedOccurrenceKey("stream-host-1", "n-1", 10, "n-1");
 const N2_KEY = feedOccurrenceKey("stream-host-1", "n-2", 10, "n-2");
 
+const COMMENT_PAYLOAD = {
+  epicId: "epic-1",
+  artifactType: "spec",
+  artifactId: "spec-1",
+  threadId: "thread-1",
+  actorName: "Sam",
+} as const;
+
 describe("host channel emission focus gate", () => {
   beforeEach(() => {
     toastCalls.length = 0;
@@ -1104,6 +1113,58 @@ describe("host channel emission focus gate", () => {
     expect(target.showNotification).toHaveBeenCalledOnce();
     expect(target.playChime).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    [
+      "collab.invited",
+      "needs_action",
+      { kind: "collab_invited", epicId: "epic-1", actorName: "Sam" },
+    ],
+    [
+      "collab.thread.created",
+      "info",
+      { kind: "collab_thread_created", ...COMMENT_PAYLOAD },
+    ],
+    [
+      "collab.comment.added",
+      "info",
+      { kind: "collab_comment_added", ...COMMENT_PAYLOAD },
+    ],
+  ] as const)(
+    "announces a %s arrival with the chime of its severity, only while that kind is on",
+    async (kind, severity, payload) => {
+      const arrival = (id: string): HostNotificationsCloudFeedRowV112 => ({
+        entryId: id,
+        originHostId: "00000000-0000-0000-0000-000000000000",
+        coalesceKey: id,
+        entry: {
+          id,
+          updatedAt: 10,
+          readAt: null,
+          kind,
+          sourceRef: null,
+          severity,
+          outcome: "completed",
+          epicId: "epic-1",
+          chatId: null,
+          payload,
+        },
+        presentation: { epicTitle: null, chatTitle: null },
+      });
+      const off = displayTarget();
+      await displayCloudSnapshotArrivals([arrival(`${kind}-off`)], {
+        ...off,
+        notifies: (eventType) => eventType !== severity,
+      });
+      expect(off.showNotification).not.toHaveBeenCalled();
+      expect(off.playChime).not.toHaveBeenCalled();
+
+      const on = displayTarget();
+      await displayCloudSnapshotArrivals([arrival(`${kind}-on`)], on);
+      expect(on.showNotification).toHaveBeenCalledOnce();
+      expect(on.playChime).toHaveBeenCalledExactlyOnceWith(severity);
+    },
+  );
 
   it("skips a cloud arrival that was already read at birth", async () => {
     // No tile is focused here, so the focus gate is disarmed and only the

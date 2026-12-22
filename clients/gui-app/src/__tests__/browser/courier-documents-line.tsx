@@ -174,12 +174,17 @@ const DOCUMENT_SEEDS = sceneDocuments();
 const recordedFullDiffRequests: ChatSnapshotHashDiffRequest[] = [];
 
 const DOCUMENT_DIFF_OPENER: ChatSnapshotDiffOpener = {
-  segment: () => ({ onClick: () => undefined, onDoubleClick: () => undefined }),
+  segment: () => ({
+    onClick: () => undefined,
+    onDoubleClick: () => undefined,
+    dragData: null,
+  }),
   cumulative: () => ({
     onClick: () => undefined,
     onDoubleClick: () => undefined,
+    dragData: null,
   }),
-  cumulativeBundle: () => () => undefined,
+  cumulativeBundle: () => ({ onClick: () => undefined, dragData: null }),
   hash: (request) => ({
     onClick: () => {
       window.__documentsLineProbe?.recordFullDiffRequest(request);
@@ -187,6 +192,7 @@ const DOCUMENT_DIFF_OPENER: ChatSnapshotDiffOpener = {
     onDoubleClick: () => {
       window.__documentsLineProbe?.recordFullDiffRequest(request);
     },
+    dragData: null,
   }),
 };
 

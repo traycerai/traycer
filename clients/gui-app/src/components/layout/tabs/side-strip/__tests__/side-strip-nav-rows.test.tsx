@@ -565,6 +565,12 @@ describe("SideStripNavRows", () => {
     });
 
     describe("over waiting skill rows and changed-without-approval lines", () => {
+      beforeEach(() => {
+        useSettingsStore.setState({
+          notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+        });
+      });
+
       it.each([
         {
           mix: "waiting rows only",

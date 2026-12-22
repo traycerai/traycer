@@ -40,19 +40,18 @@ const RETIRED_OPERATIONS: ReadonlySet<string> = new Set(
 
 /**
  * Kinds every surface holds and shows without announcing: no toast, no chime,
- * no phone alert. Role changes, retired read-only access, a team's review
- * decisions on a person's agent messages and the count of messages waiting
- * for a team's review are records for the center: that count is a new entry
- * on every change, down as well as up.
+ * no phone alert. Role and access changes, resolved and deleted comment
+ * threads, a team's review decisions on a person's agent messages and the
+ * count of messages waiting for a team's review are records for the center:
+ * that count is a new entry on every change, down as well as up. An
+ * invitation, a mention in a comment and a reply announce, each under its
+ * severity's switch.
  */
 export const SILENT_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   "team.role.changed",
   "access.readonly.retired",
-  "collab.invited",
   "collab.role.changed",
   "collab.revoked",
-  "collab.thread.created",
-  "collab.comment.added",
   "collab.thread.resolved",
   "collab.thread.deleted",
   "a2a.review.decided",

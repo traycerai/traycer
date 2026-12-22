@@ -5,13 +5,16 @@ import type {
   EpicTerminalRef,
   GitDiffTileRef,
   ManagedCommandOutputTileRef,
+  PrDiffTileRef,
   SimulatorTileRef,
+  SnapshotDiffTileRef,
   WorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
 import {
   isBrowserSessionTileRef,
-  isGitDiffTileRef,
+  isDiffTileRef,
   isManagedCommandOutputTileRef,
+  isPrDiffTileRef,
   isSimulatorTileRef,
   isWorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
@@ -51,7 +54,7 @@ export const SIDEBAR_NODE_DND_TYPE = "sidebar-node";
 export const TERMINAL_TILE_DND_TYPE = "terminal-tile";
 export const BROWSER_TILE_DND_TYPE = "browser-tile";
 export const SIMULATOR_TILE_DND_TYPE = "simulator-tile";
-export const GIT_DIFF_TILE_DND_TYPE = "git-diff-tile";
+export const DIFF_TILE_DND_TYPE = "diff-tile";
 export const WORKSPACE_FILE_DND_TYPE = "workspace-file";
 export const WORKSPACE_FOLDER_DND_TYPE = "workspace-folder";
 export const CHAT_ARTIFACT_DND_TYPE = "chat-artifact";
@@ -67,7 +70,7 @@ export const EPIC_CANVAS_DND_SOURCE_TYPES = [
   TERMINAL_TILE_DND_TYPE,
   BROWSER_TILE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   WORKSPACE_FILE_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
   ACTIVE_AGENT_DND_TYPE,
@@ -182,11 +185,12 @@ export interface EpicCanvasSimulatorTileDragData {
   readonly tile: SimulatorTileRef;
 }
 
-export interface EpicCanvasGitDiffTileDragData {
-  readonly kind: typeof GIT_DIFF_TILE_DND_TYPE;
+/** A changed file or a whole diff, carrying the tile a click on it opens. */
+export interface EpicCanvasDiffTileDragData {
+  readonly kind: typeof DIFF_TILE_DND_TYPE;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly tile: GitDiffTileRef;
+  readonly tile: GitDiffTileRef | SnapshotDiffTileRef | PrDiffTileRef;
 }
 
 /**
@@ -208,6 +212,11 @@ export interface EpicCanvasWorkspaceFileDragData {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly ref: WorkspaceFileRef;
+  /** The line a link to the file names, which a drop scrolls to. */
+  readonly reveal?: {
+    readonly line: number;
+    readonly col: number | null;
+  };
 }
 
 /**
@@ -293,7 +302,7 @@ export type EpicCanvasDragSourceData =
   | EpicCanvasTerminalTileDragData
   | EpicCanvasBrowserTileDragData
   | EpicCanvasSimulatorTileDragData
-  | EpicCanvasGitDiffTileDragData
+  | EpicCanvasDiffTileDragData
   | EpicCanvasWorkspaceFileDragData
   | EpicCanvasWorkspaceFolderDragData
   | EpicCanvasChatArtifactDragData
@@ -627,8 +636,8 @@ export function getSimulatorTileDragId(
   return `simulator-tile:${JSON.stringify([hostId, instanceKey])}`;
 }
 
-export function getGitDiffTileDragId(tileId: string): string {
-  return `git-diff-tile:${tileId}`;
+export function getDiffTileDragId(key: string): string {
+  return `diff-tile:${key}`;
 }
 
 export function getManagedCommandOutputDragId(commandId: string): string {
@@ -786,13 +795,14 @@ function readTaskPanelDragRowKind(value: unknown): TaskPanelDragRowKind | null {
   return TASK_PANEL_DRAG_ROW_KINDS.find((kind) => kind === value) ?? null;
 }
 
-function readGitDiffTileSource(
+function readDiffTileSource(
   value: Record<string, unknown>,
 ): EpicCanvasDragSourceData | null {
   const scope = readCanvasSourceScope(value);
   const ref = parseTileRef(value.tile);
-  if (scope === null || ref === null || !isGitDiffTileRef(ref)) return null;
-  return { kind: GIT_DIFF_TILE_DND_TYPE, ...scope, tile: ref };
+  if (scope === null || ref === null) return null;
+  if (!isDiffTileRef(ref) && !isPrDiffTileRef(ref)) return null;
+  return { kind: DIFF_TILE_DND_TYPE, ...scope, tile: ref };
 }
 
 function readTerminalTileSource(
@@ -841,7 +851,22 @@ function readWorkspaceFileSource(
   const scope = readCanvasSourceScope(value);
   const ref = parseTileRef(value.ref);
   if (scope === null || ref === null || !isWorkspaceFileRef(ref)) return null;
-  return { kind: WORKSPACE_FILE_DND_TYPE, ...scope, ref };
+  return {
+    kind: WORKSPACE_FILE_DND_TYPE,
+    ...scope,
+    ref,
+    reveal: readFileReveal(value.reveal),
+  };
+}
+
+function readFileReveal(
+  value: unknown,
+): EpicCanvasWorkspaceFileDragData["reveal"] {
+  if (!isRecord(value) || typeof value.line !== "number") return undefined;
+  return {
+    line: value.line,
+    col: typeof value.col === "number" ? value.col : null,
+  };
 }
 
 function readWorkspaceFolderSource(
@@ -955,8 +980,7 @@ export function readEpicCanvasDragSourceData(
   if (value.kind === BROWSER_TILE_DND_TYPE) return readBrowserTileSource(value);
   if (value.kind === SIMULATOR_TILE_DND_TYPE)
     return readSimulatorTileSource(value);
-  if (value.kind === GIT_DIFF_TILE_DND_TYPE)
-    return readGitDiffTileSource(value);
+  if (value.kind === DIFF_TILE_DND_TYPE) return readDiffTileSource(value);
   if (value.kind === WORKSPACE_FILE_DND_TYPE)
     return readWorkspaceFileSource(value);
   if (value.kind === WORKSPACE_FOLDER_DND_TYPE)

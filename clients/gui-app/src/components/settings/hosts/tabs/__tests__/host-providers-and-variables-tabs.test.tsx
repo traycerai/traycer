@@ -2882,6 +2882,27 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         envItems={[]}
         overrides={[savedMissingOverride]}
         readiness={onlineReadiness}
+        liveState={{
+          ...claudeMissingState,
+          candidates: claudeMissingState.candidates.slice(0, 2),
+        }}
+      />,
+    );
+    // A path the host does not list yet is being checked, not missing.
+    expect(screen.getByText("Checking…")).toBeTruthy();
+    expect(screen.queryByText("Not found")).toBeNull();
+
+    view.rerender(
+      <HostCliSegment
+        environmentId="env-a"
+        hostId={localHostId}
+        hostDisplayName="Local Mac"
+        environmentName="Acme"
+        providerId="claude-code"
+        canEdit
+        envItems={[]}
+        overrides={[savedMissingOverride]}
+        readiness={onlineReadiness}
         liveState={claudeMissingState}
       />,
     );

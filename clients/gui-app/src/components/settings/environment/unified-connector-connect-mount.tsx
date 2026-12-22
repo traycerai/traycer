@@ -3,10 +3,13 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { useEffect, useEffectEvent } from "react";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryFilters } from "@tanstack/react-query";
 import { registerUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  configurationReadMatches,
+  invalidateConfigurationReads,
+} from "@/hooks/environment/environment-host-list-key";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import {
   connectorServicesScopeKey,
@@ -14,6 +17,7 @@ import {
 } from "@/hooks/environment/use-connector-services";
 import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 import { useHostBinding } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import {
   subscribeSignInLifetime,
   verifiedSessionKey,
@@ -72,7 +76,7 @@ export function UnifiedConnectorConnectMount(): null {
           authorizesCloudCapability(state.status)
         );
       },
-      refresh: async (environmentId, connected, githubChanged) => {
+      refresh: async (environmentId, connected, githubChanged, fresh) => {
         if (githubChanged) {
           const grants = { queryKey: ["auth", "sandbox-grants"] };
           await client.cancelQueries(grants);
@@ -87,6 +91,31 @@ export function UnifiedConnectorConnectMount(): null {
           : { queryKey: connectorServicesScopeKey(environmentId, viewerId) };
         if (githubChanged) await client.cancelQueries(services);
         await client.invalidateQueries(services);
+        // Another refresh can replace a read this one waits on, so wait until none is left.
+        const reads = [
+          { ...services, type: "active" },
+          {
+            type: "active",
+            predicate: ({ queryKey }) =>
+              hostQueryKeys.matchesMethodOnAnyHost(
+                queryKey,
+                "environment.configuration.mcpServers.list",
+              ) &&
+              configurationReadMatches(queryKey, environmentId, [
+                "environment.configuration.mcpServers.list",
+              ]),
+          },
+        ] satisfies QueryFilters[];
+        while (fresh && reads.some((read) => client.isFetching(read) > 0)) {
+          await Promise.all(
+            reads.map((read) =>
+              client.refetchQueries(
+                { ...read, fetchStatus: "fetching" },
+                { cancelRefetch: false },
+              ),
+            ),
+          );
+        }
         if (connected) await invalidateBotConnectorSettings(client);
       },
     };

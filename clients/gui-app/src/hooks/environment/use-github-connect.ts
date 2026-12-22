@@ -107,6 +107,22 @@ function maySend(action: Action, canEdit: boolean): boolean {
   return canEdit || action.kind === "person-link" || action.kind === "unlink";
 }
 
+function isStrictGithubAction(
+  action: Action,
+): action is Extract<Action, { kind: "disconnect" | "unlink" }> {
+  return action.kind === "disconnect" || action.kind === "unlink";
+}
+
+function selectGithubActionRead(
+  rendered: ConnectorServicesRenderedContinuation,
+  strict: boolean,
+): ConnectorServicesRenderedContinuation | null {
+  if (strict) {
+    return captureRenderedConnectorServices({ ...rendered, authorized: true });
+  }
+  return rendered.accessCurrent() ? rendered : null;
+}
+
 export function useGithubConnect(
   services: ConnectorServicesResult,
   canEdit: boolean,
@@ -171,13 +187,13 @@ export function useGithubConnect(
       !maySend(action, canEdit)
     )
       return;
-    const read = captureRenderedConnectorServices({
-      ...rendered,
-      authorized: true,
-    });
+    const strict = isStrictGithubAction(action);
+    const read = selectGithubActionRead(rendered, strict);
     if (!read) {
-      setNotice(COPY.changed);
-      void services.refetch();
+      if (strict) {
+        setNotice(COPY.changed);
+        void services.refetch();
+      }
       return;
     }
     const lifetime = captureConnectorServicesContinuation({
@@ -187,13 +203,14 @@ export function useGithubConnect(
     if (!lifetime) return;
     const live = () => mounted.current === identity && lifetime.current();
     const ownsView = () => held.current === action && live();
-    const current = () => ownsView() && read.current();
+    const current = () =>
+      ownsView() && (strict ? read.current() : read.accessCurrent());
     held.current = action;
     setNotice(null);
     if (install) dismissFailedReturn(install);
     if (person) dismissFailedReturn(person);
     const { cloud, environmentId } = read;
-    if (action.kind === "disconnect" || action.kind === "unlink") {
+    if (isStrictGithubAction(action)) {
       setRemoving(true);
       void runConnectorOperation(read.client, async () => {
         if (!current()) {

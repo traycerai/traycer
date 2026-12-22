@@ -971,6 +971,36 @@ describe("TaskList section pins", () => {
     expect(sectionKeys()).toEqual([TASK_LIST_PERSONAL_ID]);
   });
 
+  it("keeps an open task's place and people icon while its host has not yet answered for a task the listing dropped", async () => {
+    setGroupBy("environment");
+    setPinned([], { isPlaceholderData: false, version: "1" });
+    openTabs([epicTab("u-team")], [inTeam("u-team")], "u-team");
+    const { rerender } = await renderList(createOrganization(() => undefined));
+    expect(sectionKeys()).toEqual([TEAM.environmentId]);
+
+    openTabs([epicTab("u-team")], [], "u-team");
+    rerender();
+    expect(sectionKeys()).toEqual([TEAM.environmentId]);
+    setGroupBy("kind");
+    rerender();
+    expect(screen.getByTestId("task-list-row-people")).toBeTruthy();
+
+    act(() => {
+      useHostLocalTasksStore.getState().report(
+        VIEWER,
+        HOST_A,
+        hostTaskReadsOf({
+          tasks: { "u-team": { status: "found", task: mine("u-team") } },
+          taskKindByTaskId: { "u-team": { kind: "task" } },
+          ownerEnvironmentIdByTaskId: {},
+          localHomedTaskIds: [],
+        }),
+      );
+    });
+    rerender();
+    expect(screen.queryByTestId("task-list-row-people")).toBeNull();
+  });
+
   it("shows spinning dots and disables the pin button while a pin write is pending, keeping its label", async () => {
     const pinnedTask = mine("p-pending");
     openTabs([epicTab("p-pending")], [pinnedTask], "p-pending");

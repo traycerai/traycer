@@ -32,6 +32,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   ChatDiffTargetContext,
   type ChatSnapshotDiffOpener,
+  type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { ChatSenderOverline } from "@/components/chat/chat-message-timestamp";
@@ -90,6 +91,12 @@ import {
 } from "./sample-workspace-scene";
 import { cn } from "@/lib/utils";
 
+const SAMPLE_DIFF_ROW: DiffRowTarget = {
+  onClick: sampleNoop,
+  onDoubleClick: sampleNoop,
+  dragData: null,
+};
+
 /**
  * The diff openers the changed-files panel asks for before it draws "Review
  * all". Real handler shapes with nothing behind them: the panel's own gate is
@@ -97,10 +104,10 @@ import { cn } from "@/lib/utils";
  * the sample would go on missing the header button L-98 is about.
  */
 const SAMPLE_DIFF_OPENER: ChatSnapshotDiffOpener = {
-  segment: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
-  cumulative: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
-  cumulativeBundle: () => sampleNoop,
-  hash: () => ({ onClick: sampleNoop, onDoubleClick: sampleNoop }),
+  segment: () => SAMPLE_DIFF_ROW,
+  cumulative: () => SAMPLE_DIFF_ROW,
+  cumulativeBundle: () => SAMPLE_DIFF_ROW,
+  hash: () => SAMPLE_DIFF_ROW,
 };
 
 export function SampleWorkspaceBody() {
