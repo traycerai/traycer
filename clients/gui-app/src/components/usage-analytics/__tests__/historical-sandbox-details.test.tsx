@@ -1,127 +1,62 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import type { SandboxCostFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
-  queryOptions,
-  QueryClient,
-  QueryClientProvider,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
-import type { AuthService } from "@/lib/auth/auth-service";
+  HostRuntimeProvider,
+  getHostBindingSnapshot,
+} from "@/lib/host/runtime";
+import { accountsOn } from "@/lib/auth/__tests__/sign-in-accounts-test-support";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type {
+  SandboxCost,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import { HistoricalSandboxDetails } from "@/components/usage-analytics/historical-sandbox-details";
+import {
+  authnAnswer,
+  mountSignedInTeamPage,
+  personalPoolSource,
+  resetTeamPageHarness,
+  teamPageSignedIn,
+  TEAM_TEST_VIEWER,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { sandboxQueryKeys, sandboxMutationKeys } from "@/lib/query-keys";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
 import {
   sandboxCostFixture,
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { sandboxQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-const fixture = vi.hoisted(() => {
-  const viewer = "user-1";
-  const chosen = {
-    identityGeneration: 1,
-    accountGeneration: 1,
-    sessionFamily: null,
-    userId: viewer,
-  };
-  const auth = {
-    chosenSignIn: () => chosen,
-    signInCurrent: (captured) => captured === chosen,
-    currentAuthEra: () => ({ identity: viewer, credentialGeneration: 1 }),
-    listSandboxes: vi.fn<AuthService["listSandboxes"]>(),
-    getSandbox: vi.fn<AuthService["getSandbox"]>(),
-    getSandboxCost: vi.fn<AuthService["getSandboxCost"]>(),
-  } satisfies Pick<
-    AuthService,
-    | "chosenSignIn"
-    | "signInCurrent"
-    | "currentAuthEra"
-    | "listSandboxes"
-    | "getSandbox"
-    | "getSandboxCost"
-  >;
-  const state = {
-    status: "signed-in",
-    contextMetadata: { userId: viewer },
-    shareableTeams: [],
-    servingPeer: { kind: "pool" },
-  };
-  const store = Object.assign(
-    (select: (value: typeof state) => unknown) => select(state),
-    {
-      getState: () => state,
-      subscribe: () => () => undefined,
-    },
-  );
-  return {
-    auth,
-    viewer,
-    store,
-    directoryKey: ["directory"],
-  };
+const personal: EnvironmentDescriptorV11 = {
+  environmentId: "env-personal",
+  ownerKind: "user",
+  ownerId: TEAM_TEST_VIEWER,
+  roomId: "room-personal",
+  label: "Personal",
+  effectiveRole: "owner",
+  kind: "personal",
+  hostCount: 1,
+  providerHandle: null,
+};
+
+const row: SandboxSummary = sandboxSummaryFixture({
+  id: "sandbox-history",
+  displayName: "Archive",
+  state: "destroyed",
+  frozen: false,
+  environmentId: personal.environmentId,
 });
 
-vi.mock("@/stores/auth/auth-store", () => ({ useAuthStore: fixture.store }));
-vi.mock("@/stores/host/selection-authority-store", () => ({
-  useSelectionAuthorityStore: fixture.store,
-}));
-vi.mock("@/lib/host/runtime", () => ({
-  useHostBinding: () => ({ auth: fixture.auth }),
-  getHostBindingSnapshot: () => ({ auth: fixture.auth }),
-  subscribeHostBindingSnapshot: () => () => undefined,
-}));
-vi.mock("@/lib/auth/sign-in-moves", () => ({
-  signInReadMeta: () => ({}),
-  subscribeSignInMoved: () => () => undefined,
-}));
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  settingsEnvironmentListKey: () => fixture.directoryKey,
-  useEnvironmentListQuery: () =>
-    useQuery(queryOptions({ queryKey: fixture.directoryKey, enabled: false })),
-}));
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ auth: fixture.auth }),
-}));
-const rosterKey = ["historical-sandbox-owner-roster"];
-function DetailsHarness() {
-  const query = useQuery(queryOptions({ queryKey: rosterKey, enabled: false }));
-  const entry = useQueryClient()
-    .getQueryCache()
-    .find({ queryKey: rosterKey, exact: true });
-  if (!entry) throw new Error("Missing owner roster");
-  return (
-    <HistoricalSandboxDetails
-      sandboxId="sandbox-history"
-      label="Archive"
-      owner={{ kind: "mine" }}
-      roster={{
-        entryHash: entry.queryHash,
-        isSuccess: query.isSuccess,
-        isPlaceholderData: query.isPlaceholderData,
-        refetch: query.refetch,
-      }}
-    />
-  );
-}
-
-afterEach(() => {
-  cleanup();
-  fixture.auth.listSandboxes.mockReset();
-  fixture.auth.getSandbox.mockReset();
-  fixture.auth.getSandboxCost.mockReset();
-});
-
-function mountHistory(stale: boolean) {
-  const { auth, viewer } = fixture;
-  const row = sandboxSummaryFixture({
-    id: "sandbox-history",
-    displayName: "Archive",
-    state: "destroyed",
-    frozen: false,
-    environmentId: "personal",
-  });
-  const cost = sandboxCostFixture({
+function costFixture(): SandboxCost {
+  return sandboxCostFixture({
     sandboxId: row.id,
     state: "destroyed",
     frozen: false,
@@ -174,93 +109,251 @@ function mountHistory(stale: boolean) {
       },
     ],
   });
-  auth.getSandbox.mockResolvedValue({ kind: "ok", sandbox: row });
-  auth.getSandboxCost.mockResolvedValue({ kind: "ok", cost });
-  const client = new QueryClient({
-    defaultOptions: {
-      queries: {
-        gcTime: 0,
-        staleTime: Infinity,
-        retry: 2,
-        queryFn: () => {
-          throw new Error("Unexpected background read");
-        },
-      },
-      mutations: { retry: 2 },
-    },
-  });
-  const listKey = sandboxQueryKeys.list(auth, viewer);
-  client.setQueryData(fixture.directoryKey, {
-    environments: [
-      { environmentId: row.environmentId, ownerKind: "user", ownerId: viewer },
-    ],
-  });
-  client.setQueryData(
-    listKey,
-    { sandboxes: [] },
-    { updatedAt: Date.now() - (stale ? 60_001 : 0) },
+}
+
+const rosterKey = ["historical-sandbox-owner-roster"];
+function DetailsHarness() {
+  const client = useQueryClient();
+  const roster = useQuery(
+    queryOptions({
+      queryKey: rosterKey,
+      queryFn: () => ({
+        coverage: "complete",
+        sandboxes: [{ sandboxId: row.id, label: row.displayName }],
+      }),
+      enabled: false,
+    }),
   );
-  client.setQueryData(rosterKey, {
+  const entry = client
+    .getQueryCache()
+    .find({ queryKey: rosterKey, exact: true });
+  if (entry === undefined) throw new Error("Expected the seeded owner roster");
+  return (
+    <HistoricalSandboxDetails
+      sandboxId={row.id}
+      label={row.displayName}
+      owner={{ kind: "mine" }}
+      roster={{
+        entryHash: entry.queryHash,
+        isSuccess: roster.isSuccess,
+        isPlaceholderData: roster.isPlaceholderData,
+        refetch: roster.refetch,
+      }}
+    />
+  );
+}
+
+async function mountHistory(failure: "list" | "directory" | "none") {
+  const harness = mountSignedInTeamPage(personalPoolSource(), {
+    "environment.list": () => ({ environments: [personal] }),
+  });
+  await teamPageSignedIn();
+  const messengerFactory = () => harness.messenger;
+  const remoteFetcher = () =>
+    Promise.resolve({ kind: "hosts" as const, entries: [] });
+  const Wrapper = ({ children }: { readonly children: ReactNode }) => (
+    <harness.Wrapper>
+      <HostRuntimeProvider
+        registry={hostRpcRegistry}
+        messengerFactory={messengerFactory}
+        invalidator={null}
+        requestId={null}
+        remoteFetcher={remoteFetcher}
+        fallback={null}
+      >
+        {children}
+      </HostRuntimeProvider>
+    </harness.Wrapper>
+  );
+  const view = render(<div />, { wrapper: Wrapper });
+  const { auth } = await waitFor(() => {
+    const binding = getHostBindingSnapshot();
+    if (!binding) throw new Error("Waiting for runtime binding");
+    return binding;
+  });
+  await accountsOn({ runnerHost: harness.runnerHost, auth }).signInAs(
+    TEAM_TEST_VIEWER,
+    "history",
+    "first",
+  );
+  mountTestSelectionAuthority({ hosts: [] });
+  harness.cloudResponses.set(
+    "GET /api/v3/environments/me/settings-summary",
+    () =>
+      authnAnswer(200, {
+        version: 1,
+        summaries: [
+          {
+            environmentId: personal.environmentId,
+            hostCount: 1,
+            effectiveRole: "owner",
+            memberCount: null,
+          },
+        ],
+      }),
+  );
+  const directory = vi
+    .spyOn(auth, "listEnvironments")
+    .mockResolvedValue({ kind: "ok", list: { environments: [personal] } });
+  const list = vi
+    .spyOn(auth, "listSandboxes")
+    .mockResolvedValue({ kind: "ok", response: { sandboxes: [] } });
+  if (failure === "directory")
+    directory.mockRejectedValueOnce(new Error("directory read failed"));
+  if (failure === "list")
+    list.mockRejectedValueOnce(new Error("list read failed"));
+  const getSandbox = vi
+    .spyOn(auth, "getSandbox")
+    .mockResolvedValue({ kind: "ok", sandbox: row });
+  const getSandboxCost = vi
+    .spyOn(auth, "getSandboxCost")
+    .mockResolvedValue({ kind: "ok", cost: costFixture() });
+  const roster = {
     coverage: "complete",
     sandboxes: [{ sandboxId: row.id, label: row.displayName }],
-  });
-  const user = userEvent.setup();
-  render(
-    <QueryClientProvider client={client}>
-      <DetailsHarness />
-    </QueryClientProvider>,
+  };
+  harness.queryClient.setQueryData(rosterKey, roster);
+  const directoryKey = settingsEnvironmentListKey(
+    TEAM_TEST_VIEWER,
+    useAuthStore.getState().shareableTeams,
   );
-  const details = () => screen.getByRole("button", { name: "Details" });
-  return { auth, row, client, listKey, user, details };
+  const listKey = sandboxQueryKeys.list(auth, TEAM_TEST_VIEWER);
+  view.rerender(<DetailsHarness />);
+  return {
+    harness,
+    directory,
+    list,
+    getSandbox,
+    getSandboxCost,
+    directoryKey,
+    listKey,
+  };
 }
-it("lets a deliberate second press recover from a failed cost read", async () => {
-  const { auth, row, user, details } = mountHistory(false);
-  auth.getSandboxCost.mockRejectedValueOnce(new Error("fixture cost failure"));
-  expect(auth.getSandbox).not.toHaveBeenCalled();
-  await user.click(details());
-  await screen.findByRole("alert");
-  expect(auth.getSandboxCost).toHaveBeenCalledTimes(1);
-  expect(details().hasAttribute("disabled")).toBe(false);
-  await user.click(details());
-  await screen.findByRole("region", { name: "Historical sandbox details" });
-  expect(auth.getSandbox.mock.calls).toEqual([[row.id], [row.id]]);
-  expect(auth.getSandboxCost.mock.calls).toEqual([[row.id], [row.id]]);
-  expect(screen.queryByRole("alert")).toBeNull();
-  const breakdown = screen.getByText("Charge breakdown").parentElement;
-  expect(breakdown?.textContent).toContain("By operation");
-  expect(breakdown?.textContent).toContain(
-    "By segment (same charges as above)",
-  );
+
+afterEach(() => {
+  cleanup();
+  resetTeamPageHarness();
+  useSelectionAuthorityStore.getState().reset();
 });
 
-it("requires Details after retrying a failed stale list check", async () => {
-  const { auth, row, client, listKey, user, details } = mountHistory(true);
-  const listQueryFn = auth.listSandboxes
-    .mockRejectedValueOnce(new Error("fixture list failure"))
-    .mockResolvedValue({ kind: "ok", response: { sandboxes: [] } });
-  await user.click(details());
-  await screen.findByRole("button", { name: "Retry checks" });
-  expect(listQueryFn).toHaveBeenCalledTimes(1);
-  expect(auth.getSandbox).not.toHaveBeenCalled();
-  expect(auth.getSandboxCost).not.toHaveBeenCalled();
-  expect(
-    screen.queryByRole("region", { name: "Historical sandbox details" }),
-  ).toBeNull();
+describe("HistoricalSandboxDetails with the real query and authority stores", () => {
+  it.each(["list", "directory", "stale list"] as const)(
+    "recovers a %s failure before an explicit Details read",
+    async (failure) => {
+      const user = userEvent.setup();
+      const mounted = await mountHistory(
+        failure === "stale list" ? "none" : failure,
+      );
+      const { harness, directory, list, getSandbox, getSandboxCost } = mounted;
 
-  await user.click(screen.getByRole("button", { name: "Retry checks" }));
-  await waitFor(() => {
-    expect(client.getQueryState(listKey)?.status).toBe("success");
-    expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle");
+      if (failure === "stale list") {
+        const details = await screen.findByRole("button", { name: "Details" });
+        list.mockRejectedValueOnce(new Error("list refresh failed"));
+        await harness.queryClient.invalidateQueries({
+          queryKey: mounted.listKey,
+          exact: true,
+          refetchType: "none",
+        });
+        await user.click(details);
+      }
+      await screen.findByRole("button", { name: "Retry checks" });
+      await waitFor(() => {
+        expect(
+          harness.queryClient.getQueryState(mounted.directoryKey)?.status,
+        ).toBe(failure === "directory" ? "error" : "success");
+        expect(harness.queryClient.getQueryState(mounted.listKey)?.status).toBe(
+          failure === "directory" ? "success" : "error",
+        );
+      });
+      expect(directory).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenCalledTimes(failure === "stale list" ? 2 : 1);
+      expect(getSandbox).not.toHaveBeenCalled();
+      expect(getSandboxCost).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Retry checks" }));
+      await waitFor(() => {
+        expect(
+          harness.queryClient.getQueryState(mounted.directoryKey)?.status,
+        ).toBe("success");
+        expect(harness.queryClient.getQueryState(mounted.listKey)?.status).toBe(
+          "success",
+        );
+        const details = screen.getByRole("button", { name: "Details" });
+        expect(details.hasAttribute("disabled")).toBe(false);
+      });
+      expect(getSandbox).not.toHaveBeenCalled();
+      expect(getSandboxCost).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Details" }));
+      await screen.findByRole("region", { name: "Historical sandbox details" });
+      expect(getSandbox.mock.calls).toEqual([[row.id]]);
+      expect(getSandboxCost.mock.calls).toEqual([[row.id]]);
+    },
+  );
+
+  it("allows a deliberate retry after a cost read fails", async () => {
+    const user = userEvent.setup();
+    const { getSandbox, getSandboxCost } = await mountHistory("none");
+    getSandboxCost.mockRejectedValueOnce(new Error("fixture cost failure"));
+    await screen.findByRole("button", { name: "Details" });
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    await screen.findByRole("alert");
+    expect(getSandbox).toHaveBeenCalledTimes(1);
+    expect(getSandboxCost).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("button", { name: "Details" }).hasAttribute("disabled"),
+    ).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    await screen.findByRole("region", { name: "Historical sandbox details" });
+    expect(getSandbox.mock.calls).toEqual([[row.id], [row.id]]);
+    expect(getSandboxCost.mock.calls).toEqual([[row.id], [row.id]]);
+    const breakdown = screen.getByText("Charge breakdown").parentElement;
+    expect(breakdown?.textContent).toContain("By operation");
+    expect(breakdown?.textContent).toContain(
+      "By segment (same charges as above)",
+    );
   });
-  expect(listQueryFn).toHaveBeenCalledTimes(2);
-  expect(auth.getSandbox).not.toHaveBeenCalled();
-  expect(auth.getSandboxCost).not.toHaveBeenCalled();
-  expect(
-    screen.queryByRole("region", { name: "Historical sandbox details" }),
-  ).toBeNull();
 
-  await user.click(details());
-  await screen.findByRole("region", { name: "Historical sandbox details" });
-  expect(auth.getSandbox.mock.calls).toEqual([[row.id]]);
-  expect(auth.getSandboxCost.mock.calls).toEqual([[row.id]]);
+  it("withdraws a pending answer when the serving authority is lost", async () => {
+    const user = userEvent.setup();
+    const mounted = await mountHistory("none");
+    const { harness, getSandbox, getSandboxCost } = mounted;
+    await screen.findByRole("button", { name: "Details" });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(mounted.directoryKey)?.status,
+      ).toBe("success");
+      expect(harness.queryClient.getQueryState(mounted.listKey)?.status).toBe(
+        "success",
+      );
+    });
+
+    const held = Promise.withResolvers<SandboxCostFetchResult>();
+    const started = Promise.withResolvers<void>();
+    getSandboxCost.mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    await started.promise;
+    act(() => useSelectionAuthorityStore.getState().reset());
+    expect(
+      screen.queryByRole("region", { name: "Historical sandbox details" }),
+    ).toBeNull();
+    held.resolve({ kind: "ok", cost: costFixture() });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.isMutating({
+          mutationKey: sandboxMutationKeys.history(TEAM_TEST_VIEWER, row.id),
+          exact: true,
+        }),
+      ).toBe(0);
+    });
+    expect(
+      screen.queryByRole("region", { name: "Historical sandbox details" }),
+    ).toBeNull();
+    expect(getSandbox).toHaveBeenCalledTimes(1);
+    expect(getSandboxCost).toHaveBeenCalledTimes(1);
+  });
 });

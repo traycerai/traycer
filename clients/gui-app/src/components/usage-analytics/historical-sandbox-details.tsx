@@ -44,27 +44,19 @@ export function HistoricalSandboxDetails(props: Selection): ReactNode {
   // This summary can be the only surface open in a window without a task.
   const directory = useEnvironmentListQuery("history");
   const list = useSandboxList("history");
-  if (
-    !peer ||
-    !viewer ||
-    !auth ||
-    !list.data ||
-    !directory.data ||
-    !inactive(list.data, props.sandboxId)
-  )
-    return null;
-  const env = scopeEnvironment(
-    props.owner,
-    viewer,
-    directory.data.environments,
-  );
-  if (!env) return null;
+  if (!peer || !viewer || !auth) return null;
+  if (list.data && !inactive(list.data, props.sandboxId)) return null;
+  const env = directory.data
+    ? scopeEnvironment(props.owner, viewer, directory.data.environments)
+    : null;
+  if (!env && (directory.data || !directory.isError)) return null;
+  const environmentId = env?.environmentId ?? null;
   return (
     <HistoryRead
       key={JSON.stringify([
         viewer,
         peer,
-        env.environmentId,
+        environmentId,
         props.sandboxId,
         props.label,
         props.roster.entryHash,
@@ -73,8 +65,8 @@ export function HistoricalSandboxDetails(props: Selection): ReactNode {
       peer={peer}
       auth={auth}
       viewer={viewer}
-      environmentId={env.environmentId}
-      personal={env.ownerKind === "user"}
+      environmentId={environmentId}
+      personal={env?.ownerKind === "user"}
       list={list}
       directory={directory}
     />

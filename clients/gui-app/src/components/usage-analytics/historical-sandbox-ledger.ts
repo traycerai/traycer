@@ -73,7 +73,7 @@ function ledger(
 
 export async function readLedger(props: ReadProps, current: () => boolean) {
   const { auth, sandboxId, environmentId, label } = props;
-  if (!current()) return null;
+  if (environmentId === null || !current()) return null;
   const result = await auth.getSandbox(sandboxId);
   if (!current() || result.kind !== "ok") return null;
   const row = result.sandbox;

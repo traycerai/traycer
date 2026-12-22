@@ -72,7 +72,7 @@ export interface ReadProps extends Selection {
   readonly auth: AuthService;
   readonly peer: ServingPeer;
   readonly viewer: string;
-  readonly environmentId: string;
+  readonly environmentId: string | null;
   readonly personal: boolean;
   readonly list: Observer;
   readonly directory: Observer;
@@ -101,9 +101,10 @@ export function target(client: QueryClient, props: ReadProps) {
   const list = client.getQueryState<SandboxListResponse | null>(
     sandboxQueryKeys.list(auth, viewer),
   );
-  if (!roster || !directory?.data || !list?.data) return null;
-  if (!matchesScope(props, directory.data.environments)) return null;
-  if (!inactive(list.data, sandboxId)) return null;
+  if (!roster || !directory || !list) return null;
+  if (!canCheckDirectory(props, directory)) return null;
+  if (list.data ? !inactive(list.data, sandboxId) : list.status !== "error")
+    return null;
   return [
     { state: roster, query: props.roster, maxAge: 300_000 },
     { state: directory, query: props.directory, maxAge: 60_000 },
@@ -141,11 +142,19 @@ export function available(props: ReadProps) {
   );
 }
 
-function matchesScope(
+function canCheckDirectory(
   props: ReadProps,
-  environments: readonly SettingsEnvironment[],
+  directory: QueryState<{ environments: SettingsEnvironment[] }>,
 ) {
-  const env = scopeEnvironment(props.owner, props.viewer, environments);
+  // A cold failure permits only a retry of the viewer's directory. A
+  // successful answer must resolve the selected scope before Details appears.
+  if (!directory.data)
+    return directory.status === "error" && props.environmentId === null;
+  const env = scopeEnvironment(
+    props.owner,
+    props.viewer,
+    directory.data.environments,
+  );
   return (
     env?.environmentId === props.environmentId &&
     (env.ownerKind === "user") === props.personal
