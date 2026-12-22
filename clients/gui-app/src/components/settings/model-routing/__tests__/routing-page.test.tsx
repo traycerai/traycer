@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -244,7 +245,10 @@ beforeEach(() => {
   lists.signedIn = null;
   lists.turnedOff = new Set();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("saving", () => {
   it("writes the default tiers with the first change on an environment with nothing saved", async () => {
@@ -636,9 +640,9 @@ describe("saving", () => {
   });
 
   it.each([
-    ["the first save while the read on hand is older", -1, true],
-    ["the defaults once a later read finds the item removed", 1, false],
-  ])("opens on %s", async (_name, readAfterSaveMs, changeShown) => {
+    ["the first save while the read on hand is older", -3_600, true],
+    ["the defaults once a later read finds the item removed", 3_600, false],
+  ])("opens on %s", async (_name, readAfterSaveSeconds, changeShown) => {
     const user = userEvent.setup();
     const { store } = fakeStore({
       saved: { policy: seededRoutingPolicy(), revision: null },
@@ -657,7 +661,7 @@ describe("saving", () => {
         ...store,
         read: {
           kind: "ready",
-          readAt: Date.now() + readAfterSaveMs * 1_000,
+          readAt: Date.now() + readAfterSaveSeconds * 1_000,
           saved: { policy: seededRoutingPolicy(), revision: null },
         },
       },
@@ -665,6 +669,38 @@ describe("saving", () => {
     );
 
     expect(master().getAttribute("aria-checked") !== before).toBe(changeShown);
+  });
+
+  it("shows the defaults when the open page's re-read finds the item removed", async () => {
+    const user = userEvent.setup();
+    const { store } = fakeStore({
+      saved: { policy: seededRoutingPolicy(), revision: null },
+      canEdit: true,
+      answer: accept,
+      reread: () => Promise.resolve(null),
+    });
+    const first = mount(store, NO_COMPUTER);
+    const before = master().getAttribute("aria-checked");
+    await user.click(master());
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    first.unmount();
+    const view = mount(store, NO_COMPUTER);
+    expect(master().getAttribute("aria-checked")).not.toBe(before);
+
+    // Finding no item again, the read answers with the object it had before.
+    if (store.read.kind !== "ready") throw new Error("the store has no read");
+    view.rerender(
+      page(
+        {
+          ...store,
+          read: { ...store.read, readAt: Date.now() + 3_600_000 },
+        },
+        NO_COMPUTER,
+        null,
+      ),
+    );
+
+    expect(master().getAttribute("aria-checked")).toBe(before);
   });
 
   it("opens on a saved change that no read has shown yet", async () => {
@@ -839,6 +875,134 @@ describe("tiers", () => {
         "button",
       ),
     ).toHaveLength(1);
+  });
+
+  it("moves a tier past its neighbour in the search, not in the whole list", async () => {
+    const user = userEvent.setup();
+    const many = Array.from({ length: 12 }, (_, index) =>
+      tier(`tier ${String(index + 1)}`, ["sonnet"]),
+    );
+    const { store, writes } = editable(
+      policyWith({ tierGroups: many, defaultTierGroupId: null }),
+    );
+    mount(store, NO_COMPUTER);
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search tiers" }),
+      "tier 1",
+    );
+
+    tierRow(/^tier 10sonnet/).focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+
+    expect(ids(writes[0].policy).slice(0, 3)).toEqual([
+      "tier 10",
+      "tier 1",
+      "tier 2",
+    ]);
+  });
+
+  it("moves the tier that was picked up when the list changes during the drag", async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function rowRect(this: Element) {
+        const row = this.closest("li");
+        const at =
+          row?.parentElement === null || row === null
+            ? 0
+            : [...row.parentElement.children].indexOf(row);
+        return new DOMRect(0, at * 40, 200, 40);
+      },
+    );
+    const [a, b, c] = ["a", "b", "c"].map((id) => tier(id, ["sonnet"]));
+    const start = policyWith({
+      tierGroups: [a, b, c],
+      defaultTierGroupId: null,
+    });
+    const { store, writes } = editable(start);
+    const view = mount(store, NO_COMPUTER);
+
+    fireEvent.mouseDown(tierRow(/^asonnet/), { clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(document, { clientX: 10, clientY: 20 });
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+    });
+    view.rerender(
+      page(
+        {
+          ...store,
+          read: {
+            kind: "ready",
+            readAt: 0,
+            saved: {
+              policy: {
+                ...start,
+                tierGroups: [tier("new", ["opus"]), a, b, c],
+              },
+              revision: 2,
+            },
+          },
+        },
+        NO_COMPUTER,
+        null,
+      ),
+    );
+    fireEvent.mouseMove(document, { clientX: 10, clientY: 135 });
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+    });
+    fireEvent.mouseUp(document);
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    const moved = ids(writes[0].policy);
+    expect(moved.filter((id) => id !== "a")).toEqual(["new", "b", "c"]);
+    expect(moved.indexOf("a")).toBeGreaterThan(1);
+  });
+
+  it("refuses a name that is another tier's stored id", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(
+      policyWith({
+        tierGroups: [tier("light", ["haiku"]), tier("flagship", ["opus"])],
+        defaultTierGroupId: null,
+      }),
+    );
+    mount(store, NO_COMPUTER);
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+
+    await user.clear(name);
+    await user.type(name, "flagship{Enter}");
+
+    expect(screen.getByText("Another tier has this name")).toBeTruthy();
+    expect(writes).toEqual([]);
+  });
+
+  it("draws a tier named like a built-in object property as typed", () => {
+    const { store } = editable(
+      policyWith({
+        tierGroups: [tier("constructor", ["sonnet"])],
+        defaultTierGroupId: null,
+      }),
+    );
+    mount(store, NO_COMPUTER);
+
+    expect(tierRow(/^constructorsonnet/)).toBeTruthy();
+  });
+
+  it("names a saved model by its id before another model's display name", () => {
+    lists.models = {
+      claude: [
+        routingModel("opus-next", "opus", ["high"], "high"),
+        routingModel("opus", "Claude Opus", ["max"], "max"),
+      ],
+    };
+    const { store } = editable(
+      policyWith({
+        tierGroups: [tier("light", ["opus"])],
+        defaultTierGroupId: null,
+      }),
+    );
+    mount(store, ONLINE);
+
+    expect(tierRow(/^lightClaude Opus/)).toBeTruthy();
   });
 
   it("keeps focus on the page through deletes, a new tier, and opening and leaving a tier", async () => {

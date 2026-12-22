@@ -35,7 +35,7 @@ function RailRow(props: {
 }): ReactNode {
   const { entry, position, count, selected, readOnly, onMove } = props;
   const { setNodeRef, transform, isDragging, drag } = useRoutingSortRow(
-    position,
+    entry.tier.key,
     readOnly,
   );
   return (
@@ -139,7 +139,10 @@ export function RoutingTierRail(props: {
           {REORDER_HINT}
         </span>
       )}
-      <RoutingSortable count={entries.length} onMove={move}>
+      <RoutingSortable
+        ids={entries.map((entry) => entry.tier.key)}
+        onMove={move}
+      >
         <ul
           data-sort-list
           aria-label="Tiers"

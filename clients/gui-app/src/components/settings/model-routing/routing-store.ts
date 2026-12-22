@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import type { FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
 import {
@@ -11,7 +12,10 @@ import {
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
-import { useConfigurationModelRoutingQuery } from "@/hooks/environment/team/use-model-routing-query";
+import {
+  configurationModelRoutingKey,
+  useConfigurationModelRoutingQuery,
+} from "@/hooks/environment/team/use-model-routing-query";
 import { useConfigurationItemWrites } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -72,6 +76,8 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
   const query = useConfigurationModelRoutingQuery();
   const bounded = useBoundedRead(query);
   const key = useStoreKey();
+  const viewerId = useCloudChatViewerId();
+  const queries = useQueryClient();
   const { put, armOrigin } = useConfigurationItemWrites();
   const cloudSource = useEnvironmentCloud();
   const data = query.data;
@@ -119,6 +125,13 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
           });
           switch (result.outcome) {
             case "saved":
+              // With the page closed, saving does not start its read again, and
+              // one begun before this save would answer with the old values.
+              void queries.cancelQueries({
+                queryKey: configurationModelRoutingKey(environmentId, viewerId),
+                exact: true,
+                type: "inactive",
+              });
               return {
                 kind: "saved",
                 saved: { policy, revision: result.revision ?? revision },
@@ -152,7 +165,7 @@ export function useEnvironmentRoutingPolicy(): RoutingStore {
         }
       };
     },
-    [armOrigin, cloudSource, environmentId, reread, send],
+    [armOrigin, cloudSource, environmentId, queries, reread, send, viewerId],
   );
   return {
     key,

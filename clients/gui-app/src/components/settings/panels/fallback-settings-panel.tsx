@@ -35,8 +35,12 @@ import {
   useFallbackInFlightCountQueryForClient,
 } from "@/hooks/providers/use-fallback-in-flight-count-query";
 import { useFallbackPolicyQuery } from "@/hooks/providers/use-fallback-policy-query";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { HostRuntimeContext, useHostBinding, useHostClient } from "@/lib/host";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+
+const TEAM_READ_ONLY =
+  "This is set for your whole team. You can look at it, but not change it.";
 
 const TEAM_COMPUTER_READ_ONLY =
   "Model routing on this computer is set for the whole team, on the team’s page.";
@@ -71,6 +75,8 @@ export function FallbackSettingsPanel(): ReactNode {
 }
 
 function EnvironmentRoutingPage(): ReactNode {
+  const source = useConfigurationSource();
+  const phone = useIsMobileViewport();
   const store = useEnvironmentRoutingPolicy();
   const computer = useEnvironmentRoutingComputer();
   const viewerId = useCloudChatViewerId();
@@ -82,8 +88,13 @@ function EnvironmentRoutingPage(): ReactNode {
     <RoutingPage
       store={store}
       computer={computer}
-      // The settings frame above every team page already says it is view only.
-      readOnlyNote={null}
+      // Beside the page, the sidebar already says a team is view only; a phone
+      // shows no sidebar here.
+      readOnlyNote={
+        phone && source.kind === "pool" && source.configuration === "team"
+          ? TEAM_READ_ONLY
+          : null
+      }
       inFlightCount={inFlight.data?.inFlightCount ?? 0}
       unreadable={null}
     />

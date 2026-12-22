@@ -21,9 +21,9 @@ function fromRow(event: SyntheticEvent<HTMLElement>): boolean {
   );
 }
 
-export function useRoutingSortRow(index: number, disabled: boolean) {
+export function useRoutingSortRow(id: string, disabled: boolean) {
   const { setNodeRef, listeners, transform, isDragging } = useSortable({
-    id: String(index),
+    id,
     disabled,
   });
   return {

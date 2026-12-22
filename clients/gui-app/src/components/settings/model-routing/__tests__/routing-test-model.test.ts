@@ -155,6 +155,27 @@ describe("testRows", () => {
     ]);
   });
 
+  it("keeps a model's row on each account apart", () => {
+    const rows = testRows(
+      testInput([current], {
+        kind: "answered",
+        preview: [
+          preview([
+            {
+              ...match("sonnet"),
+              profileId: "other",
+              skipReason: "profile_unavailable",
+              skipLabel: "used up",
+            },
+            match("sonnet"),
+          ]),
+        ],
+      }),
+    );
+    expect(drawn(rows)).toContain("> 1 sonnet on spare");
+    expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+  });
+
   it("counts the rows behind the roll-up only when the chat can go to one", () => {
     const skipped = (model: string) => ({
       ...match(model),

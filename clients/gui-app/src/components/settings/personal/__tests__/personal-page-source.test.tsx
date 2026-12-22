@@ -699,9 +699,17 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it("saves the default tiers with Personal's first change, and each later one on the revision before", async () => {
     let revision = 0;
+    let items: EnvironmentConfigurationItem[] = [];
     const mounted = mountPersonalRouting({
+      "environment.configuration.items": () => ({ items }),
       "environment.configuration.items.put": () => {
         revision += 1;
+        items = [
+          fallbackItem(
+            { ...seededRoutingPolicy(), enabled: revision % 2 === 0 },
+            revision,
+          ),
+        ];
         return { outcome: "saved", revision };
       },
     });

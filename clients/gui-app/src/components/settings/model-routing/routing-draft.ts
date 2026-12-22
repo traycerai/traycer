@@ -195,24 +195,27 @@ export function tierNameProblem(
   const trimmed = name.trim();
   if (trimmed.length === 0) return "Name this tier";
   return draft.tiers.some(
-    (tier) => tier.key !== key && tierDisplayName(tier.name) === trimmed,
+    (tier) =>
+      tier.key !== key &&
+      // A default tier is taken under its stored id as well as its shown name.
+      (tier.name === trimmed || tierDisplayName(tier.name) === trimmed),
   )
     ? "Another tier has this name"
     : null;
 }
 
-const SEEDED_TIER_NAMES: Readonly<Record<string, string>> = {
-  frontier: "Frontier",
-  flagship: "Flagship",
-  standard: "Standard",
-};
+const SEEDED_TIER_NAMES: ReadonlyMap<string, string> = new Map([
+  ["frontier", "Frontier"],
+  ["flagship", "Flagship"],
+  ["standard", "Standard"],
+]);
 
 /**
  * A tier's name as the page draws it: the default tiers' ids with a capital,
  * anything a person typed exactly as typed. The stored id is unchanged.
  */
 export function tierDisplayName(name: string): string {
-  return SEEDED_TIER_NAMES[name] ?? name;
+  return SEEDED_TIER_NAMES.get(name) ?? name;
 }
 
 /**

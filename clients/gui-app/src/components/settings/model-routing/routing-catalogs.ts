@@ -1,7 +1,6 @@
 import { createContext, useContext } from "react";
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
-  modelMatchesPattern,
   resolveModelFamilyAgainstCatalog,
   type TierCandidate,
 } from "@traycer/protocol/host/fallback-policy";
@@ -58,16 +57,11 @@ export function rowModels(
   candidate: TierCandidate,
   models: readonly GuiAgentModelOption[],
 ): readonly GuiAgentModelOption[] {
-  if (!isPatternRow(candidate)) {
-    const model = models.find((option) =>
-      modelMatchesPattern(candidate.modelFamily, option),
-    );
-    return model === undefined ? [] : [model];
-  }
-  return resolveModelFamilyAgainstCatalog(
+  const reached = resolveModelFamilyAgainstCatalog(
     models,
     candidate.modelFamily,
   ).flatMap((slug) => models.filter((option) => option.slug === slug));
+  return isPatternRow(candidate) ? reached : reached.slice(0, 1);
 }
 
 /** A row as the page names it: the model's own name, or the pattern itself. */

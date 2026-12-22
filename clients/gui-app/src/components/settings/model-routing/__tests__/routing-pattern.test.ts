@@ -58,4 +58,16 @@ describe("patternEffort", () => {
     };
     expect(patternEffort({ matches: [], chosen: null, stored })).toBe("ultra");
   });
+
+  it("saves no level for matches that offer none", () => {
+    const plain = [routingModel("plain", "Plain", [], null)];
+    const stored = {
+      harnessId: "claude" as const,
+      modelFamily: "plain*",
+      reasoningEffort: "high",
+    };
+    expect(
+      patternEffort({ matches: plain, chosen: "high", stored }),
+    ).toBeNull();
+  });
 });

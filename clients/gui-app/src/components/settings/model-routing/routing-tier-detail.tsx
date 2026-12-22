@@ -174,6 +174,7 @@ const CARD =
 function CandidateRow(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly candidate: TierCandidate;
+  readonly sortId: string;
   readonly index: number;
   readonly count: number;
   readonly readOnly: boolean;
@@ -189,7 +190,7 @@ function CandidateRow(props: {
   const { candidate, index, count, readOnly, onMove } = props;
   const models = useRoutingModels(candidate.harnessId);
   const { setNodeRef, transform, isDragging, drag } = useRoutingSortRow(
-    index,
+    props.sortId,
     readOnly,
   );
   return (
@@ -252,6 +253,23 @@ function CandidateRow(props: {
       </div>
     </li>
   );
+}
+
+/** Names each row for a drag by its model, counting from the top where one repeats. */
+function candidateSortIds(
+  candidates: readonly TierCandidate[],
+): readonly string[] {
+  return candidates.map((candidate, index) => {
+    const repeats = candidates
+      .slice(0, index)
+      .filter((earlier) => sameCandidate(earlier, candidate)).length;
+    return JSON.stringify([
+      candidate.harnessId,
+      candidate.modelFamily,
+      candidate.reasoningEffort,
+      repeats,
+    ]);
+  });
 }
 
 /** "+ Add model". The picker stays open after a pick, so it stays mounted here. */
@@ -322,6 +340,7 @@ export function RoutingTierDetail(props: {
     candidate,
     index,
   }));
+  const sortIds = candidateSortIds(tier.candidates);
   const editModels = (
     change: (candidates: readonly TierCandidate[]) => readonly TierCandidate[],
   ): void => onEdit((current) => editTierCandidates(current, tier.key, change));
@@ -384,7 +403,7 @@ export function RoutingTierDetail(props: {
           {REORDER_HINT}
         </span>
       )}
-      <RoutingSortable count={count} onMove={move}>
+      <RoutingSortable ids={sortIds} onMove={move}>
         <ol
           data-sort-list
           aria-label="Models, in the order tried"
@@ -395,6 +414,7 @@ export function RoutingTierDetail(props: {
               key={place}
               client={props.client}
               candidate={candidate}
+              sortId={sortIds[index]}
               index={index}
               count={count}
               readOnly={readOnly}

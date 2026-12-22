@@ -39,6 +39,22 @@ function isOpen({ busy, status }: RoutingSaveQueueState): boolean {
   return busy || status.kind === "unknown";
 }
 
+/**
+ * Whether a read that found no item is later than what `queue` last saved, so
+ * the item was removed since. With no item there is no revision to compare.
+ */
+function readFoundRemoved(
+  queue: RoutingSaveQueue,
+  read: RoutingSaved,
+  readAt: number,
+): boolean {
+  return (
+    read.revision === null &&
+    queue.snapshot().saved.revision !== null &&
+    readAt > (savedAt.get(queue) ?? 0)
+  );
+}
+
 function openQueue(
   key: string,
   initial: RoutingSaved,
@@ -48,12 +64,10 @@ function openQueue(
   if (held !== undefined) {
     const state = held.snapshot();
     const { revision } = state.saved;
-    // With no item there is no revision to compare: it may not have been saved
-    // yet when it was read, or have been removed since.
     const readIsBehind =
       revision !== null &&
       (initial.revision === null
-        ? readAt <= (savedAt.get(held) ?? 0)
+        ? !readFoundRemoved(held, initial, readAt)
         : initial.revision < revision);
     if (isOpen(state) || readIsBehind) return held;
     unsettled.delete(key);
@@ -189,7 +203,13 @@ export function useRoutingEditor(
   // was made before that write, and must not put the old values back.
   const taken = useRef(incoming);
   useEffect(() => {
-    if (incoming === null || incoming === taken.current) return;
+    if (incoming === null) return;
+    // Two reads that find no item are one object, however far apart.
+    if (
+      incoming === taken.current &&
+      !readFoundRemoved(queue, incoming, readAt)
+    )
+      return;
     // A numbered read says how new it is, so it can wait for the writes to end.
     // An unnumbered one made while writing is one of those writes coming back.
     if (state.busy && incoming.revision !== null) return;
@@ -202,7 +222,7 @@ export function useRoutingEditor(
         : state.status;
     if (queue.adopt(queue.snapshot(), incoming, status))
       show(draftFromPolicy(incoming.policy, draftRef.current));
-  }, [incoming, queue, show, state.busy, state.saved, state.status]);
+  }, [incoming, queue, readAt, show, state.busy, state.saved, state.status]);
 
   return {
     draft,

@@ -56,7 +56,7 @@ export function effortUnion(
  * slider to wins; then the one the row already stores for this same pattern,
  * including none (the model's own default); then "high", or the first match's
  * default. With nothing matched there are no levels to check against, so what
- * is chosen or stored stays.
+ * is chosen or stored stays; matches that offer no level are saved with none.
  */
 export function patternEffort(input: {
   readonly matches: readonly GuiAgentModelOption[];
@@ -65,9 +65,10 @@ export function patternEffort(input: {
   readonly stored: TierCandidate | null;
 }): string | null {
   const { matches, chosen, stored } = input;
+  if (matches.length === 0) return chosen ?? stored?.reasoningEffort ?? null;
   const efforts = effortUnion(matches);
   const offered = (effort: string | null): boolean =>
-    efforts.length === 0 || efforts.some((option) => option.id === effort);
+    efforts.some((option) => option.id === effort);
   if (chosen !== null && offered(chosen)) return chosen;
   if (stored !== null) {
     const kept = stored.reasoningEffort;

@@ -351,7 +351,7 @@ function tierRows(args: {
       return {
         ...base,
         unsure: base.unsure || (signedOut && !passed),
-        key: `tier-${String(index)}-${match.model}`,
+        key: `tier-${String(index)}-${match.model}-${match.profileId ?? ""}`,
         name: account === null || passed ? model : `${model} on ${account}`,
         note: passed ? skipped(match.skipLabel) : null,
         kind: passed ? "passed" : "takes",
