@@ -15,6 +15,8 @@ import {
   type LandingComposerActions,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import {
   __resetTabNavigationHydrationForTesting,
   tabNavigationController,
@@ -50,7 +52,13 @@ import {
   resetDoorbellHosts,
 } from "@/providers/__tests__/cloud-recovery-doorbell-test-support";
 import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostFatalError } from "@traycer-clients/shared/host-transport/ws-rpc-client";
+import {
+  TEAM_MEMBERSHIP_REQUIRED,
+  TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+} from "@traycer-clients/shared/host-transport/local-open-auth";
 import {
   readStagedWorktreeIntent,
   stagedWorktreeIntentRevision,
@@ -337,6 +345,16 @@ function loseFirstAnswer() {
     );
   });
   return () => savedAtDispatch;
+}
+
+function retryFailure(message: string): HostRpcError {
+  return new HostRpcError({
+    code: "RPC_ERROR",
+    message,
+    requestId: "req-retry",
+    method: "epic.create",
+    fatalDetails: null,
+  });
 }
 
 function pick(path: string): WorktreeIntent {
@@ -1338,6 +1356,99 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(landingMocks.navigate).toHaveBeenCalledTimes(
         shown === "the sent draft" ? 1 : 0,
       );
+    },
+  );
+
+  it.each([
+    {
+      reply: "no computer to ask",
+      failure: () =>
+        retryFailure(
+          `Host '${TEST_HOST_ID}' does not expose a WebSocket endpoint`,
+        ),
+      shown: ["Couldn’t confirm task creation. Retry to check."],
+    },
+    {
+      reply: "a computer of a team this person has left",
+      failure: () =>
+        hostFatalError(
+          {
+            kind: "fatalError",
+            details: {
+              code: TEAM_MEMBERSHIP_REQUIRED,
+              reason: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          "req-retry",
+          "epic.create",
+          "beforeRequest",
+        ),
+      shown: [
+        TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+    {
+      reply: "a computer that needs an update",
+      failure: () =>
+        new HostBelowMinimumError({
+          requestId: "req-retry",
+          method: "epic.create",
+        }),
+      shown: [
+        HOST_UPDATE_SKEW_COPY.title,
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+    {
+      reply: "the computer's own refusal",
+      failure: () => {
+        const refusal = retryFailure("The task could not be created");
+        markTargetAnswer(refusal);
+        return refusal;
+      },
+      shown: [
+        "Couldn't create task.",
+        "Couldn’t confirm task creation. Retry to check.",
+      ],
+    },
+  ])(
+    "says the task was not created only when the computer answered Retry: $reply",
+    async ({ failure, shown }) => {
+      recordNegotiatedHostManifest(TEST_HOST_ID, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const draftId = "draft-retry-computer-away";
+      openDraftTab(draftId, SUBMITTED_PROMPT);
+      const { result } = setupActionsHarness(draftId);
+      loseFirstAnswer();
+      pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+      const completed = submitUntilSettled(result.current.actions, draftId);
+      await act(async () => {
+        await completed;
+        await locks.idle();
+      });
+      const row = handoffOf(sentIdsAt(0).epicId);
+      if (row === null) throw new Error("expected the saved opening");
+      vi.mocked(toast).mockClear();
+      vi.mocked(toast.error).mockClear();
+      landingMocks.request.mockRejectedValue(failure());
+
+      await act(async () => {
+        await result.current.actions.retryOpening(row);
+      });
+
+      expect(epicCreateCalls()).toHaveLength(2);
+      expect(
+        [
+          ...vi.mocked(toast).mock.calls,
+          ...vi.mocked(toast.error).mock.calls,
+        ].map(([title]) => title),
+      ).toEqual(shown);
+      expect(handoffOf(row.epicId)?.opening).toEqual(row.opening);
+      expect(result.current.actions.isPending).toBe(false);
     },
   );
 
