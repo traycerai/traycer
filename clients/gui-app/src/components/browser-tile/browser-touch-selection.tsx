@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -765,19 +766,25 @@ function SelectionBar(props: {
         onEscapeKeyDown={props.onEscape}
         onMouseDown={keepFocus}
       >
-        {props.actions.map((action) => (
-          <FocusKeepingButton
-            key={action}
-            ref={undefined}
-            variant={ios ? "on-fill" : "ghost"}
-            size={ios ? "touch" : "touch-pill"}
-            className={ios ? "opacity-100" : undefined}
-            onClick={() => {
-              props.onAction(action);
-            }}
-          >
-            {TOUCH_ACTION_LABELS[props.platform][action]}
-          </FocusKeepingButton>
+        {props.actions.map((action, index) => (
+          <Fragment key={action}>
+            {index > 0 && ios ? (
+              <span
+                aria-hidden
+                className="h-5 w-px shrink-0 self-center bg-border"
+              />
+            ) : null}
+            <FocusKeepingButton
+              ref={undefined}
+              variant="ghost"
+              size={ios ? "touch-callout" : "touch-pill"}
+              onClick={() => {
+                props.onAction(action);
+              }}
+            >
+              {TOUCH_ACTION_LABELS[props.platform][action]}
+            </FocusKeepingButton>
+          </Fragment>
         ))}
       </PopoverContent>
     </Popover>

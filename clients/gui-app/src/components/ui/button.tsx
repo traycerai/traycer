@@ -284,6 +284,10 @@ const buttonVariants = cva(
         // One action inside a phone's floating Material selection pill.
         "touch-pill":
           "h-auto min-h-10 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-1.5 text-ui-sm font-normal whitespace-normal",
+        // One action inside iOS's floating selection capsule: 44px touch
+        // target with rounded-full ends and Safari-proportioned label padding.
+        "touch-callout":
+          "h-auto min-h-11 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-2 text-ui-sm font-normal whitespace-normal",
       },
     },
     defaultVariants: {

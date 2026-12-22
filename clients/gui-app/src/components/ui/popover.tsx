@@ -69,8 +69,8 @@ type PopoverContentProps = React.ComponentProps<
   readonly layout?: keyof typeof POPOVER_CONTENT_LAYOUTS;
   /**
    * `tooltip`: the label tooltips' theme tokens, for click-open path
-   * disclosures. `callout`: iOS's own dark edit callout, which keeps its look
-   * in either theme because it is the phone's control, not the app's.
+   * disclosures. `callout`: iOS's floating selection capsule, frosted over the
+   * page in the active light or dark theme.
    */
   readonly appearance?: "popover" | "tooltip" | "callout";
 };
@@ -138,7 +138,7 @@ function PopoverContent({
           appearance === "tooltip" &&
             "rounded-md bg-foreground text-background shadow-sm ring-0",
           appearance === "callout" &&
-            "rounded-lg bg-black/80 text-white shadow-lg ring-0",
+            "rounded-full bg-popover/95 text-popover-foreground shadow-lg ring-1 ring-foreground/10 supports-backdrop-filter:backdrop-blur-md dark:ring-foreground/15",
           className,
         )}
         onOpenAutoFocus={declineListSearchAutoFocus}
