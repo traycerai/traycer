@@ -309,7 +309,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
       className="max-h-full min-h-0"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
-        <span className="text-ui-xs font-medium tracking-wide text-muted-foreground uppercase">
+        <span className="text-ui-xs font-medium text-muted-foreground">
           Drafts
         </span>
       </div>

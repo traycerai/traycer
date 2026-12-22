@@ -269,7 +269,7 @@ function HostsVirtualRowView(props: {
   switch (item.kind) {
     case "heading":
       return (
-        <div className="flex min-w-0 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs font-semibold tracking-wide text-muted-foreground/80 uppercase">
+        <div className="flex min-w-0 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs font-medium text-muted-foreground">
           <span className="min-w-0 truncate">{item.title}</span>
           {item.countText.length > 0 ? (
             <span className="shrink-0 font-medium normal-case tracking-normal">

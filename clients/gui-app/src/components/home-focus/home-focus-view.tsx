@@ -741,7 +741,7 @@ function HomeFocusSection(props: {
       <div className="flex min-w-0 flex-col gap-0.5 px-3 pt-4 pb-1 text-ui-xs text-muted-foreground">
         <h2
           id={`${props.id}-heading`}
-          className="tracking-[0.08em] uppercase"
+          className="font-medium"
           data-testid={`${props.testId}-heading`}
         >
           {props.title} · {props.count}

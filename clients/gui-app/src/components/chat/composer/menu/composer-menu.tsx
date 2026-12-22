@@ -369,7 +369,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
           className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-1.5"
         >
           <div className="flex min-w-0 shrink items-center gap-1.5">
-            <div className="min-w-0 truncate text-overline font-medium uppercase text-muted-foreground/70">
+            <div className="min-w-0 truncate text-ui-xs font-medium text-muted-foreground">
               {headerLabel}
             </div>
             {fetching && !loading ? (
@@ -557,7 +557,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
     appendedStatus,
   } = props;
   const loadingRow = (
-    <div className="flex items-center gap-2 px-3 py-2 text-ui-xs text-muted-foreground/80">
+    <div className="flex items-center gap-2 px-3 py-2 text-ui-xs text-muted-foreground">
       <AgentSpinningDots
         testId={undefined}
         variant="orbit"
@@ -573,7 +573,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
   // as a legitimately empty catalog.
   if (loadFailed && renderedItems.length === 0) {
     return (
-      <div className="flex items-center justify-between gap-2 px-3 py-2 text-ui-xs text-muted-foreground/80">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 text-ui-xs text-muted-foreground">
         <span className="min-w-0 truncate">{LOAD_FAILED_LABEL}</span>
         <Button
           type="button"
@@ -683,7 +683,7 @@ function emptyRow(emptyLabel: string, centered: boolean): ReactNode {
   return (
     <div
       className={cn(
-        "px-3 py-2 text-ui-xs text-muted-foreground/80",
+        "px-3 py-2 text-ui-xs text-muted-foreground",
         centered ? "text-center" : undefined,
       )}
     >

@@ -49,7 +49,7 @@ export function HomeHero({ workspaceFolders }: HomeHeroProps) {
       <p className="text-ui text-muted-foreground sm:text-title-sm">
         {prompt}
         {projectName !== null ? (
-          <span className="text-muted-foreground/70">
+          <span>
             {" "}
             in <span className="text-foreground">{projectName}</span>
           </span>

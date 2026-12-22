@@ -1272,7 +1272,7 @@
     --tw-prose-body: var(--color-foreground);
     --tw-prose-headings: var(--color-foreground);
     --tw-prose-lead: var(--color-muted-foreground);
-    --tw-prose-links: var(--color-primary);
+    --tw-prose-links: var(--primary-text);
     --tw-prose-bold: var(--color-foreground);
     --tw-prose-counters: var(--color-muted-foreground);
     --tw-prose-bullets: var(--color-muted-foreground);
@@ -1289,7 +1289,7 @@
     --tw-prose-invert-body: var(--color-foreground);
     --tw-prose-invert-headings: var(--color-foreground);
     --tw-prose-invert-lead: var(--color-muted-foreground);
-    --tw-prose-invert-links: var(--color-primary);
+    --tw-prose-invert-links: var(--primary-text);
     --tw-prose-invert-bold: var(--color-foreground);
     --tw-prose-invert-counters: var(--color-muted-foreground);
     --tw-prose-invert-bullets: var(--color-muted-foreground);
@@ -1303,7 +1303,8 @@
     --tw-prose-invert-th-borders: var(--color-border);
     --tw-prose-invert-td-borders: var(--color-border);
 
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   /*
@@ -1315,6 +1316,8 @@
    */
   .traycer-md-shiki > pre,
   .traycer-md-shiki pre.shiki {
+    font-size: inherit !important;
+    line-height: inherit !important;
     background: transparent !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -1467,6 +1470,22 @@ html[data-chips-as-twins]
   overflow-wrap: break-word;
 }
 
+/* A task's checkbox is its marker. */
+.md-prose .contains-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+
+.md-prose .task-list-item {
+  padding-left: 0;
+}
+
+.md-prose .task-list-item > input {
+  margin-inline-end: 0.5em;
+  vertical-align: -0.1em;
+  accent-color: var(--primary);
+}
+
 /* Keep identifier labels intact while letting prose links wrap. */
 .traycer-md-table-wrap a[data-single-token] {
   white-space: nowrap;
@@ -1492,20 +1511,19 @@ html[data-chips-as-twins]
 
 .traycer-md-table-wrap > table {
   width: 100%;
+  margin: 0;
   border-collapse: collapse;
-}
-
-.traycer-md-table-wrap thead {
-  background: var(--traycer-code-header-bg, rgba(127, 127, 127, 0.1));
 }
 
 .traycer-md-th {
   position: sticky;
   top: 0;
   z-index: 10;
-  border-bottom: 1px solid var(--traycer-code-border, rgba(127, 127, 127, 0.3));
-  border-right: 1px solid var(--traycer-code-border, rgba(127, 127, 127, 0.3));
-  background: var(--traycer-code-header-bg, rgba(127, 127, 127, 0.1));
+  background: color-mix(
+    in oklab,
+    var(--color-foreground) 4%,
+    var(--traycer-code-header-bg, transparent)
+  );
   padding: 0.5rem 0.75rem;
   font-size: 0.75rem;
   font-weight: 600;
@@ -1513,8 +1531,13 @@ html[data-chips-as-twins]
 
 .traycer-md-td {
   border-top: 1px solid var(--traycer-code-border, rgba(127, 127, 127, 0.3));
-  border-right: 1px solid var(--traycer-code-border, rgba(127, 127, 127, 0.3));
   padding: 0.5rem 0.75rem;
+  line-height: 1.4;
+}
+
+.traycer-md-th + .traycer-md-th,
+.traycer-md-td + .traycer-md-td {
+  border-left: 1px solid var(--traycer-code-border, rgba(127, 127, 127, 0.3));
 }
 
 :root {
@@ -1545,10 +1568,20 @@ html[data-chips-as-twins]
   --shell-gap: 6px;
 
   --radius: 0.375rem;
+
+  /* The accent as TEXT. Dark fills are too deep to read as text on a dark
+     surface, so there the accent keeps its hue and lifts to a readable
+     lightness; `text-primary` resolves here, fills keep `--primary`. */
+  --primary-text: var(--primary);
 }
 
 :root.dark {
   --press-scrim: #ffffff1a;
+  --primary-text: oklch(from var(--primary) max(l, 0.72) c h);
+}
+
+.theme-base-dark {
+  --primary-text: var(--primary);
 }
 
 /*
@@ -1841,6 +1874,7 @@ html[data-chips-as-twins]
   --color-reasoning-max-accent: var(--reasoning-max-accent);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary: var(--primary);
+  --text-color-primary: var(--primary-text);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
@@ -2241,7 +2275,7 @@ html[data-chips-as-twins]
     font-weight: 400;
   }
   [data-composer-editor] a {
-    color: var(--primary);
+    color: var(--primary-text);
     text-decoration: underline;
   }
   /* Matches the echoed bubble's blockquote treatment (render-profile.tsx

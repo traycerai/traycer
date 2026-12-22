@@ -834,7 +834,7 @@ function HeadPart(props: { readonly text: string }): ReactNode {
       <span aria-hidden className="text-muted-foreground/40">
         ·
       </span>
-      <span className="text-muted-foreground/80">{props.text}</span>
+      <span className="text-muted-foreground">{props.text}</span>
     </>
   );
 }

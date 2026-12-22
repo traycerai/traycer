@@ -2992,7 +2992,7 @@ function WorktreeTaskAssociation(props: {
         </span>
       ))}
       {unresolvedCount > 0 ? (
-        <span className="text-ui-xs text-muted-foreground/70">
+        <span className="text-ui-xs text-muted-foreground">
           Owner unresolved
         </span>
       ) : null}

@@ -136,7 +136,7 @@ export function ComposerSlotApprovalQueue(
     // post-retirement flicker: once an allowed command retires its own card,
     // EVERY judged command puts a row on screen for the ~5 s stage-1 spawn. A
     // five-second muted line saying what the pause is for is good feedback; an
-    // uppercase alert saying the same thing is what makes a working feature
+    // "Approval needed" alert saying the same thing is what makes a working feature
     // feel like it is malfunctioning. The alert returns the instant any row
     // becomes answerable, which this flag already tracks. No timer and no
     // hold: a threshold delay would open a race where a retire arriving during
@@ -165,7 +165,7 @@ export function ComposerSlotApprovalQueue(
             className="size-3.5 shrink-0 text-warning-foreground"
             aria-hidden
           />
-          <span className="select-none font-medium uppercase text-overline text-warning-foreground">
+          <span className="select-none font-medium text-ui-xs text-warning-foreground">
             Approval needed
           </span>
           {showBulk ? (

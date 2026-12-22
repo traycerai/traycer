@@ -122,7 +122,7 @@ export function PrDetailFilesChanged(props: {
   if (props.files.files.length === 0) {
     return (
       <p
-        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground/70"
+        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground"
         data-testid="pr-detail-files-empty"
       >
         No changed files reported.
@@ -246,7 +246,7 @@ export function PrDetailChecks(props: {
   if (props.checks.contexts.length === 0) {
     return (
       <p
-        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground/70"
+        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground"
         data-testid="pr-detail-checks-empty"
       >
         No checks reported for this pull request.
@@ -395,7 +395,7 @@ function PrCheckRow(props: {
         </TooltipWrapper>
       )}
       {context.description !== null && context.description.length > 0 ? (
-        <span className="hidden min-w-0 max-w-[16ch] shrink truncate text-muted-foreground/70 @min-[34rem]:inline">
+        <span className="hidden min-w-0 max-w-[16ch] shrink truncate text-muted-foreground @min-[34rem]:inline">
           {context.description}
         </span>
       ) : null}

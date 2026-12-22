@@ -12,7 +12,7 @@ export function FilterSection(props: {
   return (
     <section className="flex flex-col gap-1">
       <div className="flex items-center justify-between gap-2 px-1">
-        <p className="text-overline font-medium uppercase text-muted-foreground/70">
+        <p className="text-ui-xs font-medium text-muted-foreground">
           {props.label}
         </p>
         {props.trailing}

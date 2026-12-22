@@ -3341,7 +3341,7 @@ describe("<EpicsListPanel />", () => {
   it("keeps the activity timestamp visible when a task has no PR pills", async () => {
     renderPanel("page", "/");
 
-    const updated = await screen.findByText("activity about 2 hours ago");
+    const updated = await screen.findByText(/^Nov 1[45], 2023$/);
     expect(updated.className).not.toContain("group-hover/list-row:opacity-0");
     expect(updated.className).not.toContain(
       "group-focus-within/list-row:opacity-0",

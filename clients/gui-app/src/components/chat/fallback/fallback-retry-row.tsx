@@ -98,9 +98,7 @@ export function FallbackRetryRow({
                 className={undefined}
               />
               <span className="min-w-0">{text.retryingOn}</span>
-              <span className="text-muted-foreground/70">
-                {text.attemptCount}
-              </span>
+              <span>{text.attemptCount}</span>
             </div>
           </div>
         </div>

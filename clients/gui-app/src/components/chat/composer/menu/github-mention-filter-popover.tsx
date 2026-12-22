@@ -425,7 +425,7 @@ function FilterGroup(props: {
 }): ReactNode {
   return (
     <div className="shrink-0 border-b border-border/60 px-3 py-2 last:border-b-0">
-      <div className="mb-1 text-overline font-medium uppercase text-muted-foreground/70">
+      <div className="mb-1 text-ui-xs font-medium text-muted-foreground">
         {props.label}
       </div>
       <RadioGroup

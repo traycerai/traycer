@@ -9,6 +9,7 @@ import type {
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import { formatDistanceToNow } from "date-fns";
 import { displayTitle } from "@/lib/display-title";
+import { formatCompactRelativeTime } from "@/lib/relative-time";
 import { taskOwningTeamId } from "@/lib/epics/team-task-owner";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
@@ -117,11 +118,14 @@ export function historyRowTimeLabel(
   item: HistoryItem,
   sort: HistorySortOption,
 ): string {
-  if (sort === "oldest") return `updated ${item.updatedLabel}`;
-  if (sort === "created-desc") {
-    return `created ${formatUpdatedLabel(item.createdAtMs)}`;
+  const now = Date.now();
+  if (sort === "oldest") {
+    return `updated ${formatCompactRelativeTime(item.updatedAtMs, now)}`;
   }
-  return `activity ${item.recentLabel ?? item.updatedLabel}`;
+  if (sort === "created-desc") {
+    return `created ${formatCompactRelativeTime(item.createdAtMs, now)}`;
+  }
+  return formatCompactRelativeTime(item.recentAtMs ?? item.updatedAtMs, now);
 }
 
 /** The instant {@link historyRowTimeLabel} describes, for compact formatters. */

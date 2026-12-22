@@ -288,7 +288,7 @@ function ConflictAnswers(props: {
         >
           {copy.cancel}
           {escWaits ? (
-            <span className="text-muted-foreground/70"> (esc)</span>
+            <span className="text-muted-foreground"> (esc)</span>
           ) : null}
         </Button>
         {copy.confirm === null ? null : (

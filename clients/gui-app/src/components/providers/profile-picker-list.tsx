@@ -233,7 +233,7 @@ export function ProfilePickerList(props: {
               className="flex items-center gap-2 px-2 pt-2 pb-1"
             >
               <span className="h-px min-w-0 flex-1 bg-border" />
-              <span className="shrink-0 text-overline font-medium tracking-wider text-muted-foreground uppercase">
+              <span className="shrink-0 text-ui-xs font-medium text-muted-foreground">
                 {section}
               </span>
             </div>

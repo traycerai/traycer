@@ -749,7 +749,7 @@ function UsageSummaryPanelBody(props: {
           <UsageStatTiles tiles={statTiles} variant="full" />
           {absentNote === null ? null : (
             <p
-              className="text-ui-xs text-muted-foreground/80"
+              className="text-ui-xs text-muted-foreground"
               data-testid="usage-stat-tiles-absent-note"
             >
               {absentNote}

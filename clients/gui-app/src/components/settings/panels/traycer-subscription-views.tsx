@@ -277,7 +277,7 @@ export function MeterRow({
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center justify-between gap-3 text-ui-sm">
         <span className="text-foreground">{label}</span>
-        <span className="text-ui-xs text-muted-foreground/70">{detail}</span>
+        <span className="text-ui-xs text-muted-foreground">{detail}</span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/15">
         <div

@@ -200,7 +200,7 @@ function ProviderGroupHeader(props: {
       role="presentation"
       className="flex items-center gap-1.5 px-2 pb-1 pt-2"
     >
-      <span className="truncate text-overline font-medium uppercase text-muted-foreground/70">
+      <span className="truncate text-ui-xs font-medium text-muted-foreground">
         {props.label}
       </span>
       {props.hidden ? (

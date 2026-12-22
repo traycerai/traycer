@@ -1361,7 +1361,7 @@ export function CloudModelProvidersSection(props: {
 
       {showConnected ? (
         <section className="flex flex-col gap-2">
-          <h3 className="flex items-center gap-1.5 text-ui-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <h3 className="flex items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
             <span>Connected</span>
             <span>{connected.length}</span>
           </h3>
@@ -1430,7 +1430,7 @@ export function CloudModelProvidersSection(props: {
 
       {showAvailable ? (
         <section className="flex flex-col gap-2">
-          <h3 className="text-ui-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <h3 className="text-ui-xs font-medium text-muted-foreground">
             All providers
           </h3>
           <ul className="divide-y divide-border/60 rounded-lg border border-border/60">

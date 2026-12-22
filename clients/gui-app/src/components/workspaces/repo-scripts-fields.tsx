@@ -112,7 +112,7 @@ function ScriptField(props: {
               }
               aria-label={`${label} (${tab.label})`}
               aria-describedby={descriptionId}
-              className="field-sizing-fixed resize-y px-3 py-3 leading-relaxed placeholder:text-muted-foreground/50 focus-visible:ring-inset"
+              className="field-sizing-fixed resize-y px-3 py-3 leading-relaxed placeholder:text-muted-foreground focus-visible:ring-inset"
               onChange={(event) =>
                 onChange({ ...form, [tab.key]: event.target.value })
               }

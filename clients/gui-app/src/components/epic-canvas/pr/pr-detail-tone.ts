@@ -27,7 +27,7 @@ export const PR_TONE_TEXT_CLASS: Record<PrChecksDotTone, string> = {
   ok: "text-success-foreground",
   fail: "text-destructive",
   pending: "text-warning-foreground",
-  none: "text-muted-foreground/60",
+  none: "text-muted-foreground",
 };
 
 /** Solid fill for a tone - meters, dots, segment bars. */

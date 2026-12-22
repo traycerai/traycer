@@ -51,7 +51,7 @@ export function PrDetailFilesTab(props: {
         />
       }
       footer={
-        <p className="px-1 text-ui-xs text-muted-foreground/70">
+        <p className="px-1 text-ui-xs text-muted-foreground">
           The diff is read from your local checkout of this branch.{" "}
           {props.core.prUrl !== null ? (
             <PrFilesGitHubFooterLink href={`${props.core.prUrl}/files`} />

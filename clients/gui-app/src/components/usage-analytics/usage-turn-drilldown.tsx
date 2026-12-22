@@ -41,7 +41,7 @@ export function UsageTurnDrilldown(props: UsageTurnDrilldownProps): ReactNode {
       </ul>
       {props.truncated ? (
         <p
-          className="text-ui-xs text-muted-foreground/80"
+          className="text-ui-xs text-muted-foreground"
           data-testid="usage-turn-drilldown-truncated-note"
         >
           Showing the newest {props.rows.length} turns — older turns are not

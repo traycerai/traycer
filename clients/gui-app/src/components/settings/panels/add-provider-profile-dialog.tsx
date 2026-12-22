@@ -1432,7 +1432,7 @@ export function AddProfileIdentityStep({
   return (
     <div className="flex flex-col gap-3">
       <div className="rounded-md border border-border/60 bg-foreground/3 p-3">
-        <div className="text-ui-xs font-medium uppercase text-muted-foreground">
+        <div className="text-ui-xs font-medium text-muted-foreground">
           Signed in as
         </div>
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-ui-sm">

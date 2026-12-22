@@ -17,8 +17,8 @@ export function segmentStepLabel(step: {
 export const STATUS_ICON_TONE: Record<SegmentTodoItem["status"], string> = {
   completed: "text-primary",
   in_progress: "text-primary",
-  pending: "text-muted-foreground/60",
-  cancelled: "text-muted-foreground/60",
+  pending: "text-muted-foreground/70",
+  cancelled: "text-muted-foreground/70",
 };
 
 export const STATUS_TEXT_TONE: Record<SegmentTodoItem["status"], string> = {

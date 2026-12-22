@@ -81,7 +81,7 @@ export function HistoryScopedResults(props: {
         <div
           ref={rowsScopeRef}
           data-history-scroll=""
-          className="min-h-0 flex-1 overflow-y-auto [--history-header-clearance:max(var(--history-tasks-header-height,3rem),var(--history-messages-header-height,3rem))] [&_[data-history-row-target]]:scroll-my-(--history-header-clearance) [&_[data-chat-search-nav]]:scroll-my-(--history-header-clearance)"
+          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%)] [--history-header-clearance:max(var(--history-tasks-header-height,3rem),var(--history-messages-header-height,3rem))] [&_[data-history-row-target]]:scroll-my-(--history-header-clearance) [&_[data-chat-search-nav]]:scroll-my-(--history-header-clearance)"
         >
           <p role="status" className="sr-only">
             {scope !== "messages"

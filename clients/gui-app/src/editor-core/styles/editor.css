@@ -17,6 +17,7 @@
  */
 
 .tc-editor-surface {
+  container: tc-editor / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -175,6 +176,22 @@
  *   `class="prose prose-sm sm:prose-base dark:prose-invert md-prose tc-editor-prose"`.
  */
 
+/* A pane too narrow for a full-size heading's longest word steps the headings
+   down, and hyphenates what still does not fit, rather than breaking words. */
+@container tc-editor (max-width: 16rem) {
+  .tc-editor-prose {
+    hyphens: auto;
+  }
+
+  .tc-editor-prose h1 {
+    font-size: 1.375em;
+  }
+
+  .tc-editor-prose h2 {
+    font-size: 1.2em;
+  }
+}
+
 .tc-editor-prose ul[data-type="taskList"] {
   list-style: none;
   padding-left: 0;
@@ -254,7 +271,7 @@
 }
 
 .tc-editor-prose a[data-link-href] {
-  color: var(--color-primary);
+  color: var(--primary-text);
   text-decoration-line: underline;
   text-decoration-color: color-mix(
     in oklab,
@@ -803,7 +820,6 @@
 [data-composer-editor] .is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   color: var(--color-muted-foreground, hsl(0 0% 45%));
-  opacity: 0.6;
   pointer-events: none;
   height: 0;
   float: left;
@@ -820,7 +836,6 @@
 .tc-editor-prose .is-empty:not(.is-editor-empty)::before {
   content: attr(data-placeholder);
   color: var(--color-muted-foreground, hsl(0 0% 45%));
-  opacity: 0.6;
   pointer-events: none;
   height: 0;
   float: left;

@@ -13,10 +13,10 @@ export function ChatEmptyState() {
         <ChatIcon className="size-4" aria-hidden />
       </div>
       <div className="space-y-1">
-        <p className="text-ui-sm font-medium text-muted-foreground/60">
+        <p className="text-ui-sm font-medium text-foreground">
           Start the conversation
         </p>
-        <p className="text-ui-sm leading-6 text-muted-foreground/50">
+        <p className="text-ui-sm leading-6 text-muted-foreground">
           Send a message to get started.
         </p>
       </div>

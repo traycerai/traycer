@@ -45,7 +45,7 @@ export function TaskListHeader(props: {
       >
         {/* Inset as a row's title is, so the label lines up with the names. */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 ps-2">
-          <span className="truncate text-ui-xs font-normal tracking-wide text-muted-foreground uppercase">
+          <span className="truncate text-ui-xs font-medium text-muted-foreground">
             Tasks
           </span>
           <span

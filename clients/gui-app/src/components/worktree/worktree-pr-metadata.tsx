@@ -422,7 +422,7 @@ export function OwnerWorkspaceMetadataContent(props: {
             <GitBranch className="mt-0.5 size-3 shrink-0" aria-hidden />
             <span className="break-words">{item.branch ?? "No branch"}</span>
           </span>
-          <span className="flex items-start gap-1.5 text-ui-xs text-muted-foreground/70">
+          <span className="flex items-start gap-1.5 text-ui-xs text-muted-foreground">
             <FolderGit2 className="mt-0.5 size-3 shrink-0" aria-hidden />
             <span className="break-all">{item.runPath}</span>
           </span>

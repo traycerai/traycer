@@ -85,7 +85,7 @@ export function UsageCostFigure(props: UsageCostFigureProps): ReactNode {
       )}
       {footnote === null ? null : (
         <p
-          className="text-ui-xs text-muted-foreground/80"
+          className="text-ui-xs text-muted-foreground"
           data-testid="usage-cost-footnote"
         >
           {footnote}
@@ -93,7 +93,7 @@ export function UsageCostFigure(props: UsageCostFigureProps): ReactNode {
       )}
       {scopeNote === null ? null : (
         <p
-          className="text-ui-xs text-muted-foreground/80"
+          className="text-ui-xs text-muted-foreground"
           data-testid="usage-served-by-local-note"
         >
           {scopeNote}

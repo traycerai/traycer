@@ -46,10 +46,8 @@ export function GitRootsUnavailable(props: {
       <div className="flex flex-col items-center gap-2 text-muted-foreground">
         <TriangleAlert className="size-8 text-warning/70" aria-hidden />
         <div className="space-y-1">
-          <p className="text-ui-sm text-muted-foreground/70">
-            Git folders unavailable
-          </p>
-          <p className="text-ui-xs text-muted-foreground/50">
+          <p className="text-ui-sm text-foreground">Git folders unavailable</p>
+          <p className="text-ui-xs text-muted-foreground">
             None of the folders in this agent could be read. They may have been
             moved or deleted.
           </p>

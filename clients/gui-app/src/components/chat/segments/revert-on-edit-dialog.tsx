@@ -113,7 +113,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
               onOpenChange(false);
             }}
           >
-            Cancel <span className="text-muted-foreground/70">(esc)</span>
+            Cancel <span className="text-muted-foreground">(esc)</span>
           </Button>
           <Button
             type="button"

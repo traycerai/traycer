@@ -497,7 +497,7 @@ function UnavailableState(props: {
             ? copy?.headline
             : "Comments couldn't be loaded."}
         </p>
-        <p className="text-ui-xs text-muted-foreground/80">
+        <p className="text-ui-xs text-muted-foreground">
           {props.commentsUnavailable
             ? copy?.detail
             : "This doesn't mean there are none."}

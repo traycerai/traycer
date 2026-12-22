@@ -209,7 +209,7 @@ function EnvironmentGroup(
   return (
     <>
       <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-1 px-3">
-        <h2 className="font-semibold text-ui-xs tracking-wide text-muted-foreground/70 uppercase">
+        <h2 className="font-medium text-ui-xs text-muted-foreground">
           {props.label}
         </h2>
         {mobile ? null : directory}

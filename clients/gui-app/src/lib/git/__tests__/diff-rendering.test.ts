@@ -41,7 +41,7 @@ describe("resolveDiffThemeName", () => {
     expect(resolveDiffThemeName("dark")).toBe("pierre-dark");
   });
 
-  it('returns "pierre-light" for light theme', () => {
-    expect(resolveDiffThemeName("light")).toBe("pierre-light");
+  it('returns "github-light-default" for light theme', () => {
+    expect(resolveDiffThemeName("light")).toBe("github-light-default");
   });
 });

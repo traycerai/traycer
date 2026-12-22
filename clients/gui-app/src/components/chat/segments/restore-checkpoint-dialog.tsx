@@ -142,7 +142,7 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
 
           {hasLaterOverlappingChanges ? (
             <p
-              className="text-ui-xs leading-relaxed text-muted-foreground/90"
+              className="text-ui-xs leading-relaxed text-muted-foreground"
               data-testid="restore-cumulative-note"
             >
               Files modified again in later turns will be reverted to their
@@ -238,7 +238,7 @@ function RestoreSummaryCopy(props: {
       Restoring{" "}
       <strong className="font-semibold text-foreground">{undoableCount}</strong>{" "}
       of {undoableCount + skippedCount} files.{" "}
-      <span className="text-muted-foreground/80">
+      <span className="text-muted-foreground">
         {skippedCount} cannot be undone.
       </span>
     </>
@@ -341,7 +341,7 @@ function RestoreFileRow(props: {
     <div
       className={cn(
         "flex min-w-0 items-center gap-2.5 border-t border-border/40 px-3 py-1.5 first:border-t-0",
-        entry.undoable ? null : "text-muted-foreground/70",
+        entry.undoable ? null : "text-muted-foreground",
       )}
     >
       <OperationDot operation={entry.operation} />
@@ -392,7 +392,7 @@ function RestoreArtifactFolderRow(props: {
     <div
       className={cn(
         "flex min-w-0 items-center gap-2.5 border-t border-border/40 px-3 py-1.5 first:border-t-0",
-        anyUndoable ? null : "text-muted-foreground/70",
+        anyUndoable ? null : "text-muted-foreground",
       )}
     >
       <OperationDot operation={bundle.operation} />
@@ -417,7 +417,7 @@ function RestoreArtifactFolderRow(props: {
         .map((member) => (
           <div
             key={member.item.filePath}
-            className="flex min-w-0 items-center gap-2.5 border-t border-border/40 py-1.5 pr-3 pl-8 text-muted-foreground/70"
+            className="flex min-w-0 items-center gap-2.5 border-t border-border/40 py-1.5 pr-3 pl-8 text-muted-foreground"
           >
             <FilePathTooltip content={member.item.filePath} side="bottom">
               <StartTruncatedText className="min-w-0 flex-1 font-mono text-code-xs">

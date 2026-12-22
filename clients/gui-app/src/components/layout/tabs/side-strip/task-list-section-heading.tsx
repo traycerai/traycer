@@ -67,7 +67,7 @@ export function TaskListSectionHeading(props: {
             word === null ? null : (
               <p
                 data-testid="task-list-section-host-word"
-                className="truncate text-ui-xs leading-tight text-muted-foreground/70"
+                className="truncate text-ui-xs leading-tight text-muted-foreground"
               >
                 {word}
               </p>

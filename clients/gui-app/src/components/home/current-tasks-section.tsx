@@ -189,7 +189,7 @@ export function CurrentTasksSection(): ReactNode {
           <div className="mb-3 flex shrink-0 items-center justify-between gap-3 px-1">
             <h2
               id={headingId}
-              className="text-overline font-semibold uppercase tracking-[0.06em] text-muted-foreground"
+              className="text-ui-xs font-medium text-muted-foreground"
             >
               Current tasks
             </h2>
@@ -295,10 +295,10 @@ function CurrentTaskGroup(props: {
     >
       <h3
         id={headingId}
-        className="mb-1 flex items-baseline gap-2 px-2.5 text-overline font-semibold uppercase tracking-[0.06em] text-muted-foreground"
+        className="mb-1 flex items-baseline gap-2 px-2.5 text-ui-xs font-medium text-muted-foreground"
       >
         {props.title}
-        <span className="text-micro font-normal tracking-normal tabular-nums opacity-80">
+        <span className="text-micro font-normal tracking-normal tabular-nums">
           {props.items.length}
         </span>
       </h3>

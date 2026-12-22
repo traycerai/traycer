@@ -356,7 +356,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
         ) : (
           <LastCommentPreview comment={lastComment} />
         )}
-        <p className="mt-2 text-overline uppercase text-muted-foreground">
+        <p className="mt-2 text-ui-xs font-medium text-muted-foreground">
           {thread.comments.length} comment
           {thread.comments.length === 1 ? "" : "s"} · click to open
         </p>

@@ -35,7 +35,7 @@ export function ProviderAuthLine({
 
   if (state.authPending) {
     return (
-      <p className="mt-0.5 flex items-center gap-1.5 text-ui-xs text-muted-foreground/80">
+      <p className="mt-0.5 flex items-center gap-1.5 text-ui-xs text-muted-foreground">
         <MutedAgentSpinner />
         Checking account
       </p>
@@ -45,7 +45,7 @@ export function ProviderAuthLine({
   if (auth.status === "authenticated") {
     if (auth.label === null) return null;
     const line = (
-      <p className="mt-0.5 min-w-0 truncate text-ui-xs text-muted-foreground/80">
+      <p className="mt-0.5 min-w-0 truncate text-ui-xs text-muted-foreground">
         {auth.label}
       </p>
     );
@@ -63,7 +63,7 @@ export function ProviderAuthLine({
 
   if (auth.status === "configured") {
     return (
-      <p className="mt-0.5 text-ui-xs text-muted-foreground/80">
+      <p className="mt-0.5 text-ui-xs text-muted-foreground">
         Configured, not verified
       </p>
     );
@@ -77,7 +77,7 @@ export function ProviderAuthLine({
         sideOffset={6}
         align="start"
       >
-        <p className="mt-0.5 text-ui-xs text-muted-foreground/80">
+        <p className="mt-0.5 text-ui-xs text-muted-foreground">
           Could not check account status
         </p>
       </TooltipWrapper>
@@ -86,7 +86,7 @@ export function ProviderAuthLine({
 
   if (auth.status === "unauthenticated") {
     return (
-      <p className="mt-0.5 text-ui-xs text-muted-foreground/80">
+      <p className="mt-0.5 text-ui-xs text-muted-foreground">
         Not authenticated
       </p>
     );
@@ -94,12 +94,12 @@ export function ProviderAuthLine({
 
   if (state.apiKey.configured) {
     return (
-      <p className="mt-0.5 text-ui-xs text-muted-foreground/80">API key set</p>
+      <p className="mt-0.5 text-ui-xs text-muted-foreground">API key set</p>
     );
   }
 
   return (
-    <p className="mt-0.5 text-ui-xs text-muted-foreground/80">
+    <p className="mt-0.5 text-ui-xs text-muted-foreground">
       Account status unavailable
     </p>
   );

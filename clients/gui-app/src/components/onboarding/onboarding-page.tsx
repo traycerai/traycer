@@ -74,10 +74,7 @@ import {
   useSessionImportRun,
 } from "@/stores/session-import/session-import-run-store";
 import { cn } from "@/lib/utils";
-import {
-  WINDOW_LEADING_INSET_CLASS,
-  WINDOW_TRAILING_INSET_CLASS,
-} from "@/components/layout/header/title-bar-drag";
+import { useDesktopMenuBarActive } from "@/components/layout/header/use-desktop-menu-bar-active";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import "@/styles/auth-arrival.css";
 import "./onboarding.css";
@@ -748,12 +745,14 @@ function TourHeader(props: {
     onBack,
     onSkip,
   } = props;
+  const menuBarActive = useDesktopMenuBarActive();
   return (
     <header
       className={cn(
-        "onboarding-header flex shrink-0 items-center justify-between gap-4 px-[var(--onboarding-header-gutter)]",
-        WINDOW_LEADING_INSET_CLASS,
-        WINDOW_TRAILING_INSET_CLASS,
+        "onboarding-header flex shrink-0 items-center justify-between gap-4 px-[var(--onboarding-header-inset)] wco:pl-[max(var(--window-leading-inset),var(--onboarding-header-inset))]",
+        // The menu bar above holds the window controls where there is one.
+        !menuBarActive &&
+          "wco:pr-[max(var(--onboarding-header-inset),calc(100vw-env(titlebar-area-x,0px)-env(titlebar-area-width,100vw)+12px))]",
       )}
     >
       {phone ? (

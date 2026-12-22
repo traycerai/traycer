@@ -55,8 +55,8 @@ export function NoChangesInWorktree(props: NoChangesInWorktreeProps) {
       <div className="flex flex-col items-center gap-2 text-muted-foreground">
         <GitBranch className="size-8 text-muted-foreground/45" />
         <div className="space-y-1">
-          <p className="text-ui-sm text-muted-foreground/60">No changes</p>
-          <p className="text-ui-xs text-muted-foreground/50">
+          <p className="text-ui-sm text-foreground">No changes</p>
+          <p className="text-ui-xs text-muted-foreground">
             Last updated {timeSince}
           </p>
         </div>

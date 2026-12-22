@@ -247,7 +247,7 @@ export function PrRow(props: {
           ) : null}
           <PrRowBadges item={item} />
           {titleText !== null ? <PrRowTitle title={titleText} /> : null}
-          <p className="flex min-w-0 items-center gap-1 font-mono text-ui-xs text-muted-foreground/80">
+          <p className="flex min-w-0 items-center gap-1 font-mono text-ui-xs text-muted-foreground">
             <GitBranch className="size-3 shrink-0" aria-hidden />
             <span className="min-w-0 truncate">
               {formatPrBaseFromHead(item)}
@@ -355,7 +355,7 @@ function PrRowBadges(props: { readonly item: PrLightItem }): ReactNode {
           </Badge>
         )}
       </div>
-      <span className="flex shrink-0 items-center gap-2 pt-0.5 text-ui-xs text-muted-foreground/70">
+      <span className="flex shrink-0 items-center gap-2 pt-0.5 text-ui-xs text-muted-foreground">
         {props.item.liveness === "cache-only" ? (
           <span
             className="rounded-full border border-border/60 px-1.5"

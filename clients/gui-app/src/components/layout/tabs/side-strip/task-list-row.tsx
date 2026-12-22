@@ -380,7 +380,7 @@ function useRowCard(): {
 
 /**
  * The tab element's trailing edge: the agent meter, then the row's mark (its
- * pills, or the selected row's words, or a time), which yield to the close
+ * pills or a time), which yield to the close
  * while the row is hovered or focused, or the leader badge in their place.
  * The close lies over the cell's end and takes no room of its own.
  *
@@ -665,8 +665,9 @@ function hasLiveAgents(agents: SideTabLiveAgents): boolean {
 
 /**
  * A row's trailing state: its marks (the agent meter, the Needs you ping,
- * the Failed ping, together), or with none of them its time, or "draft";
- * the selected row says its idle words in place of the time.
+ * the Failed ping, together), or with none of them its time, or "draft".
+ * The selected row shows the same time, and describes itself by its idle
+ * words.
  */
 function RowState(props: {
   /** The id the drawer's card opener is described by. */
@@ -692,32 +693,26 @@ function RowState(props: {
   }
   // The meter beside it says what a live task does.
   if (hasLiveAgents(props.agents)) return <span id={props.contentId} hidden />;
-  if (props.selected && props.draftId === null) {
-    return (
-      <span
-        id={props.contentId}
-        className="text-ui-xs whitespace-nowrap text-muted-foreground"
-      >
-        {props.idleLine}
-      </span>
-    );
-  }
-  // A draft or a time says nothing more about the task: the drawer's opener
-  // is described by an empty target rather than an id nothing holds.
-  const empty = <span id={props.contentId} hidden />;
+  // The words behind the time, for the drawer's opener: a row with none is
+  // described by an empty target rather than an id nothing holds.
+  const words = (
+    <span id={props.contentId} hidden>
+      {props.selected && props.draftId === null ? props.idleLine : null}
+    </span>
+  );
   if (props.draftId !== null) {
     return (
       <>
         <DraftMark draftId={props.draftId} />
-        {empty}
+        {words}
       </>
     );
   }
-  if (!knownTime(props.recentAt)) return empty;
+  if (!knownTime(props.recentAt)) return words;
   return (
     <>
       <TaskListWhen at={props.recentAt} />
-      {empty}
+      {words}
     </>
   );
 }

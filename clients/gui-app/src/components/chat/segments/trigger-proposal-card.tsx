@@ -122,7 +122,7 @@ export function TriggerProposalCard(props: {
       data-mobile-shell-touch-scope=""
       className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
     >
-      <div className="flex items-center gap-1.5 text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase">
+      <div className="flex items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
         <Zap aria-hidden className="size-3.5" /> Add trigger
       </div>
       {details}

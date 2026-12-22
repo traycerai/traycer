@@ -433,7 +433,7 @@ function OptionNumberBadge(props: { index: number }) {
   return (
     <span
       aria-hidden
-      className="pointer-events-none relative z-10 ml-auto hidden size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70 @[15rem]/interview-options:inline-flex"
+      className="pointer-events-none relative z-10 ml-auto hidden size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground @[15rem]/interview-options:inline-flex"
     >
       {props.index}
     </span>

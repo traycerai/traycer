@@ -73,7 +73,7 @@ export function InterviewChoiceGlyph(props: {
   readonly selected: boolean;
 }) {
   const kind = props.multiSelect ? "checkbox" : "radio";
-  let fill = "border-input bg-background/60";
+  let fill = "border-muted-foreground bg-background/60";
   let indicator: ReactNode = null;
   if (props.selected && props.multiSelect) {
     fill = "border-primary bg-primary text-primary-foreground";
@@ -385,7 +385,7 @@ function OptionBadge(props: {
   return (
     <span
       aria-hidden
-      className="inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70"
+      className="inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground"
     >
       {props.index}
     </span>

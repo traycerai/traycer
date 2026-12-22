@@ -33,7 +33,7 @@ export function PanelListHeading(props: {
 }
 
 /**
- * A section's uppercase label and its count, with the section's add button
+ * A section's label and its count, with the section's add button
  * right after the count and any other controls at the far end. A zero is
  * not a count while the task's records have not answered.
  */
@@ -47,7 +47,7 @@ export function PanelGroupHeading(props: {
   const loaded = useEpicSnapshotLoaded();
   const count = props.count === 0 && !loaded ? null : props.count;
   return (
-    <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
+    <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs font-medium text-muted-foreground">
       {props.lead ?? null}
       <span className="truncate">{props.label}</span>
       {count === null ? null : (

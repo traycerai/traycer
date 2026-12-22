@@ -71,12 +71,12 @@ export function GitHostUnreachable(props: {
       <div className="flex flex-col items-center gap-2 text-muted-foreground">
         <Unplug className="size-8 text-warning/70" aria-hidden />
         <div className="space-y-1">
-          <p className="text-ui-sm text-muted-foreground/70">
+          <p className="text-ui-sm text-foreground">
             {props.hostName === null
               ? "Can't reach this host"
               : `Can't reach ${props.hostName}`}
           </p>
-          <p className="text-ui-xs text-muted-foreground/50">
+          <p className="text-ui-xs text-muted-foreground">
             This panel is pointed at a host that isn't responding, so its
             folders couldn't be loaded. Pick another host above, or try again.
           </p>

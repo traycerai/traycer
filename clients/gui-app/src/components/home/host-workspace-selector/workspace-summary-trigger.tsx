@@ -70,10 +70,10 @@ export function WorkspaceSummaryTrigger(
       data-testid="workspace-summary-trigger"
       aria-disabled={readOnly && items.length === 0 ? true : undefined}
       className={cn(
-        "inline-flex min-w-0 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-ui-sm text-muted-foreground opacity-70 transition-[background-color,opacity] hover:bg-accent/50 hover:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:opacity-60",
+        "inline-flex min-w-0 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-ui-sm text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
         readOnly &&
           items.length === 0 &&
-          "cursor-default hover:bg-transparent hover:opacity-70",
+          "cursor-default hover:bg-transparent hover:text-muted-foreground",
         className,
       )}
       {...rest}
@@ -211,7 +211,7 @@ function ReadOnlyNote(props: { readonly note: string | undefined }) {
 
 function SummaryEmptyState(props: { readonly bindingResolved: boolean }) {
   if (props.bindingResolved) {
-    return <span className="text-current/70">No folder attached</span>;
+    return <span>No folder attached</span>;
   }
   return (
     <>
@@ -220,7 +220,7 @@ function SummaryEmptyState(props: { readonly bindingResolved: boolean }) {
         testId={undefined}
         variant="dots"
       />
-      <span className="text-current/70">Linking folder…</span>
+      <span>Linking folder…</span>
     </>
   );
 }

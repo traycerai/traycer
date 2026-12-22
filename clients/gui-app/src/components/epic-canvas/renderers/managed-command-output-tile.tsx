@@ -786,7 +786,7 @@ function ManagedOutputTimeline(props: {
           </div>
         ) : null}
         {reachedStart && lines.length > 0 ? (
-          <p className="py-1 text-center text-muted-foreground/60">
+          <p className="py-1 text-center text-muted-foreground">
             Start of the retained log
           </p>
         ) : null}
@@ -1068,7 +1068,7 @@ const OutputRow = memo(function OutputRow(props: {
     >
       <span
         data-testid={`managed-command-output-time-${line.seq}`}
-        className="shrink-0 tabular-nums text-muted-foreground/60"
+        className="shrink-0 tabular-nums text-muted-foreground"
       >
         {formatLineTime(line.atMs)}
       </span>

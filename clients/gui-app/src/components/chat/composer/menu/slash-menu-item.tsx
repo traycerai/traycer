@@ -17,7 +17,7 @@ export function SlashMenuItem(props: SlashMenuItemProps) {
         {trigger}
         {command.name}
       </span>
-      <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground/70">
+      <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
         {command.description}
         {argHint.length > 0 ? (
           <span className="ml-1 font-mono text-code-xs">{argHint}</span>

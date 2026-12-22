@@ -443,10 +443,10 @@ function PrRepoGroupSection(props: {
         aria-label={`${collapsed ? "Expand" : "Collapse"} ${label}`}
         disabled={props.forcedOpen}
         onClick={handleToggle}
-        // Reads as a section label rather than a row: uppercase + tracking put
+        // Reads as a section label rather than a row: small and muted puts
         // it in a different register from the PR titles below it, so the two
         // are never scanned as the same kind of thing.
-        className="flex w-full min-w-0 items-center gap-1.5 px-3 py-1 text-left text-ui-xs font-medium tracking-wide text-muted-foreground uppercase transition-colors enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="flex w-full min-w-0 items-center gap-1.5 px-3 py-1 text-left text-ui-xs font-medium text-muted-foreground transition-colors enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none"
         data-testid="pr-repo-group-header"
       >
         <ChevronRight
@@ -758,10 +758,10 @@ function PrHostUpdateRequired(): ReactNode {
     >
       <AlertCircle className="size-8 text-muted-foreground/45" aria-hidden />
       <div className="space-y-1">
-        <p className="text-ui-sm text-muted-foreground/70">
+        <p className="text-ui-sm text-foreground">
           Update required to view pull requests
         </p>
-        <p className="text-ui-xs text-muted-foreground/50">
+        <p className="text-ui-xs text-muted-foreground">
           This host does not advertise the PR list stream yet. Update Traycer
           Host to enable the Pull Requests panel.
         </p>

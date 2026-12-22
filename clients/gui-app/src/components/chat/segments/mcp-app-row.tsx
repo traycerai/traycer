@@ -1023,7 +1023,7 @@ function AppApprovalCard(props: {
           className="size-3.5 shrink-0 text-warning-foreground"
           aria-hidden
         />
-        <span className="shrink-0 select-none whitespace-nowrap font-medium uppercase text-overline text-warning-foreground">
+        <span className="shrink-0 select-none whitespace-nowrap font-medium text-ui-xs text-warning-foreground">
           Approval needed
         </span>
         <TooltipWrapper

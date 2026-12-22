@@ -346,7 +346,7 @@ function DrawerSection(props: {
 }) {
   return (
     <section className="flex flex-col gap-3" aria-label={props.title}>
-      <h3 className="text-ui-xs font-medium tracking-wide text-muted-foreground uppercase">
+      <h3 className="text-ui-xs font-medium text-muted-foreground">
         {props.title}
       </h3>
       {props.children}

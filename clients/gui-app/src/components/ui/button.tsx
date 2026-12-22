@@ -154,7 +154,7 @@ const buttonVariants = cva(
           "border-primary/40 bg-primary/10 text-foreground hover:bg-primary/15 active:press-scrim aria-expanded:bg-primary/20",
         // Clickable overline heading; the focus/hover affordance stays a button.
         "section-label":
-          "text-overline font-semibold tracking-wide text-muted-foreground uppercase hover:bg-foreground/5 hover:text-foreground active:press-scrim",
+          "text-ui-xs font-medium text-muted-foreground hover:bg-foreground/5 hover:text-foreground active:press-scrim",
         // The one variant with no scrim: a link has no box to tint, so a
         // rectangle blooming behind the text reads as a rendering fault rather
         // than a press. The underline it already uses for hover is the feedback.
@@ -182,7 +182,7 @@ const buttonVariants = cva(
         // round at rest, a pill while the words show. No gap, because the
         // words' own margin opens the space and animates with them.
         "icon-pill": "h-6 gap-0 rounded-full px-1.25",
-        sm: "h-7 gap-1 rounded-sm px-2.5 text-ui-sm in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+        sm: "h-7 gap-1 rounded-md px-2.5 text-ui-sm has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         // No box at all: a control that sits INSIDE a line of text (a `link`
         // variant inside a sentence, the inline "Report issue" action). Every
@@ -206,7 +206,7 @@ const buttonVariants = cva(
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
-        "icon-sm": "size-7 rounded-sm in-data-[slot=button-group]:rounded-md",
+        "icon-sm": "size-7 rounded-md",
         // `icon-xs` in a tree row a finger uses: the 24px box stays, and its
         // hit area reaches 6px to each side, the room it has beside the row's
         // other control, and 1px above and below, short of the row's edges:
@@ -218,7 +218,7 @@ const buttonVariants = cva(
         // Keep the compact glyph while giving mobile and coarse-pointer
         // actions a full 44px interactive target.
         "icon-sm-touch":
-          "size-7 rounded-sm max-md:min-h-[44px] max-md:min-w-[44px] pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] in-data-[slot=button-group]:rounded-md",
+          "size-7 rounded-md max-md:min-h-[44px] max-md:min-w-[44px] pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]",
         "icon-lg": "size-9",
         // `icon-sm`'s glyph in a box a finger can find: the phone header's
         // hamburger, where a near miss used to land on the title beside it.

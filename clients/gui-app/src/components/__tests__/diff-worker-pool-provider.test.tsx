@@ -26,7 +26,7 @@ import {
 } from "@/stores/replica-memory/retention-profile";
 
 interface RenderOptionsArg {
-  readonly theme: "pierre-light" | "pierre-dark";
+  readonly theme: "github-light-default" | "pierre-dark";
   readonly useTokenTransformer: boolean;
 }
 
@@ -176,7 +176,7 @@ describe("DiffWorkerPoolProvider", () => {
     expect(options.poolOptions.poolSize).toBeGreaterThanOrEqual(2);
     expect(options.poolOptions.poolSize).toBeLessThanOrEqual(3);
     expect(options.highlighterOptions).toEqual({
-      theme: "pierre-light",
+      theme: "github-light-default",
       useTokenTransformer: true,
     });
   });
@@ -200,7 +200,7 @@ describe("DiffWorkerPoolProvider", () => {
     });
 
     expect(manager.setRenderOptions).toHaveBeenCalledWith({
-      theme: "pierre-light",
+      theme: "github-light-default",
       useTokenTransformer: true,
     });
   });

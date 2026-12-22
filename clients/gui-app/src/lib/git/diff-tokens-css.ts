@@ -2,7 +2,7 @@
 export const DIFF_PANEL_UNSAFE_CSS = `
   :host, [data-diffs-host] {
     --diffs-font-family: var(--font-mono);
-    --diffs-font-size: var(--code-font-size, 13px);
+    --diffs-font-size: calc(var(--code-font-size, 12px) * 1.0833);
   }
 
   [data-code] {

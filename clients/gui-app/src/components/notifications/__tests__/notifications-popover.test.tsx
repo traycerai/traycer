@@ -2563,10 +2563,10 @@ describe("NotificationsPopover", () => {
         "Earlier",
       ]);
 
-      // Desktop-pass subordination: micro/muted sentence case, not overline caps.
+      // Desktop-pass subordination: micro/muted below the section header.
       for (const separator of separators) {
         expect(separator.className.split(/\s+/)).toContain(
-          "text-muted-foreground/60",
+          "text-muted-foreground",
         );
         expect(separator.className).toContain("text-micro");
         expect(separator.className).toContain("sticky");
@@ -2577,9 +2577,8 @@ describe("NotificationsPopover", () => {
         expect(separator.className).not.toContain("text-overline");
       }
       const recentHeader = screen.getByText("Recent activity");
-      expect(recentHeader.className).toContain("text-overline");
-      expect(recentHeader.className).toContain("uppercase");
-      expect(recentHeader.className).toContain("font-semibold");
+      expect(recentHeader.className).toContain("text-ui-xs");
+      expect(recentHeader.className).toContain("font-medium");
       expect(recentHeader.className).toContain("sticky");
       expect(recentHeader.className).toContain("top-0");
       expect(recentHeader.className).toContain("bg-popover");

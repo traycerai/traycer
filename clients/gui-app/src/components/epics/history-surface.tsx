@@ -57,7 +57,7 @@ export function HistorySurface() {
 
   return (
     <div
-      className="[--history-surface:var(--canvas)] flex min-h-0 flex-1 flex-col"
+      className="@container [--history-surface:var(--canvas)] flex min-h-0 flex-1 flex-col"
       data-testid="history-surface"
       {...KEYBOARD_FOCUS_OWNER_PROPS}
     >

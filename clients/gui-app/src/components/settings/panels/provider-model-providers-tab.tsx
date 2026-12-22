@@ -1191,7 +1191,7 @@ function ModelProviderSection(props: {
       >
         {props.title}
         {props.count === null ? null : (
-          <span className="font-normal tabular-nums text-muted-foreground/70">
+          <span className="font-normal tabular-nums text-muted-foreground">
             {props.count}
           </span>
         )}

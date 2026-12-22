@@ -211,7 +211,7 @@ function PreviewBody(props: {
             {preview.primary}
           </div>
           {preview.secondary !== null ? (
-            <div className="mt-1 min-w-0 text-ui-xs text-muted-foreground/70">
+            <div className="mt-1 min-w-0 text-ui-xs text-muted-foreground">
               {preview.secondary}
             </div>
           ) : null}
@@ -224,7 +224,7 @@ function PreviewBody(props: {
           {preview.footer !== null ? (
             <div
               className={cn(
-                "mt-1.5 min-w-0 text-ui-xs text-muted-foreground/70",
+                "mt-1.5 min-w-0 text-ui-xs text-muted-foreground",
                 preview.footer.mono && "font-mono wrap-anywhere",
               )}
             >
@@ -239,14 +239,14 @@ function PreviewBody(props: {
           <div className="min-w-0 text-ui-sm text-foreground">
             {preview.title}
           </div>
-          <div className="mt-0.5 min-w-0 font-mono text-ui-xs wrap-anywhere text-muted-foreground/70">
+          <div className="mt-0.5 min-w-0 font-mono text-ui-xs wrap-anywhere text-muted-foreground">
             {preview.subtitle}
           </div>
           {preview.facts.length === 0 ? null : (
             <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-border/60 pt-2">
               {preview.facts.map((fact) => (
                 <Fragment key={fact.label}>
-                  <dt className="text-ui-xs text-muted-foreground/70">
+                  <dt className="text-ui-xs text-muted-foreground">
                     {fact.label}
                   </dt>
                   <dd className="min-w-0 text-ui-xs wrap-anywhere text-foreground">

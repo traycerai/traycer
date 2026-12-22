@@ -198,7 +198,7 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
             : `Rebind ${label}`
         }
         className={cn(
-          "inline-flex min-w-[5rem] items-center justify-center rounded-md outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+          "inline-flex min-w-[5rem] items-center justify-end rounded-md outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50",
           buttonStateClass,
         )}
       >

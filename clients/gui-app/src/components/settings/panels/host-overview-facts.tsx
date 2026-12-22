@@ -56,7 +56,7 @@ export function HostOverviewFact(props: {
   const { copy } = props;
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <dt className="text-ui-xs uppercase tracking-wide text-muted-foreground">
+      <dt className="text-ui-xs font-medium text-muted-foreground">
         {props.label}
       </dt>
       <dd className="flex min-w-0">

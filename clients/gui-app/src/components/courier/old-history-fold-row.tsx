@@ -94,7 +94,7 @@ export function OldHistoryFoldRow({
             <span className="min-w-0 truncate">
               Earlier conversation
               {count === null ? null : (
-                <span className="text-muted-foreground/80">{` · ${count}`}</span>
+                <span className="text-muted-foreground">{` · ${count}`}</span>
               )}
             </span>
             <ChevronRight

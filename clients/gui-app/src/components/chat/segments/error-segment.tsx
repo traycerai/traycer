@@ -170,7 +170,7 @@ function errorRowPresentation(
  * and what the transcript notice says afterwards. Sentence case, in the warning
  * foreground, because nothing is broken.
  *
- * `null` keeps what the row always had. The uppercase overline and the raw code
+ * `null` keeps what the row always had. The red label and the raw code
  * chip belong to a turn that genuinely died, where the code is the most useful
  * thing on screen for whoever ends up reading the bug report. On the
  * interrupted row that same chip put `rate_limit` in red monospace as the
@@ -206,7 +206,7 @@ function ErrorSegmentHeading({
   }
   return (
     <div className="flex items-center gap-2">
-      <span className="text-overline font-semibold uppercase text-destructive">
+      <span className="text-ui-xs font-medium text-destructive">
         {harnessId === "codex" ? "Codex turn failed" : "Error"}
       </span>
       {code !== null && code.length > 0 ? (
@@ -316,7 +316,7 @@ export function ErrorSegment({
     );
   }
   // Which of the two rows this is. A provider refusing a turn is not a crash,
-  // and rendering it as one - red rule, uppercase ERROR, the raw reason code in
+  // and rendering it as one - red rule, "Error", the raw reason code in
   // a red monospace chip - made the commonest thing that happens to a working
   // setup look like something broke. See `agent-failure-presentation.ts` for
   // why this classification is its own question rather than routing eligibility

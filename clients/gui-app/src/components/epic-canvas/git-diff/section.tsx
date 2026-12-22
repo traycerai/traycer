@@ -50,9 +50,9 @@ function sectionTitleClassName(args: {
   readonly isEmpty: boolean;
 }): string {
   return cn(
-    "whitespace-nowrap font-medium uppercase tracking-wide",
+    "whitespace-nowrap font-medium",
     args.compactChrome ? "text-ui-xs" : "text-ui-sm",
-    args.isEmpty ? "text-muted-foreground/70" : "text-foreground/90",
+    args.isEmpty ? "text-muted-foreground" : "text-foreground/90",
   );
 }
 
@@ -132,14 +132,7 @@ export function Section(props: SectionProps): ReactNode {
               sideOffset={undefined}
               align={undefined}
             >
-              <span
-                className={cn(
-                  "min-w-0 truncate whitespace-nowrap text-ui-xs tabular-nums",
-                  isEmpty
-                    ? "text-muted-foreground/55"
-                    : "text-muted-foreground",
-                )}
-              >
+              <span className="min-w-0 truncate text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
                 {fileCountLabel}
               </span>
             </TooltipWrapper>

@@ -90,7 +90,7 @@ function ChatTranscriptPlaceholderRowImpl({
             <Skeleton key={line.key} className={cn("h-2", line.width)} />
           ))
         ) : (
-          <span className="line-clamp-1 text-sm text-muted-foreground/60">
+          <span className="line-clamp-1 text-sm text-muted-foreground">
             {preview}
           </span>
         )}
@@ -109,7 +109,7 @@ function ChatTranscriptPlaceholderRowImpl({
         data-testid="chat-transcript-placeholder-user-bubble"
         className="ml-auto w-2/3 max-w-full overflow-hidden rounded-lg border border-border/40 bg-foreground/3 px-4 py-2"
       >
-        <span className="line-clamp-1 text-sm text-muted-foreground/60">
+        <span className="line-clamp-1 text-sm text-muted-foreground">
           {preview}
         </span>
       </div>

@@ -64,7 +64,7 @@ export function WorkspaceFolderHoverList(props: {
                   </span>
                   {sourceBranch !== null ? (
                     <span
-                      className="min-w-0 break-words leading-4 text-muted-foreground/70"
+                      className="min-w-0 break-words leading-4 text-muted-foreground"
                       data-testid="workspace-hover-source-branch"
                     >
                       from {sourceBranch}
@@ -88,7 +88,7 @@ function HoverListDetail(props: {
   if (props.applyHint !== null) {
     return (
       <span
-        className="break-words pl-5 text-ui-xs leading-5 text-muted-foreground/70"
+        className="break-words pl-5 text-ui-xs leading-5 text-muted-foreground"
         data-testid="workspace-hover-draft-hint"
       >
         {props.applyHint}
@@ -99,7 +99,7 @@ function HoverListDetail(props: {
   return (
     <span className="flex min-w-0 items-start gap-1 pl-5">
       <span
-        className="block min-w-0 flex-1 break-all text-ui-xs leading-5 text-muted-foreground/70"
+        className="block min-w-0 flex-1 break-all text-ui-xs leading-5 text-muted-foreground"
         data-testid="workspace-hover-run-path"
       >
         {props.runPath}

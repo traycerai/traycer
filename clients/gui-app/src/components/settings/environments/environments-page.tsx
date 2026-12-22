@@ -1091,7 +1091,7 @@ function TeamsListSection(props: TeamsListSectionProps): ReactNode {
   return (
     <section className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-center justify-between gap-2 px-2 pt-1">
-        <h3 className="min-w-0 truncate font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+        <h3 className="min-w-0 truncate font-medium text-ui-xs text-muted-foreground">
           {props.matchingTeams.length > 0
             ? `Teams · ${props.matchingTeams.length}`
             : "Teams"}
@@ -1233,7 +1233,7 @@ function InvitationsListSection(props: {
 }): ReactNode {
   return (
     <section className="flex min-w-0 flex-col gap-1">
-      <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+      <h3 className="px-2 pt-1 font-medium text-ui-xs text-muted-foreground">
         {`Invitations · ${props.invitations.length}`}
       </h3>
       {props.invitations.map((invitation) => (
@@ -1315,7 +1315,7 @@ function LocalComputersListSection(props: {
 
   return (
     <section className="flex min-w-0 flex-col gap-1">
-      <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+      <h3 className="px-2 pt-1 font-medium text-ui-xs text-muted-foreground">
         {props.matchingLocal.length > 0
           ? `Local · ${props.matchingLocal.length}`
           : "Local"}
@@ -1411,7 +1411,7 @@ function SearchHostsListSection(props: {
 }): ReactNode {
   return (
     <section className="flex min-w-0 flex-col gap-1">
-      <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+      <h3 className="px-2 pt-1 font-medium text-ui-xs text-muted-foreground">
         {`Hosts · ${props.hosts.length}`}
       </h3>
       {props.hosts.slice(0, SEARCH_HOSTS_CAP).map((host) => {
@@ -1980,9 +1980,7 @@ function CloudHostsPreviewSection(props: {
       className="flex min-w-0 flex-col gap-2"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <h3 className="font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
-          Hosts
-        </h3>
+        <h3 className="font-medium text-ui-xs text-muted-foreground">Hosts</h3>
         {props.knownHostCount > props.previewHosts.length ? (
           <Button
             type="button"

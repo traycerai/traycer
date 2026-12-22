@@ -83,7 +83,7 @@ export const SIDE_TAB_TWO_LINE_TRAILING_CLASS = "mt-1.75 self-start";
 export const SIDE_STRIP_GROUND_FILL_CLASS = "bg-canvas md:bg-shell-ground";
 /** A section header's button: the "Tasks" label's type, as a full-width row. */
 export const SIDE_STRIP_SECTION_HEADER_CLASS =
-  "group/side-section flex w-full shrink-0 items-center gap-1 rounded-md px-2 pt-2 pb-1 text-start text-overline font-medium uppercase tracking-wide outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 [-webkit-app-region:no-drag]";
+  "group/side-section flex w-full shrink-0 items-center gap-1 rounded-md px-2 pt-2 pb-1 text-start text-ui-xs font-medium outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 [-webkit-app-region:no-drag]";
 /**
  * The live list's section header sticks to the top of the list in the strip's
  * own ground, so the rows that scroll under it are hidden and the header of the
@@ -96,12 +96,12 @@ export const SIDE_STRIP_STICKY_SECTION_HEADER_CLASS = cn(
   SIDE_STRIP_GROUND_FILL_CLASS,
 );
 /**
- * What covers the Activity list's scrollport: the sticky header's 26px at the
+ * What covers the Activity list's scrollport: the sticky header's 28px at the
  * top and the bottom fade's 1.25rem. Revealing a row (an activation, a
  * shortcut) keeps it clear of both.
  */
 export const SIDE_STRIP_SECTIONED_SCROLL_PADDING_CLASS =
-  "scroll-pt-6.5 scroll-pb-5";
+  "scroll-pt-7 scroll-pb-5";
 /**
  * The "↑ N need you" chip's place: laid over the stuck header's own row, on
  * its padding and its count's line, so it sits right before the count and
@@ -441,7 +441,7 @@ export const SIDE_STRIP_NAV_TILE_UNKNOWN_DOT_CLASS =
   "absolute top-0.75 right-0.75 bg-canvas md:bg-shell-ground ring-2 ring-canvas md:ring-shell-ground";
 /** The "Tasks · N" label above the rows. */
 export const SIDE_STRIP_SECTION_LABEL_CLASS =
-  "px-2 pt-2 text-overline font-medium uppercase tracking-wide";
+  "px-2 pt-2 text-ui-xs font-medium";
 /** The foot's account row: avatar, name and host line. */
 export const SIDE_STRIP_ACCOUNT_ROW_CLASS = "h-11 rounded-lg px-2 gap-2";
 /**

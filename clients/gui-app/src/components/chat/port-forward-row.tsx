@@ -240,7 +240,7 @@ function PortForwardDetail(props: { readonly forward: ChatPortForward }) {
                 {portForwardEventLabel(event.kind)}
               </span>
               <span className="min-w-0 flex-1 break-words">{event.detail}</span>
-              <span className="shrink-0 text-muted-foreground/70">
+              <span className="shrink-0 text-muted-foreground">
                 {formatRelativeTimestamp(event.atMs, now)}
               </span>
             </li>

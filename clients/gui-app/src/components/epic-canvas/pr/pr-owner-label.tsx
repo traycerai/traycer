@@ -425,7 +425,7 @@ function PrOwnerBadge(props: {
   if (hostId === null) {
     return (
       <span
-        className="inline-flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground/70"
+        className="inline-flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground"
         data-testid="pr-owner-unopenable"
       >
         <TaskChatMark
@@ -592,7 +592,7 @@ function PrOwnerRow(props: {
     return (
       <span
         style={indent}
-        className="flex min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-ui-xs text-muted-foreground/70"
+        className="flex min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-ui-xs text-muted-foreground"
         data-testid="pr-owner-row-unopenable"
       >
         {rowIcon}

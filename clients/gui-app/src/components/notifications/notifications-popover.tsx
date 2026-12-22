@@ -1399,11 +1399,11 @@ function NotificationFeedStatus(props: {
   // banner and shell-output notice use for "still readable, one plane down".
   // Never destructive: the relay retains its rows and retries by itself.
   const neutralIconClass = props.compact
-    ? "text-muted-foreground/60"
+    ? "text-muted-foreground"
     : "text-muted-foreground/45";
   const neutralTitleClass = props.compact
     ? "text-muted-foreground"
-    : "text-muted-foreground/60";
+    : "text-foreground";
   return (
     <div
       role="status"
@@ -1444,7 +1444,7 @@ function NotificationFeedStatus(props: {
           {props.presentation.title}
         </p>
         {props.compact ? null : (
-          <p className="text-ui-xs text-muted-foreground/50">
+          <p className="text-ui-xs text-muted-foreground">
             {props.presentation.detail}
           </p>
         )}
@@ -1482,10 +1482,8 @@ function NotificationsFeedContent(props: {
     >
       <BellOff className="size-8 text-muted-foreground/45" aria-hidden />
       <div className="space-y-1">
-        <p className="text-ui-sm text-muted-foreground/60">
-          You&apos;re all caught up
-        </p>
-        <p className="text-ui-xs text-muted-foreground/50">
+        <p className="text-ui-sm text-foreground">You&apos;re all caught up</p>
+        <p className="text-ui-xs text-muted-foreground">
           New notifications will appear here.
         </p>
       </div>
@@ -1847,7 +1845,7 @@ function NeedsYouGroup(props: {
   if (count === 0) return null;
   return (
     <section data-testid="needs-you-group" className="flex flex-col px-4 pt-3">
-      <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-overline font-semibold uppercase tracking-wide text-warning-foreground">
+      <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-ui-xs font-medium text-warning-foreground">
         Needs you · {count}
       </div>
       <NeedsYouFeedWindow
@@ -1861,7 +1859,7 @@ function NeedsYouGroup(props: {
 
 function SectionLabel(props: { readonly children: ReactNode }): ReactNode {
   return (
-    <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-overline font-semibold uppercase tracking-wide text-muted-foreground">
+    <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-ui-xs font-medium text-muted-foreground">
       {props.children}
     </div>
   );

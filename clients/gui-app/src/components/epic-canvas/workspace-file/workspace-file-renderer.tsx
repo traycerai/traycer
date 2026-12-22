@@ -31,12 +31,12 @@ const WORKSPACE_FILE_UNSAFE_CSS = `${DIFF_PANEL_UNSAFE_CSS}
   [data-line][data-workspace-file-reveal],
   [data-column-number][data-workspace-file-reveal] {
     --diffs-line-bg: color-mix(in srgb, var(--primary) 14%, var(--diffs-computed-diff-line-bg));
-    color: var(--primary);
+    color: var(--primary-text);
   }
   [data-line][data-workspace-file-find-active],
   [data-column-number][data-workspace-file-find-active] {
     --diffs-line-bg: color-mix(in srgb, var(--primary) 20%, var(--diffs-computed-diff-line-bg));
-    color: var(--primary);
+    color: var(--primary-text);
   }
 `;
 

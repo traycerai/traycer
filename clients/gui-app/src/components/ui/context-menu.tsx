@@ -237,7 +237,7 @@ function ContextMenuLabel({
     <ContextMenuPrimitive.Label
       data-slot="context-menu-label"
       className={cn(
-        "px-1.5 py-1 text-overline tracking-wide uppercase text-muted-foreground",
+        "px-1.5 py-1 text-ui-xs font-medium text-muted-foreground",
         className,
       )}
       {...props}

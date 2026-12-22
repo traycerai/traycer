@@ -748,7 +748,7 @@ function EpicUsageLoadedBody(props: {
             <UsageStatTiles tiles={statTiles} variant="curated" />
             {absentNote === null ? null : (
               <p
-                className="text-ui-xs text-muted-foreground/80"
+                className="text-ui-xs text-muted-foreground"
                 data-testid="usage-stat-tiles-absent-note"
               >
                 {absentNote}

@@ -1029,7 +1029,7 @@ function ElectronTabSurfaceReason(props: {
       >
         <button
           type="button"
-          className="text-ui-xs text-muted-foreground/70 underline decoration-dotted underline-offset-2 outline-none hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="text-ui-xs text-muted-foreground underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           Host details
         </button>

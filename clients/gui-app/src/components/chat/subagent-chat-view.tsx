@@ -341,7 +341,7 @@ function SubagentChatBody(props: {
       </div>
       {task !== null ? (
         <div className="flex flex-col items-end gap-1">
-          <span className="select-none font-medium uppercase text-overline text-muted-foreground/80">
+          <span className="select-none font-medium text-ui-xs text-muted-foreground">
             Task
           </span>
           <div

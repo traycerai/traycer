@@ -54,11 +54,11 @@ export function GitBindingsUnreadable(props: {
       <div className="flex flex-col items-center gap-2 text-muted-foreground">
         <AlertCircle className="size-8 text-destructive/70" aria-hidden />
         <div className="space-y-1">
-          <p className="text-ui-sm text-muted-foreground/70">
+          <p className="text-ui-sm text-foreground">
             Couldn&apos;t load folders
           </p>
           <p
-            className="text-ui-xs text-muted-foreground/50"
+            className="text-ui-xs text-muted-foreground"
             data-testid="git-bindings-unreadable-message"
           >
             {props.message}

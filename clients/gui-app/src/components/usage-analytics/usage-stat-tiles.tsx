@@ -118,7 +118,7 @@ function StatTile(props: {
         {props.value}
       </span>
       {props.detail === null ? null : (
-        <span className="truncate text-ui-xs text-muted-foreground/80">
+        <span className="truncate text-ui-xs text-muted-foreground">
           {props.detail}
         </span>
       )}

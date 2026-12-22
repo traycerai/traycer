@@ -327,7 +327,7 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     fontFamily,
     fontSize: effectiveFontSize,
     letterSpacing: 0,
-    lineHeight: 1,
+    lineHeight: 1.2,
     theme,
     // The host never answers OSC 10/11 background queries (the terminal is
     // viewed from multiple clients whose themes can disagree, so there is no
@@ -722,7 +722,7 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
         ref={mountRef}
         className={cn(
           "h-full w-full",
-          props.chrome === "padded" ? "p-2" : "p-0",
+          props.chrome === "padded" ? "px-3 py-2" : "p-0",
         )}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}

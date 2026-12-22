@@ -258,14 +258,8 @@ function DropdownMenuRadioItem({
 }
 
 /**
- * A menu label is a SECTION HEADING, and it is drawn as one: the overline rank,
- * uppercase, with the tracking that rank needs to stay readable.
- *
- * That treatment used to live at the call sites - fourteen of the twenty-four
- * labels in the app wrote some spelling of `text-overline uppercase
- * tracking-wide`, and they disagreed (three reached for `text-ui-xs
- * font-medium`, three dropped the tracking, six dimmed to
- * `text-muted-foreground/70`). It is one heading style, so it is stated once
+ * A menu label is a SECTION HEADING, and it is drawn as one: small, medium
+ * weight, muted, sentence case. It is one heading style, so it is stated once
  * here and nowhere else.
  */
 function DropdownMenuLabel({
@@ -280,7 +274,7 @@ function DropdownMenuLabel({
       data-slot="dropdown-menu-label"
       data-inset={inset}
       className={cn(
-        "px-1.5 py-1 text-overline tracking-wide uppercase text-muted-foreground data-inset:pl-7",
+        "px-1.5 py-1 text-ui-xs font-medium text-muted-foreground data-inset:pl-7",
         className,
       )}
       {...props}

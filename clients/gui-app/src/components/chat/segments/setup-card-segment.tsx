@@ -317,7 +317,7 @@ export function SetupCardSegment(props: {
           <span aria-hidden className="text-muted-foreground/40">
             ·
           </span>
-          <span className="text-muted-foreground/80">{secondary}</span>
+          <span className="text-muted-foreground">{secondary}</span>
         </>
       ) : null}
       {isLive ? <LiveElapsed startedAt={createdAt} /> : null}
@@ -665,7 +665,7 @@ function WorktreeLocation(props: {
   if (branch === null && worktreePath === null) {
     if (props.fallbackLabel.length === 0) return null;
     return (
-      <div className="min-w-0 truncate text-ui-xs text-muted-foreground/80">
+      <div className="min-w-0 truncate text-ui-xs text-muted-foreground">
         {props.fallbackLabel}
       </div>
     );
@@ -688,7 +688,7 @@ function WorktreeLocation(props: {
       {worktreePath !== null ? (
         <FilePathTooltip content={worktreePath} side="bottom">
           <StartTruncatedText
-            className="min-w-0 flex-1 font-mono text-muted-foreground/80"
+            className="min-w-0 flex-1 font-mono text-muted-foreground"
             data-testid="setup-card-worktree-path"
           >
             {worktreePath}

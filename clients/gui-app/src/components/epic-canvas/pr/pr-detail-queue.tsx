@@ -94,7 +94,7 @@ export function PrDetailQueue(
           {formatPrAttentionHeadline(props.queue)}
         </h2>
         {subline !== null ? (
-          <p className="min-w-0 truncate text-ui-xs text-muted-foreground/80">
+          <p className="min-w-0 truncate text-ui-xs text-muted-foreground">
             {subline}
           </p>
         ) : null}
@@ -261,7 +261,7 @@ function PrQueueRow(
             </button>
           )}
         </TooltipWrapper>
-        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground/70">
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
           <span className="shrink-0">{KIND_SOURCE_LABEL[item.kind]}</span>
           {text.meta !== null ? (
             <>

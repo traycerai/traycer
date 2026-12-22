@@ -419,7 +419,7 @@ function PrLocalDiffFilesView(props: {
   if (props.files.length === 0) {
     return (
       <div
-        className="flex h-full min-h-0 items-center justify-center px-6 text-center text-ui-sm text-muted-foreground/70"
+        className="flex h-full min-h-0 items-center justify-center px-6 text-center text-ui-sm text-muted-foreground"
         data-testid="pr-diff-empty"
       >
         This range has no file changes in the local checkout.
@@ -473,7 +473,7 @@ function PrLocalDiffFilesView(props: {
           />
           {props.monolithTruncation !== null ? (
             <p
-              className="shrink-0 border-t border-border/60 px-3 py-2 text-ui-xs text-muted-foreground/70"
+              className="shrink-0 border-t border-border/60 px-3 py-2 text-ui-xs text-muted-foreground"
               data-testid="pr-diff-truncated"
             >
               The patch was cut off after{" "}
@@ -988,7 +988,7 @@ function PrLargeDiffPlaceholder(props: {
 
 function PrLocalDiffNote(props: { readonly children: ReactNode }): ReactNode {
   return (
-    <p className="px-3 py-4 text-ui-xs text-muted-foreground/70">
+    <p className="px-3 py-4 text-ui-xs text-muted-foreground">
       {props.children}
     </p>
   );

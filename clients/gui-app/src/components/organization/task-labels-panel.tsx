@@ -527,7 +527,7 @@ function PanelGroup(props: {
       <div role="separator" className="-mx-1 my-1 h-px bg-border" />
       <div
         id={headingId}
-        className="px-1.5 py-1 text-overline tracking-wide uppercase text-muted-foreground"
+        className="px-1.5 py-1 text-ui-xs font-medium text-muted-foreground"
       >
         {props.heading}
       </div>

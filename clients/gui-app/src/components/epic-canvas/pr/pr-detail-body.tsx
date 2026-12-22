@@ -549,10 +549,10 @@ function PrDetailHostUpdateRequired(): ReactNode {
     >
       <AlertCircle className="size-8 text-muted-foreground/45" aria-hidden />
       <div className="space-y-1">
-        <p className="text-ui-sm text-muted-foreground/70">
+        <p className="text-ui-sm text-foreground">
           Update required to view this pull request
         </p>
-        <p className="text-ui-xs text-muted-foreground/50">
+        <p className="text-ui-xs text-muted-foreground">
           This host does not advertise the PR detail stream yet. Update Traycer
           Host to enable the full view.
         </p>

@@ -232,13 +232,13 @@ function threadPlace(row: HTMLElement): HTMLElement {
   throw new Error("no thread placement wrapper");
 }
 
-/** The uppercase group headings the panel draws. */
+/** The group headings the panel draws. */
 function headings(): string[] {
   return ["Without a bot", "Archived", "Workers"].filter((label) =>
     screen
       .queryAllByText(label, { exact: true })
       .some((element) =>
-        element.parentElement?.classList.contains("uppercase"),
+        element.parentElement?.classList.contains("font-medium"),
       ),
   );
 }

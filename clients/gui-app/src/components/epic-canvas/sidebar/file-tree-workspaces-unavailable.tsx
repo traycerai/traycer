@@ -69,9 +69,9 @@ export function FileTreeWorkspacesUnavailable(props: {
         aria-hidden
       />
       <div className="space-y-1">
-        <p className="text-ui-sm text-muted-foreground/60">{title}</p>
+        <p className="text-ui-sm text-foreground">{title}</p>
         <p
-          className="text-ui-xs text-muted-foreground/50"
+          className="text-ui-xs text-muted-foreground"
           data-testid="file-tree-workspaces-unavailable-reason"
         >
           {reason}

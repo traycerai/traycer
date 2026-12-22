@@ -31,14 +31,14 @@ describe("<NoChangesInWorktree />", () => {
     vi.useRealTimers();
   });
 
-  it("uses muted placeholder text", () => {
+  it("draws its title above muted detail", () => {
     renderEmptyState(makeWrapperQueryClient());
 
     expect(screen.getByText("No changes").getAttribute("class")).toContain(
-      "text-muted-foreground/60",
+      "text-foreground",
     );
     expect(screen.getByText(/^Last updated/).getAttribute("class")).toContain(
-      "text-muted-foreground/50",
+      "text-muted-foreground",
     );
   });
 

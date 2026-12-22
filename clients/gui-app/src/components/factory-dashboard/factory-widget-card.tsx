@@ -33,7 +33,7 @@ export function FactoryWidgetCard(props: {
       </div>
       {props.children}
       {props.notes.map((note) => (
-        <p key={note} className="text-ui-xs text-muted-foreground/80">
+        <p key={note} className="text-ui-xs text-muted-foreground">
           {note}
         </p>
       ))}

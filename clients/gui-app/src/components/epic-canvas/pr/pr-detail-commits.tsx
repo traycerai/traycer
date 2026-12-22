@@ -41,7 +41,7 @@ export function PrDetailCommits(props: {
   if (shown.length === 0) {
     return (
       <p
-        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground/70"
+        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground"
         data-testid="pr-detail-commits-empty"
       >
         No commits on this pull request yet.

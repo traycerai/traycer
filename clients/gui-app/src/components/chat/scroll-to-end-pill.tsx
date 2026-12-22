@@ -139,7 +139,24 @@ export function ScrollToEndPill({
       )}
     </button>
   );
-  if (!arrow) return button;
+  if (!arrow) {
+    return (
+      <>
+        {/* The transcript fades out behind the pill instead of running under
+            its edges, down to the dock the pill floats above and clear of the
+            scrollbar. */}
+        <div
+          aria-hidden
+          style={{ bottom: bottomOffsetPx }}
+          className={cn(
+            "pointer-events-none absolute inset-x-3 z-10 -mb-1.5 h-17.5 bg-linear-to-t from-canvas from-50% to-transparent transition-opacity duration-150 ease-out motion-reduce:transition-none",
+            visible ? "opacity-100" : "opacity-0",
+          )}
+        />
+        {button}
+      </>
+    );
+  }
   // The label opens for a hovering mouse and for a key's focus, never for the
   // focus a tap leaves behind: under a finger the name is on the button.
   return (

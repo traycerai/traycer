@@ -579,7 +579,7 @@ function DioramaWindow(props: {
                 }
               >
                 <div className="flex items-center gap-1.5 px-1 pb-1 text-ui-xs text-muted-foreground">
-                  <span className="font-medium uppercase tracking-wide text-foreground/90">
+                  <span className="font-medium text-foreground/90">
                     Changes
                   </span>
                   <span className="tabular-nums">3 files</span>
@@ -631,7 +631,7 @@ function DioramaWindow(props: {
                   <span className="min-w-0 truncate text-ui-sm font-medium">
                     Launch page
                   </span>
-                  <span className="flex min-w-0 items-center gap-1 font-mono text-ui-xs text-muted-foreground/80">
+                  <span className="flex min-w-0 items-center gap-1 font-mono text-ui-xs text-muted-foreground">
                     <GitBranch className="size-3 shrink-0" />
                     <span className="truncate">main ← launch-page</span>
                   </span>
@@ -1099,7 +1099,7 @@ function SidebarSection(props: {
   );
 }
 
-/** The one header row every panel wears: tiny, tracked, uppercase, muted. */
+/** The one header row every panel wears: small and muted. */
 function DioramaPanelHeader(props: {
   readonly title: string;
   readonly icon: ReactNode;
@@ -1109,9 +1109,7 @@ function DioramaPanelHeader(props: {
     <div className="flex h-8 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground">
       <ChevronDown className="size-3 shrink-0" />
       {props.icon}
-      <span className="min-w-0 flex-1 truncate uppercase tracking-wide">
-        {props.title}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{props.title}</span>
       {props.actions}
     </div>
   );
@@ -1353,9 +1351,7 @@ function DioramaComposer() {
                 <span className="truncate whitespace-nowrap @max-lg:hidden">
                   Sonnet 4.5
                 </span>
-                <span className="text-muted-foreground/70 @max-lg:hidden">
-                  ·
-                </span>
+                <span className="text-muted-foreground @max-lg:hidden">·</span>
                 <span className="shrink-0 @max-lg:hidden">High</span>
                 <ChevronDown className="size-3.5 shrink-0 @max-lg:hidden" />
               </span>

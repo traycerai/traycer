@@ -1784,7 +1784,7 @@ function MetricBlock(props: {
       )}
       tabIndex={props.detail === null ? undefined : 0}
     >
-      <div className="text-ui-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <div className="text-ui-xs font-medium text-muted-foreground">
         {props.label}
       </div>
       <div className="mt-1 truncate text-lg tabular-nums text-foreground">
@@ -1915,7 +1915,7 @@ function DesktopAppProcessGroupRow(props: {
         cpuTooltip
         cpu={{ sharePercent: props.usage.cpuSharePercent }}
         memoryBytes={props.usage.rssBytes}
-        className="text-ui-xs text-muted-foreground/80"
+        className="text-ui-xs text-muted-foreground"
       />
     </div>
   );
@@ -2162,7 +2162,7 @@ function TaskResourceSection(props: {
           STICKY_SECTION_HEADER,
         )}
       >
-        <span className="min-w-0 truncate text-ui-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <span className="min-w-0 truncate text-ui-xs font-medium text-muted-foreground">
           {props.task.label}
         </span>
         <div className="flex items-center">
@@ -2274,9 +2274,7 @@ function OtherResourceSection(props: {
           ) : (
             <ChevronRight className="size-3.5 shrink-0" />
           )}
-          <span className="min-w-0 truncate text-ui-xs font-semibold uppercase tracking-wide">
-            Other
-          </span>
+          <span className="min-w-0 truncate text-ui-xs font-medium">Other</span>
         </button>
         <div className="flex items-center">
           <MetricPair
@@ -2315,10 +2313,10 @@ function RestrictedResourceSection(props: {
     <div className="border-b border-border/50 py-1 last:border-b-0">
       <div className="flex items-center justify-between px-3.5 py-1.5">
         <div className="min-w-0">
-          <div className="truncate text-ui-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <div className="truncate text-ui-xs font-medium text-muted-foreground">
             Restricted
           </div>
-          <div className="text-ui-xs text-muted-foreground/80">
+          <div className="text-ui-xs text-muted-foreground">
             {countLabel(props.usage.processCount, "process", "processes")}
           </div>
         </div>
@@ -3268,7 +3266,7 @@ function ProcessTreeRow(props: {
         treeCpuPercent={treeCpuPercent}
         treeMemoryBytes={treeMemoryBytes}
         hasDescendants={canExpand}
-        className="text-ui-xs text-muted-foreground/80"
+        className="text-ui-xs text-muted-foreground"
       />
     </>
   );

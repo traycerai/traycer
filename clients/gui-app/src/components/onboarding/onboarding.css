@@ -129,6 +129,11 @@
 /* The inline padding is on the element, not here: it has to lose to the
    `wco:` utilities that clear the window controls. */
 .onboarding-header {
+  /* The panel's own edges: its gutter, or the centring past its max width. */
+  --onboarding-header-inset: max(
+    var(--onboarding-header-gutter),
+    calc((100% - 88rem) / 2)
+  );
   min-height: 3.5rem;
   padding-block: 0.75rem;
 }
@@ -186,9 +191,7 @@
 .onboarding-eyebrow {
   font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.06em;
   line-height: 1.4;
-  text-transform: uppercase;
 }
 .onboarding-title {
   margin-top: 0.5rem;
@@ -247,6 +250,8 @@
 /* -------------------------------------------------------------------- footer */
 
 .onboarding-actions {
+  width: min(100%, 88rem);
+  margin-inline: auto;
   padding: clamp(0.75rem, 1.6vh, 1rem) 0 clamp(0.75rem, 2vh, 1.25rem);
 }
 .onboarding-button {

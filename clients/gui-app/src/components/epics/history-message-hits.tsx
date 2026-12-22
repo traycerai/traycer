@@ -33,6 +33,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { HistoryGroupHeader } from "@/components/epics/history-group-header";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import { ChatSearchMessageHitList } from "@/components/chat-search/chat-search-message-hit-list";
 import { ChatSearchNavProvider } from "@/components/chat-search/chat-search-keyboard-nav";
@@ -222,9 +223,7 @@ function HistoryMessageHitsSection(
           <Button variant="link" size="sm" onClick={openDialog}>
             Refine in messages search
             {chord === null ? null : (
-              <span aria-hidden className="text-muted-foreground">
-                {formatChordForDisplay(chord)}
-              </span>
+              <Kbd aria-hidden>{formatChordForDisplay(chord)}</Kbd>
             )}
           </Button>
         }
@@ -331,7 +330,7 @@ function HistoryMessageHitsBody(props: {
     status.loadMoreError === null
   ) {
     return (
-      <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+      <p className="px-4.5 py-1.5 text-ui-xs text-muted-foreground">
         No messages match.
       </p>
     );

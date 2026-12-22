@@ -140,7 +140,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
 
       {chatsShown ? (
         <section aria-label="Agents">
-          <h3 className="px-3 pt-2 pb-1 text-ui-xs font-medium tracking-wide text-muted-foreground uppercase">
+          <h3 className="px-3 pt-2 pb-1 text-ui-xs font-medium text-muted-foreground">
             Agents
           </h3>
           <ul className="flex flex-col">

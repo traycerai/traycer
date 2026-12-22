@@ -317,7 +317,7 @@ export function ShellProgramCombobox(props: {
         <div className="border-t border-border/60" />
 
         <div className="px-2 py-2">
-          <div className="px-1 pb-1 text-ui-xs uppercase tracking-wide text-muted-foreground/70">
+          <div className="px-1 pb-1 text-ui-xs font-medium text-muted-foreground">
             Add a shell
           </div>
           <div className="flex items-center gap-2 rounded-md border border-border/60 bg-foreground/3 px-2 py-1.5 focus-within:border-border">
@@ -339,7 +339,7 @@ export function ShellProgramCombobox(props: {
                   if (canAdd) commitAdd(trimmedInput);
                 }
               }}
-              className="min-w-0 flex-1 bg-transparent font-mono text-code-sm outline-none placeholder:text-muted-foreground/60"
+              className="min-w-0 flex-1 bg-transparent font-mono text-code-sm outline-none placeholder:text-muted-foreground"
             />
             <button
               type="button"

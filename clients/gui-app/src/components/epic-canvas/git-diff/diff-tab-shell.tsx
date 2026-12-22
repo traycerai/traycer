@@ -44,7 +44,7 @@ export function DiffTabShell(props: DiffTabShellProps) {
                 </div>
               ) : null}
               {props.contextLabel !== null ? (
-                <div className="truncate text-ui-xs text-muted-foreground/80">
+                <div className="truncate text-ui-xs text-muted-foreground">
                   {props.contextLabel}
                 </div>
               ) : null}

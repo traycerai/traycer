@@ -187,7 +187,7 @@ export function GitDiffRepoSwitcherDropdown(
       className="p-2.5"
       data-testid="git-diff-repo-switcher-dropdown"
     >
-      <div className="px-1 text-ui-xs font-medium tracking-wide text-muted-foreground/70 uppercase">
+      <div className="px-1 text-ui-xs font-medium text-muted-foreground">
         Folders
       </div>
       <div className="pt-2 pb-2">

@@ -84,7 +84,7 @@ export function MinimapListCard({
       )}
       data-minimap-list-card=""
     >
-      <div className="px-3 pt-3 pb-1 text-ui-xs font-medium tracking-wide text-muted-foreground/70 uppercase">
+      <div className="px-3 pt-3 pb-1 text-ui-xs font-medium text-muted-foreground">
         {title}
       </div>
       <div className="min-h-0 overflow-y-auto overscroll-contain p-2 pt-1">

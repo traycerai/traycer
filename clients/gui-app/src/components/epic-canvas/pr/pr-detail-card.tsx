@@ -118,7 +118,7 @@ export function PrDetailCard(props: PrDetailCardProps): ReactNode {
       </PrCardSection>
       <PrCardSection heading="Reviewers">
         {reviewers.length === 0 ? (
-          <p className="text-muted-foreground/70">
+          <p className="text-muted-foreground">
             {props.activity.isTruncated || props.core.reviewDecision !== null
               ? "See GitHub for review history"
               : "No reviews"}
@@ -317,7 +317,7 @@ function PrCardSection(props: {
 }): ReactNode {
   return (
     <section className="border-b border-border/50 py-2.5 last:border-b-0 last:pb-0">
-      <h3 className="mb-1.5 text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase">
+      <h3 className="mb-1.5 text-ui-xs font-medium text-muted-foreground">
         {props.heading}
       </h3>
       {props.children}

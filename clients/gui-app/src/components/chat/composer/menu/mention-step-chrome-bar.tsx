@@ -70,14 +70,14 @@ function FreshnessStamp(props: {
   const { freshness } = props;
   if (freshness.checking) {
     return (
-      <span className="shrink-0 text-ui-xs text-muted-foreground/60">
+      <span className="shrink-0 text-ui-xs text-muted-foreground">
         Checking…
       </span>
     );
   }
   if (freshness.updatedAt === null) {
     return (
-      <span className="shrink-0 text-ui-xs text-muted-foreground/60">
+      <span className="shrink-0 text-ui-xs text-muted-foreground">
         Not yet fetched
       </span>
     );
@@ -90,7 +90,7 @@ function FreshnessStamp(props: {
 function UpdatedStamp(props: { readonly updatedAt: number }): ReactNode {
   const relative = useRelativeTimestamp(props.updatedAt);
   return (
-    <span className="shrink-0 text-ui-xs text-muted-foreground/60">
+    <span className="shrink-0 text-ui-xs text-muted-foreground">
       {`Updated ${relative.toLowerCase()}`}
     </span>
   );
@@ -174,7 +174,7 @@ export function MentionStepChromeStatusRow(props: {
   readonly busy: boolean;
 }): ReactNode {
   return (
-    <div className="flex items-center gap-2 px-3 py-2 text-ui-xs text-muted-foreground/80">
+    <div className="flex items-center gap-2 px-3 py-2 text-ui-xs text-muted-foreground">
       {props.busy ? (
         <AgentSpinningDots
           testId={undefined}

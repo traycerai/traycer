@@ -901,7 +901,7 @@ function TryStepView(props: {
         className={cn(
           step.skipLabel === null
             ? "text-foreground/85"
-            : "text-muted-foreground/70 line-through",
+            : "text-muted-foreground line-through",
         )}
       >
         {step.label}

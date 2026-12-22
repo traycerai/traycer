@@ -18,7 +18,7 @@ export function EpicsList(props: EpicsListProps) {
   const [scope, onScopeChange] = useState<HistoryScope>("all");
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col"
+      className="@container flex min-h-0 flex-1 flex-col"
       data-testid="epics-list-screen"
     >
       <EpicsListPanel

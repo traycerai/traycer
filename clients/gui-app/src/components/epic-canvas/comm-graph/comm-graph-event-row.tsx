@@ -265,7 +265,7 @@ function CommGraphRowHeader(props: {
         />
         <time
           dateTime={when.toISOString()}
-          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60"
+          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground"
         >
           {when.toLocaleTimeString()}
         </time>
@@ -609,7 +609,7 @@ function CommGraphSectionedRow(props: {
         <CollapsibleTrigger
           data-testid={`${testIdPrefix}-toggle-${rowId}`}
           aria-label={open ? "Collapse message" : "Expand message"}
-          className="group/comm-row flex shrink-0 items-start px-1.5 py-2.5 text-muted-foreground/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+          className="group/comm-row flex shrink-0 items-start px-1.5 py-2.5 text-muted-foreground/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
         >
           <ChevronDown
             aria-hidden
@@ -660,7 +660,7 @@ function CommGraphQualifiers(props: {
 
   if (parts.length === 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground/65">
+    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground">
       {parts.map((part, index) => (
         <Fragment key={part.key}>
           {index === 0 ? null : (

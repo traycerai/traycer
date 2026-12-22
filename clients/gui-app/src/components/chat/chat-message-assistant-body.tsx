@@ -1412,7 +1412,7 @@ function AssistantElapsedFooter({
     <button
       type="button"
       data-testid="assistant-elapsed-footer"
-      className="flex w-fit cursor-default items-center gap-1.5 py-0.5 text-ui-sm text-muted-foreground/70"
+      className="flex w-fit cursor-default items-center gap-1.5 py-0.5 text-ui-sm text-muted-foreground"
     >
       {elapsedContent}
     </button>
@@ -1472,7 +1472,7 @@ function AssistantReplyCopyButton({ text }: { text: string }) {
       data-testid="assistant-reply-copy"
       className={cn(
         "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
-        "text-muted-foreground/60 transition-colors",
+        "text-muted-foreground/70 transition-colors",
         "hover:bg-accent hover:text-foreground",
         "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
       )}
@@ -1512,7 +1512,7 @@ function ReadAloudButton({
       data-testid="assistant-reply-read-aloud"
       className={cn(
         "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
-        "text-muted-foreground/60 transition-colors",
+        "text-muted-foreground/70 transition-colors",
         "hover:bg-accent hover:text-foreground",
         "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
       )}
@@ -1721,10 +1721,10 @@ function AssistantForkButton({
         onClick={() => action.onFork("plain", null)}
         className={cn(
           "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
-          "text-muted-foreground/60 transition-colors",
+          "text-muted-foreground/70 transition-colors",
           "hover:bg-accent hover:text-foreground",
           "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-          "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground/60",
+          "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground/70",
         )}
       >
         <Split className="size-3.5 rotate-90" aria-hidden />

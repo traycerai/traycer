@@ -448,7 +448,7 @@ function ArtifactTitle(props: {
 }) {
   if (props.title === null) {
     return (
-      <span className="min-w-0 flex-1 truncate text-ui-sm text-muted-foreground/70 italic">
+      <span className="min-w-0 flex-1 truncate text-ui-sm text-muted-foreground italic">
         {EPIC_NODE_LABELS[props.displayKind]}
       </span>
     );

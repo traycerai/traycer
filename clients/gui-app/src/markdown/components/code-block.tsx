@@ -115,7 +115,7 @@ function FencedCodeBlock({
           "bg-[color-mix(in_oklch,var(--color-foreground)_3%,transparent)]",
         )}
       >
-        <span className="select-none font-mono text-code-xs font-medium text-muted-foreground/85">
+        <span className="select-none font-mono text-code-xs font-medium text-muted-foreground">
           {displayLang}
         </span>
         <button

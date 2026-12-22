@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * A stacked section's title as the task sidebar and the task list draw it:
- * the section's icon, its name in capitals with its count after it, and a
+ * the section's icon, its name with its count after it, and a
  * line under the name.
  */
 export function SectionHeaderTitle(props: {
@@ -22,7 +22,7 @@ export function SectionHeaderTitle(props: {
 }): ReactNode {
   const { icon: Icon } = props;
   const title = (
-    <p className="truncate text-ui-xs font-normal uppercase tracking-wide text-muted-foreground">
+    <p className="truncate text-ui-xs font-medium text-muted-foreground">
       {props.title}
     </p>
   );

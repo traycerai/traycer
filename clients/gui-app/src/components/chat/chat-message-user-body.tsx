@@ -1602,7 +1602,7 @@ function ReceivedHeaderStamp({
   readonly messageId: string;
 }): ReactNode {
   if (status !== null) {
-    return <span className="shrink-0 text-muted-foreground/50">{status}</span>;
+    return <span className="shrink-0 text-muted-foreground">{status}</span>;
   }
   return (
     <ChatMessageTimestamp
@@ -1786,7 +1786,7 @@ function UserMessageSteerBadge({
   const label = userMessageSteerBadgeLabel(badge);
 
   return (
-    <div className="flex items-center gap-1 self-start px-1 text-overline font-medium uppercase text-muted-foreground/65">
+    <div className="flex items-center gap-1 self-start px-1 text-ui-xs font-medium text-muted-foreground">
       {badge.status === "steering" ? (
         <LivePulse
           size="xs"

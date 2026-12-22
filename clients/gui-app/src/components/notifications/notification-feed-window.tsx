@@ -47,7 +47,7 @@ type FeedVirtualizer<TItem extends Element> = Virtualizer<
 >;
 
 const SEPARATOR_CLASS =
-  "sticky top-5 z-10 bg-popover px-4 py-1 text-micro text-muted-foreground/60 first:mt-0";
+  "sticky top-5 z-10 bg-popover px-4 py-1 text-micro text-muted-foreground first:mt-0";
 
 /**
  * The in-flow separator gets its full-bleed bar from `ul.-mx-4`. This stand-in

@@ -132,7 +132,7 @@ export function UsageDialogEmpty(props: UsageDialogEmptyProps): ReactNode {
         </p>
         {props.note === null ? null : (
           <p
-            className="mx-auto max-w-[36ch] text-ui-xs text-muted-foreground/80"
+            className="mx-auto max-w-[36ch] text-ui-xs text-muted-foreground"
             data-testid="usage-served-by-local-note"
           >
             {props.note}

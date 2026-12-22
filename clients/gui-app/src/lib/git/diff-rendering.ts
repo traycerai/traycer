@@ -36,5 +36,5 @@ export function resolveDiffThemeName(
     }
     return custom.name;
   }
-  return resolvedTheme === "dark" ? "pierre-dark" : "pierre-light";
+  return resolvedTheme === "dark" ? "pierre-dark" : "github-light-default";
 }

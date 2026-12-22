@@ -19,7 +19,7 @@ export function ThinkingTokensEstimate(): ReactNode {
     <span
       data-find-skip=""
       data-testid="thinking-tokens-estimate"
-      className="shrink-0 text-muted-foreground/80 tabular-nums"
+      className="shrink-0 text-muted-foreground tabular-nums"
     >
       {formatThinkingTokensEstimate(estimate)}
     </span>

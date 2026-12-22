@@ -60,9 +60,9 @@ import {
 } from "@/stores/auth/auth-store";
 
 const ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE = "data-history-row-target-own-tooltip";
-// The activity prefix plus the widest `formatUpdatedLabel` result for any
-// task younger than two years, measured in the UI font.
-const WIDEST_ACTIVITY_LABEL = "activity about 23 hours ago";
+// The widest `historyRowTimeLabel`, which is also room for one PR pill and
+// the overflow control that take the time's place on hover.
+const WIDEST_ACTIVITY_LABEL = "updated Sep 30, 2025";
 
 export interface HistoryTaskRowProps {
   readonly item: HistoryItem;

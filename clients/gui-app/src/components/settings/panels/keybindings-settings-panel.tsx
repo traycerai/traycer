@@ -24,6 +24,8 @@ import { GLOBAL_SHORTCUT_DEFAULT_CHORDS } from "@traycer-clients/shared/keybindi
 import { runnerMutationKeys } from "@/lib/query-keys";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { trackSettingChanged } from "@/lib/analytics";
+import { cn } from "@/lib/utils";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 import type {
   GlobalShortcutIntent,
   GlobalShortcutStatus,
@@ -89,13 +91,22 @@ export function KeybindingsSettingsPanel() {
       toastFromRunnerError(error, "Couldn't update the summon shortcut."),
   });
 
+  const compact = useSettingsDensity() === "compact";
   return (
-    <section className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-10">
-      <header className="sticky top-0 z-10 -mx-4 mb-8 bg-background px-4 py-2 sm:-mx-8 sm:px-8">
-        <h1 className="text-title-lg font-semibold text-foreground">
-          Keybindings
-        </h1>
-      </header>
+    <section
+      className={cn(
+        "mx-auto w-full max-w-5xl",
+        compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
+      )}
+    >
+      <h1
+        className={cn(
+          "font-semibold text-foreground",
+          compact ? "mb-4 text-title-md" : "mb-8 text-title-lg",
+        )}
+      >
+        Keybindings
+      </h1>
       <KeybindingList
         actionIds={primaryActionIds}
         bindings={bindings}

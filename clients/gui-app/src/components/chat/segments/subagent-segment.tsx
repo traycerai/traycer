@@ -244,7 +244,7 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
           <div className="flex flex-col gap-1">
             <span
               data-find-skip
-              className="select-none font-medium uppercase text-overline text-muted-foreground/80"
+              className="select-none font-medium text-ui-xs text-muted-foreground"
             >
               Task
             </span>
@@ -257,7 +257,7 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
           <div className="flex flex-col gap-1">
             <span
               data-find-skip
-              className="select-none font-medium uppercase text-overline text-muted-foreground/80"
+              className="select-none font-medium text-ui-xs text-muted-foreground"
             >
               Progress
             </span>
@@ -594,7 +594,7 @@ function SubagentDetails(props: SubagentDetailsProps) {
           <div className="flex flex-col gap-1">
             <span
               data-find-skip
-              className="select-none font-medium uppercase text-overline text-muted-foreground/80"
+              className="select-none font-medium text-ui-xs text-muted-foreground"
             >
               Task
             </span>
@@ -607,7 +607,7 @@ function SubagentDetails(props: SubagentDetailsProps) {
           <div className="flex flex-col gap-1">
             <span
               data-find-skip
-              className="select-none font-medium uppercase text-overline text-muted-foreground/80"
+              className="select-none font-medium text-ui-xs text-muted-foreground"
             >
               Progress
             </span>
@@ -1043,7 +1043,7 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
           <div className="flex flex-col gap-1">
             <span
               data-find-skip
-              className="select-none font-medium uppercase text-overline text-muted-foreground/80"
+              className="select-none font-medium text-ui-xs text-muted-foreground"
             >
               Intent
             </span>
@@ -1056,7 +1056,7 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
           <div className="flex flex-col gap-1">
             <span
               data-find-skip
-              className="select-none font-medium uppercase text-overline text-muted-foreground/80"
+              className="select-none font-medium text-ui-xs text-muted-foreground"
             >
               Activity
             </span>
@@ -1275,7 +1275,7 @@ function WorkflowResultTotals(props: {
   ].filter((part): part is string => part !== null);
   if (parts.length === 0) return null;
   return (
-    <p data-find-skip className="m-0 text-ui-xs text-muted-foreground/80">
+    <p data-find-skip className="m-0 text-ui-xs text-muted-foreground">
       {parts.join(" · ")}
     </p>
   );

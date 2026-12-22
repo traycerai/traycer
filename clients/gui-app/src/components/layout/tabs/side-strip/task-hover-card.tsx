@@ -439,11 +439,11 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   };
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
-      <div className="flex min-w-0 items-center gap-1 ps-3 pe-1.5 pb-1">
+      <div className="flex min-w-0 items-start gap-1 ps-3 pe-1.5 pb-1">
         {task.factoryBadge === null ? null : (
           <FactoryBadge color={task.factoryBadge.color} className={undefined} />
         )}
-        <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+        <span className="line-clamp-3 min-w-0 flex-1 text-ui-sm font-medium text-foreground">
           {displayTitle(task.title, "epic")}
         </span>
         {addBot === null ? null : (

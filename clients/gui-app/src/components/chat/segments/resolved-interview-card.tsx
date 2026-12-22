@@ -474,7 +474,7 @@ function ReviewPage(props: {
 
 function NoAnswer() {
   return (
-    <div className="text-ui-xs italic text-muted-foreground/75">No answer</div>
+    <div className="text-ui-xs italic text-muted-foreground">No answer</div>
   );
 }
 

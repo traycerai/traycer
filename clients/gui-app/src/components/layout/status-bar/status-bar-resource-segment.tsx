@@ -284,7 +284,7 @@ function MetricFrame(props: {
         className="inline-flex min-w-0 items-center gap-1"
         data-testid={`status-bar-resource-metric-${props.metric}`}
       >
-        <span className="text-muted-foreground/80">{props.label}</span>
+        <span className="text-muted-foreground">{props.label}</span>
         {props.children}
       </span>
     </TooltipWrapper>

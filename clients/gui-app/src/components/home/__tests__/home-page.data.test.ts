@@ -219,9 +219,7 @@ describe("home-page history helpers", () => {
         recentLabel: "just now",
       });
 
-      expect(historyRowTimeLabel(item, "created-desc")).toBe(
-        "created 1 minute ago",
-      );
+      expect(historyRowTimeLabel(item, "created-desc")).toBe("created 1m");
       expect(historyRowTimeMs(item, "created-desc")).toBe(40_000);
     } finally {
       vi.useRealTimers();

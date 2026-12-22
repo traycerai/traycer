@@ -90,7 +90,7 @@ export function PrDetailDescriptionCard(props: {
       testId="pr-detail-description-section"
       header={
         <>
-          <h2 className="min-w-0 flex-1 truncate text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          <h2 className="min-w-0 flex-1 truncate text-ui-xs font-medium text-muted-foreground">
             Description
           </h2>
           <PrQuoteAction
@@ -129,7 +129,7 @@ export function PrDetailConversation(props: {
   if (entries.length === 0 && orphanThreads.length === 0) {
     return (
       <p
-        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground/70"
+        className="rounded-xl border border-dashed border-border/60 py-10 text-center text-ui-sm text-muted-foreground"
         data-testid="pr-detail-conversation-empty"
       >
         No comments or reviews yet.
@@ -439,7 +439,7 @@ function PrReviewThreadCard(props: {
           </div>
         ))}
         {hidden > 0 ? (
-          <p className="px-2.5 py-1.5 text-ui-xs text-muted-foreground/70">
+          <p className="px-2.5 py-1.5 text-ui-xs text-muted-foreground">
             {hidden} more {hidden === 1 ? "reply" : "replies"} on GitHub.
           </p>
         ) : null}
@@ -601,7 +601,7 @@ function PrCardBody(props: {
       )}
     >
       {props.body.trim().length === 0 ? (
-        <p className="text-ui-sm text-muted-foreground/70 italic">
+        <p className="text-ui-sm text-muted-foreground italic">
           {props.emptyBody}
         </p>
       ) : (

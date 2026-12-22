@@ -129,7 +129,7 @@ export function NotificationsBell() {
                   animate={BADGE_PRESENT}
                   exit={badgeExit}
                   transition={BADGE_TRANSITION}
-                  className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-warning px-1 text-overline font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
+                  className="absolute -right-0.5 -top-1.5 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-sm bg-warning px-0.5 text-micro font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
                 >
                   <BellCount
                     count={needsYouCount}
@@ -146,7 +146,7 @@ export function NotificationsBell() {
                   animate={BADGE_PRESENT}
                   exit={badgeExit}
                   transition={BADGE_TRANSITION}
-                  className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-destructive px-1 text-overline font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
+                  className="absolute -right-0.5 -top-1.5 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-sm bg-destructive px-0.5 text-micro font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
                 >
                   <BellCount
                     count={bellState.count}

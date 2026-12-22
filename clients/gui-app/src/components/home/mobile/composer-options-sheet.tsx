@@ -179,7 +179,7 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
 
 function OptionsSectionLabel(props: { readonly children: ReactNode }) {
   return (
-    <p className="px-3 pb-1 text-overline uppercase tracking-wide text-muted-foreground/70">
+    <p className="px-3 pb-1 text-ui-xs font-medium text-muted-foreground">
       {props.children}
     </p>
   );

@@ -124,7 +124,7 @@ function StandardProviderNoticeSegment(props: ProviderNoticeSegmentProps) {
       <span>
         {title}
         {inlineMessage === null ? null : (
-          <span className="text-muted-foreground/80"> · {inlineMessage}</span>
+          <span className="text-muted-foreground"> · {inlineMessage}</span>
         )}
       </span>
       {isStreaming ? (

@@ -12,7 +12,7 @@ interface SegmentPanelProps {
 }
 
 const TONE_LABEL_CLASS: Record<SegmentPanelProps["tone"], string> = {
-  default: "text-muted-foreground/80",
+  default: "text-muted-foreground",
   destructive: "text-destructive",
 };
 
@@ -35,7 +35,7 @@ export function SegmentPanel(props: SegmentPanelProps) {
         <span
           data-find-skip
           className={cn(
-            "select-none font-medium uppercase text-overline",
+            "select-none font-medium text-ui-xs",
             TONE_LABEL_CLASS[tone],
           )}
         >

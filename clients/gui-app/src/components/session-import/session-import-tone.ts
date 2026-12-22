@@ -39,14 +39,14 @@ export interface SessionImportTone {
 const THEME_COLOURS = {
   strong: "text-foreground",
   muted: "text-muted-foreground",
-  faint: "text-muted-foreground/70",
+  faint: "text-muted-foreground",
   border: "border-border/60",
   rowHover: "hover:bg-foreground/6",
   groupSurface: "bg-foreground/[0.04]",
   warningSurface: "bg-warning/10 text-warning-foreground",
   pillOn: "border-transparent bg-foreground/10 text-foreground",
   pillOff:
-    "border-border/60 text-muted-foreground/70 hover:bg-foreground/6 hover:text-muted-foreground",
+    "border-border/60 text-muted-foreground hover:bg-foreground/6 hover:text-foreground",
   checkboxFilled: "border-primary bg-primary text-primary-foreground",
 } as const;
 

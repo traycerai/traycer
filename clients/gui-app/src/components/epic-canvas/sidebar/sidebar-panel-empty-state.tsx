@@ -23,9 +23,9 @@ export function SidebarPanelEmptyState(props: SidebarPanelEmptyStateProps) {
     >
       <Icon className="size-8 text-muted-foreground/45" aria-hidden />
       <div className="space-y-1">
-        <p className="text-ui-sm text-muted-foreground/60">{props.title}</p>
+        <p className="text-ui-sm text-foreground">{props.title}</p>
         {props.description === null ? null : (
-          <p className="text-ui-xs text-muted-foreground/50">
+          <p className="text-ui-xs text-muted-foreground">
             {props.description}
           </p>
         )}

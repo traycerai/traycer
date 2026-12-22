@@ -227,7 +227,7 @@ function PickStep(props: {
           >
             <h3
               id={`login-import-browser-${group.browser}`}
-              className="mb-0.5 px-3 font-semibold text-ui-xs tracking-wide text-muted-foreground/70 uppercase"
+              className="mb-0.5 px-3 font-medium text-ui-xs text-muted-foreground"
             >
               {BROWSER_LABELS[group.browser]}
             </h3>

@@ -116,7 +116,7 @@ export function CompactionSegment(props: CompactionSegmentProps) {
       <FoldVertical className="size-3.5 shrink-0" aria-hidden />
       <span>
         {terminalCompactionLabel(status, isAuto, notApplied)}
-        <span className="text-muted-foreground/80">{metricText}</span>
+        {metricText}
       </span>
       {hasSummary ? (
         <ExpandIcon className="size-3 shrink-0" aria-hidden />

@@ -492,7 +492,7 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
         data-testid="epic-artifact-search-error"
       >
         <SearchX className="size-8 text-muted-foreground/45" aria-hidden />
-        <p className="text-ui-sm text-muted-foreground/70">
+        <p className="text-ui-sm text-muted-foreground">
           Artifact search failed.
         </p>
         <Button
@@ -665,7 +665,7 @@ const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
         </span>
       </div>
       {ancestors.length > 0 ? (
-        <p className="truncate pl-5 text-ui-xs text-muted-foreground/70">
+        <p className="truncate pl-5 text-ui-xs text-muted-foreground">
           {ancestors.join(" › ")}
         </p>
       ) : null}

@@ -18,7 +18,7 @@ function MentionRowTime(props: { readonly timestamp: number }) {
     formatCompactRelativeTime(props.timestamp, Date.now()),
   );
   return (
-    <span className="shrink-0 text-ui-xs tabular-nums text-muted-foreground/70">
+    <span className="shrink-0 text-ui-xs tabular-nums text-muted-foreground">
       {label}
     </span>
   );
@@ -79,7 +79,7 @@ export function MentionMenuItem(props: MentionMenuItemProps) {
           sideOffset={undefined}
           align={undefined}
         >
-          <span className="min-w-0 shrink max-w-[45%] truncate text-ui-xs text-muted-foreground/70">
+          <span className="min-w-0 shrink max-w-[45%] truncate text-ui-xs text-muted-foreground">
             {trailing}
           </span>
         </TooltipWrapper>

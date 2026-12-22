@@ -53,14 +53,12 @@ export function ChatSenderOverline(props: {
   readonly instanceId: string;
 }) {
   return (
-    <span className="text-overline font-medium text-muted-foreground/60">
+    <span className="text-overline font-medium text-muted-foreground">
       {/* Passive under the layout editor: the stamp beside it is a region
           and stays lit, the sender label is content. */}
       {/* An empty label names no one (`"system"`): the stamp stands alone. */}
       {props.label.length === 0 ? null : (
-        <span data-layout-passive className="uppercase">
-          {props.label}
-        </span>
+        <span data-layout-passive>{props.label}</span>
       )}
       {props.stamped ? (
         <ChatMessageTimestamp
@@ -103,7 +101,7 @@ function ShownTimestamp({
         ref={ref}
         dateTime={iso}
         data-testid="chat-message-timestamp"
-        className="shrink-0 font-normal tabular-nums text-muted-foreground/50"
+        className="shrink-0 font-normal tabular-nums text-muted-foreground"
       >
         {label}
       </time>

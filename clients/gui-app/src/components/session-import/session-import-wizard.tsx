@@ -969,7 +969,7 @@ function ScanWindowSelect(props: {
         className={cn(
           SCOPE_PILL_SHAPE,
           "py-0 data-[size=default]:h-6",
-          "text-muted-foreground/70 hover:bg-foreground/6 hover:text-muted-foreground dark:bg-transparent dark:hover:bg-foreground/6",
+          "text-muted-foreground hover:bg-foreground/6 hover:text-foreground dark:bg-transparent dark:hover:bg-foreground/6",
           "focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5",
           tone.border,
         )}

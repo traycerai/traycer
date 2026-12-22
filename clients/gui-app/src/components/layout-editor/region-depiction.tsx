@@ -607,10 +607,10 @@ function depictTranscriptDisclosure(props: {
 /** The sender overline's stamp, as `ChatMessageTimestamp` draws it. */
 function depictTimestamp(): ReactNode {
   return (
-    <span className="flex items-center px-2 text-overline font-medium text-muted-foreground/60">
-      <span className="uppercase">You</span>
+    <span className="flex items-center px-2 text-overline font-medium text-muted-foreground">
+      <span>You</span>
       <span aria-hidden> · </span>
-      <span className="font-normal tabular-nums text-muted-foreground/50">
+      <span className="font-normal tabular-nums text-muted-foreground">
         {SAMPLE_MESSAGE_TIME_LABEL}
       </span>
     </span>

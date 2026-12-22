@@ -3,8 +3,7 @@ import { formatClockDuration } from "@/lib/format-duration";
 
 // Shared style for every chat "elapsed / how long" counter (activity-group
 // header, sub-agent card) so they stay visually in lockstep.
-const ELAPSED_CLASS =
-  "shrink-0 tabular-nums text-ui-xs text-muted-foreground/60";
+const ELAPSED_CLASS = "shrink-0 tabular-nums text-ui-xs text-muted-foreground";
 
 /**
  * Live-ticking elapsed since `startedAt`, floored to whole seconds. The 1s tick

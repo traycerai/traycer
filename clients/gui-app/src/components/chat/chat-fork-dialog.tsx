@@ -1443,7 +1443,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           data-testid="chat-fork-dialog-scroller"
         >
           <label htmlFor={titleInputId} className="flex min-w-0 flex-col gap-2">
-            <span className="px-0 py-0 font-sans text-overline font-medium uppercase text-muted-foreground/70">
+            <span className="px-0 py-0 font-sans text-ui-xs font-medium text-muted-foreground">
               Title
             </span>
             <Input
@@ -1459,7 +1459,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             />
           </label>
           <section className="flex min-w-0 flex-col gap-2">
-            <div className="px-0 py-0 font-sans text-overline font-medium uppercase text-muted-foreground/70">
+            <div className="px-0 py-0 font-sans text-ui-xs font-medium text-muted-foreground">
               Harness
             </div>
             <div className="flex min-w-0 items-center gap-2">

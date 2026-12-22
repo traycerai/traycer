@@ -34,7 +34,7 @@ export function PicturedOptions(props: {
   const above = props.labelPlacement === "above";
   return (
     <>
-      <span className="mb-1.5 block text-micro text-muted-foreground uppercase">
+      <span className="mb-1.5 block text-micro text-muted-foreground">
         Sample
       </span>
       {/* The radios need an owner, or a screen reader announces orphans with

@@ -10,6 +10,8 @@ import {
 } from "@/components/layout-editor/regions/row-availability";
 import { cn } from "@/lib/utils";
 
+type RowIcon = LucideIcon | null | "no-column";
+
 /**
  * A form row that is not a member of a list: an area's own settings (Placement,
  * Side) and the rows a list row's disclosure opens (Location, Style, Limits).
@@ -32,8 +34,11 @@ import { cn } from "@/lib/utils";
 export function LayoutFormRow(props: {
   /** The Settings-search anchor this row answers to, or `null`. */
   readonly anchor: string | null;
-  /** The row's icon, or `null` for a detail row, whose icon column stays empty. */
-  readonly icon: LucideIcon | null;
+  /**
+   * The row's icon; `null` for a detail row, whose icon column stays empty;
+   * `"no-column"` for a row alone in its card, which has no columns to keep.
+   */
+  readonly icon: RowIcon;
   readonly label: string;
   /** Text, or text carrying an inline link; `null` for none. */
   readonly description: ReactNode;
@@ -81,14 +86,7 @@ export function LayoutFormRow(props: {
           depth === 1 && "pl-5",
         )}
       >
-        <span aria-hidden className="size-3.5 shrink-0" />
-        <span aria-hidden className="flex h-lh shrink-0 items-center">
-          {props.icon === null ? (
-            <span className="size-3.5" />
-          ) : (
-            <props.icon className="size-3.5 text-muted-foreground" />
-          )}
-        </span>
+        <RowIconColumns icon={props.icon} />
         <RowLabelColumn
           labelId={labelId}
           lineId={lineId}
@@ -106,7 +104,7 @@ export function LayoutFormRow(props: {
         lineId={described ? lineId : null}
         className={
           stacked
-            ? cn("basis-full", depth === 1 ? "pl-16" : "pl-11")
+            ? cn("basis-full", controlInsetClass(props.icon, depth))
             : cn("flex shrink-0 items-center", page && "max-md:ml-auto")
         }
       >
@@ -114,6 +112,29 @@ export function LayoutFormRow(props: {
       </RowControlGroup>
       {stacked ? null : <span aria-hidden className="size-3.5 shrink-0" />}
     </div>
+  );
+}
+
+/** Where a stacked control starts: under the label, past any columns. */
+function controlInsetClass(icon: RowIcon, depth: 0 | 1): string | null {
+  if (icon === "no-column") return null;
+  return depth === 1 ? "pl-16" : "pl-11";
+}
+
+/** The grip slot and the icon slot, which every row of a list lines up on. */
+function RowIconColumns(props: { readonly icon: RowIcon }): ReactNode {
+  if (props.icon === "no-column") return null;
+  return (
+    <>
+      <span aria-hidden className="size-3.5 shrink-0" />
+      <span aria-hidden className="flex h-lh shrink-0 items-center">
+        {props.icon === null ? (
+          <span className="size-3.5" />
+        ) : (
+          <props.icon className="size-3.5 text-muted-foreground" />
+        )}
+      </span>
+    </>
   );
 }
 

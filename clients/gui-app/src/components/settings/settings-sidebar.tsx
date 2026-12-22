@@ -174,7 +174,7 @@ function SettingsSidebarGroupHeader(props: {
   readonly label: string;
 }): ReactNode {
   return (
-    <h2 className="mb-1 px-3 font-semibold text-ui-xs tracking-wide text-muted-foreground/70 uppercase">
+    <h2 className="mb-1 px-3 font-medium text-ui-xs text-muted-foreground">
       {props.label}
     </h2>
   );

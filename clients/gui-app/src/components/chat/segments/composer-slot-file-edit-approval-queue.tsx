@@ -60,7 +60,7 @@ export function ComposerSlotFileEditApprovalQueue(
           className="size-3.5 shrink-0 text-warning-foreground"
           aria-hidden
         />
-        <span className="select-none font-medium uppercase text-warning-foreground text-overline">
+        <span className="select-none font-medium text-warning-foreground text-ui-xs">
           File edit approval
         </span>
         {showBulk ? (

@@ -88,7 +88,7 @@ function ProviderLimitsPick(props: {
     // that greys it and links there (U5).
     <LayoutFormRow
       anchor={null}
-      icon={null}
+      icon="no-column"
       onRevert={null}
       revertLabel=""
       // The two options read "Automatic (recommended)" and "Choose...",

@@ -1278,7 +1278,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
         className={cn(
           "flex min-h-0 w-full flex-col",
           variant === "page"
-            ? "mx-auto max-w-3xl flex-1 px-4 pt-4 md:px-6 md:pt-6"
+            ? "mx-auto max-w-5xl flex-1 px-4 pt-4 md:px-6 md:pt-6"
             : "mt-8",
           props.className,
         )}
@@ -1786,7 +1786,7 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
         {props.chrome}
         <div
           ref={rowsScopeRef}
-          className="min-h-0 flex-1 overflow-y-auto pb-10"
+          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%)] pb-10"
         >
           {taskList}
         </div>
