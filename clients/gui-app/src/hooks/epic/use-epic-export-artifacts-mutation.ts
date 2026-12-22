@@ -56,10 +56,12 @@ interface EpicExportArtifactsOutcome {
 const documentTitles = new Intl.ListFormat("en", { type: "conjunction" });
 
 function leftOutSentence(titles: readonly string[]): string {
-  const names = documentTitles.format(titles.map((title) => `“${title}”`));
+  const names = titles.slice(0, 3).map((title) => `“${title}”`);
+  if (titles.length > 3) names.push(`${titles.length - 3} more`);
+  const listed = documentTitles.format(names);
   return titles.length === 1
-    ? `${names} is not in the export because it was never downloaded.`
-    : `${names} are not in the export because they were never downloaded.`;
+    ? `${listed} is not in the export because it was never downloaded to this computer.`
+    : `${listed} are not in the export because they were never downloaded to this computer.`;
 }
 
 export function useEpicExportArtifacts() {

@@ -391,7 +391,15 @@ describe("useEpicExportArtifacts", () => {
   describe.each(["access-revoked", "orphaned-local-edits-after-cloud-delete"])(
     "a task paused as %s",
     (reason) => {
-      const neverDownloaded = (...missing: readonly string[]) => {
+      const documents = [
+        "First",
+        "Second",
+        "Third",
+        "Fourth",
+        "Fifth",
+        "Sixth",
+      ];
+      const exportWithout = (missing: readonly string[], count: number) => {
         pauseReason.current = reason;
         getArtifactFragment.mockImplementation((artifactId: string) =>
           missing.includes(artifactId)
@@ -403,11 +411,9 @@ describe("useEpicExportArtifacts", () => {
           wrapper: makeWrapper(),
         });
         return result.current.mutateAsync({
-          artifacts: [
-            { id: "a", title: "First" },
-            { id: "b", title: "Second" },
-            { id: "c", title: "Third" },
-          ],
+          artifacts: documents
+            .slice(0, count)
+            .map((title) => ({ id: title, title })),
           format: "markdown",
           archive: true,
           archiveTitle: "Epic",
@@ -416,41 +422,50 @@ describe("useEpicExportArtifacts", () => {
       };
 
       it("exports the documents that are here and names the one left out", async () => {
-        await neverDownloaded("b");
+        await exportWithout(["Second"], 3);
 
         expect(createArtifactExport).toHaveBeenCalledExactlyOnceWith({
           artifacts: [
-            { id: "a", title: "First", parentId: null, markdown: "# body" },
-            { id: "c", title: "Third", parentId: null, markdown: "# body" },
+            { id: "First", title: "First", parentId: null, markdown: "# body" },
+            { id: "Third", title: "Third", parentId: null, markdown: "# body" },
           ],
           format: "markdown",
           archive: true,
           archiveTitle: "Epic",
         });
         expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
-          "“Second” is not in the export because it was never downloaded.",
+          "“Second” is not in the export because it was never downloaded to this computer.",
           { duration: Infinity, closeButton: true },
         );
       });
 
       it("names every document left out", async () => {
-        await neverDownloaded("a", "b");
+        await exportWithout(["First", "Second"], 3);
 
         expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
-          "“First” and “Second” are not in the export because they were never downloaded.",
+          "“First” and “Second” are not in the export because they were never downloaded to this computer.",
+          { duration: Infinity, closeButton: true },
+        );
+      });
+
+      it("names three of many documents left out and counts the rest", async () => {
+        await exportWithout(documents.slice(1), 6);
+
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "“Second”, “Third”, “Fourth”, and 2 more are not in the export because they were never downloaded to this computer.",
           { duration: Infinity, closeButton: true },
         );
       });
 
       it("says nothing about left-out documents when all are here", async () => {
-        await neverDownloaded();
+        await exportWithout([], 3);
 
         expect(createArtifactExport).toHaveBeenCalledTimes(1);
         expect(toast.warning).not.toHaveBeenCalled();
       });
 
       it("fails as before when no document is here", async () => {
-        await expect(neverDownloaded("a", "b", "c")).rejects.toThrow(
+        await expect(exportWithout(documents, 3)).rejects.toThrow(
           "“First” is still loading.",
         );
         expect(createArtifactExport).not.toHaveBeenCalled();
