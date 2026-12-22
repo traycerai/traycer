@@ -185,8 +185,12 @@ export class FakeRenderer {
    */
   suppressFreshReply = false;
   readonly quitQuestions: string[] = [];
+  /** When true, ignores refresh messages so tests can simulate IPC crossing. */
+  dropRefreshes = false;
   /** The `aggregated` flag each quit question carried. */
   readonly quitAggregated: boolean[] = [];
+  /** The latest snapshotRevision received per quit question requestId. */
+  private readonly quitSnapshotRevisionByRequest = new Map<string, number>();
   /** Request ids withdrawn by main via `quitRequestWithdrawn`. */
   readonly withdrawnRequestIds: string[] = [];
   /** What the update confirmation shown in this window carried. */
@@ -247,9 +251,12 @@ export class FakeRenderer {
     requestId: string,
     decision: QuitDecision,
   ): Promise<void> {
+    const snapshotRevision =
+      this.quitSnapshotRevisionByRequest.get(requestId) ?? 0;
     await this.invoke(RunnerHostInvoke.respondToQuitRequest, this.window, {
       requestId,
       decision,
+      ...(snapshotRevision > 0 ? { snapshotRevision } : {}),
     });
     this.answers.push(decision);
   }
@@ -302,6 +309,15 @@ export class FakeRenderer {
       return;
     }
     if (message.channel !== RunnerHostEvent.quitRequested) return;
+    const isRefresh = Reflect.get(payload, "refresh") === true;
+    if (isRefresh && this.dropRefreshes) return;
+    const rawRevision: unknown = Reflect.get(payload, "snapshotRevision");
+    const snapshotRevision =
+      typeof rawRevision === "number" &&
+      Number.isInteger(rawRevision) &&
+      rawRevision >= 0
+        ? rawRevision
+        : 0;
     const asked: unknown = Reflect.get(payload, "snapshot");
     const epicIds = Array.isArray(asked)
       ? asked.flatMap((row: unknown) => {
@@ -315,10 +331,12 @@ export class FakeRenderer {
     const existingIndex = this.quitQuestions.indexOf(requestId);
     if (existingIndex !== -1) {
       this.quitEpicIds[existingIndex] = epicIds;
+      this.quitSnapshotRevisionByRequest.set(requestId, snapshotRevision);
       return;
     }
     this.quitQuestions.push(requestId);
     this.quitEpicIds.push(epicIds);
+    this.quitSnapshotRevisionByRequest.set(requestId, snapshotRevision);
     const aggregated = Reflect.get(payload, "aggregated") === true;
     this.quitAggregated.push(aggregated);
     void Promise.resolve().then(async () => {

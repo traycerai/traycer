@@ -15,6 +15,7 @@ export interface RendererDecisionWaiter<TDecision> {
   retryReady: boolean;
   readonly retryable: boolean;
   sent: boolean;
+  requiredSnapshotRevision: number;
 }
 
 /**
@@ -133,6 +134,7 @@ export class RendererDecisionRequests<TDecision> {
         retryReady: false,
         retryable: options.retryable,
         sent: false,
+        requiredSnapshotRevision: 0,
       };
       this.waiters.push(waiter);
       this.revealTarget(target.windowId);
@@ -210,6 +212,24 @@ export class RendererDecisionRequests<TDecision> {
       this.waiters.find((entry) => entry.windowId === windowId && entry.sent)
         ?.requestId ?? null
     );
+  }
+
+  /**
+   * Raises the minimum snapshot revision a discard decision must carry for
+   * `requestId` so a click on an older displayed task list cannot discard a
+   * newly reported task unseen.
+   */
+  setRequiredSnapshotRevision(
+    windowId: string,
+    requestId: string,
+    revision: number,
+  ): void {
+    const waiter = this.waiters.find(
+      (entry) => entry.windowId === windowId && entry.requestId === requestId,
+    );
+    if (waiter !== undefined && revision > waiter.requiredSnapshotRevision) {
+      waiter.requiredSnapshotRevision = revision;
+    }
   }
 
   /**

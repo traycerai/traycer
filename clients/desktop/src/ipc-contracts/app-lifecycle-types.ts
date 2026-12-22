@@ -49,6 +49,8 @@ export interface QuitRequest {
   readonly snapshot: UnsyncedEditsSnapshot;
   readonly kind: "quit" | "close-window";
   readonly aggregated: boolean;
+  readonly refresh?: boolean;
+  readonly snapshotRevision?: number;
 }
 
 export interface QuitRequestWithdrawal {
@@ -58,6 +60,7 @@ export interface QuitRequestWithdrawal {
 export interface QuitDecisionResponse {
   readonly requestId: string;
   readonly decision: QuitDecision;
+  readonly snapshotRevision?: number;
 }
 
 /**

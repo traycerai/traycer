@@ -106,11 +106,16 @@ export function registerLifecycleIpc(bridge: RunnerIpcBridge): void {
       }
       const waiter = bridge.quitDecisions.take(windowId, parsed.requestId);
       if (waiter !== null) {
+        const decision =
+          parsed.decision === "userConfirmedDiscard" &&
+          (parsed.snapshotRevision ?? 0) < waiter.requiredSnapshotRevision
+            ? "userCancelled"
+            : parsed.decision;
         const close =
-          parsed.decision === "userCancelled" && waiter.retryable
+          decision === "userCancelled" && waiter.retryable
             ? bridge.windowCloseAttempts.get(windowId)
             : undefined;
-        waiter.resolve(parsed.decision);
+        waiter.resolve(decision);
         return close;
       } else {
         log.warn("[runner-ipc] respondToQuitRequest received with no waiter", {

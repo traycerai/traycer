@@ -1272,6 +1272,8 @@ describe("QuitInterceptBridge", () => {
           requestId: "agg-open",
           kind: "quit",
           aggregated: true,
+          refresh: true,
+          snapshotRevision: 1,
           snapshot: [{ epicId: "eRemote", title: "Remote", queueSize: 1 }],
         });
       });
@@ -1289,8 +1291,29 @@ describe("QuitInterceptBridge", () => {
       expect(fake.respondToQuitRequest).toHaveBeenLastCalledWith({
         requestId: "agg-open",
         decision: "userCancelled",
+        snapshotRevision: 1,
       });
       expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+
+      // A delayed refresh arriving AFTER sign-out or Cancel must be ignored
+      // completely: never re-acknowledged and never reopening stale titles.
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "agg-open",
+          kind: "quit",
+          aggregated: true,
+          refresh: true,
+          snapshotRevision: 2,
+          snapshot: [
+            { epicId: "eRemote", title: "Stale Account", queueSize: 1 },
+          ],
+        });
+      });
+      expect(fake.acknowledgeQuitRequest).toHaveBeenCalledTimes(
+        acksBeforeRefresh,
+      );
+      expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+      expect(screen.queryByText("Stale Account")).toBeNull();
     });
   });
 

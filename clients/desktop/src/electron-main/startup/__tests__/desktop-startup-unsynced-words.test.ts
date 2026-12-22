@@ -877,6 +877,34 @@ describe("quit with several windows", () => {
     expect(shell.dialogCalls).toEqual([]);
   });
 
+  it("cancels Quit when a stale discard click crosses an in-flight refresh introducing unseen sibling task Y", async () => {
+    const siblingTaskY = {
+      ...UNSYNCABLE_WORDS,
+      epicId: "epic-sibling-unseen",
+      title: "Unseen sibling task Y",
+    };
+    const { a, b } = await bootTwoWindows([WORDS], []);
+    a.answer = "hold";
+
+    shell.quit();
+    await vi.waitFor(() => {
+      expect(a.heldCount).toBe(1);
+    }, UNTIL_SETTLED);
+    expect(a.quitEpicIds).toEqual([[WORDS.epicId]]);
+
+    // Drop the incoming refresh at A so A still displays only X (revision 0)
+    // when sibling B reports unseen task Y.
+    a.dropRefreshes = true;
+    await b.push([siblingTaskY]);
+    expect(a.quitEpicIds).toEqual([[WORDS.epicId]]);
+
+    // Submitting discard from the stale X-only prompt must NOT discard Y unseen.
+    await a.answerHeld("userConfirmedDiscard");
+    expect(await quitOutcome()).toBe("app stayed open");
+    expect(shell.quitCompleted).toBe(0);
+    expect(shell.dialogCalls).toEqual([]);
+  });
+
   it("falls back to ambient snapshots on timeout with zero 'could not check' boxes", async () => {
     const { a, b } = await bootTwoWindows([WORDS], []);
     a.suppressFreshReply = true;

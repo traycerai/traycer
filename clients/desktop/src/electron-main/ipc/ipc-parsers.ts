@@ -294,9 +294,17 @@ export function parseQuitDecisionResponse(
   if (!isPlainRecord(value)) return null;
   const requestId = parseRequestId(value.requestId);
   if (requestId === null) return null;
+  const rawRevision = value.snapshotRevision;
+  const snapshotRevision =
+    typeof rawRevision === "number" &&
+    Number.isInteger(rawRevision) &&
+    rawRevision >= 0
+      ? rawRevision
+      : undefined;
   return {
     requestId,
     decision: parseQuitDecision(value.decision),
+    ...(snapshotRevision === undefined ? {} : { snapshotRevision }),
   };
 }
 

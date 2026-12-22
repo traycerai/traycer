@@ -67,12 +67,18 @@ interface QuitRequest {
   readonly requestId: string | null;
   readonly kind: "quit" | "close-window" | null;
   readonly aggregated: boolean;
+  readonly snapshotRevision: number;
   readonly snapshot: ReadonlyArray<AppLifecycleUnsyncedEditsEntry>;
+}
+
+interface ParsedQuitRequest extends Omit<QuitRequest, "generation"> {
+  readonly refresh: boolean;
 }
 
 interface QuitDecisionResponse {
   readonly requestId: string;
   readonly decision: QuitDecision;
+  readonly snapshotRevision?: number;
 }
 
 type QuitDecisionPayload = QuitDecision | QuitDecisionResponse;
@@ -244,8 +250,17 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       const isRefresh =
         parsed.requestId !== null &&
         currentRequest.current?.requestId === parsed.requestId;
+      // Ignore a delayed refresh that arrives after Cancel, Discard, or
+      // sign-out already closed the prompt so it cannot reopen stale titles.
+      if (parsed.refresh && !isRefresh) {
+        return;
+      }
       const request: QuitRequest = {
-        ...parsed,
+        requestId: parsed.requestId,
+        kind: parsed.kind,
+        aggregated: parsed.aggregated,
+        snapshotRevision: parsed.snapshotRevision,
+        snapshot: parsed.snapshot,
         generation: isRefresh
           ? (currentRequest.current?.generation ??
             registry.getDisposalGeneration())
@@ -261,7 +276,11 @@ export function QuitInterceptBridge(): null | React.ReactElement {
           registry.getUnsyncedEdits().length === 0)
       ) {
         void appLifecycle.respondToQuitRequest(
-          buildQuitDecisionPayload(request.requestId, "proceed"),
+          buildQuitDecisionPayload(
+            request.requestId,
+            "proceed",
+            request.snapshotRevision,
+          ),
         );
         return;
       }
@@ -302,7 +321,11 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         }
       }
       void appLifecycle.respondToQuitRequest(
-        buildQuitDecisionPayload(request.requestId, decision),
+        buildQuitDecisionPayload(
+          request.requestId,
+          decision,
+          request.snapshotRevision,
+        ),
       );
     },
     [appLifecycle, clearRequest, registry],
@@ -480,22 +503,45 @@ function toRecord(value: unknown): Record<string, unknown> | null {
   return { ...value };
 }
 
-function parseQuitRequest(value: unknown): Omit<QuitRequest, "generation"> {
+function parseQuitRequest(value: unknown): ParsedQuitRequest {
   if (Array.isArray(value)) {
     return {
       requestId: null,
       kind: null,
       aggregated: false,
+      refresh: false,
+      snapshotRevision: 0,
       snapshot: parseQuitSnapshot(value),
     };
   }
   const obj = toRecord(value);
   if (obj === null) {
-    return { requestId: null, kind: null, aggregated: false, snapshot: [] };
+    return {
+      requestId: null,
+      kind: null,
+      aggregated: false,
+      refresh: false,
+      snapshotRevision: 0,
+      snapshot: [],
+    };
   }
   if (!Array.isArray(obj.snapshot)) {
-    return { requestId: null, kind: null, aggregated: false, snapshot: [] };
+    return {
+      requestId: null,
+      kind: null,
+      aggregated: false,
+      refresh: false,
+      snapshotRevision: 0,
+      snapshot: [],
+    };
   }
+  const rawRevision = obj.snapshotRevision;
+  const snapshotRevision =
+    typeof rawRevision === "number" &&
+    Number.isInteger(rawRevision) &&
+    rawRevision >= 0
+      ? rawRevision
+      : 0;
   return {
     requestId:
       typeof obj.requestId === "string" && obj.requestId.length > 0
@@ -503,6 +549,8 @@ function parseQuitRequest(value: unknown): Omit<QuitRequest, "generation"> {
         : null,
     kind: obj.kind === "quit" || obj.kind === "close-window" ? obj.kind : null,
     aggregated: obj.aggregated === true,
+    refresh: obj.refresh === true,
+    snapshotRevision,
     snapshot: parseQuitSnapshot(obj.snapshot),
   };
 }
@@ -559,8 +607,12 @@ export function __parseQuitSnapshotForTests(
 function buildQuitDecisionPayload(
   requestId: string | null,
   decision: QuitDecision,
+  snapshotRevision: number,
 ): QuitDecisionPayload {
-  return requestId === null ? decision : { requestId, decision };
+  if (requestId === null) return decision;
+  return snapshotRevision > 0
+    ? { requestId, decision, snapshotRevision }
+    : { requestId, decision };
 }
 
 function mergeEntries(
