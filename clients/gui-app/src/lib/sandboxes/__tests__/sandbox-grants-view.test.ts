@@ -92,6 +92,16 @@ describe("sandboxGrantViews", () => {
     });
   });
 
+  it("uses the kind's headline for a code with no sentence of its own", () => {
+    const [view] = sandboxGrantViews(summary([grant({})]), [
+      readiness("route-1", "unavailable", "gateway_unreachable"),
+    ]);
+    expect(view.routes[0]).toMatchObject({
+      readiness: "unavailable",
+      readinessText: "Temporary problem",
+    });
+  });
+
   it("says unavailable for a refusal with no code or an unknown code", () => {
     const withoutCode = sandboxGrantViews(summary([grant({})]), [
       readiness("route-1", "unavailable", null),

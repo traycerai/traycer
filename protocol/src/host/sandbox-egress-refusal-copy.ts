@@ -9,6 +9,9 @@ import {
  * (the transcript), and the sandbox host's typed egress events (the card), so
  * a database, SSH or broker refusal reads the same as an HTTPS one.
  *
+ * A code with no row here is worded for the card by its kind, in
+ * `sandbox-egress-event-copy.ts`.
+ *
  * Each row names what the refusal is about - the secret, the host, the
  * protocol - from whatever the channel carried. A typed event carries all
  * three where the emitter knows them; an error block carries none, and its

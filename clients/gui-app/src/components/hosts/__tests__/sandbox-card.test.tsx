@@ -2268,7 +2268,10 @@ describe("inline secrets readiness", () => {
 });
 
 describe("secrets section", () => {
-  function untrustedRefusalEvent(): SandboxEgressEvent {
+  function untrustedRefusalEvent(): Extract<
+    SandboxEgressEvent,
+    { kind: "egress.refused" }
+  > {
     return {
       kind: "egress.refused",
       id: "ev-refused",
@@ -2339,6 +2342,22 @@ describe("secrets section", () => {
     const item = screen.getByTestId("sandbox-card-egress-event");
     expect(item.getAttribute("data-tone")).toBe("refused");
     expect(item.textContent).toContain("reported by the sandbox");
+  });
+
+  it("shows a connection that went through without a warning", () => {
+    mocks.egressEvents = {
+      events: [{ ...untrustedRefusalEvent(), code: "egress_unlisted" }],
+      applied: null,
+    };
+
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const item = screen.getByTestId("sandbox-card-egress-event");
+    expect(item.className).not.toContain("warning");
+    expect(item.textContent).toContain("Not on your allowed list");
+    expect(item.textContent).toContain(
+      "A connection to db.internal went through.",
+    );
   });
 
   it("subscribes to the egress events of the summary's host while awake", () => {

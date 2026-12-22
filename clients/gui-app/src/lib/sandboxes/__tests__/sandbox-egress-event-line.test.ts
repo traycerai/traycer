@@ -98,22 +98,46 @@ describe("sandboxEgressEventLine: egress.refused", () => {
     expect(line.reportedBySandbox).toBe(false);
   });
 
-  it("shows an unknown code verbatim and names the host", () => {
+  it("shows a connection the policy let through as a notice, not a refusal", () => {
     const line = sandboxEgressEventLine(
-      refused("ssh_flow_unknown", "git.internal", false),
+      refused("egress_unlisted", "example.com", false),
+    );
+
+    expect(line.tone).toBe("notice");
+    expect(line.headline).toBe("Not on your allowed list");
+    expect(line.description).toBe("A connection to example.com went through.");
+  });
+
+  it("shows a connection the policy blocked as a refusal", () => {
+    const line = sandboxEgressEventLine(
+      refused("egress_denied", "example.com", false),
     );
 
     expect(line.tone).toBe("refused");
-    expect(line.headline).toBe("Refused: ssh_flow_unknown");
-    expect(line.description).toContain("git.internal");
+    expect(line.headline).toBe("Blocked by your network policy");
+    expect(line.description).toBe("A connection to example.com was refused.");
   });
 
-  it("says a destination when an unknown-code refusal has no host", () => {
+  it("claims no refusal for a code it does not know", () => {
     const line = sandboxEgressEventLine(
-      refused("ssh_flow_unknown", null, false),
+      refused("from_a_newer_host", "git.internal", false),
     );
 
-    expect(line.description).toContain("a destination");
+    expect(line.tone).toBe("notice");
+    expect(line.headline).toBe("Network event");
+    expect(line.description).toBe(
+      "Something happened with a connection to git.internal.",
+    );
+  });
+
+  it("says a destination when an unknown code has no host", () => {
+    const line = sandboxEgressEventLine(
+      refused("from_a_newer_host", null, false),
+    );
+
+    expect(line.description).toBe(
+      "Something happened with a connection to a destination.",
+    );
   });
 
   it("uses the mapped sandbox_not_awake copy for an SSH destination without a host", () => {
@@ -175,7 +199,7 @@ describe("sandboxEgressEventLine: egress.refused", () => {
     expect(line.description).toContain("ssh-agent (ssh)");
   });
 
-  it("uses the approved generic fallback for an unmapped signing refusal", () => {
+  it("names no destination for a signing refusal worded by its kind", () => {
     const line = sandboxEgressEventLine({
       ...refused("ssh_flow_unknown", "ssh-agent", false),
       route: null,
@@ -184,7 +208,9 @@ describe("sandboxEgressEventLine: egress.refused", () => {
       howToRequest: null,
     });
 
-    expect(line.description).toBe("A connection to a destination was refused.");
+    expect(line.description).toBe(
+      "A connection to a destination did not go through. Retry shortly.",
+    );
   });
 });
 
@@ -285,9 +311,9 @@ describe("sandboxEgressEventLine: emitter-authored text is bounded", () => {
     expect(line.description).toContain("…");
   });
 
-  it("cuts a 300-character host on an unknown-code refusal", () => {
+  it("cuts a 300-character host beside an unknown code", () => {
     const line = sandboxEgressEventLine(
-      refused("ssh_flow_unknown", LONG_TEXT, false),
+      refused("from_a_newer_host", LONG_TEXT, false),
     );
 
     expect(line.description).not.toContain(LONG_TEXT);
