@@ -462,6 +462,11 @@ export interface BodyCutCoverage {
    */
   readonly sequences: readonly number[];
   /**
+   * Edits acknowledged before without a position, which the version at
+   * `acknowledgement`'s position holds.
+   */
+  readonly savedSequences?: readonly number[];
+  /**
    * Present only when a `docAck` or a whole copy covered them; absent for a
    * delta seed or a replay.
    */

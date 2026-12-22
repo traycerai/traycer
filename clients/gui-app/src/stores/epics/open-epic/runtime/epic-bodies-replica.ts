@@ -743,6 +743,13 @@ export function createEpicBodiesReplica(
           applySnapshot(event);
           break;
         case "room-update":
+          if (event.docGuid !== null && event.publishedSeq !== undefined)
+            tier.noteSavedEdits(
+              event.artifactRoomId,
+              event.docGuid,
+              event.publishedSeq,
+              event.update,
+            );
           tier.applyUpdate(
             event.artifactRoomId,
             event.update,

@@ -134,10 +134,10 @@ interface AcknowledgedEdit {
   readonly sequence: number;
   /**
    * The highest chain position the entry's acknowledgements named, or null
-   * when any edit in it was acknowledged without one. Only a server whose
-   * positions cover its earlier acknowledgements can end that
-   * (`positionsCoverEarlierAcks`); from any other, a later positioned edit
-   * cannot vouch for an earlier one.
+   * when any edit in it was acknowledged without one. A server ends that by
+   * naming the edit in a saved version ({@link coverSavedEdits}), or with any
+   * later position when its positions cover its earlier acknowledgements
+   * (`positionsCoverEarlierAcks`).
    */
   publishedSeq: number | null;
 }
@@ -807,9 +807,44 @@ export function createNamedBodyObligations(options: Options) {
     const publishedSeq = acknowledgement?.publishedSeq;
     if (!options.positionsCoverEarlierAcks || publishedSeq === undefined)
       return false;
-    const uncovered = (acknowledgedEdits.get(key) ?? []).filter(
+    return positionEdits(
+      key,
+      publishedSeq,
+      ({ docGuid }) => docGuid === acknowledgement?.docGuid,
+    );
+  }
+
+  /**
+   * Gives the entries a saved version is proven to hold that version's
+   * position, whichever attachment they were typed in. Whether any took it.
+   */
+  function coverSavedEdits({
+    docKey,
+    binding: typedUnder,
+    savedSequences,
+    acknowledgement,
+  }: BodyCutCoverage): boolean {
+    const publishedSeq = acknowledgement?.publishedSeq;
+    if (savedSequences === undefined || publishedSeq === undefined)
+      return false;
+    const saved = new Set(savedSequences);
+    return positionEdits(
+      docKey,
+      publishedSeq,
       (edit) =>
-        edit.publishedSeq === null && edit.docGuid === acknowledgement?.docGuid,
+        edit.docGuid === acknowledgement?.docGuid &&
+        edit.binding === typedUnder &&
+        saved.has(edit.sequence),
+    );
+  }
+
+  function positionEdits(
+    key: string,
+    publishedSeq: number,
+    isCovered: (edit: AcknowledgedEdit) => boolean,
+  ): boolean {
+    const uncovered = (acknowledgedEdits.get(key) ?? []).filter(
+      (edit) => edit.publishedSeq === null && isCovered(edit),
     );
     for (const edit of uncovered) edit.publishedSeq = publishedSeq;
     if (uncovered.length > 0) {
@@ -1637,10 +1672,9 @@ export function createNamedBodyObligations(options: Options) {
           binding,
           uses: coverage.archives,
         });
-      const raised = coverEarlierAcks(
-        coverage.docKey,
-        coverage.acknowledgement,
-      );
+      const raised =
+        coverSavedEdits(coverage) ||
+        coverEarlierAcks(coverage.docKey, coverage.acknowledgement);
       if (raised) publishDelivery();
       const room = rooms.get(coverage.docKey);
       if (room === undefined) {
