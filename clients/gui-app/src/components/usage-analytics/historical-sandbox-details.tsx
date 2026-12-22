@@ -23,7 +23,6 @@ import {
 } from "@/components/usage-analytics/historical-sandbox-target";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
 import { subscribeSignInMoved } from "@/lib/auth/sign-in-moves";
@@ -49,14 +48,14 @@ export function HistoricalSandboxDetails(props: Selection): ReactNode {
   const env = directory.data
     ? scopeEnvironment(props.owner, viewer, directory.data.environments)
     : null;
-  if (!env && (directory.data || !directory.isError)) return null;
+  if (directory.data && !env) return null;
   const environmentId = env?.environmentId ?? null;
   return (
     <HistoryRead
       key={JSON.stringify([
         viewer,
         peer,
-        environmentId,
+        props.owner,
         props.sandboxId,
         props.label,
         props.roster.entryHash,
@@ -85,9 +84,11 @@ async function load(
   mounted: () => boolean,
 ): Promise<Answer | null> {
   const belongsTo = (view: ReadProps) =>
-    view.auth === props.auth && press.signIn.isCurrent();
+    view.auth === props.auth &&
+    view.environmentId === props.environmentId &&
+    press.signIn.isCurrent();
   const inspect = () =>
-    mounted() && belongsTo(props) ? target(client, props) : null;
+    mounted() && belongsTo(props) ? target(client, props, "read") : null;
   const current = () => {
     const rows = inspect();
     return rows !== null && verified(rows);
@@ -117,10 +118,12 @@ async function load(
 
 function useVisibility(props: ReadProps, answer: Answer | null | undefined) {
   const client = useQueryClient();
+  const mutations = client.getMutationCache();
   return useSyncExternalStore(
     (notify) => {
       const off = [
         client.getQueryCache().subscribe(notify),
+        mutations.subscribe(notify),
         useAuthStore.subscribe(notify),
         useSelectionAuthorityStore.subscribe(notify),
         subscribeHostBindingSnapshot(notify),
@@ -131,9 +134,20 @@ function useVisibility(props: ReadProps, answer: Answer | null | undefined) {
       };
     },
     () => {
-      const entries = target(client, props);
+      // Read the press synchronously: the query can become pending before
+      // React receives the mutation observer's next batched notification.
+      const pending = mutations.find({
+        mutationKey: sandboxMutationKeys.history(props.viewer, props.sandboxId),
+        exact: true,
+        status: "pending",
+      });
+      const checking = pending?.state.variables === true;
+      const entries = target(client, props, checking ? "checking" : "display");
       if (!entries) return "hidden";
+      if (pending) return checking ? "checking" : "reading";
       if (!verified(entries)) return "checks";
+      // The cache can settle one render before the directory observer.
+      if (props.environmentId === null) return "checking";
       return answer?.belongsTo(props) ? "answer" : "idle";
     },
   );
@@ -153,7 +167,6 @@ function HistoryRead(props: ReadProps): ReactNode {
     props.sandboxId,
   );
   const filter = { mutationKey, exact: true };
-  const pending = useIsMutatingOf(filter) > 0;
   const read = usePressCapturedMutation<
     Answer | null,
     Error,
@@ -170,10 +183,14 @@ function HistoryRead(props: ReadProps): ReactNode {
   const visibility = useVisibility(props, read.data);
   if (!available(props) || visibility === "hidden") return null;
   const result = visibility === "answer" ? read.data : null;
-  const busy = read.isPending || pending;
+  const busy =
+    read.isPending || visibility === "checking" || visibility === "reading";
+  const checks = read.isPending
+    ? read.variables
+    : visibility === "checks" || visibility === "checking";
   function request() {
-    const entries = target(client, props);
-    if (client.isMutating(filter) > 0 || !entries) return;
+    const entries = target(client, props, "read");
+    if (busy || client.isMutating(filter) > 0 || !entries) return;
     read.mutate(visibility === "checks" || !verified(entries));
   }
   return (
@@ -188,11 +205,11 @@ function HistoryRead(props: ReadProps): ReactNode {
         {busy ? (
           <AgentSpinningDots
             className={undefined}
-            testId={undefined}
+            testId="history-read-pending"
             variant={undefined}
           />
         ) : null}
-        {visibility === "checks" ? "Retry checks" : "Details"}
+        {checks ? "Retry checks" : "Details"}
       </Button>
       {visibility === "checks" ? (
         <p>

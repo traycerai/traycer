@@ -6,7 +6,14 @@ import {
   getHostBindingSnapshot,
 } from "@/lib/host/runtime";
 import { accountsOn } from "@/lib/auth/__tests__/sign-in-accounts-test-support";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -227,6 +234,7 @@ async function mountHistory(failure: "list" | "directory" | "none") {
     getSandboxCost,
     directoryKey,
     listKey,
+    rerender: () => view.rerender(<DetailsHarness />),
   };
 }
 
@@ -235,6 +243,12 @@ afterEach(() => {
   resetTeamPageHarness();
   useSelectionAuthorityStore.getState().reset();
 });
+
+function expectPending(button: HTMLElement, name: string) {
+  expect(screen.getByRole("button", { name })).toBe(button);
+  expect(button.hasAttribute("disabled")).toBe(true);
+  expect(within(button).getByTestId("history-read-pending")).toBeTruthy();
+}
 
 describe("HistoricalSandboxDetails with the real query and authority stores", () => {
   it.each(["list", "directory", "stale list"] as const)(
@@ -270,7 +284,39 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
       expect(getSandbox).not.toHaveBeenCalled();
       expect(getSandboxCost).not.toHaveBeenCalled();
 
-      await user.click(screen.getByRole("button", { name: "Retry checks" }));
+      const retryStarted = Promise.withResolvers<void>();
+      const releaseRetry = Promise.withResolvers<void>();
+      if (failure === "directory") {
+        directory.mockImplementationOnce(async () => {
+          retryStarted.resolve();
+          await releaseRetry.promise;
+          return { kind: "ok", list: { environments: [personal] } };
+        });
+      } else {
+        list.mockImplementationOnce(async () => {
+          retryStarted.resolve();
+          await releaseRetry.promise;
+          return { kind: "ok", response: { sandboxes: [] } };
+        });
+      }
+      const directoryCount = directory.mock.calls.length;
+      const listCount = list.mock.calls.length;
+      const retryButton = screen.getByRole("button", { name: "Retry checks" });
+      await user.click(retryButton);
+      await retryStarted.promise;
+      expectPending(retryButton, "Retry checks");
+      mounted.rerender();
+      expectPending(retryButton, "Retry checks");
+      await user.click(retryButton);
+      expect(directory).toHaveBeenCalledTimes(
+        directoryCount + Number(failure === "directory"),
+      );
+      expect(list).toHaveBeenCalledTimes(
+        listCount + Number(failure !== "directory"),
+      );
+      expect(getSandbox).not.toHaveBeenCalled();
+      expect(getSandboxCost).not.toHaveBeenCalled();
+      releaseRetry.resolve();
       await waitFor(() => {
         expect(
           harness.queryClient.getQueryState(mounted.directoryKey)?.status,
@@ -279,7 +325,11 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
           "success",
         );
         const details = screen.getByRole("button", { name: "Details" });
+        expect(details).toBe(retryButton);
         expect(details.hasAttribute("disabled")).toBe(false);
+        expect(
+          within(details).queryByTestId("history-read-pending"),
+        ).toBeNull();
       });
       expect(getSandbox).not.toHaveBeenCalled();
       expect(getSandboxCost).not.toHaveBeenCalled();
@@ -313,6 +363,49 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
     expect(breakdown?.textContent).toContain(
       "By segment (same charges as above)",
     );
+  });
+
+  it("keeps Details pending with its own label through a same-mount rerender", async () => {
+    const user = userEvent.setup();
+    const mounted = await mountHistory("none");
+    await waitFor(() => {
+      expect(
+        mounted.harness.queryClient.getQueryState(mounted.directoryKey)?.status,
+      ).toBe("success");
+      expect(
+        mounted.harness.queryClient.getQueryState(mounted.listKey)?.status,
+      ).toBe("success");
+      expect(
+        screen
+          .getByRole("button", { name: "Details" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    const heldRow = Promise.withResolvers<void>();
+    const rowStarted = Promise.withResolvers<void>();
+    mounted.getSandbox.mockImplementationOnce(async () => {
+      rowStarted.resolve();
+      await heldRow.promise;
+      return { kind: "ok", sandbox: row };
+    });
+    const pendingButton = screen.getByRole("button", { name: "Details" });
+    await user.click(pendingButton);
+    await rowStarted.promise;
+    expectPending(pendingButton, "Details");
+    mounted.rerender();
+    expectPending(pendingButton, "Details");
+    await user.click(pendingButton);
+    expect(mounted.getSandbox).toHaveBeenCalledTimes(1);
+    expect(mounted.getSandboxCost).not.toHaveBeenCalled();
+    heldRow.resolve();
+    await screen.findByRole("region", { name: "Historical sandbox details" });
+    expect(mounted.getSandbox).toHaveBeenCalledTimes(1);
+    expect(mounted.getSandboxCost).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Details" })).toBe(pendingButton);
+    expect(pendingButton.hasAttribute("disabled")).toBe(false);
+    expect(
+      within(pendingButton).queryByTestId("history-read-pending"),
+    ).toBeNull();
   });
 
   it("withdraws a pending answer when the serving authority is lost", async () => {

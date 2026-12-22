@@ -87,9 +87,15 @@ function matchingRoster(client: QueryClient, props: ReadProps) {
   return row?.label === props.label ? roster : null;
 }
 
+type Purpose = "read" | "display" | "checking";
+
 // Use the current query states even if React has yet to deliver the new render.
 // A retained match permits a refresh only. Exact reads need successful queries.
-export function target(client: QueryClient, props: ReadProps) {
+export function target(
+  client: QueryClient,
+  props: ReadProps,
+  purpose: Purpose,
+) {
   if (!authorized(props)) return null;
   const { viewer, sandboxId, auth } = props;
   const roster = matchingRoster(client, props);
@@ -102,8 +108,8 @@ export function target(client: QueryClient, props: ReadProps) {
     sandboxQueryKeys.list(auth, viewer),
   );
   if (!roster || !directory || !list) return null;
-  if (!canCheckDirectory(props, directory)) return null;
-  if (list.data ? !inactive(list.data, sandboxId) : list.status !== "error")
+  if (!canCheckDirectory(props, directory, purpose)) return null;
+  if (list.data ? !inactive(list.data, sandboxId) : !canRecover(list, purpose))
     return null;
   return [
     { state: roster, query: props.roster, maxAge: 300_000 },
@@ -142,19 +148,29 @@ export function available(props: ReadProps) {
   );
 }
 
+// An empty pending cache keeps an existing check visible. It never offers a first press.
+function canRecover(state: Pick<QueryState, "status">, purpose: Purpose) {
+  return (
+    state.status === "error" ||
+    (purpose === "checking" && state.status === "pending")
+  );
+}
+
 function canCheckDirectory(
   props: ReadProps,
   directory: QueryState<{ environments: SettingsEnvironment[] }>,
+  purpose: Purpose,
 ) {
   // A cold failure permits only a retry of the viewer's directory. A
   // successful answer must resolve the selected scope before Details appears.
   if (!directory.data)
-    return directory.status === "error" && props.environmentId === null;
+    return canRecover(directory, purpose) && props.environmentId === null;
   const env = scopeEnvironment(
     props.owner,
     props.viewer,
     directory.data.environments,
   );
+  if (purpose !== "read" && props.environmentId === null) return env !== null;
   return (
     env?.environmentId === props.environmentId &&
     (env.ownerKind === "user") === props.personal
