@@ -130,6 +130,38 @@ const replacedUnderTyping = (
   replacing.some(removes) &&
   (replacing.some(adds) || left.every(isSpace));
 
+/**
+ * Whether one deleted letters next to those the other replaced. A new word can
+ * begin or end with a letter of the old one, so the deleted letter may be one
+ * the other typed.
+ */
+const deletedBesideReplacement = (
+  deleting: readonly Hunk[],
+  replacing: readonly Hunk[],
+): boolean =>
+  replacing.some(
+    (replaced) =>
+      adds(replaced) &&
+      removes(replaced) &&
+      deleting.some(
+        (hunk) =>
+          removes(hunk) &&
+          (hunk.baseFrom < replaced.baseFrom || hunk.baseTo > replaced.baseTo),
+      ),
+  );
+
+/** Whether both versions of the words must stay, whoever saved first. */
+const keepsBothVersions = (
+  mine: readonly Hunk[],
+  ours: readonly string[],
+  theirs: readonly Hunk[],
+  published: readonly string[],
+): boolean =>
+  replacedUnderTyping(mine, ours, theirs) ||
+  replacedUnderTyping(theirs, published, mine) ||
+  deletedBesideReplacement(mine, theirs) ||
+  deletedBesideReplacement(theirs, mine);
+
 /** The three texts as characters, and the steps written so far. */
 class Join {
   readonly steps: JoinStep[] = [];
@@ -142,7 +174,8 @@ class Join {
 
   /**
    * What either deleted is gone and what either typed stays. False where one
-   * replaced or removed the words the other typed in.
+   * replaced or removed the words the other typed in, or deleted next to what
+   * the other replaced.
    */
   private letters(base: Range, local: Range, saved: Range): boolean {
     const before = this.base.slice(base.from, base.to);
@@ -150,11 +183,7 @@ class Join {
     const mine = letterChanges(before, ours);
     const published = this.saved.slice(saved.from, saved.to);
     const theirs = letterChanges(before, published);
-    if (
-      replacedUnderTyping(mine, ours, theirs) ||
-      replacedUnderTyping(theirs, published, mine)
-    )
-      return false;
+    if (keepsBothVersions(mine, ours, theirs, published)) return false;
     const theirsAt = new Map(theirs.map((hunk) => [hunk.baseFrom, hunk]));
     const mineAt = new Map(mine.map((hunk) => [hunk.baseFrom, hunk]));
     let localAt = local.from;

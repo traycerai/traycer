@@ -201,6 +201,20 @@ describe("two people type and delete in one paragraph", () => {
     });
   });
 
+  // One replaced "two" with "tomato". Its last letter may be the old one or a
+  // new one, so the other's deletion of an "o" must not remove it.
+  it.each([
+    ["one tomato three", "one t three", "one t tomato three"],
+    ["one t three", "one tomato three", "one tomato t three"],
+    ["one tomato three", "one tw three", "one tw tomato three"],
+    ["one tw three", "one tomato three", "one tomato tw three"],
+  ])(
+    "keeps every letter of a new word: local %j, saved %j",
+    (local, saved, merged) => {
+      expect(join("one two three", local, saved)).toBe(merged);
+    },
+  );
+
   // Only here: the host takes one letter both typed for its own text coming back.
   it.each([
     [
