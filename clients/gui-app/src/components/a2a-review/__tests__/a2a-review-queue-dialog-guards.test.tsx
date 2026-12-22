@@ -128,13 +128,13 @@ describe("the rules hint", () => {
     ];
   };
   const hint = (): HTMLElement | null =>
-    screen.queryByTestId("a2a-review-queue-settings-hint");
+    screen.queryByText("Team settings → Message review");
 
   it("points a verified team admin to Message review", async () => {
     team("admin");
     await openDesk(rowsOf("r1"));
 
-    expect(hint()?.textContent).toBe("Team settings → Message review");
+    expect(hint()).not.toBeNull();
   });
 
   it.each([

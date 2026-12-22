@@ -386,10 +386,7 @@ export function A2aReviewDeskList(props: {
         )}
       </div>
       {props.settingsHint && !props.narrow ? (
-        <p
-          className="shrink-0 border-t px-4 py-3.5 text-ui-xs text-muted-foreground"
-          data-testid="a2a-review-queue-settings-hint"
-        >
+        <p className="shrink-0 border-t px-4 py-3.5 text-ui-xs text-muted-foreground">
           Team settings → Message review
         </p>
       ) : null}
