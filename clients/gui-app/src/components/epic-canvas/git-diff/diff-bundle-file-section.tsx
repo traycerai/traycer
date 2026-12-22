@@ -1,6 +1,11 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ExternalLink } from "lucide-react";
+import type {
+  EpicCanvasDiffTileDragData,
+  EpicCanvasWorkspaceFileDragData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -9,6 +14,11 @@ interface DiffBundleFileSectionFrameProps {
   readonly headerRow: ReactNode;
   readonly headerStats: ReactNode | null;
   readonly onOpenFileTile: () => void;
+  /** The tile `onOpenFileTile` opens, for a drag of the same button. */
+  readonly fileDragData:
+    | EpicCanvasDiffTileDragData
+    | EpicCanvasWorkspaceFileDragData
+    | null;
   readonly findFilePath: string;
   readonly bundleFindFileId: string;
   readonly children: ReactNode;
@@ -40,20 +50,41 @@ export function DiffBundleFileSectionFrame(
             data-testid="bundle-file-header-accessory"
           />
           {props.headerStats}
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={props.onOpenFileTile}
-            className="h-7 shrink-0"
-          >
-            <ExternalLink className="size-3.5" />
-            File
-          </Button>
+          <OpenFileButton
+            onOpen={props.onOpenFileTile}
+            dragData={props.fileDragData}
+          />
         </div>
         {props.collapsed ? null : props.children}
       </div>
     </DiffBundleFileHeaderAccessoryContext.Provider>
+  );
+}
+
+function OpenFileButton(props: {
+  readonly onOpen: () => void;
+  readonly dragData: DiffBundleFileSectionFrameProps["fileDragData"];
+}): ReactNode {
+  const { isDraggable, setNodeRef, listeners, isDragging } = useTileDragSource(
+    props.dragData,
+  );
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
+  return (
+    <Button
+      ref={setNodeRef}
+      {...listeners}
+      // Enter and Space open the file. The root KeyboardSensor's listener
+      // would make them start a drag instead.
+      onKeyDown={undefined}
+      type="button"
+      variant="ghost"
+      size="xs"
+      onClick={props.onOpen}
+      className={cn("h-7 shrink-0", isDraggable ? grabCursor : null)}
+    >
+      <ExternalLink className="size-3.5" />
+      File
+    </Button>
   );
 }
 

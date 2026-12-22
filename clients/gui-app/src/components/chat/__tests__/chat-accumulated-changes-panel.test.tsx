@@ -59,7 +59,10 @@ describe("<ChatAccumulatedChangesPanel />", () => {
 
   it("opens a cumulative bundle tile from Review all", () => {
     const reviewAll = vi.fn();
-    const cumulativeBundle = vi.fn(() => reviewAll);
+    const cumulativeBundle = vi.fn(() => ({
+      onClick: reviewAll,
+      dragData: null,
+    }));
 
     renderPanel({
       changes: [
@@ -125,7 +128,7 @@ describe("<ChatAccumulatedChangesPanel />", () => {
           onDoubleClick: vi.fn(),
           dragData: null,
         }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
     });
     fireEvent.click(summary());
@@ -165,7 +168,7 @@ describe("<ChatAccumulatedChangesPanel />", () => {
           onDoubleClick: vi.fn(),
           dragData: null,
         }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
     });
     fireEvent.click(summary());
@@ -187,7 +190,10 @@ describe("<ChatAccumulatedChangesPanel />", () => {
   });
 
   it("hides Review all while a turn is in progress", () => {
-    const cumulativeBundle = vi.fn(() => vi.fn());
+    const cumulativeBundle = vi.fn(() => ({
+      onClick: vi.fn(),
+      dragData: null,
+    }));
 
     renderPanel({
       changes: [fileChange("/repo/src/app.ts")],
@@ -349,7 +355,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
           onDoubleClick: vi.fn(),
           dragData: null,
         }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
       undeliveredChangeCount: 0,
       accumulatedSetComplete: false,
@@ -379,7 +385,7 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
           onDoubleClick: vi.fn(),
           dragData: null,
         }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
       undeliveredChangeCount: 0,
       accumulatedSetComplete: true,

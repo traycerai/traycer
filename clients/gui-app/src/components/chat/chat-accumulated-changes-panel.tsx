@@ -33,7 +33,9 @@ import {
   useChatSnapshotDiffOpener,
   type ChatSnapshotDiffOpener,
   type DiffRowTarget,
+  type DiffTarget,
 } from "@/components/chat/chat-diff-target";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
 import {
@@ -203,21 +205,7 @@ export function ChatAccumulatedChangesPanel(
   // same gates, same pending spinner - only the node they land in differs.
   const actions = (
     <>
-      {reviewAll === null ? null : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-label="Review all changes"
-          data-testid="accumulated-review-all"
-          onClick={(event) => {
-            event.stopPropagation();
-            reviewAll();
-          }}
-        >
-          Review all
-        </Button>
-      )}
+      {reviewAll === null ? null : <ReviewAllButton target={reviewAll} />}
       <TooltipWrapper
         label={hasUndoable ? gate.tooltip : undoableTooltip}
         side="top"
@@ -390,6 +378,35 @@ export function ChatAccumulatedChangesPanel(
       </Collapsible>
       {undoAllDialog}
     </>
+  );
+}
+
+function ReviewAllButton(props: { readonly target: DiffTarget }) {
+  const { target } = props;
+  const { isDraggable, setNodeRef, listeners, isDragging } = useTileDragSource(
+    target.dragData,
+  );
+  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
+  return (
+    <Button
+      ref={setNodeRef}
+      {...listeners}
+      // Enter and Space open the diff. The root KeyboardSensor's listener
+      // would make them start a drag instead.
+      onKeyDown={undefined}
+      type="button"
+      variant="ghost"
+      size="xs"
+      className={isDraggable ? grabCursor : undefined}
+      aria-label="Review all changes"
+      data-testid="accumulated-review-all"
+      onClick={(event) => {
+        event.stopPropagation();
+        target.onClick();
+      }}
+    >
+      Review all
+    </Button>
   );
 }
 

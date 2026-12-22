@@ -106,7 +106,7 @@ const SAMPLE_DIFF_ROW: DiffRowTarget = {
 const SAMPLE_DIFF_OPENER: ChatSnapshotDiffOpener = {
   segment: () => SAMPLE_DIFF_ROW,
   cumulative: () => SAMPLE_DIFF_ROW,
-  cumulativeBundle: () => sampleNoop,
+  cumulativeBundle: () => SAMPLE_DIFF_ROW,
   hash: () => SAMPLE_DIFF_ROW,
 };
 

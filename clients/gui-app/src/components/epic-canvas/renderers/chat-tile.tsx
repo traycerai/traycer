@@ -669,7 +669,10 @@ import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
-import { DIFF_TILE_DND_TYPE } from "@/components/epic-canvas/dnd/dnd";
+import {
+  DIFF_TILE_DND_TYPE,
+  type EpicCanvasDiffTileDragData,
+} from "@/components/epic-canvas/dnd/dnd";
 import {
   tileIntent,
   type TileOpenGesture,
@@ -3256,17 +3259,20 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         tileIntent(tile, { tabId: view.viewTabId }, gesture, "direct_ui"),
         "user",
       );
+    const dragDataOf = (
+      tile: SnapshotDiffTileRef,
+    ): EpicCanvasDiffTileDragData => ({
+      kind: DIFF_TILE_DND_TYPE,
+      epicId: view.currentEpicId,
+      viewTabId: view.viewTabId,
+      tile,
+    });
     const rowTarget = (diff: SnapshotDiffTileRef): DiffRowTarget => {
       const tile = withSnapshotDiffChatHost(diff, diffChatHostId);
       return {
         onClick: () => openDiff(tile, "single"),
         onDoubleClick: () => openDiff(tile, "double"),
-        dragData: {
-          kind: DIFF_TILE_DND_TYPE,
-          epicId: view.currentEpicId,
-          viewTabId: view.viewTabId,
-          tile,
-        },
+        dragData: dragDataOf(tile),
       };
     };
     return {
@@ -3279,7 +3285,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
           makeSnapshotCumulativeBundleDiffTile({ ...chat, filePaths }),
           diffChatHostId,
         );
-        return () => openDiff(tile, "explicit");
+        return {
+          onClick: () => openDiff(tile, "explicit"),
+          dragData: dragDataOf(tile),
+        };
       },
       hash: (request) =>
         rowTarget(makeSnapshotHashDiffTile({ ...chat, ...request })),
