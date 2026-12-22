@@ -12,6 +12,7 @@ import {
   closedInputFromAccessVerdict,
   type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
+import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
@@ -116,6 +117,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type Dispatch,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -132,8 +134,14 @@ import {
   useChatMessageActions,
   type ChatForkParent,
 } from "./use-chat-message-actions";
-import { useChatQueueActions } from "./use-chat-queue-actions";
-import { useQueueEditWorkspace } from "./use-queue-edit-workspace";
+import {
+  useChatQueueActions,
+  type ChatQueueActionsResult,
+} from "./use-chat-queue-actions";
+import {
+  useQueueEditWorkspace,
+  type QueueEditWorkspace,
+} from "./use-queue-edit-workspace";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -371,7 +379,7 @@ import {
   type OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
@@ -438,6 +446,7 @@ import { useChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
 import {
   useEpicCreateChatForHost,
   useEpicUpdateChatRunSettings,
+  type CreateChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import {
   useChatCloneOnHostSwitch,
@@ -487,7 +496,10 @@ import {
 } from "@/hooks/epics/epic-collaborators-query-key";
 import { useGuiHarnessCatalogForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
-import { useChatActions } from "@/hooks/chats/use-chat-actions";
+import {
+  useChatActions,
+  type ChatActions,
+} from "@/hooks/chats/use-chat-actions";
 import { useChatSetupFailureRestoreDriver } from "@/hooks/chats/use-chat-setup-failure-restore-driver";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
 import { useChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
@@ -622,6 +634,7 @@ import {
   findPendingInterview,
   findUnanswerableInterviews,
   selectContextUsage,
+  type ChatTileUiAction,
 } from "./chat-tile-session-state";
 import { toast } from "sonner";
 import type { ChatSurfaceNode } from "./chat-tile-types";
@@ -4131,6 +4144,231 @@ function chatForkParent(input: {
   };
 }
 
+/**
+ * Takes a settings change from the composer and ends the draft default.
+ *
+ * A hook of its own because a callback keeps every value captured in the scope
+ * it was made in: see `useChatForkActions`.
+ */
+function useComposerSettingsChange(input: {
+  readonly chatId: string;
+  readonly defaultsSignedOutAccount: boolean;
+  readonly setEditedChatId: (chatId: string) => void;
+  readonly handleComposerSettingsChange: ChatQueueActionsResult["handleComposerSettingsChange"];
+}): (
+  settings: ChatRunSettings,
+  accountChosen: boolean,
+  fallbackSettings: ChatRunSettings | null,
+) => void {
+  const {
+    chatId,
+    defaultsSignedOutAccount,
+    setEditedChatId,
+    handleComposerSettingsChange,
+  } = input;
+  return useCallback(
+    (
+      settings: ChatRunSettings,
+      _accountChosen: boolean,
+      fallbackSettings: ChatRunSettings | null,
+    ) => {
+      // End the draft default even before the host echoes the explicit edit.
+      if (defaultsSignedOutAccount) setEditedChatId(chatId);
+      handleComposerSettingsChange(fallbackSettings ?? settings, settings);
+    },
+    [
+      defaultsSignedOutAccount,
+      handleComposerSettingsChange,
+      setEditedChatId,
+      chatId,
+    ],
+  );
+}
+
+/**
+ * `/btw` / `/side`: fork this chat and ask there, in a bot's or a thread's chat
+ * into a new thread of the bot (`sideConversationOf`). The tile contributes
+ * what only it knows about its own chat - owner, title, lineage, workspace,
+ * pane - and `startSideChat` owns the create, its recovery, and the open.
+ * Deliberately not gated on `canAct`: a viewer of someone else's chat can still
+ * fork it (the fork dialog allows exactly that), and the side chat is the
+ * viewer's own.
+ *
+ * A hook of its own because a callback keeps every value captured in the scope
+ * it was made in: see `useChatForkActions`.
+ */
+function useStartSideChatFromComposer(tile: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly viewTabId: string;
+  readonly chatKind: ChatTitleKind;
+  readonly chat: ChatSessionState["chat"];
+  readonly worktreeBinding: ChatSessionState["worktreeBinding"];
+  readonly profile: AuthProfile | null;
+  readonly chatActions: ChatActions;
+  readonly createSideChat: (
+    request: CreateChatMutationInput,
+  ) => Promise<CreateChatResponseV17>;
+  readonly dispatchUi: Dispatch<ChatTileUiAction>;
+  readonly activeEditingQueueItemId: string | null;
+  readonly queueEditWorkspace: QueueEditWorkspace | null;
+}): (input: ChatComposerSideChatInput) => boolean | Promise<boolean> {
+  const {
+    epicId,
+    chatId,
+    hostId,
+    viewTabId,
+    chatKind,
+    chat,
+    worktreeBinding,
+    profile,
+    chatActions,
+    createSideChat,
+    dispatchUi,
+    activeEditingQueueItemId,
+    queueEditWorkspace,
+  } = tile;
+  const sideChatCancelsRef = useRef(new Set<CancelFn>());
+  // A side chat whose create is still out. Its question stays in the box until
+  // the host answers, so a second submit would ask it twice. Held here, not
+  // in the composer: ending a queue edit remounts the composer.
+  const sideChatOutRef = useRef(false);
+  useEffect(() => {
+    const cancels = sideChatCancelsRef.current;
+    return () => {
+      for (const cancel of cancels) cancel();
+      cancels.clear();
+    };
+  }, []);
+  return useCallback(
+    (input: ChatComposerSideChatInput): boolean | Promise<boolean> => {
+      if (profile === null || sideChatOutRef.current) return false;
+      const side = sideConversationOf(epicId, chatId, hostId);
+      if (side.kind === "refused") {
+        toast.error(side.message);
+        return false;
+      }
+      const stagedKey: WorktreeStagingKey = {
+        surface: "owner",
+        hostId,
+        epicId,
+        ownerKind: "chat",
+        ownerId: chatId,
+      };
+      const started = startSideChat({
+        epicId,
+        tabId: viewTabId,
+        hostId,
+        userId: profile.userId,
+        sourceChatId: chatId,
+        sourceChatTitle: chat?.title ?? "",
+        sourceOwnerUserId: chat?.userId ?? null,
+        command: input.command,
+        browserAnnotations: input.browserAnnotations,
+        content: input.content,
+        settings: input.settings,
+        ...(input.draftDeliveries === undefined
+          ? {}
+          : { draftDeliveries: input.draftDeliveries }),
+        accountContext: useAccountContextStore.getState().accountContext,
+        // The source's visible workspace - its binding overlaid with any unsent
+        // staged pick, or, while a queued message is edited, with that
+        // message's own folders, since the side chat replaces it - so the fork
+        // works where the source's composer shows. A thread also keeps a
+        // folderless source folderless rather than taking its bot's folders.
+        worktreeIntent: (side.kind === "thread"
+          ? threadForkWorktreeIntent
+          : visibleWorktreeIntent)(
+          worktreeBinding,
+          queueEditWorkspace === null
+            ? readStagedWorktreeIntent(stagedKey)
+            : queueEditWorkspace.worktreeIntent,
+        ),
+        placement: sideChatPlacementForTile(viewTabId, chatId),
+        createChat: (request, callbacks) => {
+          void createSideChat(request).then((result) => {
+            // Consume the captured queue edit only once the side chat exists
+            // and asks a question in its place: a failed create, or a bare
+            // `/btw` that asks nothing, leaves the queued prompt intact.
+            if (
+              result.refusal === undefined &&
+              (request.initialMessage ?? null) !== null &&
+              activeEditingQueueItemId !== null
+            ) {
+              chatActions.queueCancel(activeEditingQueueItemId);
+            }
+            callbacks.onSuccess(result);
+          }, callbacks.onError);
+        },
+        thread:
+          side.kind === "thread"
+            ? {
+                botChatId: side.botChatId,
+                open: (threadId, name) => {
+                  openAskedThread({
+                    taskId: epicId,
+                    chatId: threadId,
+                    hostId,
+                    ownerUserId: profile.userId,
+                    name,
+                  });
+                },
+                openCreated: (threadId, name) => {
+                  openForkedThread({
+                    taskId: epicId,
+                    chatId: threadId,
+                    hostId,
+                    ownerUserId: profile.userId,
+                    name,
+                  });
+                },
+              }
+            : null,
+        onHistoryUnavailable: (reason) => {
+          toast(
+            reason === "no-checkpoint"
+              ? `This ${chatNoun(chatKind)} hasn't replied yet, so the side conversation starts without its history.`
+              : "This host can't fork conversation history yet, so the side conversation starts without it.",
+          );
+        },
+      });
+      if (started === null) {
+        toast.error("Couldn't start the side conversation. Try again.");
+        return false;
+      }
+      sideChatCancelsRef.current.add(started.cancel);
+      // End a queue edit now, so a delayed create cannot clear a later one; a
+      // create that fails leaves the queued message itself in place.
+      if (activeEditingQueueItemId !== null) {
+        dispatchUi({ type: "endQueueEdit" });
+      }
+      // The composer keeps the question until the side chat is made.
+      sideChatOutRef.current = true;
+      return started.created.then((created) => {
+        sideChatOutRef.current = false;
+        return created;
+      });
+    },
+    [
+      hostId,
+      activeEditingQueueItemId,
+      chatActions,
+      chatKind,
+      createSideChat,
+      epicId,
+      dispatchUi,
+      chatId,
+      profile,
+      queueEditWorkspace,
+      chat?.title,
+      chat?.userId,
+      worktreeBinding,
+      viewTabId,
+    ],
+  );
+}
+
 // eslint-disable-next-line complexity
 function useChatTileSessionViewModel(
   props: ChatTileSessionViewProps,
@@ -5549,75 +5787,60 @@ function useChatTileSessionViewModel(
       }),
     [forkCloudRow, projectedRecord, sessionParentId, sessionSaysThread],
   );
-  const { messageActionsFor, forkAtAssistantMessage, revertOnEdit } =
-    useChatMessageActions({
-      dispatchUi,
-      activeInlineEdit,
-      canModifyMessages,
-      canAct,
-      interviewDeliveryRetryProtocolSupported:
-        state.interviewDeliveryRetryProtocolSupported,
-      currentComposerSettings,
-      editSettings,
-      slashCatalog,
-      mentionRoots: nextSendMentionRoots,
-      fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
-      isActive,
-      currentEpicId,
-      node,
-      chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
-      forkParent,
-      messages: transcript.messages,
-      messageDelivery: state.messageDelivery,
-      setupCardShown,
-      workingRowShown,
-      events: transcript.events,
-      // `transcriptDerived !== null` is the line discriminator: on the legacy
-      // line the window is an inert empty value and `messages`/`events` are
-      // already whole, so handing it over would make the revert scan think it
-      // was looking at an empty transcript and answer "unknown" forever.
-      transcriptWindow: isWindowedTranscript(transcript)
-        ? transcript.transcriptWindow
-        : null,
-      profile,
-      chatActions,
-      pendingActions: state.pendingActions,
-      acceptedActions: state.acceptedActions,
-      confirmingDeleteMessageId: uiState.confirmingDeleteMessageId,
-      setForkTarget,
-      worktreeBinding: state.worktreeBinding,
-      revertOnEditOpen: uiState.revertOnEditOpen,
-      revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
-      messageInput: !inputClosed,
-      // A queued reaction is no message: the edit dialog counts messages.
-      queuedCount: state.queue.items.filter(
-        (item) => !isQueuedPersonReaction(item),
-      ).length,
-      // The same getter the composer's submit and the handoff driver take, and
-      // for the same reason: an edit's image preparation is asynchronous, so the
-      // capability has to be read where it is used rather than captured here.
-      getDraftBlobBridgeSupported,
-    });
-
-  const cloneChat = useCallback(() => {
-    forkAtAssistantMessage(null, "plain", null, FORK_ON_SOURCE_HOST);
-  }, [forkAtAssistantMessage]);
-
-  // A chat on a host no team owns, in a team's task, continues on that team's
-  // hosts - the fork dialog lists them only.
-  const continueOnTeamHosts = useCallback(
-    (teamHostIds: ReadonlySet<string>): void => {
-      const first = teamHostIds.values().next();
-      if (first.done === true) return;
-      forkAtAssistantMessage(null, "plain", null, {
-        initialHostId: first.value,
-        onlyHostIds: teamHostIds,
-        stagedSandbox: null,
-        carriesComposerDraft: false,
-      });
-    },
-    [forkAtAssistantMessage],
-  );
+  const {
+    messageActionsFor,
+    forkAtAssistantMessage,
+    cloneChat,
+    continueOnTeamHosts,
+    revertOnEdit,
+  } = useChatMessageActions({
+    dispatchUi,
+    activeInlineEdit,
+    canModifyMessages,
+    canAct,
+    interviewDeliveryRetryProtocolSupported:
+      state.interviewDeliveryRetryProtocolSupported,
+    currentComposerSettings,
+    editSettings,
+    slashCatalog,
+    mentionRoots: nextSendMentionRoots,
+    fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
+    isActive,
+    currentEpicId,
+    node,
+    chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
+    forkParent,
+    messages: transcript.messages,
+    messageDelivery: state.messageDelivery,
+    setupCardShown,
+    workingRowShown,
+    events: transcript.events,
+    // `transcriptDerived !== null` is the line discriminator: on the legacy
+    // line the window is an inert empty value and `messages`/`events` are
+    // already whole, so handing it over would make the revert scan think it
+    // was looking at an empty transcript and answer "unknown" forever.
+    transcriptWindow: isWindowedTranscript(transcript)
+      ? transcript.transcriptWindow
+      : null,
+    profile,
+    chatActions,
+    pendingActions: state.pendingActions,
+    acceptedActions: state.acceptedActions,
+    confirmingDeleteMessageId: uiState.confirmingDeleteMessageId,
+    setForkTarget,
+    worktreeBinding: state.worktreeBinding,
+    revertOnEditOpen: uiState.revertOnEditOpen,
+    revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
+    messageInput: !inputClosed,
+    // A queued reaction is no message: the edit dialog counts messages.
+    queuedCount: state.queue.items.filter(
+      (item) => !isQueuedPersonReaction(item),
+    ).length,
+    // The same getter the composer's submit and the handoff driver take, and
+    // for the same reason: an edit's image preparation is asynchronous, so the
+    // capability has to be read where it is used rather than captured here.
+    getDraftBlobBridgeSupported,
+  });
 
   const snapshotTeardownHolders = useOwnerTeardownSnapshot({
     epicId: currentEpicId,
@@ -6209,151 +6432,21 @@ function useChatTileSessionViewModel(
     state.connectionStatus,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
-  // `/btw` / `/side`: fork this chat and ask there, in a bot's or a thread's
-  // chat into a new thread of the bot (`sideConversationOf`). The
-  // tile contributes what only it knows about its own chat - owner, title,
-  // lineage, workspace, pane - and `startSideChat` owns the create, its
-  // recovery, and the open. Deliberately not gated on `canAct`: a viewer of
-  // someone else's chat can still fork it (the fork dialog allows exactly
-  // that), and the side chat is the viewer's own.
-  const sideChatCancelsRef = useRef(new Set<CancelFn>());
-  // A side chat whose create is still out. Its question stays in the box until
-  // the host answers, so a second submit would ask it twice. Held here, not
-  // in the composer: ending a queue edit remounts the composer.
-  const sideChatOutRef = useRef(false);
-  useEffect(() => {
-    const cancels = sideChatCancelsRef.current;
-    return () => {
-      for (const cancel of cancels) cancel();
-      cancels.clear();
-    };
-  }, []);
-  const startSideChatFromComposer = useCallback(
-    (input: ChatComposerSideChatInput): boolean | Promise<boolean> => {
-      if (profile === null || sideChatOutRef.current) return false;
-      const side = sideConversationOf(currentEpicId, node.id, activeHostId);
-      if (side.kind === "refused") {
-        toast.error(side.message);
-        return false;
-      }
-      const stagedKey: WorktreeStagingKey = {
-        surface: "owner",
-        hostId: activeHostId,
-        epicId: currentEpicId,
-        ownerKind: "chat",
-        ownerId: node.id,
-      };
-      const started = startSideChat({
-        epicId: currentEpicId,
-        tabId: viewTabId,
-        hostId: activeHostId,
-        userId: profile.userId,
-        sourceChatId: node.id,
-        sourceChatTitle: state.chat?.title ?? "",
-        sourceOwnerUserId: state.chat?.userId ?? null,
-        command: input.command,
-        browserAnnotations: input.browserAnnotations,
-        content: input.content,
-        settings: input.settings,
-        ...(input.draftDeliveries === undefined
-          ? {}
-          : { draftDeliveries: input.draftDeliveries }),
-        accountContext: useAccountContextStore.getState().accountContext,
-        // The source's visible workspace - its binding overlaid with any unsent
-        // staged pick, or, while a queued message is edited, with that
-        // message's own folders, since the side chat replaces it - so the fork
-        // works where the source's composer shows. A thread also keeps a
-        // folderless source folderless rather than taking its bot's folders.
-        worktreeIntent: (side.kind === "thread"
-          ? threadForkWorktreeIntent
-          : visibleWorktreeIntent)(
-          state.worktreeBinding,
-          queueEditWorkspace === null
-            ? readStagedWorktreeIntent(stagedKey)
-            : queueEditWorkspace.worktreeIntent,
-        ),
-        placement: sideChatPlacementForTile(viewTabId, node.id),
-        createChat: (request, callbacks) => {
-          void createSideChat(request).then((result) => {
-            // Consume the captured queue edit only once the side chat exists
-            // and asks a question in its place: a failed create, or a bare
-            // `/btw` that asks nothing, leaves the queued prompt intact.
-            if (
-              result.refusal === undefined &&
-              (request.initialMessage ?? null) !== null &&
-              activeEditingQueueItemId !== null
-            ) {
-              chatActions.queueCancel(activeEditingQueueItemId);
-            }
-            callbacks.onSuccess(result);
-          }, callbacks.onError);
-        },
-        thread:
-          side.kind === "thread"
-            ? {
-                botChatId: side.botChatId,
-                open: (chatId, name) => {
-                  openAskedThread({
-                    taskId: currentEpicId,
-                    chatId,
-                    hostId: activeHostId,
-                    ownerUserId: profile.userId,
-                    name,
-                  });
-                },
-                openCreated: (chatId, name) => {
-                  openForkedThread({
-                    taskId: currentEpicId,
-                    chatId,
-                    hostId: activeHostId,
-                    ownerUserId: profile.userId,
-                    name,
-                  });
-                },
-              }
-            : null,
-        onHistoryUnavailable: (reason) => {
-          toast(
-            reason === "no-checkpoint"
-              ? `This ${chatNoun(chatKind)} hasn't replied yet, so the side conversation starts without its history.`
-              : "This host can't fork conversation history yet, so the side conversation starts without it.",
-          );
-        },
-      });
-      if (started === null) {
-        toast.error("Couldn't start the side conversation. Try again.");
-        return false;
-      }
-      sideChatCancelsRef.current.add(started.cancel);
-      // End a queue edit now, so a delayed create cannot clear a later one; a
-      // create that fails leaves the queued message itself in place.
-      if (activeEditingQueueItemId !== null) {
-        dispatchUi({ type: "endQueueEdit" });
-      }
-      // The composer keeps the question until the side chat is made.
-      sideChatOutRef.current = true;
-      return started.created.then((created) => {
-        sideChatOutRef.current = false;
-        return created;
-      });
-    },
-    [
-      activeHostId,
-      activeEditingQueueItemId,
-      chatActions,
-      chatKind,
-      createSideChat,
-      currentEpicId,
-      dispatchUi,
-      node.id,
-      profile,
-      queueEditWorkspace,
-      state.chat?.title,
-      state.chat?.userId,
-      state.worktreeBinding,
-      viewTabId,
-    ],
-  );
+  const startSideChatFromComposer = useStartSideChatFromComposer({
+    epicId: currentEpicId,
+    chatId: node.id,
+    hostId: activeHostId,
+    viewTabId,
+    chatKind,
+    chat: state.chat,
+    worktreeBinding: state.worktreeBinding,
+    profile,
+    chatActions,
+    createSideChat,
+    dispatchUi,
+    activeEditingQueueItemId,
+    queueEditWorkspace,
+  });
   const canSendNextStep =
     canAct &&
     !inputClosed &&
@@ -6999,18 +7092,12 @@ function useChatTileSessionViewModel(
     transcriptEmpty &&
     pendingUserMessages.length === 0 &&
     projectedQueue.items.length === 0;
-  const onComposerSettingsChange = useCallback(
-    (
-      settings: ChatRunSettings,
-      _accountChosen: boolean,
-      fallbackSettings: ChatRunSettings | null,
-    ) => {
-      // End the draft default even before the host echoes the explicit edit.
-      if (defaultsSignedOutAccount) setEditedChatId(node.id);
-      handleComposerSettingsChange(fallbackSettings ?? settings, settings);
-    },
-    [defaultsSignedOutAccount, handleComposerSettingsChange, node.id],
-  );
+  const onComposerSettingsChange = useComposerSettingsChange({
+    chatId: node.id,
+    defaultsSignedOutAccount,
+    setEditedChatId,
+    handleComposerSettingsChange,
+  });
 
   const lowerComposer = useMemo(
     () => ({
