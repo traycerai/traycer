@@ -39,7 +39,8 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
  * has exactly two sources:
  *
  *  - a SURFACE: a pane, visible or retained, is showing the tab;
- *  - UNOBSERVED METADATA: the tab record has no real name yet
+ *  - UNOBSERVED METADATA: this run created the task and still waits for its
+ *    generated name (`pendingEpicTitles`), and the tab record has no real one
  *    (`isRealEpicTitle`: empty, the GUI's "Untitled task" fallback and the
  *    host's "Untitled" placeholder are all absences). This is the "Untitled
  *    task" defect's case - a tab swapped in without activation - and it is a
@@ -47,9 +48,11 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
  *    its first real title is observed, bounded by the existing pending-title
  *    backstop (`TITLE_GENERATION_PENDING_TIMEOUT_MS`).
  *
- * A hidden tab with a real name has neither, so its entry starts SUSPENDED and
- * builds nothing - exactly what it was before tabs owned sessions, and what
- * keeps N restored tabs from building N workers at boot.
+ * Any other hidden tab has neither, named or not, and so does a pane in a
+ * window that is not on screen: opening a session can convert the task, and
+ * nobody asked for it yet. The entry starts SUSPENDED and builds nothing -
+ * exactly what it was before tabs owned sessions, and what keeps N restored
+ * tabs from building N workers at boot.
  *
  * Demand is deliberately not membership: the registry's cap counts every entry
  * but can only evict demand-free ones, so a controller that held demand for
@@ -205,6 +208,10 @@ import {
 } from "@/lib/host/session-rebuild-backoff";
 import { openEpicKey } from "@/lib/persist";
 import { adoptLegacyPersistedKey } from "@/lib/persist/zustand-persist-lifecycle";
+import {
+  isWindowOnScreen,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { sessionCreatedEpicHostId } from "@/lib/epics/session-created-epics";
 import { isRealEpicTitle } from "@/lib/display-title";
 import type { QueryClient } from "@tanstack/react-query";
@@ -772,6 +779,11 @@ function createEpicSessionController(): EpicSessionController {
 
   function surfaceCount(epicId: string): number {
     return surfaces.get(epicId)?.size ?? 0;
+  }
+
+  /** A pane in a window that is not on screen is seen only once it is shown. */
+  function surfaceIsSeen(epicId: string): boolean {
+    return surfaceCount(epicId) > 0 && isWindowOnScreen();
   }
 
   // ── Snapshots ─────────────────────────────────────────────────────────────
@@ -1408,7 +1420,7 @@ function createEpicSessionController(): EpicSessionController {
       entry.seededCreateHost = false;
       entry.poolRetry = null;
       resetDesktopMemberships(entry, true);
-      if (surfaceCount(entry.epicId) === 0) suspend(entry);
+      if (!surfaceIsSeen(entry.epicId)) suspend(entry);
       publishSnapshots(entry);
     }
   }
@@ -1563,8 +1575,8 @@ function createEpicSessionController(): EpicSessionController {
 
   /**
    * MEMBERSHIP is unconditional; a SESSION needs demand, and demand has two
-   * sources: a pane showing the tab, or unobserved metadata (the tab record
-   * has no real name yet). A hidden tab with a real name has neither, so its
+   * sources: a pane showing the tab, or unobserved metadata (a task created in
+   * this run still waits for its name). Any other hidden tab has neither, so its
    * entry starts suspended - exactly what it was before tabs owned sessions,
    * and what keeps N restored tabs from building N workers at boot.
    */
@@ -1573,14 +1585,18 @@ function createEpicSessionController(): EpicSessionController {
     created: boolean,
     joined: ReadonlyArray<string>,
   ): void {
-    const joinedUnnamed = joined.some((tabId) => !tabHasRealName(tabId));
+    const awaitsTitle =
+      Object.hasOwn(
+        useEpicCanvasStore.getState().pendingEpicTitles,
+        entry.epicId,
+      ) && joined.some((tabId) => !tabHasRealName(tabId));
     if (created) {
-      if (surfaceCount(entry.epicId) === 0 && !joinedUnnamed) suspend(entry);
+      if (!surfaceIsSeen(entry.epicId) && !awaitsTitle) suspend(entry);
       return;
     }
     // An unnamed tab joining an entry that never had a session is the same
     // demand arriving late. One that was parked or evicted stays released.
-    if (!joinedUnnamed || !entry.suspended) return;
+    if (!awaitsTitle || !entry.suspended) return;
     if (entry.metadataDemandSpent || isEpicParked(entry.epicId)) return;
     entry.suspended = false;
   }
@@ -1775,7 +1791,7 @@ function createEpicSessionController(): EpicSessionController {
     }
     set.add(tabId);
     const entry = entries.get(epicId);
-    if (entry !== undefined) {
+    if (entry !== undefined && isWindowOnScreen()) {
       // A pane is looking: a parked or evicted session is rebuilt, cold.
       entry.suspended = false;
       restartRunIfSessionless(entry);
@@ -1999,6 +2015,7 @@ function createEpicSessionController(): EpicSessionController {
     inputs: ReconcileInputs,
   ): void {
     if (!entry.suspended || !inputs.mounted || inputs.parked) return;
+    if (!isWindowOnScreen()) return;
     if (entry.suspendedInputKey === readInputKey(entry)) return;
     entry.suspended = false;
   }
@@ -3954,8 +3971,19 @@ function createEpicSessionController(): EpicSessionController {
     // Unparked: a surface is looking somewhere. This window rebuilds only if
     // one of ITS panes is attached; otherwise the tab stays released, as it
     // did when nothing was mounted for it.
-    if (surfaceCount(epicId) > 0) entry.suspended = false;
+    if (surfaceIsSeen(epicId)) entry.suspended = false;
     requestReconcile(epicId);
+  }
+
+  /** The window came on screen: its panes get the sessions that waited for it. */
+  function onWindowVisibilityChanged(): void {
+    if (!isWindowOnScreen()) return;
+    for (const entry of Array.from(entries.values())) {
+      if (!entry.suspended || surfaceCount(entry.epicId) === 0) continue;
+      if (isEpicParked(entry.epicId)) continue;
+      entry.suspended = false;
+      requestReconcile(entry.epicId);
+    }
   }
 
   // ── The registry underneath ───────────────────────────────────────────────
@@ -4009,6 +4037,7 @@ function createEpicSessionController(): EpicSessionController {
 
   registry.subscribe(onRegistryChanged);
   subscribeEpicParking(onParkingChanged);
+  subscribeDocumentVisibility(onWindowVisibilityChanged);
   useSelectionAuthorityStore.subscribe(requestReconcileAll);
   useAuthStore.subscribe((state, previous) => {
     const userId = state.profile?.userId ?? null;
