@@ -180,6 +180,8 @@ const sandboxDestroyMutationPrefix = ["auth", "sandbox", "destroy"] as const;
 const sandboxVerbMutationPrefix = ["auth", "sandbox", "verb"] as const;
 
 export const sandboxMutationKeys = {
+  history: (userId: string, sandboxId: string) =>
+    ["auth", "sandbox", "history", userId, sandboxId] as const,
   // Per account: a create can run for minutes, and one started by another
   // account (before a sign-out) must not hold this account's create form.
   create: (userId: string | null) =>
