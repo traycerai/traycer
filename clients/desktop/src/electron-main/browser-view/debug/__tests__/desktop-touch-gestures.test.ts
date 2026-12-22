@@ -165,6 +165,8 @@ class TouchGesturesVmHarness {
   readonly image = new FakeNode();
 
   activeElement: FakeNode | null = null;
+  /** Select a link's text before its `contextmenu`, as a macOS context click does. */
+  contextClickSelectsLink = false;
   private hitResolver: (x: number, y: number) => FakeNode;
   private bindingName: string | null = null;
   private nextContextId = 20;
@@ -243,6 +245,9 @@ class TouchGesturesVmHarness {
     this.session.setLongPressContextMenuDispatcher(async (clientX, clientY) => {
       this.contextMenuClicks.push({ clientX, clientY });
       const target = this.hitResolver(clientX, clientY);
+      if (this.contextClickSelectsLink && target === this.link) {
+        this.selectLinkText();
+      }
       this.emitGuestEvent("contextmenu", {
         target,
         path: [target, this.body, this.html],
@@ -315,10 +320,28 @@ class TouchGesturesVmHarness {
     this.emitGuestEvent("selectionchange", undefined);
   }
 
+  selectionEnds() {
+    return {
+      anchorNode: this.selAnchorNode,
+      anchorOffset: this.selAnchorOffset,
+      focusNode: this.selFocusNode,
+      focusOffset: this.selFocusOffset,
+    };
+  }
+
+  private selectLinkText(): void {
+    this.selAnchorNode = this.linkTextNode;
+    this.selAnchorOffset = 0;
+    this.selFocusNode = this.linkTextNode;
+    this.selFocusOffset = (this.linkTextNode.nodeValue ?? "").length;
+    this.emitGuestEvent("selectionchange", undefined);
+  }
+
   private buildSelectionObject(): {
     readonly rangeCount: number;
     readonly isCollapsed: boolean;
     readonly anchorNode: FakeNode | null;
+    readonly anchorOffset: number;
     readonly focusNode: FakeNode | null;
     readonly focusOffset: number;
     readonly getRangeAt: () => unknown;
@@ -330,6 +353,7 @@ class TouchGesturesVmHarness {
     ) => void;
     readonly modify: (alter: string, direction: string) => void;
     readonly collapse: (node: FakeNode, offset: number) => void;
+    readonly removeAllRanges: () => void;
     readonly toString: () => string;
   } {
     const self = this;
@@ -408,6 +432,9 @@ class TouchGesturesVmHarness {
       get anchorNode() {
         return self.selAnchorNode;
       },
+      get anchorOffset() {
+        return self.selAnchorOffset;
+      },
       get focusNode() {
         return self.selFocusNode;
       },
@@ -448,6 +475,7 @@ class TouchGesturesVmHarness {
         self.selFocusOffset = offset;
         self.emitGuestEvent("selectionchange", undefined);
       },
+      removeAllRanges: () => self.clearRangeSelection(),
       toString: () => {
         if (isCollapsed()) return "";
         const text = self.selAnchorNode?.nodeValue ?? "";
@@ -1043,6 +1071,46 @@ describe("DesktopTouchGestures", () => {
 
     release();
   });
+
+  it.each([
+    { name: "no selection", selected: null },
+    { name: "a paragraph selection", selected: { start: 0, end: 5 } },
+  ])(
+    "keeps $name through a long press on a link whose context click selects the link",
+    async ({ selected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.contextClickSelectsLink = true;
+      const release = await harness.ready();
+      if (selected !== null) {
+        harness.setRangeSelection(selected.start, selected.end);
+      }
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({
+          target: "link",
+          href: "https://example.com/article",
+        }),
+      });
+      const node = selected === null ? null : harness.paragraphText;
+      const ends = harness.selectionEnds();
+      expect(ends.anchorNode).toBe(node);
+      expect(ends.focusNode).toBe(node);
+      expect([ends.anchorOffset, ends.focusOffset]).toEqual([
+        selected?.start ?? 0,
+        selected?.end ?? 0,
+      ]);
+
+      await dispatchTouch(harness.session, "touchEnd", []);
+      release();
+    },
+  );
 
   it("supports isolated-world selection handles, drop handle, refresh selection, and copy/cut/paste/openInNewTab/openLink actions plus touchGlide", async () => {
     vi.useFakeTimers();

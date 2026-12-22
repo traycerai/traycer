@@ -392,6 +392,8 @@ function desktopTouchGestureSource(): string {
     const image = elements.find((element) => element.localName === "img");
     const field = editableElement(path[0]);
     setTimeout(() => {
+      if (link || image) restoreSelectionBeforeLinkPress();
+      else selectionBeforeLinkPress = null;
       if (pressedContact !== contact || event.defaultPrevented) return;
       const id = ++menuId;
       if (link) {
@@ -454,6 +456,28 @@ function desktopTouchGestureSource(): string {
     return null;
   };
 
+  // A context click selects the link it lands on where the desktop's own
+  // editing does that (macOS). A long press on a link opens its menu and
+  // leaves the selection as it was.
+  let selectionBeforeLinkPress = null;
+  const restoreSelectionBeforeLinkPress = () => {
+    const before = selectionBeforeLinkPress;
+    selectionBeforeLinkPress = null;
+    const sel = getSelection();
+    if (!before || !sel) return;
+    if (
+      sel.anchorNode === before.anchorNode && sel.anchorOffset === before.anchorOffset &&
+      sel.focusNode === before.focusNode && sel.focusOffset === before.focusOffset
+    ) return;
+    if (before.anchorNode && before.focusNode && before.anchorNode.isConnected && before.focusNode.isConnected) {
+      try {
+        sel.setBaseAndExtent(before.anchorNode, before.anchorOffset, before.focusNode, before.focusOffset);
+        return;
+      } catch {}
+    }
+    sel.removeAllRanges();
+  };
+
   const selectWordInControl = (control, clientX) => {
     if (!textControl(control)) return;
     if (deepActive() !== control) {
@@ -490,7 +514,12 @@ function desktopTouchGestureSource(): string {
       const visualY = tileY / v.scale;
       const pt = fromTile(tileX, tileY);
       const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
+      selectionBeforeLinkPress = null;
       if (findLinkOrImage(hit)) {
+        const sel = getSelection();
+        selectionBeforeLinkPress = sel
+          ? { anchorNode: sel.anchorNode, anchorOffset: sel.anchorOffset, focusNode: sel.focusNode, focusOffset: sel.focusOffset }
+          : null;
         return { allowed: true, clientX: visualX, clientY: visualY };
       }
       if (textControl(hit)) {
