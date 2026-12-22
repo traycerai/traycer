@@ -32,7 +32,10 @@ import {
   type MobileTileListForm,
 } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
-import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  useFocusedPaneModalOpen,
+  usePaneVisible,
+} from "@/components/epic-tabs/pane-visibility-context";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import {
   isEpicArtifactKind,
@@ -432,10 +435,11 @@ function useTileSheet(
     },
     [setSwitcherOpen, slot, tabId],
   );
-  return {
-    open: !drawerOpen && (slot === "primary" ? switcherOpen : secondaryOpen),
-    setOpen,
-  };
+  // A task kept mounted behind the one on screen never draws its sheet.
+  const open = useFocusedPaneModalOpen(
+    !drawerOpen && (slot === "primary" ? switcherOpen : secondaryOpen),
+  );
+  return { open, setOpen };
 }
 
 /** What an open from inside each slot's tile lands in: the other one. */
