@@ -1,3 +1,4 @@
+import { useThreadDrop } from "./use-thread-drop";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
@@ -526,7 +527,14 @@ function TaskBotsList(
       };
     });
   }, [bots, isSetAside, props.bots]);
+  const threadDrop = useThreadDrop({
+    epicId,
+    tabId,
+    rows: live.focusChats,
+    isSetAside,
+  });
   const target = useBotOrderDropTarget({
+    threadDrop,
     epicId,
     tabId,
     listId,

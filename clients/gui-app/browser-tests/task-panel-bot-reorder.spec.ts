@@ -30,6 +30,7 @@ interface SaveRecord {
 
 interface PanelProbe {
   readonly ready: true;
+  readonly moves: () => readonly unknown[];
   readonly saves: () => ReadonlyArray<SaveRecord>;
   readonly pushServedOrder: (
     entries: ReadonlyArray<string>,
@@ -405,6 +406,71 @@ test("cancels a visible reorder line on Escape without saving", async () => {
   );
 });
 
+test("drops a thread branch on a bot without changing bot order", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, threadRow(page), "Alpha thread");
+  const child = await centreOf(grandchildThreadRow(page));
+  await page.mouse.move(child.x, child.y, { steps: 8 });
+  await nextFrames(page, 2);
+  const highlight = list(page).getByTestId("thread-parent-highlight");
+  await expect(highlight).toHaveCount(0);
+  const bot = await centreOf(botRow(page, BOT_B));
+  await page.mouse.move(bot.x, bot.y, { steps: 8 });
+  await expect(highlight).toBeVisible();
+  await page.mouse.up();
+  await expect
+    .poll(() => page.evaluate(() => window.__taskPanelBotReorderProbe?.moves()))
+    .toEqual([
+      {
+        epicId: EPIC_ID,
+        chatId: "bot-reorder-thread",
+        newParentId: BOT_B,
+        threadAction: "move",
+      },
+    ]);
+  expect(await saves(page)).toEqual([]);
+});
+
+test("drops a nested thread directly on another thread", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, grandchildThreadRow(page), "Alpha grandchild thread");
+  const parent = await centreOf(threadRow(page));
+  await page.mouse.move(parent.x, parent.y, { steps: 8 });
+  await expect(list(page).getByTestId("thread-parent-highlight")).toBeVisible();
+  await page.mouse.up();
+  await expect
+    .poll(() => page.evaluate(() => window.__taskPanelBotReorderProbe?.moves()))
+    .toEqual([
+      {
+        epicId: EPIC_ID,
+        chatId: THREAD_GRANDCHILD_ID,
+        newParentId: "bot-reorder-thread",
+        threadAction: "move",
+      },
+    ]);
+});
+
+test("cancels a thread move if the highlighted bot starts changing computers", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, threadRow(page), "Alpha thread");
+  const bot = await centreOf(botRow(page, BOT_B));
+  await page.mouse.move(bot.x, bot.y, { steps: 8 });
+  const highlight = list(page).getByTestId("thread-parent-highlight");
+  await expect(highlight).toBeVisible();
+  await page.evaluate(() =>
+    window.__taskPanelBotReorderProbe?.setPendingMove("bot-reorder-b", true),
+  );
+  await expect(highlight).toHaveCount(0);
+  await page.mouse.up();
+  await expect(overlay(page)).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.__taskPanelBotReorderProbe?.moves()),
+  ).toEqual([]);
+});
+
 test("does not show a reorder line for a thread row", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
@@ -598,6 +664,12 @@ test("Bots list render counts are unchanged by reorder context", async () => {
   await serveDefaultOrder(page);
 
   const measure = async (): Promise<ReadonlyArray<ReadonlyArray<number>>> => {
+    // Escape ends the drag but leaves the pointer pressed over the composer.
+    // Start both measurements with the same hover and button state.
+    await page.mouse.up();
+    const start = await centreOf(threadRow(page));
+    await page.mouse.move(start.x, start.y);
+    await nextFrames(page, 2);
     await page.evaluate(() =>
       window.__taskPanelBotReorderProbe?.startRenderMeasure(),
     );

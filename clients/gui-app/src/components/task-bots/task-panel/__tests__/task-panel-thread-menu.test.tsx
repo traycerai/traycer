@@ -514,7 +514,6 @@ const THREAD_MENU = [
   "Rename",
   "Archive",
   "Share with task",
-  "Move thread…",
   "Make bot…",
   "Delete",
 ];
@@ -547,34 +546,6 @@ it("hides promotion if the host reconnects without branch support", async () => 
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(sends.placement).not.toHaveBeenCalled();
-});
-
-it("excludes descendants and moves to a thread of another bot", async () => {
-  warmTaskWith([
-    thread("child", "Child", { originThreadId: LIVE }),
-    bot("other", "Engineering", {}),
-    thread("target", "Payments", { threadOf: "other" }),
-  ]);
-  renderTab("bots", false);
-  await openMore(LIVE);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("menuitem", { name: "Move thread…" }));
-  const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.queryByRole("button", { name: /Child/ })).toBeNull();
-  await user.click(
-    dialog.getByRole("button", { name: "Engineering / Payments" }),
-  );
-  await user.click(dialog.getByRole("button", { name: "Move thread" }));
-  expect(sends.placement).toHaveBeenCalledWith(
-    {
-      epicId: EPIC_ID,
-      chatId: LIVE,
-      hostId: HOST,
-      newParentId: "target",
-      threadAction: "move",
-    },
-    expect.anything(),
-  );
 });
 
 it("dismisses promotion when edit permission is lost", async () => {
@@ -625,7 +596,6 @@ describe.each<MenuKind>(["more", "context"])(
         "Rename",
         "Archive",
         "Make private",
-        "Move thread…",
         "Make bot…",
         "Delete",
       ]);
@@ -1026,7 +996,6 @@ describe("Show archived in the Bots tab", () => {
       "Rename",
       "Unarchive",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Delete",
     ]);
@@ -1455,7 +1424,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
         "Rename",
         "Unarchive",
         "Share with task",
-        "Move thread…",
         "Make bot…",
         "Delete",
       ]);
@@ -1501,7 +1469,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
       "Rename",
       "Unarchive",
       "Share with task",
-      "Move thread…",
       "Make bot…",
       "Delete",
     ]);

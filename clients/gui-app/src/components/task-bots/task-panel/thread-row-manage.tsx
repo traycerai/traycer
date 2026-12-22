@@ -1,4 +1,4 @@
-import { Bot, CornerDownRight } from "lucide-react";
+import { Bot } from "lucide-react";
 import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
 import { ThreadPlacementDialog } from "./thread-placement-dialog";
 import { useState, use, useCallback, useRef, type ReactNode } from "react";
@@ -98,10 +98,10 @@ export function ManagedThreadRow(props: {
     commit: commitRename,
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
-  const [action, setAction] = useState<"move" | "promote" | null>(null);
-  if (!canMutate && action !== null) setAction(null);
+  const [promoting, setPromoting] = useState(false);
+  if (!canMutate && promoting) setPromoting(false);
   useOverlayAnchorHold(
-    action !== null || isRenaming || deletion.open || deletion.pending,
+    promoting || isRenaming || deletion.open || deletion.pending,
   );
   return (
     <>
@@ -112,7 +112,7 @@ export function ManagedThreadRow(props: {
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
-              onAction={setAction}
+              onPromote={() => setPromoting(true)}
               epicId={epicId}
               chatId={chatId}
               canMutate={canMutate}
@@ -155,7 +155,7 @@ export function ManagedThreadRow(props: {
         )}
         {isRenaming ? null : (
           <ThreadRowMenuContent
-            onAction={setAction}
+            onPromote={() => setPromoting(true)}
             epicId={epicId}
             chatId={chatId}
             canMutate={canMutate}
@@ -183,15 +183,14 @@ export function ManagedThreadRow(props: {
           />
         )}
       </SidebarRowMenuHost>
-      {action !== null && (
+      {promoting ? (
         <ThreadPlacementDialog
           epicId={epicId}
           chatId={chatId}
           title={displayTitle}
-          action={action}
-          close={() => setAction(null)}
+          close={() => setPromoting(false)}
         />
-      )}
+      ) : null}
       <AgentDeleteConfirmDialog
         nodeId={chatId}
         blockedReason={manage.botDeleteReason}
@@ -238,7 +237,7 @@ export function ManagedThreadRow(props: {
  * offers no archive entry at all.
  */
 function ThreadRowMenuContent(props: {
-  readonly onAction: (action: "move" | "promote") => void;
+  readonly onPromote: () => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly canMutate: boolean;
@@ -296,28 +295,23 @@ function ThreadRowMenuContent(props: {
         first: [],
         beforeDelete:
           movable && supported
-            ? (["move", "promote"] as const).map(
-                (action): SidebarRowMenuEntry => ({
+            ? [
+                {
                   kind: "item",
-                  id: action,
-                  label: action === "move" ? "Move thread…" : "Make bot…",
-                  icon:
-                    action === "move" ? (
-                      <CornerDownRight className="size-3.5" />
-                    ) : (
-                      <Bot className="size-3.5" />
-                    ),
+                  id: "promote",
+                  label: "Make bot…",
+                  icon: <Bot className="size-3.5" />,
                   disabled:
                     !canMutate || manage.writeRoutes.rename !== "registry-rpc",
                   disabledTooltip: null,
                   variant: "default",
                   testIds: {
-                    dropdown: `thread-${action}-${chatId}`,
-                    context: `thread-context-${action}-${chatId}`,
+                    dropdown: `thread-promote-${chatId}`,
+                    context: `thread-context-promote-${chatId}`,
                   },
-                  onSelect: () => props.onAction(action),
-                }),
-              )
+                  onSelect: props.onPromote,
+                },
+              ]
             : [],
       },
     ),
