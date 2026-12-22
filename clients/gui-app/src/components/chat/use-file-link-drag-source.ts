@@ -56,7 +56,17 @@ export function useFileLinkDragSource(link: MarkdownFileLink | null): {
 } {
   const chat = use(ChatFileLinkDragContext);
   const dragDisabled = useDragSourceDisabled();
-  const [tile, setTile] = useState<EpicCanvasTileRef | null>(null);
+  const [found, setFound] = useState<{
+    readonly chat: ChatFileLinkDrag;
+    readonly path: string;
+    readonly tile: EpicCanvasTileRef | null;
+  } | null>(null);
+  // Not one found for the path as it stood while the reply was still coming
+  // in, or in the folders or on the computer the chat had then.
+  const tile =
+    found !== null && found.chat === chat && found.path === link?.path
+      ? found.tile
+      : null;
   const cancelPeek = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelPeek.current?.(), []);
   const line = link?.line ?? null;
@@ -77,7 +87,10 @@ export function useFileLinkDragSource(link: MarkdownFileLink | null): {
     onPointerEnter: () => {
       if (chat === null || link === null || dragDisabled) return;
       cancelPeek.current?.();
-      cancelPeek.current = chat.peekTile(link, setTile);
+      const { path } = link;
+      cancelPeek.current = chat.peekTile(link, (peeked) => {
+        setFound({ chat, path, tile: peeked });
+      });
     },
   };
 }

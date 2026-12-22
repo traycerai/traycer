@@ -159,19 +159,21 @@ function renderReply(markdown: string, computer: ChatComputer | null) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const chat =
-    computer === null ? null : chatOn(computer, session, queryClient, found);
-  const view = render(
+  /** A chat of this task on `next`, as the provider makes one. */
+  const chatOnComputer = (next: ChatComputer) =>
+    chatOn(next, session, queryClient, found);
+  const chat = computer === null ? null : chatOnComputer(computer);
+  const reply = (text: string, drag: ChatFileLinkDrag | null) => (
     <QueryClientProvider client={queryClient}>
       <DragSurface onDrag={onDrag}>
         <DocumentTaskContext session={session}>
           <MarkdownLinkContext.Provider
             value={{ openFileLink, supersedePendingFileLink: () => undefined }}
           >
-            <ChatFileLinkDragContext.Provider value={chat}>
+            <ChatFileLinkDragContext.Provider value={drag}>
               <AgentReferenceMarkdown
                 isStreaming={false}
-                markdown={markdown}
+                markdown={text}
                 proseSize="compact"
                 quotable={false}
                 components={null}
@@ -180,9 +182,23 @@ function renderReply(markdown: string, computer: ChatComputer | null) {
           </MarkdownLinkContext.Provider>
         </DocumentTaskContext>
       </DragSurface>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { view, session, onDrag, openFileLink, found, queryClient };
+  const view = render(reply(markdown, chat));
+  /** Draws the reply again, as its text or what its chat reaches changes. */
+  const redraw = (text: string, drag: ChatFileLinkDrag | null) =>
+    view.rerender(reply(text, drag));
+  return {
+    view,
+    session,
+    onDrag,
+    openFileLink,
+    found,
+    queryClient,
+    chat,
+    chatOnComputer,
+    redraw,
+  };
 }
 
 /** Resolves once all but `unanswered` of the reads asked are acted on. */
@@ -455,6 +471,84 @@ describe("dragging a file link out of a chat reply", () => {
     dragWithMouse(link, document.body);
     expect(onDrag).not.toHaveBeenCalled();
   });
+
+  it.each(["before", "only after"])(
+    "drops the file of a path that has since grown, answered %s it grew",
+    async (answered) => {
+      const shortRead = Promise.withResolvers<void>();
+      const holds = readsOfFiles(["/repo/src/app", "/repo/src/app.ts"]);
+      const read: FileRead = async (request) => {
+        if (request.filePath === "src/app") await shortRead.promise;
+        return holds(request);
+      };
+      const { chat, redraw, onDrag, found, queryClient } = renderReply(
+        "[the app](/repo/src/app)",
+        { ...COMPUTER, read },
+      );
+      const link = screen.getByRole("link", { name: "the app" });
+      const user = userEvent.setup();
+      await user.hover(link);
+      if (answered === "before") {
+        shortRead.resolve();
+        await waitFor(() => expect(link.classList).toContain("cursor-grab"));
+      }
+
+      redraw("[the app](/repo/src/app.ts)", chat);
+      // The pointer is still on the same link.
+      expect(screen.getByRole("link", { name: "the app" })).toBe(link);
+      expect(link.classList).not.toContain("cursor-grab");
+      shortRead.resolve();
+      await answersDrawn(queryClient, 0);
+
+      expect(found).toHaveBeenCalledOnce();
+      expect(link.classList).not.toContain("cursor-grab");
+      await user.unhover(link);
+      await pointUntilDraggable(link);
+      dragWithMouse(link, document.body);
+      expect(onDrag.mock.calls).toMatchObject([
+        [{ ref: { filePath: "src/app.ts" } }],
+      ]);
+    },
+  );
+
+  it.each(["before", "only after"])(
+    "drops the file of the chat's earlier folder, answered %s the folders changed",
+    async (answered) => {
+      const earlierRead = Promise.withResolvers<void>();
+      const holds = readsOfFiles(["/repo/src/app.ts", "/other/src/app.ts"]);
+      const read: FileRead = async (request) => {
+        if (request.workspacePath === "/repo") await earlierRead.promise;
+        return holds(request);
+      };
+      const computer = { ...COMPUTER, read };
+      const { chatOnComputer, redraw, onDrag, found, queryClient } =
+        renderReply("[the app](src/app.ts)", computer);
+      const link = screen.getByRole("link", { name: "the app" });
+      const user = userEvent.setup();
+      await user.hover(link);
+      if (answered === "before") {
+        earlierRead.resolve();
+        await waitFor(() => expect(link.classList).toContain("cursor-grab"));
+      }
+
+      redraw(
+        "[the app](src/app.ts)",
+        chatOnComputer({ ...computer, workspaceRoots: ["/other"] }),
+      );
+      expect(link.classList).not.toContain("cursor-grab");
+      earlierRead.resolve();
+      await answersDrawn(queryClient, 0);
+
+      expect(found).toHaveBeenCalledOnce();
+      expect(link.classList).not.toContain("cursor-grab");
+      await user.unhover(link);
+      await pointUntilDraggable(link);
+      dragWithMouse(link, document.body);
+      expect(onDrag.mock.calls).toMatchObject([
+        [{ ref: { workspacePath: "/other" } }],
+      ]);
+    },
+  );
 
   it("drops its lookup when the link goes away", async () => {
     const answer = Promise.withResolvers<string>();
