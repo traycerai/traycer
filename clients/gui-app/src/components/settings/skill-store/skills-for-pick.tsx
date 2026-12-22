@@ -151,7 +151,6 @@ export function SkillsForPick(props: {
     setOpen(null);
   });
   const page = useNeedsApprovalFromTop(pageOpen);
-  const rows = listing === undefined ? undefined : listedRows(listing.groups);
   return (
     <>
       <Tabs
@@ -167,7 +166,7 @@ export function SkillsForPick(props: {
         <TabsList variant="line" size="wrap" className="w-full">
           <TabsTrigger value="skills">
             Skills
-            <TabCount count={rows?.length} />
+            <TabCount count={skillCount(listing)} />
           </TabsTrigger>
           <TabsTrigger value="deleted">
             Deleted
@@ -239,7 +238,7 @@ export function SkillsForPick(props: {
           openSource={(source) => {
             const opens = sourceOpens(
               list.data?.skills ?? [],
-              rows ?? [],
+              listing === undefined ? [] : listedRows(listing.groups),
               source,
             );
             return opens === null ? null : () => openManually(opens);
@@ -273,6 +272,11 @@ export function SkillsForPick(props: {
       ) : null}
     </>
   );
+}
+
+/** How many skills the pick lists, once the list is read. */
+function skillCount(listing: PickListing | undefined): number | undefined {
+  return listing === undefined ? undefined : listedRows(listing.groups).length;
 }
 
 /** How many skills Deleted lists, once it is read. */
