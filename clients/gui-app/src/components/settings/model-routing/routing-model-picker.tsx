@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -24,6 +31,7 @@ import { useProviderModels } from "@/components/settings/model-routing/use-provi
 import { useRoutingPickerRows } from "@/components/settings/model-routing/use-routing-picker-rows";
 import { useRoutingPickerProviders } from "@/components/settings/model-routing/use-routing-picker-providers";
 import { offeredEffort } from "@/components/settings/model-routing/routing-catalogs";
+import { sameCandidate } from "@/components/settings/model-routing/routing-draft";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -77,7 +85,7 @@ function RoutingModelPickerPanel(
   props: RoutingModelPickerProps & { readonly onClose: () => void },
 ) {
   const { client, tabs, value, onCommit, onClose } = props;
-  const { draft, commit } = useOpeningCommits(value, onCommit);
+  const { draft, commit, commitEffort } = useOpeningCommits(value, onCommit);
   const { tab, setTab, patternDraft, setPatternDraft } = usePickerTabs(
     value,
     tabs,
@@ -245,7 +253,7 @@ function RoutingModelPickerPanel(
       onHoverRow={setHoveredRowId}
       onActiveRow={setActiveRowId}
       onSelectRow={selectRow}
-      reasoningFooter={effortFooter(draft, pickedModel, commit)}
+      reasoningFooter={effortFooter(draft, pickedModel, commitEffort)}
       ultracodeFooter={null}
       reasoningPickerOpen
       serviceTierFooter={null}
@@ -259,17 +267,36 @@ function RoutingModelPickerPanel(
   );
 }
 
-/** The row as this opening has left it, and the way to change it. */
+/**
+ * The row as this opening has left it, and the ways to change it. What it last
+ * committed is set as it commits, so two changes before a render build on each
+ * other.
+ */
 function useOpeningCommits(
   value: TierCandidate | null,
   onCommit: RoutingModelPickerProps["onCommit"],
 ) {
   const [draft, setDraft] = useState(value);
+  const [seen, setSeen] = useState(value);
+  if (seen !== value) {
+    setSeen(value);
+    // A failed save, or another window, moved the row from under this opening.
+    if (value !== null && !sameCandidate(value, draft)) setDraft(value);
+  }
+  const left = useRef(value);
+  useLayoutEffect(() => {
+    left.current = draft;
+  }, [draft]);
   const commit = (candidate: TierCandidate): void => {
+    const replaces = left.current;
+    left.current = candidate;
     setDraft(candidate);
-    onCommit(candidate, draft);
+    onCommit(candidate, replaces);
   };
-  return { draft, commit };
+  const commitEffort = (reasoningEffort: string): void => {
+    if (left.current !== null) commit({ ...left.current, reasoningEffort });
+  };
+  return { draft, commit, commitEffort };
 }
 
 /**
@@ -307,14 +334,14 @@ function rowElementId(
 function effortFooter(
   draft: TierCandidate | null,
   model: GuiAgentModelOption | null,
-  commit: (candidate: TierCandidate) => void,
+  commitEffort: (reasoningEffort: string) => void,
 ): ReasoningFooterConfig | null {
   if (draft === null || model === null) return null;
   return {
     value: offeredEffort(draft.reasoningEffort, model) ?? "",
     options: model.supportedReasoningEfforts,
     disabled: false,
-    onChange: (reasoningEffort) => commit({ ...draft, reasoningEffort }),
+    onChange: commitEffort,
   };
 }
 

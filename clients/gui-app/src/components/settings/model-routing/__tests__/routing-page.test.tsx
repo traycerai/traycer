@@ -603,6 +603,61 @@ describe("saving", () => {
     expect(writes[1].policy.ladder).not.toContain("wait");
   });
 
+  it("opens on a saved change that no read has shown yet", async () => {
+    const user = userEvent.setup();
+    const { store, writes } = editable(policyWith({}));
+    const view = mount(store, NO_COMPUTER);
+    await user.click(master());
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    view.unmount();
+
+    // The read on hand is still the one from before the save.
+    mount(store, NO_COMPUTER);
+    expect(master().getAttribute("aria-checked")).toBe("false");
+    await user.click(master());
+
+    expect(writes.map((write) => write.revision)).toEqual([1, 2]);
+    expect(writes[1].policy.enabled).toBe(true);
+  });
+
+  it("answers a lost write from the next read of someone else's values", async () => {
+    const user = userEvent.setup();
+    const { store } = fakeStore({
+      saved: { policy: policyWith({}), revision: null },
+      canEdit: true,
+      answer: (policy) =>
+        Promise.resolve({ kind: "unknown", message: "Lost.", sent: policy }),
+      reread: () => Promise.resolve(null),
+    });
+    const view = mount(store, NO_COMPUTER);
+    await user.click(master());
+    expect(await screen.findByText("Lost.")).toBeTruthy();
+
+    view.rerender(
+      page(
+        {
+          ...store,
+          read: {
+            kind: "ready",
+            saved: {
+              policy: policyWith({ tierGroups: [tier("theirs", ["opus"])] }),
+              revision: null,
+            },
+          },
+        },
+        NO_COMPUTER,
+        null,
+      ),
+    );
+
+    expect(screen.queryByText("Lost.")).toBeNull();
+    expect(
+      screen.getByText(
+        "That change wasn't saved, so the saved settings are back.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("takes Undo away when the delete did not save", async () => {
     const user = userEvent.setup();
     const { store } = fakeStore({

@@ -42,6 +42,7 @@ export const ROUTING_MODELS: readonly GuiAgentModelOption[] = [
   // What only a later account has arrives merged into the same list.
   routingModel("opus-max", "Opus Max", ["high", "max"], "max"),
   routingModel("opus", "Opus", ["low", "high"], "high"),
+  routingModel("haiku", "Haiku", ["low", "medium", "high"], "medium"),
 ];
 
 interface RoutingTestComputer {
@@ -49,6 +50,8 @@ interface RoutingTestComputer {
   readonly queryClient: QueryClient;
   readonly calls: string[];
   accountsPending: number;
+  /** Providers whose local sign-in's list fails. */
+  readonly unreadable: Set<string>;
 }
 
 /**
@@ -62,7 +65,10 @@ export function routingComputer(input: {
 }): RoutingTestComputer {
   const queryClient = createAppQueryClient();
   const calls: string[] = [];
-  const state = { accountsPending: input.accountsPending };
+  const state = {
+    accountsPending: input.accountsPending,
+    unreadable: new Set<string>(),
+  };
   let requestCounter = 0;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -102,6 +108,8 @@ export function routingComputer(input: {
         },
         "agent.gui.listModels": (params) => {
           calls.push("listModels");
+          if (state.unreadable.has(params.harnessId))
+            throw new Error("Couldn't list models.");
           return { harnessId: params.harnessId, models: [...ROUTING_MODELS] };
         },
         "providers.fallbackPolicy.previewTierGroups": (params) => {

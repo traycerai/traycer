@@ -182,6 +182,34 @@ describe("testRows", () => {
     expect(rows.filter((row) => row.startsWith(">"))).toEqual([]);
   });
 
+  it("does not wait for a later row's provider to name an earlier row", () => {
+    const tier = {
+      id: "standard",
+      candidates: [
+        ...TIER.candidates,
+        {
+          harnessId: "codex" as const,
+          modelFamily: "*",
+          reasoningEffort: null,
+        },
+      ],
+    };
+    const rows = drawn(
+      testRows({
+        ...testInput([current], answered),
+        tier,
+        catalogOf: (harnessId) => ({
+          models: [],
+          pending: harnessId === "codex",
+          complete: harnessId !== "codex",
+        }),
+      }),
+    );
+    expect(rows.filter((row) => row.startsWith(">"))).toEqual([
+      "> 1 sonnet on spare",
+    ]);
+  });
+
   it("says it couldn't check when the answer has nothing on the tier", () => {
     expect(lines([current], { kind: "answered", preview: [] })).toContain(
       "1 Couldn’t check the next models",

@@ -16,30 +16,67 @@ import {
 import {
   RoutingSaveQueue,
   type RoutingSaved,
+  type RoutingSaveQueueState,
   type RoutingSaveStatus,
 } from "./routing-save-queue";
 import type { RoutingStore } from "./routing-store";
 
 /**
  * A configuration's save queue, by store key, kept past the page while a write
- * is out or unsettled: coming back must not start over from a read older than
- * that write.
+ * is out or unsettled, or has saved a revision no read has shown yet: coming
+ * back must not start over from a read older than that write.
  */
 const unsettled = new Map<string, RoutingSaveQueue>();
 
 /** The latest draft of each queue's page. */
 const drafts = new WeakMap<RoutingSaveQueue, RoutingDraft>();
 
+/** Whether a write is out, or one's answer is still to be settled. */
+function isOpen({ busy, status }: RoutingSaveQueueState): boolean {
+  return busy || status.kind === "unknown";
+}
+
 function openQueue(key: string, initial: RoutingSaved): RoutingSaveQueue {
   const held = unsettled.get(key);
-  if (held !== undefined) return held;
+  if (held !== undefined) {
+    const state = held.snapshot();
+    const { revision } = state.saved;
+    const readIsBehind =
+      revision !== null &&
+      (initial.revision === null || initial.revision < revision);
+    if (isOpen(state) || readIsBehind) return held;
+    unsettled.delete(key);
+  }
   const queue = new RoutingSaveQueue(initial);
   queue.subscribe(() => {
-    const { busy, status } = queue.snapshot();
-    if (busy || status.kind === "unknown") unsettled.set(key, queue);
+    const state = queue.snapshot();
+    if (isOpen(state) || state.saved.revision !== null)
+      unsettled.set(key, queue);
     else if (unsettled.get(key) === queue) unsettled.delete(key);
   });
   return queue;
+}
+
+/** The draft a page opens on: what is being written, else what is saved. */
+function openDraft(queue: RoutingSaveQueue): RoutingDraft {
+  const state = queue.snapshot();
+  const held = drafts.get(queue) ?? null;
+  if (held !== null && isOpen(state)) return held;
+  // A save that failed with the page closed leaves its change in the draft.
+  return draftFromPolicy(state.saved.policy, held);
+}
+
+/** What a read says of a write whose answer was lost. */
+function lostWriteStatus(
+  sent: RoutingSaved["policy"],
+  saved: RoutingSaved,
+): RoutingSaveStatus {
+  return samePolicy(saved.policy, sent)
+    ? { kind: "saved" }
+    : {
+        kind: "failed",
+        message: "That change wasn't saved, so the saved settings are back.",
+      };
 }
 
 export interface RoutingEditor {
@@ -77,9 +114,7 @@ export function useRoutingEditor(
     queue.snapshot,
     queue.snapshot,
   );
-  const [draft, setDraft] = useState(
-    () => drafts.get(queue) ?? draftFromPolicy(initial.policy, null),
-  );
+  const [draft, setDraft] = useState(() => openDraft(queue));
   const draftRef = useRef(draft);
   useLayoutEffect(() => {
     draftRef.current = draft;
@@ -120,18 +155,8 @@ export function useRoutingEditor(
       const since = queue.snapshot();
       const saved = await reread();
       if (saved === null) return;
-      const taken = queue.adopt(
-        since,
-        saved,
-        samePolicy(saved.policy, sent)
-          ? { kind: "saved" }
-          : {
-              kind: "failed",
-              message:
-                "That change wasn't saved, so the saved settings are back.",
-            },
-      );
-      if (taken) show(draftFromPolicy(saved.policy, draftRef.current));
+      if (queue.adopt(since, saved, lostWriteStatus(sent, saved)))
+        show(draftFromPolicy(saved.policy, draftRef.current));
     },
     [queue, reread, show],
   );
@@ -153,7 +178,12 @@ export function useRoutingEditor(
     if (state.busy && incoming.revision !== null) return;
     taken.current = incoming;
     if (state.busy || !isNewer(incoming, state.saved)) return;
-    if (queue.adopt(queue.snapshot(), incoming, state.status))
+    // This read answers a lost write as well as a read asked for.
+    const status =
+      state.status.kind === "unknown"
+        ? lostWriteStatus(state.status.sent, incoming)
+        : state.status;
+    if (queue.adopt(queue.snapshot(), incoming, status))
       show(draftFromPolicy(incoming.policy, draftRef.current));
   }, [incoming, queue, show, state.busy, state.saved, state.status]);
 

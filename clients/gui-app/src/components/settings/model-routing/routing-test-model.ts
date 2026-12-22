@@ -304,15 +304,13 @@ function tierRows(args: {
     !preview.some((row) => row.groupId === tier.id)
   )
     return [WALK_FAILED];
-  // An account still to answer can change which model each row reaches.
-  const waiting = tier.candidates.some(
-    (candidate) => catalogOf(candidate.harnessId)?.pending !== false,
-  );
   return tier.candidates.flatMap((candidate, index): readonly DraftRow[] => {
     const answer = preview.find(
       (row) => row.groupId === tier.id && row.candidateIndex === index,
     );
     if (answer === undefined) return [];
+    // An account still to answer can change which model this row reaches.
+    const waiting = catalogOf(candidate.harnessId)?.pending !== false;
     const base = { harnessId: candidate.harnessId, unsure: waiting };
     if (answer.matches.length === 0) {
       const row = {

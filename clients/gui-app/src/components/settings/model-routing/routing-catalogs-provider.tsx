@@ -31,9 +31,11 @@ function CatalogReader(props: {
   );
   const pending = accountsPending > 0;
   const complete = !pending && error === null;
+  // A list that failed outright is an answer too: nothing more is on its way.
+  const answered = loaded || error !== null;
   useEffect(() => {
-    if (loaded) onRead(hostId, harnessId, { models, pending, complete });
-  }, [complete, harnessId, hostId, loaded, models, onRead, pending]);
+    if (answered) onRead(hostId, harnessId, { models, pending, complete });
+  }, [answered, complete, harnessId, hostId, models, onRead, pending]);
   return null;
 }
 

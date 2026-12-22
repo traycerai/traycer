@@ -1,5 +1,12 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,18 +60,27 @@ const POLICY: FallbackPolicy = {
 
 let storeCount = 0;
 
-const PLAIN = { policy: POLICY, accountsPending: 0, firstWrite: null };
+const PLAIN = {
+  policy: POLICY,
+  accountsPending: 0,
+  firstWrite: null,
+  merges: true,
+  unreadable: [],
+};
 
 function mount(input: {
   readonly policy: FallbackPolicy;
   readonly accountsPending: number;
   readonly firstWrite: Promise<RoutingWriteResult> | null;
+  readonly merges: boolean;
+  readonly unreadable: readonly string[];
 }) {
   const { firstWrite } = input;
   const computer = routingComputer({
-    merges: true,
+    merges: input.merges,
     accountsPending: input.accountsPending,
   });
+  for (const harnessId of input.unreadable) computer.unreadable.add(harnessId);
   hostBindingMock.current = { hostClient: computer.client };
   const writes: FallbackPolicy[] = [];
   render(
@@ -250,5 +266,65 @@ describe("the page with its picker", () => {
     await page.user.click(screen.getByRole("button", { name: "Test a model" }));
 
     expect(screen.getByRole("button", { name: "Pick a model" })).toBeTruthy();
+  });
+
+  it("still changes the row after a save fails with its picker open", async () => {
+    const first = Promise.withResolvers<RoutingWriteResult>();
+    const page = mount({ ...PLAIN, firstWrite: first.promise });
+    await page.user.click(
+      await screen.findByRole("button", { name: /^Claude Code.*Sonnet/ }),
+    );
+    await page.user.click(await option(/Opus Max/));
+    await act(async () => {
+      first.resolve({ kind: "failed", message: "Couldn't save." });
+      await first.promise;
+    });
+
+    await page.user.click(await option(/^Opus$/));
+
+    expect(page.writes).toHaveLength(2);
+    expect(page.models()).toEqual(["opus high"]);
+  });
+
+  it("keeps one added row through two effort steps in one tick", async () => {
+    const page = mount(PLAIN);
+    await page.user.click(screen.getByRole("button", { name: "Add model" }));
+    await page.user.click(await option(/Haiku/));
+    const slider = screen.getByRole("slider");
+
+    // Both steps run before either draws.
+    await act(() => {
+      fireEvent.keyDown(slider, { key: "ArrowLeft" });
+      fireEvent.keyDown(slider, { key: "ArrowRight" });
+      return Promise.resolve();
+    });
+
+    expect(page.models()).toEqual(["sonnet (default)", "haiku high"]);
+  });
+
+  it("names where the chat goes past a provider whose list failed", async () => {
+    const page = mount({
+      ...PLAIN,
+      merges: false,
+      unreadable: ["codex"],
+      policy: {
+        ...POLICY,
+        tierGroups: [
+          {
+            id: "standard",
+            candidates: [
+              row("sonnet"),
+              { ...row("gpt"), harnessId: "codex" as const },
+            ],
+          },
+        ],
+      },
+    });
+    await page.user.click(screen.getByRole("button", { name: "Test a model" }));
+    const order = await screen.findByRole("list", { name: "Order tried" });
+
+    expect(
+      await within(order).findByText("Goes here", {}, { timeout: 5_000 }),
+    ).toBeTruthy();
   });
 });
