@@ -1,6 +1,13 @@
-import { cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { domMax, LazyMotion, visualElementStore } from "motion/react";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  domMax,
+  frame,
+  frameData,
+  LazyMotion,
+  MotionGlobalConfig,
+  visualElementStore,
+} from "motion/react";
 import * as m from "motion/react-m";
 
 type ProjectionNode = {
@@ -45,15 +52,25 @@ function Row(props: { readonly onMount: (node: ProjectionNode) => void }) {
   );
 }
 
-function nextFrame(): Promise<void> {
+/** Motion holds updates for this long after the window's width changes. */
+const RESIZE_HOLD_MS = 250;
+
+/** Moves Motion's own clock and runs its next frame to the end. */
+function motionFrame(elapsedMs: number): Promise<void> {
+  frameData.timestamp += elapsedMs;
   return new Promise((resolve) => {
-    window.requestAnimationFrame(() => resolve());
+    frame.postRender(() => resolve());
   });
 }
+
+beforeEach(() => {
+  MotionGlobalConfig.useManualTiming = true;
+});
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  MotionGlobalConfig.useManualTiming = false;
 });
 
 describe("motion-dom shared layout release patch", () => {
@@ -69,29 +86,26 @@ describe("motion-dom shared layout release patch", () => {
     expect(resizeListener.mock.calls.some(([type]) => type === "resize")).toBe(
       true,
     );
-    await nextFrame();
+    await motionFrame(16);
 
     for (let cycle = 0; cycle < 3; cycle += 1) {
       width.mockReturnValue(initialWidth + cycle + 1);
       window.dispatchEvent(new Event("resize"));
-      await waitFor(() => {
-        expect(root.updateBlockedByResize).toBe(true);
-      });
+      expect(root.updateBlockedByResize).toBe(true);
 
       const previousMountCount = mounted.length;
       view.rerender(null);
       expect(mounted[previousMountCount - 1].resumeFrom).toBeUndefined();
 
-      await waitFor(() => {
-        expect(root.updateBlockedByResize).toBe(false);
-      });
+      await motionFrame(RESIZE_HOLD_MS);
+      expect(root.updateBlockedByResize).toBe(false);
       view.rerender(<Row onMount={(node) => mounted.push(node)} />);
       expect(mounted[previousMountCount].resumeFrom).toBe(
         mounted[previousMountCount - 1],
       );
       expect(mounted[previousMountCount].root).toBe(root);
       // The mount's own update has to run before the next resize blocks it.
-      await nextFrame();
+      await motionFrame(16);
     }
   });
 
@@ -105,9 +119,8 @@ describe("motion-dom shared layout release patch", () => {
 
     for (let cycle = 0; cycle < 3; cycle += 1) {
       view.rerender(null);
-      await waitFor(() => {
-        expect(root.sharedNodes.has(LAYOUT_ID)).toBe(false);
-      });
+      await motionFrame(16);
+      expect(root.sharedNodes.has(LAYOUT_ID)).toBe(false);
 
       const previousMountCount = mounted.length;
       view.rerender(<Row onMount={(node) => mounted.push(node)} />);
