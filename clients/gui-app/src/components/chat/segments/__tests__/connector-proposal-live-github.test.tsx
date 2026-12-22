@@ -3,7 +3,6 @@ import {
   ENVIRONMENT_ID,
   proposalDirectory,
   harness,
-  deferred,
   scopeKey,
   servicesAnswer,
   renderLive,
@@ -30,6 +29,7 @@ import {
   heldState,
   expectNoVendorPage,
   mountCard,
+  holdNextServices,
   pressConnect,
   pressUntilWaiting,
   githubReturn,
@@ -153,6 +153,7 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(wireCalls(wire, "prepare")).toHaveLength(1);
     expect(wireCalls(wire, "start")).toHaveLength(1);
     expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("refuses before the capability read when the list moved since the card rendered", async () => {
@@ -195,14 +196,8 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(card.botRefreshes()).toBe(0);
   });
 
-  it("says the connection changed when an unchanged reread lands during the press's own read", async () => {
-    const own = deferred<Response>();
-    let holding = false;
-    harness.servicesRoute = () => {
-      if (!holding) return githubServices([]);
-      holding = false;
-      return own.promise;
-    };
+  it("starts once when an unchanged reread lands during the press's own read", async () => {
+    harness.servicesRoute = () => githubServices([]);
     const wire = newReturnsWire(["github"]);
     const card = await mountCard({
       wire,
@@ -210,20 +205,18 @@ describe("ConnectorProposalLive GitHub", () => {
       directory: proposalDirectory,
     });
     expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
-    holding = true;
+    const own = holdNextServices();
     await pressConnect("GitHub");
-    await waitFor(() => expect(holding).toBe(false));
+    await own.asked();
 
     await act(() =>
       card.live.queryClient.invalidateQueries({ queryKey: scopeKey() }),
     );
-    own.resolve(githubServices([]));
+    own.release();
 
-    expect(
-      await screen.findByText("The GitHub connection changed. Try again."),
-    ).toBeTruthy();
-    expect(wire.calls).toEqual([]);
-    expect(card.runner.launchUrls).toEqual([]);
+    await waitFor(() => expect(card.runner.launchUrls).toEqual([LAUNCH_URL]));
+    expect(wireCalls(wire, "start")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("offers no Connect and reads no capability for the released row shape", async () => {

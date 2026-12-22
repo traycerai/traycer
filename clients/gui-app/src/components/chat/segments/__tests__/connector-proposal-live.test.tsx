@@ -6,6 +6,7 @@ import {
   ENVIRONMENT_ID,
   VIEWER_ID,
   CATALOGUE_ID,
+  proposalDirectory,
   ENVIRONMENT_QUERY,
   harness,
   deferred,
@@ -32,8 +33,17 @@ import {
   mountedServicesQuery,
   observedServicesQuery,
   readRefusalKind,
-  bumpCachedServicesSequence,
 } from "@/components/chat/segments/__tests__/connector-proposal-live-test-support";
+import {
+  firstCall,
+  mountCard,
+  newReturnsWire,
+  pressConnect,
+  pressUntilWaiting,
+  settled,
+  slackServices,
+  wireCalls,
+} from "@/components/chat/segments/__tests__/connector-proposal-live-wire-test-support";
 import {
   act,
   fireEvent,
@@ -53,6 +63,15 @@ import type {
   ProposalEnvironmentAnswer,
   ProposalEnvironmentResolver,
 } from "@/components/chat/segments/connector-proposal-policy";
+import {
+  CONNECT_FAILED,
+  connectRefusalLine,
+} from "@/components/settings/environment/connector-refusal";
+import { connectUnifiedConnectorService } from "@/components/settings/environment/unified-connector-connect";
+import {
+  SELECTED_TOOLS_SERVER_ID,
+  withHeldConnectorNotifications,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
   createOwnEnvironmentAuthRuntime,
@@ -414,33 +433,27 @@ describe("ConnectorProposalLive", () => {
     expectNoUrlOrReason();
   });
 
-  it("does not connect when the rendered list no longer has the catalogue row", async () => {
-    const connect = vi.fn<UnifiedConnectorConnect>();
-    serveListed(CATALOGUE_ID, "disconnected");
-    const live = renderLive({
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      connect,
-      dismiss: vi.fn(),
+  it("does not connect when the list no longer has the rendered catalogue row", async () => {
+    let connectors = slackServices(false).connectors;
+    harness.servicesRoute = () => jsonResponse(200, { connectors });
+    const wire = newReturnsWire(["slack"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: CATALOGUE_ID,
+      directory: proposalDirectory,
+    });
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    connectors = [];
+
+    await withHeldConnectorNotifications(async () => {
+      await card.live.queryClient.refetchQueries({ queryKey: scopeKey() });
+      await pressConnect("Slack");
     });
 
-    const button = await screen.findByRole("button", { name: /^Connect/ });
-    const mounted = mountedServicesQuery(live.queryClient);
-    const answer = live.queryClient.getQueryData<{
-      readonly value: {
-        connectors: Array<{ readonly catalogueId: string }>;
-      };
-      readonly sequence: number;
-    }>(mounted.queryKey);
-    if (answer === undefined) throw new Error("missing services answer");
-    answer.value.connectors.splice(0, answer.value.connectors.length);
-    fireEvent.click(button);
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(connect).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
-    expectNoUrlOrReason();
+    await settled(card);
+    expect(screen.queryByTestId("connector-proposal")).toBeNull();
+    expect(wire.calls).toEqual([]);
+    expect(card.runner.launchUrls).toEqual([]);
   });
 
   it("does not connect when the sign-in era moves before the card rerenders", async () => {
@@ -462,8 +475,11 @@ describe("ConnectorProposalLive", () => {
     });
     fireEvent.click(button);
 
+    expect(await screen.findByText(CONNECT_FAILED)).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: /^Connect/ }),
+    ).toBeTruthy();
     expect(connect).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /^Connect/ })).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
@@ -733,24 +749,72 @@ describe("ConnectorProposalLive", () => {
     expectNoUrlOrReason();
   });
 
-  it("does not connect from a rendered answer older than the cached list", async () => {
-    const connect = vi.fn<UnifiedConnectorConnect>();
-    serveListed(CATALOGUE_ID, "disconnected");
-    const live = renderLive({
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      connect,
-      dismiss: vi.fn(),
+  it("does not connect from a rendered answer older than the cached list once its own service changed", async () => {
+    let updatedAt = "2026-12-12T09:00:00.000Z";
+    harness.servicesRoute = () =>
+      jsonResponse(200, {
+        connectors: slackServices(false).connectors.map((row) => ({
+          ...row,
+          tools: { status: "disconnected", serverId: SELECTED_TOOLS_SERVER_ID },
+          actionSnapshot: {
+            tools: { serverId: SELECTED_TOOLS_SERVER_ID, updatedAt },
+            install: null,
+          },
+        })),
+      });
+    const wire = newReturnsWire(["slack"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: CATALOGUE_ID,
+      directory: proposalDirectory,
+    });
+    expect(await screen.findByText("Connect Slack to Personal")).toBeTruthy();
+    updatedAt = "2026-12-12T09:05:00.000Z";
+
+    await withHeldConnectorNotifications(async () => {
+      await card.live.queryClient.refetchQueries({ queryKey: scopeKey() });
+      await pressConnect("Slack");
     });
 
-    const button = await screen.findByRole("button", { name: /^Connect/ });
-    bumpCachedServicesSequence(live.queryClient);
-    fireEvent.click(button);
+    const line = connectRefusalLine("revision_conflict");
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(wireCalls(wire, "prepare")).toEqual([]);
+    expect(card.runner.launchUrls).toEqual([]);
 
-    expect(connect).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /^Connect/ })).toBe(button);
-    expect(screen.queryByText("Connected")).toBeNull();
+    await pressUntilWaiting(card, "Slack");
+    expect(firstCall(wire, "prepare").body.selection).toMatchObject({
+      actionSnapshot: { tools: { updatedAt } },
+    });
+    expect(screen.queryByText(line)).toBeNull();
     expectNoUrlOrReason();
   });
+
+  it.each(["another proposal", "a viewer's card", "a lost access"])(
+    "says why a press found no Connect runtime, until %s replaces that",
+    async (after) => {
+      serveListed(CATALOGUE_ID, "disconnected");
+      const live = renderLive({
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: connectUnifiedConnectorService,
+        dismiss: vi.fn(),
+      });
+
+      await pressConnect("Slack");
+
+      const line = connectRefusalLine("connector_return_unavailable");
+      expect(await screen.findByText(line)).toBeTruthy();
+      if (after === "another proposal") live.replacePrimaryBlock("block-2");
+      else if (after === "a viewer's card") live.makeViewer();
+      else {
+        harness.servicesRoute = () =>
+          jsonResponse(403, { code: "environment_action_forbidden" });
+        await act(() =>
+          live.queryClient.refetchQueries({ queryKey: scopeKey() }),
+        );
+      }
+      await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+    },
+  );
 
   it("keeps a newer list when an older connect read is not readable", async () => {
     const gate = deferred<void>();

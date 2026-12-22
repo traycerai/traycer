@@ -3,22 +3,47 @@ import {
   handlers,
   oauthAuthnServer,
 } from "./environment-mcp-servers-test-support";
-import { screen, within } from "@testing-library/react";
+import {
+  answerEnvironmentB,
+  newWorld,
+} from "./environment-connectors-github-test-support";
+import { Fragment, createElement } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
+  GITHUB_RETURN_PATHS,
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
+  githubAccount,
+  githubRow,
 } from "./environment-connectors-support";
+import { EnvironmentBPerson } from "./environment-connectors-github-probes";
+import {
+  mountConnectorReturns,
+  wireRefusal,
+  type ConnectorReturnWireOptions,
+} from "./connector-return-runtime-test-support";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
 import {
+  controlTeamSignIn,
   mountSignedInTeamPage,
   poolSource,
   type TeamPageHarness,
@@ -211,4 +236,175 @@ export function defaultSlackDisconnectedService(): EnvironmentConnectorSummary {
     events: { status: "disconnected", installs: [] },
     actionSnapshot: EMPTY_ACTION_SNAPSHOT,
   };
+}
+
+export const REFUSED_LINE = "This connector changed. Try again.";
+export const SERVICES_READ = `GET ${CONNECTOR_SERVICES_PATH}`;
+export const CUSTOM_NAME = "my-tools";
+const CUSTOM_SERVER_ID = "33333333-3333-4333-8333-333333333333";
+export const FIRST_AT = "2026-12-12T09:00:00.000Z";
+export const ACCESS_LINE = /Couldn't read/u;
+export const ACCESS_DENIED = wireRefusal(403, "forbidden", null);
+export const MOVED_AT = "2026-12-12T09:05:00.000Z";
+
+const discordRow: EnvironmentConnectorSummary = {
+  catalogueId: "discord",
+  tools: null,
+  events: { status: "disconnected", installs: [] },
+  actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+};
+
+export function prepareRoute(provider: string): string {
+  return `POST ${GITHUB_RETURN_PATHS.prepare.replace("github", provider)}`;
+}
+
+export function startRoute(provider: string): string {
+  return `POST ${GITHUB_RETURN_PATHS.start.replace("github", provider)}`;
+}
+
+/** When Slack and the hand-added connector last changed, as every read answers it. */
+interface World {
+  updatedAt: string;
+}
+
+export function slackRow(world: World): EnvironmentConnectorSummary {
+  return {
+    ...slackServiceRow(SELECTED_TOOLS_SERVER_ID, false),
+    actionSnapshot: {
+      tools: {
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        updatedAt: world.updatedAt,
+      },
+      install: null,
+    },
+  };
+}
+
+/** Settings over Slack, Discord, GitHub and a hand-added connector, on the real connect-return runtime. */
+export async function mountSettings(
+  overrides: Partial<ConnectorReturnWireOptions>,
+) {
+  const world: World = { updatedAt: FIRST_AT };
+  const declared = [
+    serverDeclaration(
+      SELECTED_TOOLS_SERVER_ID,
+      "slack",
+      catalogueEntryById("slack").url,
+      null,
+    ),
+    serverDeclaration(
+      CUSTOM_SERVER_ID,
+      CUSTOM_NAME,
+      "https://mcp.example.test/mcp",
+      null,
+    ),
+  ];
+  const harness = mountEnvPage({
+    servers: () => declared,
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({
+      servers: declared.map((server) => ({
+        ...startedOAuthAuthnServer(server),
+        updatedAt: Date.parse(world.updatedAt),
+      })),
+    }),
+    services: () => ({
+      connectors: [
+        slackRow(world),
+        discordRow,
+        githubRow([githubAccount(1, {})], false),
+      ],
+    }),
+  });
+  // Rows outlive a closed page as in the app's cache window, and a failed read retries at once.
+  harness.queryClient.setQueryDefaults(
+    connectorServicesEnvironmentKey("env-a"),
+    { gcTime: Infinity, retryDelay: 0 },
+  );
+  answerEnvironmentB(harness, newWorld([]));
+  const signIn = controlTeamSignIn(harness);
+  const returns = await mountConnectorReturns(harness, overrides);
+  return { world, harness, signIn, ...returns };
+}
+
+/** Settings beside another environment's reader, so closing it isn't the last services listener leaving. */
+export function openSettings(harness: TeamPageHarness) {
+  const tree = (open: boolean) =>
+    createElement(
+      Fragment,
+      null,
+      open ? createElement(EnvironmentMcpServersPage) : null,
+      createElement(EnvironmentBPerson),
+    );
+  const view = render(tree(true), { wrapper: harness.Wrapper });
+  return {
+    close: () => view.rerender(tree(false)),
+    reopen: () => view.rerender(tree(true)),
+  };
+}
+
+export interface HeldAnswer {
+  readonly asked: () => Promise<void>;
+  /** Answers with `answer`, or as the route would now for null. */
+  readonly release: (answer: EnvironmentTransportAnswer | null) => void;
+}
+
+/** Holds the next request to `route`; the ones after it are answered as before. */
+export function holdNext(harness: TeamPageHarness, route: string): HeldAnswer {
+  const served = harness.cloudResponses.get(route);
+  if (served === undefined) throw new Error(`${route} is not served.`);
+  let arrived = false;
+  const answer = Promise.withResolvers<EnvironmentTransportAnswer | null>();
+  harness.cloudResponses.set(route, async (request) => {
+    harness.cloudResponses.set(route, served);
+    arrived = true;
+    const chosen = await answer.promise;
+    // The route still runs, so the wire records the request either way.
+    const usual = await served(request);
+    return chosen ?? usual;
+  });
+  return {
+    asked: () => waitFor(() => expect(arrived).toBe(true)),
+    release: answer.resolve,
+  };
+}
+
+/** Every press and every refresh it started has finished. */
+export async function settled(harness: TeamPageHarness): Promise<void> {
+  await waitFor(() => {
+    expect(harness.queryClient.isMutating()).toBe(0);
+    expect(harness.queryClient.isFetching()).toBe(0);
+  });
+}
+
+export async function press(row: string, button: string): Promise<void> {
+  const control = await waitFor(() => {
+    const found = within(requireSingleItem(row)).getByRole("button", {
+      name: button,
+    });
+    expect(found).toHaveProperty("disabled", false);
+    return found;
+  });
+  fireEvent.click(control);
+}
+
+/** Answers every request to `route` with `answer` until the returned restore. */
+export function answerWith(
+  harness: TeamPageHarness,
+  route: string,
+  answer: EnvironmentTransportAnswer,
+): () => void {
+  const served = harness.cloudResponses.get(route);
+  if (served === undefined) throw new Error(`${route} is not served.`);
+  harness.cloudResponses.set(route, () => answer);
+  return () => void harness.cloudResponses.set(route, served);
+}
+
+export async function rereadServices(harness: TeamPageHarness): Promise<void> {
+  await act(() =>
+    harness.queryClient.invalidateQueries({
+      queryKey: connectorServicesEnvironmentKey("env-a"),
+    }),
+  );
 }
