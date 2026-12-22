@@ -29,6 +29,7 @@ import {
   type CloudEpicTasksCacheScope,
   epicPinReadingQueryKeyMatchesScope,
   epicTaskContextsQueryKeyMatchesScope,
+  restartInFlightFirstTaskContextsReads,
   setEpicPinnedInCloudTaskCaches,
   setEpicPinnedInTaskContextsCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
@@ -246,9 +247,10 @@ export function useEpicSetPinned() {
           ctx.userId,
           variables.epicId,
         );
+        const accountScope = { hostId: null, userId: ctx.userId };
         setEpicPinnedInTaskContextsCaches(
           queryClient,
-          { hostId: null, userId: ctx.userId },
+          accountScope,
           variables.epicId,
           variables.pinned,
         );
@@ -259,8 +261,9 @@ export function useEpicSetPinned() {
         // refetch cannot do this.
         await restartInFlightFirstTaskContextsReads(
           queryClient,
-          ctx.userId,
-          variables.epicId,
+          (queryKey) =>
+            epicTaskContextsQueryKeyMatchesScope(queryKey, accountScope) &&
+            taskContextsQueryKeyAsksFor(queryKey, variables.epicId),
         );
         const windowContexts =
           ctx.hostId === POOL_HOST_ID
@@ -495,50 +498,6 @@ async function cancelInFlightTaskContextsReads(
     },
     { revert: true },
   );
-}
-
-/**
- * Restarts in-flight FIRST `epic.getTaskContexts` fetches that ask for this
- * epic, so a response requested before a pin write committed cannot become the
- * cached answer after it.
- *
- * {@link cancelInFlightTaskContextsReads} leaves these alone on purpose: they
- * hold no data a late response could overwrite, and cancelling one on its own
- * strands it pending and idle. But the response they will deliver is exactly
- * such a late answer, and `staleTime: Infinity` keeps it. Cancelling is
- * therefore only safe when followed by a fresh fetch, which is what this does.
- *
- * `refetchQueries({ cancelRefetch: true })` alone is NOT enough: TanStack only
- * cancels a running fetch on refetch when the query already has data, and
- * otherwise hands back the running promise - the very read being replaced.
- * The entries themselves are kept, so their observers receive the replacement.
- * A query with no observer is skipped by `refetchQueries` and left pending,
- * which is harmless: the next observer to mount fetches it from scratch.
- */
-async function restartInFlightFirstTaskContextsReads(
-  queryClient: QueryClient,
-  userId: string,
-  epicId: string,
-): Promise<void> {
-  const firstReads = new Set(
-    queryClient.getQueryCache().findAll({
-      fetchStatus: "fetching",
-      predicate: (query) =>
-        query.state.data === undefined &&
-        epicTaskContextsQueryKeyMatchesScope(query.queryKey, {
-          hostId: null,
-          userId,
-        }) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
-    }),
-  );
-  if (firstReads.size === 0) return;
-  const restarted = { predicate: (query: Query) => firstReads.has(query) };
-  // `revert: true`, as in the helper above: with no data to keep, reverting
-  // returns the entry to pending-idle quietly, where `revert: false` would
-  // dispatch the cancellation as a query ERROR (and log it).
-  await queryClient.cancelQueries(restarted, { revert: true });
-  void queryClient.refetchQueries(restarted);
 }
 
 function taskContextsQueryKeyAsksFor(

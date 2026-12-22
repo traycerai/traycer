@@ -122,6 +122,7 @@ const testState = vi.hoisted(() => {
     // the cloud-authorization verdict - only capturing the argument proves it.
     taskContextsEnabledCalls: [] as boolean[],
     taskContextsHostIdCalls: [] as Array<string | null | undefined>,
+    refetchTaskContexts: vi.fn(() => Promise.resolve()),
     organizationRefresh: vi.fn(() => Promise.resolve()),
     organizationView,
     // Every `request` `useHistoryQuery` derived and handed to the (mocked)
@@ -259,7 +260,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
         testState.ownerEnvironmentAnsweredTaskIds,
       isFetching: testState.taskContextsFetching,
       error: testState.taskContextsError,
-      refetch: () => Promise.resolve(),
+      refetch: testState.refetchTaskContexts,
       refetchBatches: [],
     };
   },
@@ -332,6 +333,7 @@ describe("useHistoryQuery", () => {
     testState.queryIsPending = false;
     testState.taskContextsEnabledCalls = [];
     testState.taskContextsHostIdCalls = [];
+    testState.refetchTaskContexts.mockClear();
     testState.requestCalls = [];
     testState.listTasksVersion = null;
     testState.organizationRefresh.mockReset();
@@ -1717,6 +1719,61 @@ describe("useHistoryQuery", () => {
         ]),
       );
     });
+  });
+
+  it.each([
+    ["refreshes task contexts through the serving computer", true],
+    ["leaves task contexts alone while no computer serves them", false],
+  ])("%s", async (_title, computerServes) => {
+    settleProcessHostRpcTierPlan(poolEntry);
+    const contextHostId = "history-context-computer";
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: contextHostId,
+          kind: "local",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      localHostId: contextHostId,
+      readyComputers: computerServes ? [contextHostId] : [],
+    });
+    testState.worktreeIndex = [
+      {
+        ...worktreeWithPullRequest(84),
+        branch: "context-refresh-branch",
+        owners: [
+          {
+            epicId: "context-refresh-extra",
+            ownerKind: "chat",
+            ownerId: "context-refresh-chat",
+            updatedAt: 1,
+          },
+        ],
+      },
+    ];
+    const { result } = renderHook(() =>
+      useHistoryQuery({
+        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+          query: "context-refresh-branch",
+        }),
+        nowMs: null,
+      }),
+    );
+    await waitFor(() => {
+      expect(testState.taskContextsEnabledCalls.at(-1)).toBe(computerServes);
+      expect(result.current.localContextMatchKey).toBe(
+        '["context-refresh-extra"]',
+      );
+    });
+
+    await act(() => result.current.refetch());
+
+    expect(testState.refetch).toHaveBeenCalledTimes(1);
+    expect(testState.refetchTaskContexts).toHaveBeenCalledTimes(
+      computerServes ? 1 : 0,
+    );
   });
 
   it("uses @1.6 ownerEnvironmentId on worktree context extras to exclude foreign-owned team shares from Team A, and withholds unverified extras on @1.5 peers", async () => {

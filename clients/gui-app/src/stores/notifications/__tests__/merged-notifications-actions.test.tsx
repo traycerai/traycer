@@ -71,14 +71,11 @@ const floorsRequested = vi.hoisted<{ readonly calls: unknown[] }>(() => ({
 }));
 
 interface StubHostClient {
-  readonly request: typeof hostRequestMock;
+  readonly request: (method: string, params: unknown) => Promise<unknown>;
   readonly getActiveHostId: () => string | null;
   /**
    * The spine resolves a host id into a client (redesign P4.2); production
-   * calls this instead of reading a bound host off the client itself. This
-   * fixture has exactly one host, so the requester IS the client - what
-   * matters is that the method EXISTS, since a stub missing it takes the
-   * subject down at first render rather than failing an assertion.
+   * calls this instead of reading a bound host off the client itself.
    */
   readonly createRequesterForHostId: (hostId: string | null) => StubHostClient;
   /**
@@ -382,11 +379,27 @@ function demoteToUnverified(): void {
     );
 }
 
+/** The computer each request reached, in order. */
+const requestedHostIds: string[] = [];
+
 function bindHostClient(): void {
+  hostBindingState.current = {
+    hostClient: stubHostClient(mockLocalHostEntry.hostId),
+  };
+}
+
+function stubHostClient(hostId: string): StubHostClient {
+  const request: StubHostClient["request"] = (method, params) => {
+    requestedHostIds.push(hostId);
+    return hostRequestMock(method, params);
+  };
   const hostClient: StubHostClient = {
-    request: hostRequestMock,
-    getActiveHostId: () => mockLocalHostEntry.hostId,
-    createRequesterForHostId: () => hostClient,
+    request,
+    getActiveHostId: () => hostId,
+    createRequesterForHostId: (requestedHostId) =>
+      requestedHostId === null || requestedHostId === hostId
+        ? hostClient
+        : stubHostClient(requestedHostId),
     // Stands in for the transport's own check, which answers the floor from
     // the handshake of the connection carrying the frame rather than from
     // anything the render observed. `ws-rpc-client.test.ts` pins that the real
@@ -415,14 +428,14 @@ function bindHostClient(): void {
             },
             requestId: "req-floor-refused",
             method,
-            hostId: mockLocalHostEntry.hostId,
+            hostId,
           }),
         );
       }
-      return hostRequestMock(method, params);
+      return request(method, params);
     },
   };
-  hostBindingState.current = { hostClient };
+  return hostClient;
 }
 
 function defaultHostRequest(method: string): Promise<unknown> {
@@ -591,8 +604,7 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
     }
   });
 
-  it("withholds local-home host writes in local mode once the verdict is withdrawn", async () => {
-    // The local home feed is a separate partition from cloud-home rows on this host.
+  it("withholds whole-origin host writes in local mode once the verdict is withdrawn", async () => {
     bindHostClient();
     notificationFeedMode.value = "local";
     applyHostSnapshot(
@@ -1227,15 +1239,21 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
           copyReport: 7,
           deltaReader: true,
         });
-        let accepted = 0;
+        const mainHostId = mockLocalHostEntry.hostId;
+        const acceptedHostIds: string[] = [];
+        // Each computer's rows change only by the write that reached it.
         const redeliver = (): void => {
-          const rows = (id: string) => {
-            if (accepted === 2 && gesture === "Clear all") return [];
-            return [hostDone(id, 100, accepted === 2 ? 200 : null)];
+          const rows = (hostId: string, id: string) => {
+            const accepted = acceptedHostIds.includes(hostId);
+            if (accepted && gesture === "Clear all") return [];
+            return [hostDone(id, 100, accepted ? 200 : null)];
           };
           const delta = { patches: [], hiddenIds: [], copyVersion: 7 };
-          host.applyCopyDelta({ ...delta, rows: rows("a-done") });
-          host.applyOriginCopyDelta(ORIGIN, { ...delta, rows: rows("b-done") });
+          host.applyCopyDelta({ ...delta, rows: rows(mainHostId, "a-done") });
+          host.applyOriginCopyDelta(ORIGIN, {
+            ...delta,
+            rows: rows(ORIGIN, "b-done"),
+          });
         };
         redeliver();
         // A serving sibling makes home=local empty on both hosts. A scoped
@@ -1248,7 +1266,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
             typeof params.beforeUpdatedAt === "number" &&
             params.beforeUpdatedAt >= 100
           ) {
-            accepted += 1;
+            acceptedHostIds.push(...requestedHostIds.slice(-1));
           }
           return defaultHostRequest(name);
         });
@@ -1297,6 +1315,9 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
             hostRequestMock.mock.calls.filter(([name]) => name === method),
           ).toHaveLength(2);
         });
+        expect(acceptedHostIds.toSorted()).toEqual(
+          [mainHostId, ORIGIN].toSorted(),
+        );
         expect(floorsRequested.calls).toEqual([floor, floor, floor, floor]);
         act(redeliver);
         const current = useHostNotificationsStore.getState();
@@ -1568,7 +1589,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("sends a local home selector in cloud mode and in local mode", async () => {
+  it("sends a local home selector in cloud mode and omits it in local mode", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";
     applyHostSnapshot([hostDone("cloud-mode-entry", 1, null)], {
@@ -1601,9 +1622,9 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
 
     await waitFor(() => {
-      expect(clearAllRawParams()).toMatchObject({ home: "local" });
+      expect(clearAllRawParams()).toHaveProperty("beforeUpdatedAt");
     });
-    expect(clearAllRawParams()).toHaveProperty("beforeUpdatedAt");
+    expect(clearAllRawParams()).not.toHaveProperty("home");
   });
 
   it("holds clear-all while a held cloud mode's host is re-negotiating, then dispatches", async () => {
@@ -1749,7 +1770,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("keeps local-home rows unchanged when markAllRead is below 1.1, then sends the scoped call when it recovers", async () => {
+  it("keeps local-mode rows unchanged when markAllRead is below 1.1, then marks the whole origin when it recovers", async () => {
     bindHostClient();
     notificationFeedMode.value = "local";
     applyHostSnapshot([hostPrompt("local-mark-floor-entry", 200, null)], {
@@ -1787,12 +1808,13 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       result.current.markAllAsRead();
     });
     await waitFor(() => {
-      expect(
-        hostRequestMock.mock.calls.find(
-          (call) => call[0] === "host.notifications.markAllRead",
-        )?.[1],
-      ).toMatchObject({ home: "local" });
+      expect(markAllReadCallParams().beforeUpdatedAt).toBeTypeOf("number");
     });
+    expect(
+      hostRequestMock.mock.calls.find(
+        (call) => call[0] === "host.notifications.markAllRead",
+      )?.[1],
+    ).not.toHaveProperty("home");
   });
 
   it("refuses a selector-bearing page at DISPATCH on a SAME-MAJOR list rollback", async () => {
@@ -1861,7 +1883,7 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
   });
 
-  it("refuses local-home clear at dispatch when the host is below clearAll@1.1", async () => {
+  it("refuses a local-mode clear at dispatch when the host is below clearAll@1.1", async () => {
     bindHostClient();
     notificationFeedMode.value = "local";
     applyHostSnapshot([hostDone("no-floor-entry", 1, null)], {

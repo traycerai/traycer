@@ -2037,6 +2037,44 @@ describe("<NotificationsSessionProvider />", () => {
     });
   });
 
+  it("reads the chat still in view once settling ends, and not one left meanwhile", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const markReadCalls: Array<HostNotificationsMarkReadRequest> = [];
+    hostState.client = createHostClient(markReadCalls);
+    const { factory } = await renderRealFeedModeClient({});
+    const socketCountBeforeReconnect = factory.sockets.length;
+    act(() =>
+      currentFeedSocket(factory, FEED_METHOD).fireClose(
+        1006,
+        "feed disconnected",
+      ),
+    );
+    await waitFor(() => {
+      expectFeedMode("cloud:true");
+      expect(factory.sockets.length).toBeGreaterThan(
+        socketCountBeforeReconnect,
+      );
+    });
+    act(() => setFocusedChat("epic-a", "chat-left"));
+    act(() => setFocusedChat("epic-a", "chat-in-view"));
+    expect(markReadCalls).toEqual([]);
+
+    act(() => {
+      for (const redial of factory.sockets.slice(socketCountBeforeReconnect)) {
+        completeHandshake(redial);
+      }
+    });
+    await waitFor(() => {
+      expectFeedMode("cloud:false");
+      expect(markReadCalls).toEqual([
+        {
+          kind: "entity",
+          entity: { epicId: "epic-a", chatId: "chat-in-view" },
+        },
+      ]);
+    });
+  });
+
   it("settles local when the cloud feed is refused while the local feed reconnects", async () => {
     const { client, cloudClient, cloudFactory, factory } =
       await renderRealFeedModeClient({ separateCloudTransport: true });
@@ -4675,7 +4713,7 @@ describe("<NotificationsSessionProvider />", () => {
   });
 
   it.each(["below floor", "renegotiating"] as const)(
-    "withholds automatic entity reads on focus and arrival while the peer is %s",
+    "withholds automatic entity reads on focus and arrival while the peer is %s, then sends the one for the chat in view",
     async (peer) => {
       const dispatch = vi.spyOn(MockHostMessenger.prototype, "request");
       const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -4715,7 +4753,6 @@ describe("<NotificationsSessionProvider />", () => {
       ).toBeNull();
       expect(markReadCalls).toEqual([]);
       act(() => stageNotificationPartitionFloors());
-      act(() => arrive("supported"));
       await waitFor(() =>
         expect(markReadCalls).toEqual([
           { kind: "entity", entity: { epicId: "epic-a", chatId: "chat-a" } },
