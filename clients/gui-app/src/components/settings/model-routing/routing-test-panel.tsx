@@ -324,10 +324,7 @@ export function RoutingTestPanel(props: {
           client={client}
           tabs="model-only"
           value={candidate}
-          onCommit={(next) => {
-            props.onPick(next);
-            setAccount(null);
-          }}
+          onCommit={props.onPick}
           trigger={<TestModelTrigger candidate={candidate} />}
         />
         {chosen === null ? null : (

@@ -20,6 +20,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HostRpcRegistry } from "@/lib/host";
 import { seededRoutingPolicy } from "../routing-draft";
 import { RoutingPage } from "../routing-page";
+import { routingModel } from "./routing-model-fixture";
 import type { RoutingSaved, RoutingWriteResult } from "../routing-save-queue";
 import type { RoutingStore } from "../routing-store";
 import type { RoutingComputer } from "../use-routing-computer";
@@ -82,30 +83,13 @@ vi.mock("@/components/settings/model-routing/routing-model-picker", () => ({
   },
 }));
 
-function model(slug: string, label: string): GuiAgentModelOption {
-  return {
-    harnessId: "claude",
-    slug,
-    label,
-    description: null,
-    contextWindow: null,
-    maxOutputTokens: null,
-    defaultReasoningEffort: "high",
-    supportedReasoningEfforts: [
-      { id: "high", label: "High", description: null },
-      { id: "max", label: "Max", description: null },
-    ],
-    defaultServiceTier: null,
-    supportedServiceTiers: [],
-    metadata: {},
-  };
-}
-
-const CLAUDE_MODELS = [
-  model("opus", "Opus"),
-  model("sonnet", "Sonnet"),
-  model("haiku", "Haiku"),
-];
+const CLAUDE_MODELS = (
+  [
+    ["opus", "Opus"],
+    ["sonnet", "Sonnet"],
+    ["haiku", "Haiku"],
+  ] as const
+).map(([slug, label]) => routingModel(slug, label, ["high", "max"], "high"));
 
 function tier(id: string, models: readonly string[]) {
   return {
@@ -527,7 +511,7 @@ describe("tiers", () => {
     );
 
     expect(screen.getByText("matches Opus, Sonnet")).toBeTruthy();
-    expect(screen.getByText("· High")).toBeTruthy();
+    expect(screen.getByText("· high")).toBeTruthy();
     expect(screen.getByText("No Claude Code account signed in")).toBeTruthy();
   });
 });
@@ -541,7 +525,7 @@ describe("with nobody to answer, or nothing to change", () => {
     );
 
     expect(screen.queryByText(/^matches/)).toBeNull();
-    expect(screen.queryByText("· High")).toBeNull();
+    expect(screen.queryByText("· high")).toBeNull();
     expect(screen.queryByText(/account signed in/)).toBeNull();
     expect(screen.getByRole("button", { name: "Test a model" })).toHaveProperty(
       "disabled",

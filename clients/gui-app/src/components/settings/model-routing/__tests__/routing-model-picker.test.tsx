@@ -30,18 +30,9 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { VirtuosoMockContext } from "react-virtuoso";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { TierCandidate } from "@traycer/protocol/host/fallback-policy";
-import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 import {
   legacyProfile,
   providerState,
@@ -50,97 +41,20 @@ import {
   RoutingModelPicker,
   type RoutingModelPickerProps,
 } from "@/components/settings/model-routing/routing-model-picker";
-import { routingModel } from "@/components/settings/model-routing/__tests__/routing-model-fixture";
+import { routingComputer } from "@/components/settings/model-routing/__tests__/routing-model-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
-
-const MODELS: readonly GuiAgentModelOption[] = [
-  routingModel("default", "Default", [], null),
-  routingModel("sonnet", "Sonnet", ["low", "high"], "low"),
-  // What only a later account has arrives merged into the same list.
-  routingModel("opus-max", "Opus Max", ["high", "max"], "max"),
-  routingModel("opus", "Opus", ["low", "high"], "high"),
-];
-
-interface Computer {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly calls: string[];
-  accountsPending: number;
-}
 
 const queryClients: QueryClient[] = [];
 
 function computer(input: {
   readonly merges: boolean;
   readonly accountsPending: number;
-}): Computer {
-  const queryClient = createAppQueryClient();
-  queryClients.push(queryClient);
-  const calls: string[] = [];
-  const state = { accountsPending: input.accountsPending };
-  let requestCounter = 0;
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    schedulingPolicy: hostRpcSchedulingPolicy,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => {
-        requestCounter += 1;
-        return `req-${String(requestCounter)}`;
-      },
-      handlers: {
-        "agent.gui.listHarnesses": () => ({
-          harnesses: (["claude", "codex"] as const).map((id) => ({
-            id,
-            label: id === "claude" ? "Claude" : "Codex",
-            enabled: true,
-            available: true,
-            error: null,
-            modes: ["gui" as const],
-            requiresApiKey: false,
-            supportedPermissionModes: [...ALL_PERMISSION_MODES],
-            nativeAutoJudge: false,
-            availabilityPending: false,
-          })),
-        }),
-        "agent.gui.listProviderModels": (params) => {
-          calls.push("listProviderModels");
-          return {
-            harnessId: params.harnessId,
-            models: [...MODELS],
-            accountsPending: state.accountsPending,
-            error: null,
-          };
-        },
-        "agent.gui.listModels": (params) => {
-          calls.push("listModels");
-          return { harnessId: params.harnessId, models: [...MODELS] };
-        },
-        "agent.gui.listCommands": (params) => {
-          calls.push("listCommands");
-          return { harnessId: params.harnessId, commands: [] };
-        },
-      },
-    }),
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  recordNegotiatedHostManifest(
-    mockLocalHostEntry.hostId,
-    input.merges
-      ? { "agent.gui.listProviderModels": { major: 1, minor: 0 } }
-      : { "agent.gui.listModels": { major: 1, minor: 0 } },
-  );
-  const client = spine.createRequester(mockLocalHostEntry);
-  hostBindingMock.current = { hostClient: client };
-  return Object.assign(state, { client, calls });
+}) {
+  const made = routingComputer(input);
+  queryClients.push(made.queryClient);
+  hostBindingMock.current = { hostClient: made.client };
+  return made;
 }
 
 function signedOutTerminal(
