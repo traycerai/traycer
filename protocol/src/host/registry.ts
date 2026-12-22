@@ -5,6 +5,7 @@ import {
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -70,6 +71,7 @@ import {
   chatSubscribeV166,
   chatSubscribeV167,
   chatSubscribeV168,
+  chatSubscribeV169,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17596,7 +17598,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17893,6 +17895,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.68: deferred trigger cards, foreground resolution and dismissal.
         [CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR]: {
           contract: chatSubscribeV168,
+        },
+        // @1.69: the delivery names the opening's sender (`senderUserId`, stripped below).
+        [CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR]: {
+          contract: chatSubscribeV169,
         },
       },
     },

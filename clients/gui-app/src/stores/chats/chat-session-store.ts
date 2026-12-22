@@ -66,7 +66,7 @@ import {
   queueWithDrainingPrompts,
   type PendingTurn,
 } from "@/stores/chats/chat-send-state";
-import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import type { ChatMessageDeliveryV169 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type {
   ChatAccessVerdict,
   ChatPublicationFact,
@@ -1949,7 +1949,7 @@ export interface ChatSessionState {
    * composer is the view's own `restore`, through
    * `peekMessageDeliveryRestoration`.
    */
-  readonly messageDelivery: ChatMessageDeliveryV142 | null;
+  readonly messageDelivery: ChatMessageDeliveryV169 | null;
   /**
    * A withdrawn opening this client put back in its composer and has not yet
    * told the host about (`messageDeliveryRestored`). Kept until that action is
@@ -3846,9 +3846,9 @@ function rejectionRestoration(input: {
  * Revisions are comparable only for the same message.
  */
 function latestMessageDelivery(
-  current: ChatMessageDeliveryV142 | null,
-  next: ChatMessageDeliveryV142 | null | undefined,
-): ChatMessageDeliveryV142 | null {
+  current: ChatMessageDeliveryV169 | null,
+  next: ChatMessageDeliveryV169 | null | undefined,
+): ChatMessageDeliveryV169 | null {
   return current &&
     next &&
     current.messageId === next.messageId &&
@@ -3859,7 +3859,7 @@ function latestMessageDelivery(
 
 /** The message a delivery view names, or `null` without one. */
 function deliveryMessageIdOf(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery === null ? null : delivery.messageId;
 }
@@ -4051,12 +4051,27 @@ function lostRequestRace(
 }
 
 /**
+ * Whether `userId` sent the opening `state.messageDelivery` describes, so its
+ * withdrawn prompt goes back to that person's composer. A chat on a Team
+ * computer belongs to the computer, so the host names the sender. A host below
+ * `chat.subscribe@1.69` does not, and the chat's owner is the sender there.
+ */
+export function messageDeliveryIsFrom(
+  state: Pick<ChatSessionState, "access" | "messageDelivery">,
+  userId: string | null,
+): boolean {
+  const senderUserId = state.messageDelivery?.senderUserId;
+  if (senderUserId !== undefined) return senderUserId === userId;
+  return state.access?.role === "owner" && state.access.ownerUserId === userId;
+}
+
+/**
  * Whether the host's delivery view names this message, in any phase - which
  * makes the view its one restorer and every local copy of it silent. See
  * {@link ChatSessionState.messageDelivery}.
  */
 function messageDeliveryNames(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
   messageId: string | null,
 ): boolean {
   return delivery !== null && delivery.messageId === messageId;
@@ -4069,7 +4084,7 @@ function messageDeliveryNames(
  * and a resnapshot later.
  */
 export function withdrawnMessageDeliveryId(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery?.state.phase === "withdrawn" ? delivery.messageId : null;
 }
@@ -4080,7 +4095,7 @@ export function withdrawnMessageDeliveryId(
  * so an unconsumed handoff must not resurrect it from the client's opening copy.
  */
 export function startedMessageDeliveryId(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery?.state.phase === "started" ? delivery.messageId : null;
 }
@@ -4092,7 +4107,7 @@ export function startedMessageDeliveryId(
  * a composer has claimed it, an acknowledgement changes nothing.
  */
 function deliveryAwaitsRestoreAck(
-  delivery: ChatMessageDeliveryV142,
+  delivery: ChatMessageDeliveryV169,
   messageId: string,
 ): boolean {
   if (delivery.messageId !== messageId) return false;
@@ -4130,7 +4145,7 @@ type OpeningCopySlices = Pick<
  */
 function withoutWithdrawnOpeningCopies(
   slices: OpeningCopySlices,
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): Partial<OpeningCopySlices> {
   const messageId = withdrawnMessageDeliveryId(delivery);
   if (messageId === null) return {};
@@ -5803,8 +5818,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     }
     if (
       state.messageDelivery === null ||
-      state.access?.role !== "owner" ||
-      state.access.ownerUserId !== options.userId
+      !messageDeliveryIsFrom(state, options.userId)
     )
       return null;
     if (!deliveryAwaitsRestoreAck(state.messageDelivery, marker.messageId)) {
@@ -12599,7 +12613,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * and the view restores the prompt without it.
      */
     const noteMessageDelivery = (
-      delivery: ChatMessageDeliveryV142 | null,
+      delivery: ChatMessageDeliveryV169 | null,
     ): void => {
       if (delivery === null) return;
       const phase = delivery.state.phase;
@@ -18732,11 +18746,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (withdrawn.phase !== "withdrawn") return null;
         const messageId = delivery.messageId;
         if (handledMessageDeliveryIds.has(messageId)) return null;
-        if (
-          state.access?.role !== "owner" ||
-          state.access.ownerUserId !== options.userId
-        )
-          return null;
+        if (!messageDeliveryIsFrom(state, options.userId)) return null;
         // Another store on this device already put this prompt back in this
         // chat's composer - a window that also watched it, or this window
         // before a reload - and the host has not answered yet. Taking it again
@@ -20264,7 +20274,7 @@ export interface SeededWorktreeIntentDisplay {
  * skipped, because the placeholder binding already shows a local folder.
  */
 export function seededWorktreeIntentForDisplay(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
   binding: WorktreeBinding | null,
 ): SeededWorktreeIntentDisplay | null {
   if (delivery === null || delivery.worktreeIntent === null) return null;
