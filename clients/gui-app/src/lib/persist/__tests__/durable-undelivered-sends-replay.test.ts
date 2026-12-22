@@ -350,8 +350,8 @@ describe("undelivered sends on the desktop", () => {
         base.chatId,
       );
       const getDraftBlobBridgeSupported = (): boolean => false;
-      renderHook(
-        () =>
+      const { result } = renderHook(
+        () => {
           driver.useInitialChatHandoffDriver({
             handle,
             nodeId: base.chatId,
@@ -360,7 +360,11 @@ describe("undelivered sends on the desktop", () => {
             profileUserId: USER,
             getDraftBlobBridgeSupported,
             isQueueEditOpen: () => false,
-          }),
+          });
+          return win.handoffs.useInitialChatHandoffStore((state) =>
+            win.handoffs.selectInitialChatHandoff(state, scope),
+          );
+        },
         {
           wrapper: (props: { readonly children: ReactNode }) =>
             createElement(
@@ -386,16 +390,18 @@ describe("undelivered sends on the desktop", () => {
         });
       });
 
-      // Wait for the failed write's reload to recreate a fresh handoff object.
-      await firstReload.promise;
-      await waitFor(() => {
-        const current = win.handoffs.selectInitialChatHandoff(
-          win.handoffs.useInitialChatHandoffStore.getState(),
-          scope,
-        );
-        expect(current).not.toBeNull();
-        expect(current).not.toBe(beforeFailure);
+      // Wait for the failed write's reload to recreate a fresh handoff object
+      // and flush the post-rehydration React render/effect + microtask queue.
+      await act(async () => {
+        await firstReload.promise;
       });
+      const rehydrated = win.handoffs.selectInitialChatHandoff(
+        win.handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+      );
+      expect(rehydrated).not.toBeNull();
+      expect(rehydrated).not.toBe(beforeFailure);
+      expect(result.current).toBe(rehydrated);
 
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({
@@ -656,6 +662,11 @@ describe("undelivered sends on the desktop", () => {
         restoreClaimed: false,
       },
     });
+    const beforeFailure = win.handoffs.selectInitialChatHandoff(
+      win.handoffs.useInitialChatHandoffStore.getState(),
+      scope,
+    );
+    if (beforeFailure === null) throw new Error("expected persisted handoff");
     const firstReload = Promise.withResolvers<void>();
     let hydrations = 0;
     const stopHydrationWatch =
@@ -686,21 +697,26 @@ describe("undelivered sends on the desktop", () => {
           draftTarget,
           profileUserId: USER,
         });
-        return waitingForFollowUps;
+        const handoff = win.handoffs.useInitialChatHandoffStore((state) =>
+          win.handoffs.selectInitialChatHandoff(state, scope),
+        );
+        return { waitingForFollowUps, handoff };
       });
 
-      await firstReload.promise;
-      await waitFor(() =>
-        expect(draftText()).toBe("fix the login bug\nqueued after withdrawal"),
+      await act(async () => {
+        await firstReload.promise;
+      });
+      const rehydrated = win.handoffs.selectInitialChatHandoff(
+        win.handoffs.useInitialChatHandoffStore.getState(),
+        scope,
       );
-      expect(result.current).toBe(false);
+      expect(rehydrated).not.toBeNull();
+      expect(rehydrated).not.toBe(beforeFailure);
+      expect(result.current.handoff).toBe(rehydrated);
+      expect(draftText()).toBe("fix the login bug\nqueued after withdrawal");
+      expect(result.current.waitingForFollowUps).toBe(false);
       // Handoff still awaits cleanup on disk without spinning or duplicating text.
-      expect(
-        win.handoffs.selectInitialChatHandoff(
-          win.handoffs.useInitialChatHandoffStore.getState(),
-          scope,
-        )?.followUps,
-      ).toHaveLength(1);
+      expect(rehydrated?.followUps).toHaveLength(1);
       expect(fs.rejectedWriteData).toHaveLength(1);
       expect(hydrations).toBe(1);
 
@@ -718,9 +734,12 @@ describe("undelivered sends on the desktop", () => {
         act(() => {
           handle.store.setState({ messageDelivery: null });
         });
-        await secondReload.promise;
+        await act(async () => {
+          await secondReload.promise;
+        });
         expect(sent.filter((frame) => frame.kind === "send")).toEqual([]);
         expect(fs.rejectedWriteData).toHaveLength(2);
+        expect(hydrations).toBe(2);
       } finally {
         stopSecondWatch();
       }
@@ -812,6 +831,11 @@ describe("undelivered sends on the desktop", () => {
         input.messageId === "follow-b" ? null : realSendSeeded(input),
     });
 
+    const beforeFailure = win.handoffs.selectInitialChatHandoff(
+      win.handoffs.useInitialChatHandoffStore.getState(),
+      scope,
+    );
+    if (beforeFailure === null) throw new Error("expected persisted handoff");
     let hydrations = 0;
     const firstReload = Promise.withResolvers<void>();
     const stopHydrationWatch =
@@ -826,7 +850,7 @@ describe("undelivered sends on the desktop", () => {
         base.chatId,
       );
       const getDraftBlobBridgeSupported = (): boolean => false;
-      renderHook(() =>
+      const { result } = renderHook(() => {
         driver.useInitialChatHandoffDriver({
           handle,
           nodeId: base.chatId,
@@ -835,11 +859,23 @@ describe("undelivered sends on the desktop", () => {
           profileUserId: USER,
           getDraftBlobBridgeSupported,
           isQueueEditOpen: () => true,
-        }),
-      );
+        });
+        return win.handoffs.useInitialChatHandoffStore((state) =>
+          win.handoffs.selectInitialChatHandoff(state, scope),
+        );
+      });
 
-      await firstReload.promise;
-      await waitFor(() => expect(sent).toHaveLength(1));
+      await act(async () => {
+        await firstReload.promise;
+      });
+      const rehydrated = win.handoffs.selectInitialChatHandoff(
+        win.handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+      );
+      expect(rehydrated).not.toBeNull();
+      expect(rehydrated).not.toBe(beforeFailure);
+      expect(result.current).toBe(rehydrated);
+      expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({
         kind: "send",
         messageId: "follow-a",
@@ -906,7 +942,7 @@ describe("undelivered sends on the desktop", () => {
         base.chatId,
       );
       const getDraftBlobBridgeSupported = (): boolean => false;
-      renderHook(() =>
+      const { result } = renderHook(() => {
         driver.useInitialChatHandoffDriver({
           handle: harness.handle,
           nodeId: base.chatId,
@@ -915,18 +951,15 @@ describe("undelivered sends on the desktop", () => {
           profileUserId: USER,
           getDraftBlobBridgeSupported,
           isQueueEditOpen: () => false,
-        }),
-      );
+        });
+        return win.handoffs.useInitialChatHandoffStore((state) =>
+          win.handoffs.selectInitialChatHandoff(state, scope),
+        );
+      });
 
       // The driver sends the waitingChat opening and persists `sending`.
-      await waitFor(() =>
-        expect(
-          win.handoffs.selectInitialChatHandoff(
-            win.handoffs.useInitialChatHandoffStore.getState(),
-            scope,
-          )?.status,
-        ).toBe("sending"),
-      );
+      await waitFor(() => expect(result.current?.status).toBe("sending"));
+      const beforeFailure = result.current;
       expect(
         harness.sent.filter((frame) => frame.kind === "send"),
       ).toHaveLength(1);
@@ -949,11 +982,16 @@ describe("undelivered sends on the desktop", () => {
         });
       });
 
-      await firstReload.promise;
+      await act(async () => {
+        await firstReload.promise;
+      });
       expect(fs.rejectedWriteData).toHaveLength(1);
       expect(hydrations).toBe(1);
       const pendingStore = win.handoffs.useInitialChatHandoffStore.getState();
       const held = win.handoffs.selectInitialChatHandoff(pendingStore, scope);
+      expect(held).not.toBeNull();
+      expect(held).not.toBe(beforeFailure);
+      expect(result.current).toBe(held);
       expect(held?.status).toBe("sending");
       expect(win.handoffs.isOpeningPendingConsume(pendingStore, held)).toBe(
         true,
