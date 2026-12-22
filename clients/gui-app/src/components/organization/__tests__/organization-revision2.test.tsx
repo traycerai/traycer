@@ -537,6 +537,7 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
             taskId="task-1"
             canEdit
             title="Task"
+            includeType
             rightsUnknown={false}
           />
         </ContextMenuContent>
@@ -632,6 +633,7 @@ describe("a task's Labels submenu", () => {
             taskId="task-1"
             canEdit={canEdit}
             title="Task"
+            includeType
             rightsUnknown={false}
           />
         </ContextMenuContent>

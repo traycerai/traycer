@@ -1042,9 +1042,8 @@ describe("TaskList section pins", () => {
     expect(pinButton.querySelector('[aria-hidden="true"]')).not.toBeNull();
   });
 
-  it("re-reveals the active unpinned row when a sibling is pinned above it or a preceding section grows", async () => {
+  it("re-reveals the active unpinned row when a sibling is pinned above it or a preceding section unfolds", async () => {
     const factory1 = mineFactory("f-1");
-    const factory2 = mineFactory("f-2");
     const taskActive = mine("u-active");
     const taskSibling = mine("u-sibling");
     setGroupBy("kind");
@@ -1098,20 +1097,16 @@ describe("TaskList section pins", () => {
     rerender();
     expect(scroller.scrollTop).toBeGreaterThan(0);
 
-    // 2. Grow the preceding Factories section from 1 -> 2 rows while active row is pushed down.
+    // 2. Unfold the preceding Factories section: the open tabs, the active one
+    //    and its own index all stay the same.
+    act(() => {
+      useSideTabStripStore.getState().setSectionFolded("factories", true);
+    });
     scroller.scrollTop = 0;
     rowRectSpy.mockReturnValue(makeRect(120, 32));
-    openTabs(
-      [
-        epicTab("f-1"),
-        epicTab("f-2"),
-        epicTab("u-active"),
-        epicTab("u-sibling"),
-      ],
-      [factory1, factory2, taskActive, taskSibling],
-      "u-active",
-    );
-    rerender();
+    act(() => {
+      useSideTabStripStore.getState().setSectionFolded("factories", false);
+    });
     expect(scroller.scrollTop).toBeGreaterThan(0);
   });
 });

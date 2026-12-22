@@ -1,19 +1,40 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftWrite } from "@traycer/protocol/host";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import {
+  acquireDraftMirrorSession,
   bindComposerDraftHost,
   collectDraftMirrorDirtyWrites,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { documentFields } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
+import { PhoneDraftCommits } from "@/lib/persist/phone-draft-commits";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  ACCT_A,
+  COMPOSER_KEY,
+  refuseSecondAppend,
+  typed,
+} from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
 import {
   collectComposerDirtyWrites,
+  readComposerDraftSnapshot,
   applyComposerHostDelete,
   dropComposerAbsentFromList,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
 const EMPTY = {
   type: "doc" as const,
@@ -26,6 +47,24 @@ const TYPED = {
     { type: "paragraph", content: [{ type: "text", text: "keep me" }] },
   ],
 };
+
+let locks: ComposerWebLocks;
+
+beforeEach(async () => {
+  locks = installComposerWebLocks();
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-mirror", username: "user-mirror" },
+  });
+  await useComposerDraftStore.persist.rehydrate();
+});
+
+afterEach(() => {
+  useAuthStore.getState().setSignedOut();
+  removeComposerWebLocks();
+  window.localStorage.clear();
+});
 
 describe("composer draft host-mirror bookkeeping", () => {
   beforeEach(() => {
@@ -44,7 +83,7 @@ describe("composer draft host-mirror bookkeeping", () => {
     resetDraftMirrorCoordinatorForTests();
   });
 
-  it("mirrors a draft carrying a canvas annotation without the annotation, which stays in the local store", () => {
+  it("mirrors a draft carrying a canvas annotation without the annotation, which stays in the local store", async () => {
     bindComposerDraftHost(epic1Chat("chat-canvas"), "host-a");
     const canvasAnnotation = canvasAnnotationRecordSchema.parse({
       kind: "browser-annotation",
@@ -67,6 +106,7 @@ describe("composer draft host-mirror bookkeeping", () => {
     store.setSnapshot(epic1Chat("chat-canvas"), TYPED, null);
     store.addBrowserAnnotation(epic1Chat("chat-canvas"), canvasAnnotation);
 
+    await locks.idle();
     const dirty = collectDraftMirrorDirtyWrites("host-a");
 
     expect(dirty).toHaveLength(1);
@@ -170,7 +210,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
     });
   });
 
-  it("does not collect a dirty draft that is empty and has never been typed into", () => {
+  it("does not collect a dirty draft that is empty and has never been typed into", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-empty"))]: {
@@ -195,10 +235,11 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
+    await locks.idle();
     expect(collectComposerDirtyWrites()).toEqual([]);
   });
 
-  it("collects the same draft once it has typed content", () => {
+  it("collects the same draft once it has typed content", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-empty"))]: {
@@ -222,6 +263,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
+    await locks.idle();
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.address.chatId).toBe("chat-empty");
@@ -232,7 +274,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
   // committed on the host but its reply never arrived (so `hostRevision` is
   // still 0), then erased. A gate keyed on `hostRevision` would withhold this
   // forever and leave the deleted content published.
-  it("still collects an erased draft whose first upsert never acked", () => {
+  it("still collects an erased draft whose first upsert never acked", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-synced"))]: {
@@ -256,6 +298,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
+    await locks.idle();
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.address.chatId).toBe("chat-synced");
@@ -341,7 +384,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
     };
   }
 
-  it("does not collect a draft while it still holds a pending (b64content) image node", () => {
+  it("does not collect a draft while it still holds a pending (b64content) image node", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-pending"))]:
@@ -349,10 +392,11 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       },
     });
 
+    await locks.idle();
     expect(collectComposerDirtyWrites()).toEqual([]);
   });
 
-  it("collects the same draft once the rewrite has landed (hash-only)", () => {
+  it("collects the same draft once the rewrite has landed (hash-only)", async () => {
     useComposerDraftStore.setState({
       drafts: {
         [chatDraftKey(epic1Chat("chat-pending"))]:
@@ -360,8 +404,98 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       },
     });
 
+    await locks.idle();
     const dirty = collectComposerDirtyWrites();
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.address.chatId).toBe("chat-pending");
+  });
+});
+
+describe("composer draft mirror publication", () => {
+  it("publishes a held edit once after the rejected save is retried", async ({
+    onTestFinished,
+  }) => {
+    const chat = epic1Chat("chat-1");
+    const sent: DraftWrite[] = [];
+    const published = Promise.withResolvers<void>();
+    const host = createAccountHost({
+      "drafts.list": () => ({
+        drafts: [],
+        tombstones: [],
+        snapshotSeq: 0,
+        scopeId: null,
+      }),
+      "drafts.upsert": ({ draft }) => {
+        sent.push(draft);
+        published.resolve();
+        return {
+          draft: {
+            ...documentFields(draft.draftId, 1, draft.target),
+            ...draft,
+            revision: 1,
+            ownerHostId: host.hostId,
+            adoption: { state: "adopted", hostId: host.hostId },
+          },
+        };
+      },
+    });
+    host.signIn(ACCT_A);
+    await locks.idle();
+    bindComposerDraftHost(chat, host.hostId);
+    const subscribed = Promise.withResolvers<void>();
+    const session = acquireDraftMirrorSession({
+      hostId: host.hostId,
+      client: host.client,
+      streamClient: signallingDraftStreamClient(subscribed.resolve),
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+    onTestFinished(() => resetDraftMirrorCoordinatorForTests());
+    await subscribed.promise;
+    await locks.idle();
+
+    const stored = phoneDraftRowKey(
+      COMPOSER_KEY,
+      ACCT_A,
+      "drafts",
+      stampDraftKey(ACCT_A, chatDraftKey(chat)),
+    );
+    const retryAfterRefusal = await refuseSecondAppend();
+    const held = locks.hold();
+    const waiting = Promise.withResolvers<void>();
+    const wait = vi.spyOn(PhoneDraftCommits.prototype, "wait");
+    wait.mockImplementationOnce(function (this: PhoneDraftCommits) {
+      wait.mockRestore();
+      waiting.resolve();
+      return this.wait();
+    });
+    useComposerDraftStore.getState().replaceDraft(chat, typed("one two"), null);
+    const id = readComposerDraftSnapshot(chat).draftId;
+    if (id === null) throw new Error("expected a draft id");
+    const flushing = session.flush([id]);
+    await waiting.promise;
+    expect(window.localStorage.getItem(stored)).toBeNull();
+    expect(sent).toEqual([]);
+    expect(readComposerDraftSnapshot(chat).content).toEqual(typed("one two"));
+    held.release();
+    await flushing;
+    expect(window.localStorage.getItem(stored)).toBeNull();
+    expect(sent).toEqual([]);
+    expect(readComposerDraftSnapshot(chat).hostRevision).toBe(0);
+
+    const retry = retryAfterRefusal(1);
+    retry();
+    await published.promise;
+    expect(window.localStorage.getItem(stored)).toContain("one two");
+    await session.drainWrites([id]);
+    await locks.idle();
+    expect(sent).toMatchObject([
+      {
+        draftId: id,
+        kind: "chat-composer",
+        target: chat,
+        portable: { content: typed("one two") },
+      },
+    ]);
+    expect(readComposerDraftSnapshot(chat).hostRevision).toBe(1);
   });
 });

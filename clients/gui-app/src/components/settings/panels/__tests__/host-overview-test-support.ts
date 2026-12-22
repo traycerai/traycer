@@ -235,7 +235,6 @@ export function ExternalHostRestartTrigger(props: {
  */
 export type SelectableHostOverviewTab =
   | HostOverviewTab
-  | "updates"
   | "installation"
   | "secrets"
   | "costs";
@@ -244,10 +243,7 @@ export async function selectHostOverviewTab(
   tab: SelectableHostOverviewTab,
 ): Promise<void> {
   const resolvedTab: HostOverviewTab =
-    tab === "updates" ||
-    tab === "installation" ||
-    tab === "secrets" ||
-    tab === "costs"
+    tab === "installation" || tab === "secrets" || tab === "costs"
       ? "overview"
       : tab;
   const trigger = await screen.findByTestId(`host-overview-tab-${resolvedTab}`);

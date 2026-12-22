@@ -27,8 +27,8 @@ export function TaskOrganizationMenu(props: {
   readonly title: string | undefined;
   readonly dropdown?: boolean;
   readonly poolLabelFallback?: boolean;
-  /** Whether to include the standalone Type control (false only for excluded rows such as preserved orphans). */
-  readonly includeType?: boolean;
+  /** Whether the menu offers the task's Type, which a sidebar row's does not. */
+  readonly includeType: boolean;
   /** Whether the read that says if the person may change the task failed. */
   readonly rightsUnknown: boolean;
 }) {
@@ -39,7 +39,7 @@ export function TaskOrganizationMenu(props: {
   const organization = useOrganization();
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
   const isMobile = useIsMobileViewport();
-  const showType = props.includeType !== false;
+  const showType = props.includeType;
   const showLabels = organization !== null && hasView;
   const showUpdatePrompt =
     organization !== null && !hasView && organization.hostSupport === false;
@@ -73,6 +73,7 @@ export function TaskOrganizationMenu(props: {
       {showType ? (
         <TaskTypeMenu
           taskId={props.taskId}
+          canEdit={props.canEdit}
           dropdown={props.dropdown === true}
         />
       ) : null}
@@ -102,7 +103,12 @@ export function TaskOrganizationDropdown(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max min-w-40">
-        <TaskOrganizationMenu {...props} dropdown rightsUnknown={false} />
+        <TaskOrganizationMenu
+          {...props}
+          dropdown
+          includeType
+          rightsUnknown={false}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -122,6 +128,7 @@ export function HistoryTaskOrganizationMenu({
       taskId={item.epicId}
       canEdit={canEdit}
       title={item.title}
+      includeType
       rightsUnknown={false}
     />
   );

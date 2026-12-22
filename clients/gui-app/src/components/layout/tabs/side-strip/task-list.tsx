@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -193,8 +194,8 @@ interface RowContext {
 }
 
 /**
- * The window's open tabs and pinned tasks as the task list, under its "Tasks"
- * line: grouped by Task / Factory (default), Ownership or Environment, with
+ * The window's open tabs as the task list, under its "Tasks" line: grouped
+ * by Task / Factory (default), Ownership or Environment, with
  * user-reorderable sections and pinned tasks anchored at the top of every
  * section.
  *
@@ -674,7 +675,7 @@ interface FocusedSectionControl {
   readonly kind: "fold" | "row";
   /** The section it belongs to. */
   readonly key: string;
-  /** Stable focus identity for a row (lone tab itemId, closed:<id>, or split-half testid). */
+  /** Stable focus identity for a row (lone tab itemId, or split-half testid). */
   readonly rowFocusId: string | null;
 }
 
@@ -1447,11 +1448,12 @@ function SectionDropIndicatorLine(props: {
 }
 
 const TASK_LIST_SPLIT_GROUP_ID = "task-list-sections";
-const TASK_LIST_SECTION_MIN_PX = 36;
+/** A section's header (`h-9`) and one task row under it. */
+const TASK_LIST_SECTION_MIN_PX = 72;
 
 function taskListContainerClass(stacked: boolean, empty: boolean): string {
   if (stacked) {
-    return "relative flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border/60 [-webkit-app-region:no-drag]";
+    return "no-scrollbar relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
   }
   if (empty) {
     return cn(
@@ -1552,14 +1554,21 @@ function TaskListSectionsLayout(props: {
           ) : null}
           <div
             data-split-child={stacked ? "" : undefined}
-            className={stacked ? "relative min-h-0 min-w-0" : "flex flex-col"}
+            className={
+              stacked
+                ? "relative min-h-[calc(var(--section-lines)*2.25rem)] min-w-0"
+                : "flex flex-col"
+            }
             style={
               stacked
-                ? {
+                ? ({
+                    // Its `h-9` headers and one row stay readable; past that
+                    // the whole list scrolls to the headers below.
+                    "--section-lines": group.trailing.length + 1,
                     flexGrow: fractions[groupIndex],
                     flexBasis: 0,
                     flexShrink: 1,
-                  }
+                  } as CSSProperties)
                 : undefined
             }
           >
@@ -1636,7 +1645,7 @@ function TaskListSectionBlock(props: {
       data-section-dragging={isDraggingSection ? true : undefined}
       className={cn(
         "group/panel-section relative flex min-h-0 flex-col border-b border-border/60",
-        !(section.folded && !stacked) && "last:border-b-0",
+        stacked && "last:border-b-0",
         sectionBlockFlexClass(stacked, section.folded),
         isDraggingSection && "opacity-60",
       )}

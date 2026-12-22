@@ -757,6 +757,35 @@ test("stacked sections match task sidebar panel open/close docking and split res
   );
 });
 
+test("a folded section below an open one stays reachable in a short window", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.locator('[data-section-fold="factories"]').click({
+    button: "right",
+  });
+  await page.getByTestId("section-move-down-factories").click();
+  const factories = page.locator('[data-section-fold="factories"]');
+  await factories.click();
+  await expect(factories).toHaveAttribute("aria-expanded", "false");
+
+  const list = page.getByTestId("header-tab-strip-scroll");
+  // Leave the list 90px: both headers and one row need more than that.
+  const aroundList = 900 - (await boxOf(list)).height;
+  await page.setViewportSize({
+    width: 1100,
+    height: Math.round(aroundList + 90),
+  });
+  await nextFrames(page, 4);
+  await expect(factories).not.toBeInViewport({ ratio: 1 });
+
+  await page.locator('[data-section-fold="tasks"]').hover();
+  await page.mouse.wheel(0, 200);
+  await expect(factories).toBeInViewport({ ratio: 1 });
+  await factories.click();
+  await expect(factories).toHaveAttribute("aria-expanded", "true");
+});
+
 test("clamps overflowing stacked pin drag containment to the section scrollport so drops over the next section commit no reorder", async ({
   page,
 }) => {

@@ -41,7 +41,6 @@ vi.mock("@/lib/host/session-connectivity", async (importOriginal) => {
 interface RecordedLimitCard {
   readonly embedded: boolean;
   readonly profileId: string | null;
-  readonly hostName: string | null;
   readonly canResetCredit: boolean;
   readonly fetchEligible: boolean;
   readonly usageUpdatedAt: number | null;
@@ -83,7 +82,6 @@ vi.mock("@/components/settings/environment/team-pick-label", () => ({
 vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
   EmbeddedProviderRateLimitForProvider: (props: {
     readonly profileId: string | null;
-    readonly hostName?: string | null;
     readonly canResetCredit: boolean;
     readonly fetchEligible: boolean;
     readonly usageUpdatedAt: number | null;
@@ -92,7 +90,6 @@ vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
     reads.cards.push({
       embedded: true,
       profileId: props.profileId,
-      hostName: props.hostName ?? null,
       canResetCredit: props.canResetCredit,
       fetchEligible: props.fetchEligible,
       usageUpdatedAt: props.usageUpdatedAt,
@@ -104,7 +101,6 @@ vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
   },
   ProviderRateLimitForProvider: (props: {
     readonly profileId: string | null;
-    readonly hostName?: string | null;
     readonly canResetCredit: boolean;
     readonly fetchEligible: boolean;
     readonly usageUpdatedAt: number | null;
@@ -113,7 +109,6 @@ vi.mock("@/components/settings/panels/provider-rate-limit-section", () => ({
     reads.cards.push({
       embedded: false,
       profileId: props.profileId,
-      hostName: props.hostName ?? null,
       canResetCredit: props.canResetCredit,
       fetchEligible: props.fetchEligible,
       usageUpdatedAt: props.usageUpdatedAt,
@@ -224,7 +219,6 @@ function renderSelected(input: {
         profileRowsById={input.profileRowsById}
         computer={providerComputer("host-b", "Studio", list)}
         onSignInProfile={null}
-        onOpenHostPicker={() => undefined}
       />
     </ConfigurationSourceContext.Provider>,
   );
@@ -271,7 +265,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
       {
         embedded: true,
         profileId: "prof-1",
-        hostName: "Studio",
         canResetCredit: true,
         fetchEligible: true,
         usageUpdatedAt: 1_700,
@@ -290,7 +283,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
             native: null,
           })}
           onSignInProfile={null}
-          onOpenHostPicker={() => undefined}
         />
       </ConfigurationSourceContext.Provider>,
     );
@@ -300,7 +292,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
     expect(reads.cards.at(-1)).toEqual({
       embedded: true,
       profileId: "prof-2",
-      hostName: "Studio",
       canResetCredit: true,
       fetchEligible: true,
       usageUpdatedAt: 2_800,
@@ -365,7 +356,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
               native: null,
             })}
             onSignInProfile={onSignIn}
-            onOpenHostPicker={() => undefined}
           />
         </TeamProviderRecordsContext.Provider>
       </ConfigurationSourceContext.Provider>,
@@ -399,7 +389,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
             query: { ...computer.query, isError: true, refetch: null },
           }}
           onSignInProfile={null}
-          onOpenHostPicker={() => undefined}
         />
       </ConfigurationSourceContext.Provider>,
     );
@@ -473,7 +462,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
             query: { ...computer.query, refetch: null },
           }}
           onSignInProfile={null}
-          onOpenHostPicker={() => undefined}
         />
       </ConfigurationSourceContext.Provider>,
     );
@@ -507,7 +495,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
             query: { ...computer.query, isError: true, refetch },
           }}
           onSignInProfile={null}
-          onOpenHostPicker={() => undefined}
         />
       </ConfigurationSourceContext.Provider>,
     );
@@ -538,7 +525,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
             providers: reads.providers,
             native: null,
           })}
-          onOpenHostPicker={() => undefined}
         />
       </ConfigurationSourceContext.Provider>,
     );
@@ -557,7 +543,6 @@ describe("EnvironmentSelectedProfileLimits", () => {
           profileRowsById={new Map([["team-plan", "team-plan"]])}
           computer={null}
           onSignInProfile={null}
-          onOpenHostPicker={() => undefined}
         />
       </ConfigurationSourceContext.Provider>,
     );

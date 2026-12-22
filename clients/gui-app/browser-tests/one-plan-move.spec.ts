@@ -56,3 +56,30 @@ test("long move reviews scroll between fixed controls within the safe viewport",
     await expect(confirm).toBeInViewport({ ratio: 1 });
   }
 });
+
+test("a host with many skills lists each once, folded until opened", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${fixture("one-plan-move")}?skills=1`);
+  const dialog = page.getByRole("dialog");
+  const stay = dialog.getByTestId("one-plan-move-section-stay");
+  await expect(stay.getByText("30 skills", { exact: true })).toBeVisible();
+  await expect(stay.getByText(/and 25 more$/u)).toBeVisible();
+  await expect(stay.getByText("write-changelog")).toHaveCount(0);
+
+  const folded = await boxOf(stay);
+  await stay.getByRole("button", { name: "Show all 30" }).click();
+  const last = stay.getByText("write-changelog", { exact: true });
+  await expect(last).toHaveCount(1);
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  // The list scrolls inside its card instead of growing by its whole height.
+  expect((await boxOf(stay)).height - folded.height).toBeLessThan(270);
+  await expect(
+    dialog.getByRole("button", { name: "Move to Personal" }),
+  ).toBeInViewport({ ratio: 1 });
+
+  await stay.getByRole("button", { name: "Hide list" }).click();
+  await expect(last).toHaveCount(0);
+});

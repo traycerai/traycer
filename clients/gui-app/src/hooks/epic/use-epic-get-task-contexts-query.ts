@@ -47,12 +47,6 @@ export interface EpicTaskContexts {
   readonly pendingTaskIds: ReadonlySet<string>;
   /** Refreshes each mounted context batch once, including inside staleTime. */
   readonly refetch: () => Promise<void>;
-  /**
-   * Joins an in-flight batch fetch or starts a fresh refetch inside staleTime,
-   * returning `true` iff every batch settled without an error (excluding an
-   * older host's unsupported-method code).
-   */
-  readonly refetchSettled: () => Promise<boolean>;
   /** Individual query batches so shared History scopes can dedupe by key. */
   readonly refetchBatches: readonly EpicTaskContextRefetchBatch[];
   /**
@@ -86,8 +80,6 @@ export interface EpicTaskContexts {
    * from older peers that stripped explicit owner environment IDs.
    */
   readonly ownerEnvironmentAnsweredTaskIds: ReadonlySet<string>;
-  /** Highest `dataUpdatedAt` timestamp across mounted batches (`0` before any success). */
-  readonly latestSuccessAt: number;
   readonly isFetching: boolean;
   /**
    * Some batch has not answered yet. Unlike `isFetching`, a background
@@ -215,15 +207,6 @@ function combineTaskContextResults(
   const batchRefetches = results.map((result) => async () => {
     await result.refetch();
   });
-  const refetchSettled = async (): Promise<boolean> => {
-    if (results.length === 0) return false;
-    const settled = await Promise.all(
-      results.map((result) => result.refetch({ cancelRefetch: false })),
-    );
-    return settled.every(
-      (outcome) => !outcome.isError || isUnservedMethodCode(outcome.error.code),
-    );
-  };
   for (const [index, result] of results.entries()) {
     if (result.data === undefined) {
       if (result.isFetching) {
@@ -257,16 +240,11 @@ function combineTaskContextResults(
     refetch: async () => {
       await Promise.all(batchRefetches.map((refetch) => refetch()));
     },
-    refetchSettled,
     batchRefetches,
     localHomedTaskIds,
     homeAnsweredTaskIds,
     taskIdsWithHomeAnswer,
     ownerEnvironmentAnsweredTaskIds,
-    latestSuccessAt: results.reduce(
-      (max, result) => Math.max(max, result.dataUpdatedAt),
-      0,
-    ),
     isFetching: results.some((result) => result.isFetching),
     isPending: results.some((result) => result.isPending),
     // Older host: method unsupported → degrade silently to an empty map.

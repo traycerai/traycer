@@ -31,7 +31,6 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(),
-    refetchSettled: () => Promise.resolve(true),
     refetchBatches: [],
   });
   return {
@@ -421,6 +420,7 @@ const stubChatSearchHostClient = { getActiveHostId: () => "host-test" };
 // through `requestWithOptions`, which never answers: a case only asks whether
 // a request was sent.
 const stubDeleteHostClient = {
+  onChange: () => () => undefined,
   getActiveHostId: (): string => "host-test",
   getRequestContextUserId: (): string | null => testState.requestUserId,
   createRequesterForHostId: (hostId: string) => ({

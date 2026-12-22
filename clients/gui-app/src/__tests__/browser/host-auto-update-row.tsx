@@ -12,10 +12,9 @@ import {
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { HostIdentityCard } from "@/components/settings/host-scope/host-identity-card";
 import { useHostRegistryUpdateMutation } from "@/components/settings/host-scope/use-host-registry-update-mutation";
-import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
-import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
+import { HostOverviewUpdatesTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
 import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
@@ -90,49 +89,10 @@ const HOST = hostScopeOptionFixture({
   platform: "linux-x64",
 });
 
-const SCOPE: HostScope = {
-  hosts: [HOST],
-  readHostAtDispatch: () => HOST,
-  host: HOST,
-  hostId: HOST_ID,
-  hostLabel: HOST_NAME,
-  vanishedHostId: null,
-  vanishedSelection: null,
-  returnToActive: () => undefined,
-  readOnly: false,
-  activeHostId: null,
-  activeHost: null,
-  isViewingActive: false,
-  status: "ready",
-  client: null,
-  setHostId: () => undefined,
-  isLoading: false,
-  listsFailed: false,
-  retryLists: () => undefined,
-  accountHasRegisteredHost: true,
-  retryEntryStatus: null,
-  nowMs: Date.parse("2026-11-08T00:00:00Z"),
-};
-
-export function OverviewBody(): ReactNode {
+function UpdatesBody(): ReactNode {
   const mutation = useHostRegistryUpdateMutation(HOST_ID);
   return (
-    <HostOverviewMainTab
-      duplicateNameCount={1}
-      scope={SCOPE}
-      hostId={HOST_ID}
-      hostName={HOST_NAME}
-      hostHealthState="online"
-      usable={false}
-      connecting={false}
-      shownFromRow
-      hasPageContext={false}
-      canEdit
-      environmentId="env-personal"
-      environmentName="Personal"
-      isTeamEnvironment={false}
-      isLocalSettingsHost={false}
-      retryInventory={null}
+    <HostOverviewUpdatesTab
       answerCard={null}
       updateRow={null}
       autoUpdate={{
@@ -144,14 +104,6 @@ export function OverviewBody(): ReactNode {
       versions={null}
       inFlight={false}
       versionFallback={null}
-      sandbox={null}
-      inventoryBinding={null}
-      about={null}
-      installInfoDegrade={null}
-      record={null}
-      recordLoading={false}
-      recordReadFailed={false}
-      service={null}
       showPackageManagerHint={false}
     />
   );
@@ -159,7 +111,8 @@ export function OverviewBody(): ReactNode {
 
 function bodies(): HostOverviewTabBodies {
   return {
-    overview: <OverviewBody />,
+    overview: <div />,
+    updates: <UpdatesBody />,
     providers: <div />,
     variables: <div />,
     worktrees: <div />,
@@ -216,7 +169,7 @@ export function Fixture(): ReactNode {
               lifecycleLine={null}
             >
               <HostOverviewTabs
-                tab="overview"
+                tab="updates"
                 onSelectTab={() => undefined}
                 isMobile={isMobile}
                 badges={NO_HOST_OVERVIEW_TAB_BADGES}

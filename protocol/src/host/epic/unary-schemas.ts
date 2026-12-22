@@ -1678,11 +1678,12 @@ export const getTaskContextsResponseSchema = lazySchema(() =>
     recentAtByTaskId: z.record(z.string(), z.number()).optional(),
     taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
     /**
-     * Authoritative explicit owner environment ID per found cloud task, as
-     * `POST /api/tasks/context` returns it (`ownerEnvironmentId`). Present as
-     * a record (including `{}`) on `@1.6` peers so clients distinguish "no
-     * explicit owner environment" (legacy grant placement) from an older peer
-     * that did not send ownership facts at all (absent / `undefined`).
+     * Authoritative server-resolved owner environment ID per found cloud task,
+     * as `POST /api/tasks/context` returns it (`ownerEnvironmentId` — explicit
+     * owner environment or the caller's personal environment for direct-owned
+     * tasks). Present as a record (including `{}`) on `@1.6` peers so clients
+     * distinguish "no resolved owner environment" (legacy grant placement) from
+     * an older peer that did not send ownership facts at all (`undefined`).
      */
     ownerEnvironmentIdByTaskId: z.record(z.string(), z.string()).optional(),
   }),

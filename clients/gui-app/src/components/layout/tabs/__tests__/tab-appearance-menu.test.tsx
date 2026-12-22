@@ -140,7 +140,6 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
       homeAnsweredTaskIds: new Set<string>(),
       ownerEnvironmentAnsweredTaskIds: new Set<string>(),
-      latestSuccessAt: query.dataUpdatedAt,
       taskIdsWithHomeAnswer: new Set(
         Object.entries(query.data?.tasks ?? {}).flatMap(
           ([taskId, resolution]) =>
@@ -155,7 +154,6 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       isPending: query.isPending,
       error: query.error,
       refetch: () => Promise.resolve(),
-      refetchSettled: () => Promise.resolve(true),
       refetchBatches: [],
     };
   },

@@ -12,6 +12,7 @@ import { useSectionHeaderDrag } from "../use-section-header-drag";
 function SectionDragHarness(props: {
   readonly keys: readonly string[];
   readonly onReorder: (next: readonly string[]) => void;
+  readonly onFold: () => void;
 }): ReactNode {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const { draggingKey, dropIndicator, headerPointerProps } =
@@ -38,12 +39,14 @@ function SectionDragHarness(props: {
           data-testid={`section-${key}`}
           data-task-list-section-headed={key}
         >
-          <div
+          <button
+            type="button"
             data-testid={`task-list-section-header-${key}`}
             {...headerPointerProps(key)}
+            onClick={props.onFold}
           >
             {key}
-          </div>
+          </button>
         </div>
       ))}
     </div>
@@ -64,17 +67,28 @@ function rect(top: number, height: number): DOMRect {
   };
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("useSectionHeaderDrag", () => {
   it("recomputes drop target when the scroller scrolls mid-drag (e.g. via mouse wheel)", () => {
     const onReorder = vi.fn();
     const view = render(
-      <SectionDragHarness keys={["a", "b", "c"]} onReorder={onReorder} />,
+      <SectionDragHarness
+        keys={["a", "b", "c"]}
+        onReorder={onReorder}
+        onFold={() => undefined}
+      />,
     );
     // Rerender once so `scrollerRef.current` is populated in the hook.
     view.rerender(
-      <SectionDragHarness keys={["a", "b", "c"]} onReorder={onReorder} />,
+      <SectionDragHarness
+        keys={["a", "b", "c"]}
+        onReorder={onReorder}
+        onFold={() => undefined}
+      />,
     );
 
     const scroller = screen.getByTestId("scroller");
@@ -118,5 +132,34 @@ describe("useSectionHeaderDrag", () => {
 
     fireEvent.pointerUp(window, { pointerId: 1, clientY: 120 });
     expect(onReorder).toHaveBeenCalledWith(["b", "c", "a"]);
+  });
+
+  it("ignores the click of a cancelled drag however long the button stays held, and takes the next one", () => {
+    vi.useFakeTimers();
+    const onReorder = vi.fn();
+    const onFold = vi.fn();
+    render(
+      <SectionDragHarness
+        keys={["a", "b"]}
+        onReorder={onReorder}
+        onFold={onFold}
+      />,
+    );
+    const header = screen.getByTestId("task-list-section-header-a");
+    const press = { button: 0, isPrimary: true, pointerId: 1, clientY: 10 };
+    fireEvent.pointerDown(header, press);
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 40 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    vi.advanceTimersByTime(5_000);
+    fireEvent.pointerUp(header, { pointerId: 1, clientY: 10 });
+    fireEvent.click(header);
+    expect(onFold).not.toHaveBeenCalled();
+    expect(onReorder).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    fireEvent.pointerDown(header, press);
+    fireEvent.pointerUp(header, { pointerId: 1, clientY: 10 });
+    fireEvent.click(header);
+    expect(onFold).toHaveBeenCalledTimes(1);
   });
 });

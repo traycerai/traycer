@@ -73,10 +73,13 @@ export interface TaskKindControlState {
 
 /**
  * Standalone task Type (`Task` | `Factory`) control backed by the target host's
- * refreshed context (`useListedTask`) and `epic.setTaskKind` capability,
- * completely independent of `OrganizationProvider` and label permissions.
+ * own answer (`useListedTask`) and `epic.setTaskKind` capability. `canEdit` is
+ * the row's own edit right; the server decides again on the write.
  */
-export function useTaskKindControl(taskId: string): TaskKindControlState {
+export function useTaskKindControl(
+  taskId: string,
+  canEdit: boolean,
+): TaskKindControlState {
   const listed = useListedTask(taskId);
   const hostCanChange = useHostSupportsMethod(
     listed.hostId,
@@ -98,7 +101,7 @@ export function useTaskKindControl(taskId: string): TaskKindControlState {
     if (caughtUp && key !== null) setPendingKind(key, null);
   }, [caughtUp, key]);
   const busy = pending !== undefined && !caughtUp;
-  const blocker = taskKindBlocker(listed, hostCanChange);
+  const blocker = taskKindBlocker(listed, hostCanChange, canEdit);
   const effectiveKind = pending !== undefined ? pending.kind : currentKind;
 
   return {
@@ -163,9 +166,9 @@ export function useTaskKindControl(taskId: string): TaskKindControlState {
 function taskKindBlocker(
   listed: ListedTask,
   hostCanChange: boolean,
+  canEdit: boolean,
 ): string | null {
   const { row } = listed;
-  if (!listed.cloudAuthorized) return "Sign-in isn't confirmed yet.";
   if (listed.reading) return "Checking this task…";
   if (listed.failed || row === null || row.kind === null) {
     return "This task couldn't be read.";
@@ -174,10 +177,7 @@ function taskKindBlocker(
   if (row.homeLocal) {
     return "A task kept only on this computer can't be a factory.";
   }
-  if (listed.rightsUnknown) {
-    return "Couldn't check whether you can change this task.";
-  }
-  if (!listed.canEditKind) return "You can't edit this task.";
+  if (!canEdit) return "You can't edit this task.";
   if (!hostCanChange) return "This task's computer can't make factories yet.";
   return null;
 }

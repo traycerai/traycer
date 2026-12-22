@@ -80,7 +80,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           </div>
           <SettingsPhoneScopeLine />
           {description ? (
-            <p className="max-w-[72ch] text-ui-sm text-muted-foreground">
+            <p className="max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground">
               {description}
             </p>
           ) : null}

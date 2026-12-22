@@ -170,8 +170,8 @@ function HostInheritedVariableRow(props: {
       data-save-and-next-editor=""
       data-host-override-row={overrideRow !== null ? "" : undefined}
       className={cn(
-        "flex flex-col gap-1.5 px-3 py-2.5",
-        overrideRow !== null && "pl-4",
+        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
+        overrideRow !== null && "pl-5",
       )}
     >
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
@@ -203,7 +203,7 @@ function HostInheritedVariableRow(props: {
               <Button
                 type="button"
                 size="sm"
-                className="min-w-0 shrink"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -280,7 +280,7 @@ function HostAddedVariableRow(props: {
     <li
       data-save-and-next-editor=""
       data-host-override-row=""
-      className="flex flex-col gap-1.5 py-2.5 pr-3 pl-4"
+      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
     >
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
         <Input
@@ -311,7 +311,7 @@ function HostAddedVariableRow(props: {
               <Button
                 type="button"
                 size="sm"
-                className="min-w-0 shrink"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -581,7 +581,7 @@ function HostAddVariableFooter(props: {
 
   if (!props.adding) {
     return (
-      <div className="border-t border-border/60 px-3 py-2">
+      <div className="border-t border-border/50 px-4 py-2">
         <Button
           type="button"
           variant="outline"
@@ -596,7 +596,7 @@ function HostAddVariableFooter(props: {
     );
   }
   return (
-    <div className="flex flex-col gap-1.5 border-t border-border/60 px-3 py-2.5">
+    <div className="flex flex-col gap-1.5 border-t border-border/50 px-4 py-2.5">
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_fit-content(40%)] items-center gap-2">
         <Input
           ref={addNameRef}
@@ -1305,13 +1305,14 @@ function HostVariablesTabBody(
       className="flex flex-col gap-6"
       data-testid="host-variables-tab"
     >
-      <section className="flex flex-col gap-3">
-        <h2 className="text-ui-sm font-medium text-foreground">Variables</h2>
-        <div className="overflow-hidden rounded-lg border border-border/60">
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2 border-b border-border/60 px-3 py-2 text-ui-xs font-medium text-muted-foreground">
+      <section className="flex flex-col gap-2">
+        <h2 className="px-1 font-semibold text-ui-xs text-muted-foreground">
+          Variables
+        </h2>
+        <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
             <span>Name</span>
             <span>Value</span>
-            <span className="sr-only">Actions</span>
           </div>
 
           <VariablesReadStatus
@@ -1320,7 +1321,7 @@ function HostVariablesTabBody(
             empty={totalVarCount === 0 && !adding}
           />
 
-          <ul className="divide-y divide-border/60">
+          <ul className="divide-y divide-border/50">
             {envVars.map((item) => {
               const overrideRow = overrideByKey.get(item.key) ?? null;
               const effectiveValue =

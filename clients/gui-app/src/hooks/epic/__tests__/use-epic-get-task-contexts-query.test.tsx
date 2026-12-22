@@ -616,45 +616,6 @@ describe("a host's answer about where its tasks are kept", () => {
     );
   });
 
-  it("resolves refetchSettled true on older hosts returning E_HOST_UNSUPPORTED and false on real RPC errors", async () => {
-    requestA.mockRejectedValue(
-      new HostRpcError({
-        code: "E_HOST_UNSUPPORTED",
-        message: "Method not supported",
-        requestId: "req-unsupported",
-        method: "epic.getTaskContexts",
-        fatalDetails: null,
-      }),
-    );
-    const unsupported = renderHostARead(newQueryClient(), [LOCAL], {
-      userId: USER_ID,
-      enabled: true,
-    });
-    await waitFor(() => {
-      expect(unsupported.result.current.isPending).toBe(false);
-    });
-    expect(unsupported.result.current.error).toBeNull();
-    expect(await unsupported.result.current.refetchSettled()).toBe(true);
-
-    requestA.mockRejectedValue(
-      new HostRpcError({
-        code: "RPC_ERROR",
-        message: "Transport failed",
-        requestId: "req-failed",
-        method: "epic.getTaskContexts",
-        fatalDetails: null,
-      }),
-    );
-    const failed = renderHostARead(newQueryClient(), [LOCAL], {
-      userId: USER_ID,
-      enabled: true,
-    });
-    await waitFor(() => {
-      expect(failed.result.current.error).not.toBeNull();
-    });
-    expect(await failed.result.current.refetchSettled()).toBe(false);
-  });
-
   it("does not carry A's answer over to another account", async () => {
     const { result, rerender } = renderHostARead(newQueryClient(), [LOCAL], {
       userId: USER_ID,

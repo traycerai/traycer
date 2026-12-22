@@ -189,7 +189,6 @@ describe("a team page whose viewing host's read failed in transport", () => {
           native: null,
         })}
         onSignInProfile={null}
-        onOpenHostPicker={() => undefined}
       />,
       { wrapper: wrapperOf(harness) },
     );

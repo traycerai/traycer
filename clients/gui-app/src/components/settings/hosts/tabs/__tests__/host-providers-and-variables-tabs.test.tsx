@@ -30,6 +30,7 @@ import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-
 import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
 import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
+import { PROVIDER_DESCRIPTIONS } from "@/components/settings/panels/provider-settings-tabs";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
@@ -276,8 +277,12 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         revision: 1,
       }),
     ];
+    const deferredItems = Promise.withResolvers<{
+      readonly items: EnvironmentConfigurationItem[];
+    }>();
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => items),
+      "environment.configuration.items": () => deferredItems.promise,
       "environment.host.list": () => ({
         hosts: [{ ...reachableHost, hostId, hostLabel: "Provider list host" }],
       }),
@@ -330,6 +335,15 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     const user = userEvent.setup();
     render(<Harness />, { wrapper: harness.Wrapper });
+    expect(
+      screen
+        .getByTestId("host-providers-tab")
+        .querySelector("[data-settings-loading]"),
+    ).not.toBeNull();
+    await act(async () => {
+      deferredItems.resolve({ items });
+      await deferredItems.promise;
+    });
     await waitFor(() => {
       expect(screen.getByTestId("reported-host-provider").textContent).toBe(
         "codex:connectors",
@@ -347,7 +361,19 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     ).toBeNull();
     expect(rail.querySelector("[data-host-override-count-badge]")).toBeNull();
     expect(screen.queryByTestId("host-provider-menu-trigger")).toBeNull();
+    const detail = screen.getByTestId("host-providers-tab");
+    expect(within(detail).getByText("Codex")).toBeTruthy();
+    expect(within(detail).getByText(PROVIDER_DESCRIPTIONS.codex)).toBeTruthy();
+    expect(
+      within(detail)
+        .getByTestId("host-provider-segments")
+        .getAttribute("data-variant"),
+    ).toBe("line");
     await user.click(within(rail).getByRole("button", { name: "OpenCode" }));
+    expect(within(detail).getByText("OpenCode")).toBeTruthy();
+    expect(
+      within(detail).getByText(PROVIDER_DESCRIPTIONS.opencode),
+    ).toBeTruthy();
     expect(
       screen.getByRole("tab", { name: "Connectors", selected: true }),
     ).toBeTruthy();
@@ -356,6 +382,12 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     );
     expect(
       await screen.findByText("Claude Code is off on Provider list host."),
+    ).toBeTruthy();
+    const offDetail = screen.getByTestId("host-providers-tab");
+    expect(offDetail.className).toContain("md:h-full");
+    expect(within(offDetail).getByText("Claude Code")).toBeTruthy();
+    expect(
+      within(offDetail).getByText(PROVIDER_DESCRIPTIONS["claude-code"]),
     ).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Providers" })).toBeTruthy();
   });
@@ -2271,12 +2303,6 @@ describe("Hosts overview settings links", () => {
         isTeamEnvironment
         isLocalSettingsHost={false}
         retryInventory={null}
-        answerCard={null}
-        updateRow={null}
-        autoUpdate={null}
-        versions={null}
-        inFlight={false}
-        versionFallback={null}
         sandbox={null}
         inventoryBinding={null}
         about={null}
@@ -2285,7 +2311,6 @@ describe("Hosts overview settings links", () => {
         recordLoading={false}
         recordReadFailed={false}
         service={null}
-        showPackageManagerHint={false}
       />,
       { wrapper: harness.Wrapper },
     );

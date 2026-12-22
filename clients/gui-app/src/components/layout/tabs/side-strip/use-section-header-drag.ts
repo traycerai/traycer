@@ -6,6 +6,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { cssEscape } from "@/lib/dom/css-escape";
 import type { TaskListGroupBy } from "./task-list-grouping";
 
 /** Minimum vertical pointer travel (px) before a header press becomes a drag. */
@@ -65,23 +66,32 @@ export function useSectionHeaderDrag(input: {
   const rafRef = useRef<number | null>(null);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
   const suppressClickKeyRef = useRef<string | null>(null);
-  const suppressClickTimerRef = useRef<number | null>(null);
+  const stopSuppressingRef = useRef<(() => void) | null>(null);
   const latestRef = useRef({ scroller, groupBy, headedSectionKeys, onReorder });
   useEffect(() => {
     latestRef.current = { scroller, groupBy, headedSectionKeys, onReorder };
   });
 
+  // The release that ends a drag must not also fold its section. A cancelled
+  // drag's button can stay held for any time, so this holds until that release,
+  // whose click is dispatched before the timeout queued on it.
   const armClickSuppression = useCallback((key: string): void => {
+    stopSuppressingRef.current?.();
     suppressClickKeyRef.current = key;
-    if (suppressClickTimerRef.current !== null) {
-      window.clearTimeout(suppressClickTimerRef.current);
-    }
-    suppressClickTimerRef.current = window.setTimeout(() => {
-      if (suppressClickKeyRef.current === key) {
-        suppressClickKeyRef.current = null;
-      }
-      suppressClickTimerRef.current = null;
-    }, 300);
+    const stop = (): void => {
+      window.removeEventListener("pointerup", onRelease);
+      window.removeEventListener("pointercancel", onRelease);
+      suppressClickKeyRef.current = null;
+      stopSuppressingRef.current = null;
+    };
+    const onRelease = (): void => {
+      window.setTimeout(() => {
+        if (stopSuppressingRef.current === stop) stop();
+      }, 0);
+    };
+    window.addEventListener("pointerup", onRelease);
+    window.addEventListener("pointercancel", onRelease);
+    stopSuppressingRef.current = stop;
   }, []);
 
   const stopAutoScroll = useCallback((): void => {
@@ -157,7 +167,7 @@ export function useSectionHeaderDrag(input: {
       if (key === undefined) continue;
       const sectionRect = node.getBoundingClientRect();
       const headerNode = node.querySelector<HTMLElement>(
-        `[data-testid="task-list-section-header-${CSS.escape(key)}"]`,
+        `[data-testid="task-list-section-header-${cssEscape(key)}"]`,
       );
       rectsByKey.set(key, {
         section: sectionRect,
@@ -265,10 +275,7 @@ export function useSectionHeaderDrag(input: {
   useEffect(() => {
     return () => {
       endSession(false);
-      if (suppressClickTimerRef.current !== null) {
-        window.clearTimeout(suppressClickTimerRef.current);
-        suppressClickTimerRef.current = null;
-      }
+      stopSuppressingRef.current?.();
     };
   }, [endSession]);
 
@@ -281,6 +288,7 @@ export function useSectionHeaderDrag(input: {
         if (sessionRef.current !== null) {
           endSession(false);
         }
+        stopSuppressingRef.current?.();
         const targetElement = event.currentTarget;
         const startIndex = current.headedSectionKeys.indexOf(sectionKey);
         if (startIndex < 0) return;
@@ -381,11 +389,7 @@ export function useSectionHeaderDrag(input: {
       },
       onClickCapture: (event: ReactMouseEvent<HTMLElement>): void => {
         if (suppressClickKeyRef.current !== sectionKey) return;
-        suppressClickKeyRef.current = null;
-        if (suppressClickTimerRef.current !== null) {
-          window.clearTimeout(suppressClickTimerRef.current);
-          suppressClickTimerRef.current = null;
-        }
+        stopSuppressingRef.current?.();
         event.preventDefault();
         event.stopPropagation();
       },

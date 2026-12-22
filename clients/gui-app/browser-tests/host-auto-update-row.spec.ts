@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 /**
- * The Overview's "Update automatically" row never squeezes its explanation to
+ * The Updates tab's "Update automatically" row never squeezes its explanation to
  * make room for the version badge: where the two do not fit side by side, the
  * badge goes under the text, whole and inside the card.
  */

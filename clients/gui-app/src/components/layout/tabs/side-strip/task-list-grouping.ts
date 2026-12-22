@@ -481,19 +481,11 @@ export function groupTaskList<
   const pinnedEntries = input.pinnedEntries ?? [];
   const sectionOrder = input.sectionOrder ?? [];
   const directoryLoaded = input.directoryLoaded ?? true;
-  const openIds = new Set(rows.map((row) => row.id));
-  const extraRows: TaskListGroupInput[] = [];
-  const seenExtra = new Set<string>();
-  for (const entry of pinnedEntries) {
-    if (openIds.has(entry.row.id) || seenExtra.has(entry.row.id)) continue;
-    seenExtra.add(entry.row.id);
-    extraRows.push(entry.row);
-  }
   const environmentSections = sectionsByEnvironment<
     TaskListGroupInput,
     { readonly row: TaskListGroupInput }
   >({
-    rows: [...rows, ...extraRows],
+    rows,
     pinnedEntries: [],
     environments,
     viewerId,

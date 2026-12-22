@@ -89,6 +89,23 @@ describe("settings search index", () => {
     });
   });
 
+  it("routes updates to the dedicated Updates tab anchor and omits the retired remote access keyword", () => {
+    const updatesMatches = searchSettings("updates", NO_BRIDGES);
+    expect(
+      updatesMatches.some(
+        (result) =>
+          result.entry.section === "host" &&
+          result.entry.label === "Updates" &&
+          result.entry.anchor === "host-overview-tab-updates",
+      ),
+    ).toBe(true);
+
+    const remoteAccessMatches = searchSettings("remote access", NO_BRIDGES);
+    expect(
+      remoteAccessMatches.some((result) => result.entry.section === "host"),
+    ).toBe(false);
+  });
+
   it("gives every entry a section that exists", () => {
     const sectionIds = new Set(SETTINGS_SECTIONS.map((section) => section.id));
     const unknown = SETTINGS_SEARCH_ENTRIES.filter(

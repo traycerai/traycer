@@ -12,7 +12,7 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { Profiler, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
@@ -104,7 +104,7 @@ import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
+import { useSandboxPresences } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
@@ -303,7 +303,7 @@ it("asks what ended a new sandbox only after a fresh list repeats an older omiss
   );
   clock.mockReturnValue(now + 100);
   renderHook(
-    () => useSandboxPresence({ sandboxId: "just-created", hostId: HOST }),
+    () => useSandboxPresences([{ sandboxId: "just-created", hostId: HOST }])[0],
     {
       wrapper: ({ children }) => (
         <QueryClientProvider client={queryClient}>
@@ -319,6 +319,43 @@ it("asks what ended a new sandbox only after a fresh list repeats an older omiss
   next.resolve({ kind: "ok", response: { sandboxes: [] } });
   await waitFor(() =>
     expect(binding.auth.getSandbox).toHaveBeenCalledWith("just-created"),
+  );
+});
+
+it("asks for the list again for a sandbox that joins one whose read failed", async () => {
+  const { binding, queryClient } = setup();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => {
+    clock.mockRestore();
+  });
+  binding.auth.listSandboxes
+    .mockResolvedValueOnce({ kind: "ok", response: { sandboxes: [] } })
+    .mockResolvedValue({ kind: "network-error", detail: "offline" });
+  await queryClient.fetchQuery(
+    sandboxListQueryOptions(binding.auth, VIEWER, true),
+  );
+  clock.mockReturnValue(now + 100);
+  const first = [{ sandboxId: "joins-1", hostId: HOST }];
+  const { rerender } = renderHook(
+    ({ sandboxes }) => useSandboxPresences(sandboxes),
+    {
+      initialProps: { sandboxes: first },
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    },
+  );
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  const asked = binding.auth.listSandboxes.mock.calls.length;
+
+  // Seen at the same moment as the first, so only its id tells them apart.
+  rerender({ sandboxes: [...first, { sandboxId: "joins-2", hostId: HOST }] });
+
+  await waitFor(() =>
+    expect(binding.auth.listSandboxes.mock.calls.length).toBeGreaterThan(asked),
   );
 });
 
@@ -398,10 +435,9 @@ it.each(["forward", "reverse"])(
       );
     }
     function Presence() {
-      const presence = useSandboxPresence({
-        sandboxId: first.id,
-        hostId: HOST,
-      });
+      const [presence] = useSandboxPresences([
+        { sandboxId: first.id, hostId: HOST },
+      ]);
       renders("presence");
       return <output data-testid="presence">{presence.kind}</output>;
     }

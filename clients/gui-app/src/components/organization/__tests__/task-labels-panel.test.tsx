@@ -497,6 +497,7 @@ function renderContextMenu(options: MenuOptions): void {
           canEdit={options.canEdit}
           title="Fix login"
           poolLabelFallback={options.poolLabelFallback}
+          includeType
           rightsUnknown={false}
         />
         <ContextMenuItem onSelect={() => state.closeTab()}>

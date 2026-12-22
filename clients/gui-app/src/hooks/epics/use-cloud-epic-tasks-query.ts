@@ -3,7 +3,6 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
 import { useAnsweringHostClient } from "@/hooks/host/use-pool-tier";
@@ -15,6 +14,7 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -504,35 +504,10 @@ export function useCloudEpicTasksQueryForClient(
     [rawExtraPages, projectPoolPage, hostId],
   );
   const appendPage = useCloudEpicTasksPagesStore((state) => state.appendPage);
-  const [cursorRefusalsByIdentity, setCursorRefusalsByIdentity] = useState<
-    Readonly<Record<string, CursorFilterRefusal | undefined>>
-  >({});
-  const recordCursorRefusal = useCallback(
-    (refusal: CursorFilterRefusal): void => {
-      setCursorRefusalsByIdentity((previous) => {
-        if (
-          refusal.generation !== cloudEpicTasksPageGeneration(refusal.identity)
-        ) {
-          return previous;
-        }
-        return { ...previous, [refusal.identity]: refusal };
-      });
-    },
-    [],
-  );
-  const clearCursorRefusal = useCallback((targetIdentity: string): void => {
-    setCursorRefusalsByIdentity((previous) => {
-      if (previous[targetIdentity] === undefined) return previous;
-      const next = { ...previous };
-      delete next[targetIdentity];
-      return next;
-    });
-  }, []);
-  const filterUnsupported = resolveActiveFilterRefusal(
-    query.error,
-    cursorRefusalsByIdentity[identity] ?? null,
-    identity,
-  );
+  const filterUnsupported =
+    query.error instanceof UnsupportedHistoryFilterError
+      ? query.error.reason
+      : null;
   // Next-page fetching flows through TanStack Query (host RPC must, per
   // gui-app/AGENTS.md) so retries/errors are handled by Query rather than a
   // hand-rolled promise + Zustand loading flag. `onSuccess` tags the page with
@@ -586,12 +561,10 @@ export function useCloudEpicTasksQueryForClient(
     },
     onError: (error, variables) => {
       if (variables.signal?.aborted) return;
+      // The first page proved this filter; a computer that stops answering it
+      // mid-walk adds nothing, and the rows already loaded stay correct.
       if (error instanceof UnsupportedHistoryFilterError) {
-        recordCursorRefusal({
-          identity: variables.identity,
-          generation: variables.generation,
-          reason: error.reason,
-        });
+        toast.error("Couldn't load more tasks.");
         return;
       }
       // A stale RequestContext is expected during an identity transition. It
@@ -963,10 +936,7 @@ export function useCloudEpicTasksQueryForClient(
         }
         verifyPeer();
         if (!isCurrent()) return null;
-      } catch (error) {
-        if (error instanceof UnsupportedHistoryFilterError) {
-          recordCursorRefusal({ identity, generation, reason: error.reason });
-        }
+      } catch {
         return null;
       } finally {
         stopWatchingPeer();
@@ -1017,7 +987,6 @@ export function useCloudEpicTasksQueryForClient(
       mutateNextPageAsync,
       queryClient,
       queryData,
-      recordCursorRefusal,
       userId,
     ],
   );
@@ -1040,30 +1009,21 @@ export function useCloudEpicTasksQueryForClient(
     if (initialLegRefused || !mayDispatchInitialLegNow()) {
       return Promise.resolve(undefined);
     }
-    clearCursorRefusal(identity);
     endCloudEpicTasksKeptPagesRead(identity);
     return queryRefetch();
-  }, [
-    clearCursorRefusal,
-    identity,
-    initialLegRefused,
-    mayDispatchInitialLegNow,
-    queryRefetch,
-  ]);
+  }, [identity, initialLegRefused, mayDispatchInitialLegNow, queryRefetch]);
 
   const keepsPages = cloudEpicTasksRequestKeepsPages(effectiveRequest);
   const refetchKeepingPages = useCallback(() => {
     if (initialLegRefused || !mayDispatchInitialLegNow()) {
       return Promise.resolve(undefined);
     }
-    clearCursorRefusal(identity);
     if (!keepsPages) {
       endCloudEpicTasksKeptPagesRead(identity);
       return queryRefetch();
     }
     return readCloudEpicTasksFirstPageKeepingPages(identity, queryRefetch);
   }, [
-    clearCursorRefusal,
     identity,
     initialLegRefused,
     keepsPages,
@@ -1130,30 +1090,6 @@ function resolveCloudTasksPageIdentity(
     return `${hostId ?? ""}|${userId ?? ""}|${JSON.stringify(request)}`;
   }
   return cloudEpicTasksPageIdentity(hostId, userId, request);
-}
-
-interface CursorFilterRefusal {
-  readonly identity: string;
-  readonly generation: number;
-  readonly reason: UnsupportedHistoryFilterReason;
-}
-
-function resolveActiveFilterRefusal(
-  queryError: unknown,
-  cursorRefusal: CursorFilterRefusal | null,
-  identity: string,
-): UnsupportedHistoryFilterReason | null {
-  if (queryError instanceof UnsupportedHistoryFilterError) {
-    return queryError.reason;
-  }
-  if (
-    cursorRefusal !== null &&
-    cursorRefusal.identity === identity &&
-    cursorRefusal.generation === cloudEpicTasksPageGeneration(identity)
-  ) {
-    return cursorRefusal.reason;
-  }
-  return null;
 }
 
 function canWalkAllCloudPages(args: {

@@ -20,6 +20,7 @@ import { useTaskKindControl } from "../use-task-kind-control";
 const fixture = vi.hoisted(() => ({
   listed: null as ListedTask | null,
   mobile: false,
+  canEdit: true,
   mutateAsync: vi.fn<() => Promise<void>>(),
 }));
 
@@ -61,9 +62,6 @@ function taskListed(overrides: Partial<ListedTask> | undefined): ListedTask {
     },
     reading: false,
     failed: false,
-    cloudAuthorized: true,
-    canEditKind: true,
-    rightsUnknown: false,
     hostId: "host-a",
     ...overrides,
   };
@@ -74,14 +72,14 @@ function Mount(): ReactNode {
     <DropdownMenu defaultOpen>
       <DropdownMenuTrigger>Open</DropdownMenuTrigger>
       <DropdownMenuContent>
-        <TaskTypeMenu taskId="task-1" dropdown />
+        <TaskTypeMenu taskId="task-1" canEdit={fixture.canEdit} dropdown />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 function ControlProbe(): ReactNode {
-  const control = useTaskKindControl("task-1");
+  const control = useTaskKindControl("task-1", true);
   return (
     <div>
       <button
@@ -109,6 +107,7 @@ async function openType(): Promise<void> {
 beforeEach(() => {
   fixture.listed = taskListed(undefined);
   fixture.mobile = false;
+  fixture.canEdit = true;
   fixture.mutateAsync.mockReset().mockResolvedValue(undefined);
 });
 
@@ -141,8 +140,6 @@ describe("TaskTypeMenu", () => {
     fixture.listed = taskListed({
       reading: false,
       failed: true,
-      canEditKind: false,
-      rightsUnknown: true,
     });
     render(<Mount />);
     await openType();
@@ -157,6 +154,18 @@ describe("TaskTypeMenu", () => {
         .getByTestId("task-type-option-factory-task-1")
         .hasAttribute("data-disabled"),
     ).toBe(true);
+  });
+
+  it("disables the control for a row the person cannot edit", async () => {
+    fixture.canEdit = false;
+    render(<Mount />);
+    await openType();
+    fireEvent.click(screen.getByTestId("task-type-trigger-task-1"));
+    const factory = await screen.findByTestId(
+      "task-type-option-factory-task-1",
+    );
+    expect(screen.getByText("You can't edit this task.")).toBeTruthy();
+    expect(factory.hasAttribute("data-disabled")).toBe(true);
   });
 
   it("does not write when selecting the already active kind", async () => {

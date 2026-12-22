@@ -28,9 +28,10 @@ import { useTaskKindControl } from "./use-task-kind-control";
  */
 export function TaskTypeMenu(props: {
   readonly taskId: string;
+  readonly canEdit: boolean;
   readonly dropdown: boolean;
 }): ReactNode {
-  const control = useTaskKindControl(props.taskId);
+  const control = useTaskKindControl(props.taskId, props.canEdit);
   const isMobile = useIsMobileViewport();
   const RadioGroup = props.dropdown
     ? DropdownMenuRadioGroup

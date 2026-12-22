@@ -103,12 +103,36 @@ export class PhoneDraftCommits {
   enqueue(commit: (() => void) | Work, ids: ReadonlySet<string>): void {
     const item =
       typeof commit === "function" ? { commit, report: reportFailure } : commit;
+    this.hold(item, ids);
+    this.retry(item);
+  }
+  // The append is already durable and we hold the grant. Retry can
+  // finish replay and refresh, but must never append the deletion again.
+  finishAppended(
+    commit: () => void,
+    ids: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const completion = this.afterRetry();
+    this.hold({ commit, report: reportFailure }, ids);
+    try {
+      this.commitGranted();
+    } catch {
+      this.refuse();
+    }
+    return completion;
+  }
+  // A direct operation failed under its own grant. Retry only recovery of
+  // durable work, then let the mounted caller recheck the live request.
+  deferRecovery(commit: () => void, ids: ReadonlySet<string>): void {
+    this.hold({ commit, report: reportFailure }, ids);
+    this.refuse();
+  }
+  private hold(item: Work, ids: ReadonlySet<string>): void {
     this.work.push(item);
     for (const id of ids) this.heldIds.add(id);
     if (pending.size === 0)
       window.addEventListener("beforeunload", preventLoss);
     pending.add(this);
-    this.retry(item);
   }
   private finish(saved: boolean): void {
     this.running = false;
@@ -170,7 +194,7 @@ export class PhoneDraftCommits {
     this.running = true;
     let inline = true;
     let refused: Error | undefined;
-    void requireAccountStorageLock(() => {
+    const commit = () => {
       try {
         this.commitGranted();
       } catch (error) {
@@ -188,7 +212,10 @@ export class PhoneDraftCommits {
               ? error
               : new Error("Draft write failed", { cause: error });
       }
-    }).catch(() => this.refuse());
+    };
+    void requireAccountStorageLock((turn) => turn("save", commit)).catch(() =>
+      this.refuse(),
+    );
     inline = false;
     if (refused !== undefined) throw refused;
   }

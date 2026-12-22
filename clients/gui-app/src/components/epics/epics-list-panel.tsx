@@ -393,7 +393,7 @@ function historyPanelView(
     // crash.
     completeness: data.completeness ?? null,
     chatHostFilterUnsupported: data.chatHostFilterUnsupported,
-    filterUnsupported: data.filterUnsupported ?? null,
+    filterUnsupported: data.filterUnsupported,
   };
 }
 

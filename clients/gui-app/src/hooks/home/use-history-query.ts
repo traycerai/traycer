@@ -284,7 +284,7 @@ export function useHistoryQuery(
     presentsCachedPage,
     firstPagePending,
     firstPageError,
-    filterUnsupported: filterUnsupportedValue,
+    filterUnsupported,
     fetchNextPage,
     fetchAllPages,
     hasNextPage,
@@ -303,7 +303,6 @@ export function useHistoryQuery(
     completeness: unionCompleteness,
     initialLegRefused,
   } = useCloudEpicTasksQuery(request, { enabled: true });
-  const filterUnsupported = historyFilterRefusalReason(filterUnsupportedValue);
   const readPagePeerId = useCallback(
     () =>
       readHistoryPagePeerId(
@@ -745,7 +744,7 @@ export interface HistoryFetchResult {
    * `taskKinds`, or `> 50` environments) was refused fail-closed, so `items` is
    * deliberately EMPTY rather than unfiltered.
    */
-  filterUnsupported?: UnsupportedHistoryFilterReason | null;
+  filterUnsupported: UnsupportedHistoryFilterReason | null;
   /**
    * No listing was requested at all: this session holds no cloud verdict and
    * the negotiated host predates the local-first `epic.listTasks` leg, so it
@@ -793,21 +792,6 @@ const EMPTY_FACETS: HistoryFacets = {
   chatHosts: null,
   ownershipScopes: [],
 };
-
-function historyFilterRefusalReason(
-  value: unknown,
-): UnsupportedHistoryFilterReason | null {
-  if (value === null || value === undefined) return null;
-  if (
-    value === "environment" ||
-    value === "combined-type-labels" ||
-    value === "task-kinds" ||
-    value === "too-many-environments"
-  ) {
-    return value;
-  }
-  return "task-kinds";
-}
 
 function mapHistoryFacets(
   facets: NonNullable<ListTasksResponse["facets"]> | undefined,

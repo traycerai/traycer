@@ -42,8 +42,7 @@ export function TaskListSectionHeading(props: {
 }): ReactNode {
   const { heading } = props;
   const word = useSectionHostWord(heading.hostId);
-  // One text run for a screen reader ("Factories, 3", "Personal, 5"): sections
-  // may include closed pinned tasks alongside open tabs.
+  // One text run for a screen reader ("Factories, 3", "Personal, 5").
   const spoken = [heading.title, String(props.count), word]
     .filter((part) => part !== null)
     .join(", ");

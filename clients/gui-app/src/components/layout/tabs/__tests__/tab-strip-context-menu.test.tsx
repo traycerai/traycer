@@ -92,7 +92,6 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
     isPending: false,
     error: null,
     refetch: () => Promise.resolve(),
-    refetchSettled: () => Promise.resolve(true),
     refetchBatches: [],
   });
   return {
