@@ -2989,8 +2989,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * one), and a session nobody holds closes after its linger, so a computer
    * left out here is dialled again only when something else names it.
    *
-   * Never this machine's own host, which has its own transport, and never an
-   * incompatible one, which no connection makes serveable.
+   * Never this machine's own host: on a shell with a local host, the app-wide
+   * notifications feed holds a stream to it whenever its directory entry
+   * exists, and that session is what proves it back. Never an incompatible
+   * one, which no connection makes serveable.
    */
   private returnWatchHostIds(
     serving: ServingPeer | null,

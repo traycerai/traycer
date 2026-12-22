@@ -1,4 +1,4 @@
-import { taskAttention } from "@/components/task-bots/task-panel/task-attention";
+import { taskAttention } from "@/components/task-bots/task-panel/task-attention-items";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host";

@@ -3,6 +3,7 @@ import {
   CHAT_ARTIFACT_DND_TYPE,
   readEpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
+import { htmlVersionCapturedAt } from "./html-version-selection";
 
 const WELL_FORMED = {
   kind: CHAT_ARTIFACT_DND_TYPE,
@@ -29,6 +30,34 @@ describe("readChatArtifactSource (via readEpicCanvasDragSourceData)", () => {
         hostId: "host-1",
       },
     });
+  });
+
+  it.each([
+    ["an older version", htmlVersionCapturedAt(1_000)],
+    ["Latest", null],
+  ])("keeps %s as the version the source shows", (_label, shownHtmlVersion) => {
+    const payload = {
+      ...WELL_FORMED,
+      artifact: { ...WELL_FORMED.artifact, type: "html", shownHtmlVersion },
+    };
+
+    expect(readEpicCanvasDragSourceData(payload)).toEqual(payload);
+  });
+
+  it("refuses a damaged shown version rather than reading it as Latest", () => {
+    expect(
+      readEpicCanvasDragSourceData({
+        ...WELL_FORMED,
+        artifact: {
+          ...WELL_FORMED.artifact,
+          type: "html",
+          shownHtmlVersion: {
+            ...htmlVersionCapturedAt(1_000),
+            entryPath: "missing.html",
+          },
+        },
+      }),
+    ).toBeNull();
   });
 
   it("accepts every record-backed artifact kind", () => {

@@ -1,4 +1,4 @@
-import { AttentionDot } from "@/components/task-bots/task-panel/task-attention-scope";
+import { AttentionDot } from "@/components/task-bots/task-panel/attention-dot";
 import {
   useEffect,
   useLayoutEffect,

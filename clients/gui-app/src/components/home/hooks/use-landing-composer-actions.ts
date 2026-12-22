@@ -104,7 +104,6 @@ import {
   type DraftSubmissionSettlement,
   type DraftRuntime,
 } from "@/stores/home/draft-runtime-registry";
-import { taskReservationsSnapshot } from "@/stores/home/pending-task";
 import { pendingTaskStores } from "@/stores/home/pending-task-stores";
 import {
   failPendingInitialChatHandoffByAction,
@@ -120,10 +119,6 @@ import {
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
-import {
-  readNewBotsDetailedView,
-  startNewBotInView,
-} from "@/stores/courier/courier-detailed-view-store";
 import {
   resolveTabIdForEpic,
   useEpicCanvasStore,
@@ -1063,8 +1058,6 @@ interface FinalizeLandingSubmissionInput {
   readonly hostId: string;
   /** The account the Send was pressed as. */
   readonly press: WritePress;
-  /** The view new bots started in when the Send was pressed. */
-  readonly newBotDetailed: boolean;
 }
 
 /** The first check, in order, that leaves a create's Send not current; `null` while it holds. */
@@ -2182,7 +2175,6 @@ export function useLandingComposerActions(
               );
             });
             rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-            startNewBotInView(chatId, input.newBotDetailed);
             // Spinner anchor is the pre-generation title (empty here); it clears once
             // a non-empty title is projected or the backstop fires.
             if (initialMessage !== null) {
@@ -2886,14 +2878,12 @@ export function useLandingComposerActions(
       readonly client: HostClient<HostRpcRegistry>;
       readonly editorContent: JsonContent;
       readonly press: WritePress;
-      readonly newBotDetailed: boolean;
       readonly hostId: string;
       readonly plan: AttachmentsByHashPlan;
       readonly text: string;
       readonly workspaceContext: LandingWorkspaceContext;
     }) => {
-      const { attempt, editorContent, press, newBotDetailed, hostId, plan } =
-        input;
+      const { attempt, editorContent, press, hostId, plan } = input;
       // BEFORE the upload, on the eligible set: an eligible set already over
       // the cap can never come back under it, so this keeps an oversized
       // request off the wire without paying for the uploads first. The
@@ -2962,7 +2952,6 @@ export function useLandingComposerActions(
               attempt,
               hostId,
               press,
-              newBotDetailed,
             });
             return;
           }
@@ -3015,7 +3004,6 @@ export function useLandingComposerActions(
             attempt,
             hostId,
             press,
-            newBotDetailed,
           });
         })
         .catch(() => {
@@ -3090,7 +3078,6 @@ export function useLandingComposerActions(
       }
       let releaseAttemptUpload = (): void => {};
       const storage = landingStorageAtPress();
-      const newBotDetailed = submittedBotDetailedView(draftId);
       const originalEpoch = draftOwnershipEpochAtPress(draftId);
       const attempt = runtime.startSubmission(
         captureSubmissionPlacement(draftId),
@@ -3138,7 +3125,6 @@ export function useLandingComposerActions(
           attempt,
           hostId,
           press,
-          newBotDetailed,
         });
         return true;
       }
@@ -3162,7 +3148,6 @@ export function useLandingComposerActions(
           client: submitClient,
           editorContent,
           press,
-          newBotDetailed,
           hostId,
           plan,
           text,
@@ -3185,7 +3170,6 @@ export function useLandingComposerActions(
           attempt,
           hostId,
           press,
-          newBotDetailed,
         });
         return true;
       }
@@ -3246,7 +3230,6 @@ export function useLandingComposerActions(
             attempt,
             hostId,
             press,
-            newBotDetailed,
           });
         })
         .catch(() => {
@@ -3980,7 +3963,6 @@ export function useLandingComposerActions(
       const createdAt = Date.now();
       const begun = runtime.pendingTask.begin({
         content,
-        detailedView: readNewBotsDetailedView(),
         hostId,
         account,
         userId,
@@ -4211,14 +4193,6 @@ function openEpicBeforeCreate(
     undefined,
   );
   return finishLaunch;
-}
-
-/** Admission can outlast a change to the device default in another window. */
-function submittedBotDetailedView(draftId: string): boolean {
-  return (
-    taskReservationsSnapshot().get(draftId)?.detailedView ??
-    readNewBotsDetailedView()
-  );
 }
 
 function ensureSubmissionDraft(

@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
+import { EnumSelect } from "@/components/settings/settings-enum-select";
 import { VoiceSettingsSection } from "@/components/settings/voice-settings-section";
 import { PreventSleepSettingsSection } from "@/components/settings/prevent-sleep-settings-section";
 import { HostLifecycleSettingsRow } from "@/components/settings/host-lifecycle-settings-section";
@@ -26,6 +27,10 @@ import type {
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
+import {
+  setDefaultDetailedView,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
 import {
@@ -35,6 +40,17 @@ import {
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useRunnerFeatureSettingsQuery } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useRunnerAgentFeedbackSet } from "@/hooks/runner/use-runner-agent-feedback-set-mutation";
+
+type DefaultChatView = "focused" | "detailed";
+
+const DEFAULT_CHAT_VIEW_LABELS: Record<DefaultChatView, string> = {
+  focused: "Focused view",
+  detailed: "Detailed view",
+};
+
+function isDefaultChatView(value: string): value is DefaultChatView {
+  return value === "focused" || value === "detailed";
+}
 
 function trackGeneralSetting(setting: AnalyticsSetting): void {
   trackSettingChanged("general", setting);
@@ -57,6 +73,7 @@ export function GeneralSettingsPanel() {
   const setAskBeforeEndingTurn = useSettingsStore(
     (s) => s.setAskBeforeEndingTurn,
   );
+  const defaultDetailedView = useDefaultDetailedView();
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
   const setAgentFeedback = useRunnerAgentFeedbackSet();
@@ -82,6 +99,21 @@ export function GeneralSettingsPanel() {
           dataTestId={undefined}
           fill={false}
         >
+          <SettingsRow
+            row={GENERAL.definitions.defaultChatView}
+            control={
+              <EnumSelect
+                labels={DEFAULT_CHAT_VIEW_LABELS}
+                isValue={isDefaultChatView}
+                value={defaultDetailedView ? "detailed" : "focused"}
+                onValueChange={(view) => {
+                  trackGeneralSetting("defaultChatView");
+                  setDefaultDetailedView(view === "detailed");
+                }}
+                ariaLabel={GENERAL.definitions.defaultChatView.label}
+              />
+            }
+          />
           <VoiceSettingsSection />
           {availability.mobileApp ? (
             <SettingsRow
