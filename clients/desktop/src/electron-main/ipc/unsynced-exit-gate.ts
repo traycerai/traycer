@@ -144,9 +144,20 @@ export class UnsyncedExitGate {
               const only = dirtyWindows[0];
               return this.askQuitWindow(only.record, only.rows, false);
             }
+            const dirtyById = new Map(
+              dirtyWindows.map(
+                (entry) => [entry.record.windowId, entry] as const,
+              ),
+            );
+            const recency =
+              this.bridge.windowRegistry.windowIdsByRecency?.() ?? [];
+            const mruDirty = recency
+              .map((id) => dirtyById.get(id))
+              .find((entry) => entry !== undefined);
             const mruId = this.bridge.windowRegistry.mostRecentlyFocusedId();
             const target =
-              dirtyWindows.find(({ record }) => record.windowId === mruId) ??
+              mruDirty ??
+              (mruId === null ? undefined : dirtyById.get(mruId)) ??
               dirtyWindows[0];
             const aggregatedRows = aggregateUnsyncedSnapshots(
               dirtyWindows.map(({ rows }) => rows),

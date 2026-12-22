@@ -268,6 +268,7 @@ export interface IpcWindowRegistry {
   getRecordByWebContentsId(webContentsId: number): IpcWindowRecord | null;
   getMruRecord(): IpcWindowRecord | null;
   mostRecentlyFocusedId(): string | null;
+  windowIdsByRecency?(): readonly string[];
   /** `geometry` fires on minimize/restore/(un)maximize only - see WindowRegistry. */
   on(
     event: IpcWindowRegistryEvent,
@@ -2203,6 +2204,10 @@ class SingleWindowRegistry implements IpcWindowRegistry {
 
   mostRecentlyFocusedId(): string | null {
     return this.record.windowId;
+  }
+
+  windowIdsByRecency(): readonly string[] {
+    return [this.record.windowId];
   }
 
   on(

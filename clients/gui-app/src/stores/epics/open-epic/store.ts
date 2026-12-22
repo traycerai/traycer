@@ -1558,6 +1558,12 @@ export interface OpenEpicStoreHandle {
     observer: (event: RendererBodyCutEvent) => void,
   ) => () => void;
   readonly hasUnattributedWork?: () => boolean;
+  /**
+   * True when the live renderer holds memory-only body edits with no worker
+   * replica or held-body journal cut (dropped/pending non-named body updates
+   * or uncaptured named-body renderer work) that a relaunch would destroy.
+   */
+  readonly hasUnsyncableBodyWork?: () => boolean;
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
@@ -7273,6 +7279,13 @@ export function createOpenEpicStore(
       return (
         (workerReplicaIsDirty &&
           !store.getState().locallyDivergentRoomIds?.length) ||
+        refusedBodyUpdateDocKeys.size > 0 ||
+        pendingBodyUpdateCallCountByGeneration.size > 0 ||
+        namedBodies.hasUncapturedRendererWork(() => true)
+      );
+    },
+    hasUnsyncableBodyWork: () => {
+      return (
         refusedBodyUpdateDocKeys.size > 0 ||
         pendingBodyUpdateCallCountByGeneration.size > 0 ||
         namedBodies.hasUncapturedRendererWork(() => true)

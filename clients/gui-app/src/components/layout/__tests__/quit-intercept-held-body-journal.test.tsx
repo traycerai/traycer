@@ -152,8 +152,18 @@ describe("ordinary quit and stored artifact-body edits", () => {
       expect(timers.pending(150)).toBe(1);
       expect(replied).toBe(false);
 
+      // A queue/title change DURING the stalled 150ms flush schedules a 100ms
+      // ambient debounce with pre-flush unsyncable:false; reply() must cancel
+      // it so no stale push overwrites the unsyncable:true reply while another
+      // window is still polling.
+      act(() => {
+        world.peekHandle()?.store.setState({ unsyncedQueueSize: 2 });
+      });
+      expect(timers.pending(100)).toBe(1);
+
       expect(timers.fire(150)).toBe(1);
       const fresh = await port.freshReply;
+      expect(timers.pending(100)).toBe(0);
       expect(fresh).toEqual({
         requestId: "review-slow-idb",
         snapshot: [
@@ -165,8 +175,8 @@ describe("ordinary quit and stored artifact-body edits", () => {
         ],
       });
 
-      // An unrelated queue/title change firing an ambient push while another
-      // window is still polling must keep this stalled cut marked unsyncable.
+      // A subsequent queue/title change AFTER the reply firing an ambient push
+      // while another window is still polling must also keep unsyncable:true.
       act(() => {
         world.peekHandle()?.store.setState({ unsyncedQueueSize: 1 });
       });

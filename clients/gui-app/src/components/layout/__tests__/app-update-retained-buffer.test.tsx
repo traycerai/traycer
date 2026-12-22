@@ -556,6 +556,52 @@ describe("app update install vs a retained unsynced buffer", () => {
     });
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
   });
+
+  it("prompts when a live session holds dropped or uncaptured memory-only body edits", async () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const baseHandle = openStoreForTest({
+      epicId: "epic-memory-only",
+      userId: null,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    baseHandle.store.setState({
+      epic: { ...baseHandle.store.getState().epic, title: "Memory Only" },
+      isDirty: true,
+      unsyncedQueueSize: 0,
+    });
+    const handle = {
+      ...baseHandle,
+      hasUnsyncableBodyWork: () => true,
+    };
+    registry.acquireMounted("epic-memory-only", () => handle);
+
+    expect(registry.unsyncableWork()).toEqual([
+      expect.objectContaining({
+        epicId: "epic-memory-only",
+        isDirty: true,
+        unsyncable: true,
+      }),
+    ]);
+
+    const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
+    renderWithHost(<AppUpdateHeaderButton layout="icon" />, bridge);
+
+    fireEvent.click(await screen.findByTestId("app-update-header-button"));
+
+    await waitFor(() => {
+      expect(useDesktopDialogStore.getState().activeDialog).toBe(
+        "update-unsynced-confirm",
+      );
+    });
+    expect(bridge.installUpdate).not.toHaveBeenCalled();
+    expect(
+      useDesktopDialogStore
+        .getState()
+        .updateUnsyncedEpics.map((row) => row.epicId),
+    ).toEqual(["epic-memory-only"]);
+    expect(registry.retainedCountForTests("epic-memory-only")).toBe(0);
+  });
 });
 
 describe("installing an update with kept words", () => {

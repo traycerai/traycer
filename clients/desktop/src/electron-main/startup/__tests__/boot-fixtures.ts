@@ -185,8 +185,6 @@ export class FakeRenderer {
    */
   suppressFreshReply = false;
   readonly quitQuestions: string[] = [];
-  /** The `kind` each question carried, `null` for one that carried none. */
-  readonly quitKinds: Array<string | null> = [];
   /** The `aggregated` flag each quit question carried. */
   readonly quitAggregated: boolean[] = [];
   /** Request ids withdrawn by main via `quitRequestWithdrawn`. */
@@ -201,17 +199,6 @@ export class FakeRenderer {
   readonly answers: QuitDecision[] = [];
   /** The Epics each quit question named, in the order they were asked. */
   readonly quitEpicIds: string[][] = [];
-  /**
-   * Words the person types the instant after main's next fresh-snapshot query
-   * was answered: that answer is the old rows, every later read finds these.
-   * Consumed by the one query.
-   */
-  typeAfterFreshReply: UnsyncedEditsSnapshot | null = null;
-  /**
-   * Words the person types the instant they answer the next quit question:
-   * every read after the answer finds these. Consumed by the one answer.
-   */
-  typeAfterAnswer: UnsyncedEditsSnapshot | null = null;
   /** The work each fresh answer carried, and whether the query was review-only. */
   readonly freshReads: Array<{
     readonly reviewOnly: boolean;
@@ -260,14 +247,10 @@ export class FakeRenderer {
     requestId: string,
     decision: QuitDecision,
   ): Promise<void> {
-    const typed = this.typeAfterAnswer;
-    this.typeAfterAnswer = null;
-    if (typed !== null) this.rows = typed;
     await this.invoke(RunnerHostInvoke.respondToQuitRequest, this.window, {
       requestId,
       decision,
     });
-    if (typed !== null) await this.push(typed);
     this.answers.push(decision);
   }
 
@@ -292,9 +275,6 @@ export class FakeRenderer {
           reviewOnly,
           epicIds: snapshot.map(({ epicId }) => epicId),
         });
-        const typed = this.typeAfterFreshReply;
-        this.typeAfterFreshReply = null;
-        if (typed !== null) this.rows = typed;
         await this.invoke(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,
           this.window,
@@ -303,7 +283,6 @@ export class FakeRenderer {
             snapshot,
           },
         );
-        if (typed !== null) await this.push(typed);
       });
       return;
     }
@@ -336,8 +315,6 @@ export class FakeRenderer {
           })
         : [],
     );
-    const kind: unknown = Reflect.get(payload, "kind");
-    this.quitKinds.push(typeof kind === "string" ? kind : null);
     const aggregated = Reflect.get(payload, "aggregated") === true;
     this.quitAggregated.push(aggregated);
     void Promise.resolve().then(async () => {

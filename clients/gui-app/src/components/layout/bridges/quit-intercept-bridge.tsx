@@ -16,6 +16,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import {
   useRegistryUnsyncedEdits,
+  type OpenEpicSessionRegistry,
   type UnsyncedEditsEntry,
 } from "@/stores/epics/open-epic/session-registry";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
@@ -150,7 +151,12 @@ export function QuitInterceptBridge(): null | React.ReactElement {
 
   const cancelAmbientPushRef = useRef<() => void>(() => undefined);
 
-  useDebouncedPushSnapshot(appLifecycle, liveUnsynced, cancelAmbientPushRef);
+  useDebouncedPushSnapshot(
+    appLifecycle,
+    registry,
+    liveUnsynced,
+    cancelAmbientPushRef,
+  );
 
   // Respond to main's fresh-snapshot query from the live registry. Cancel any
   // in-flight ambient debounce so main does not observe a stale push right
@@ -168,11 +174,15 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     if (onGet === undefined || respond === undefined) return;
     const subscription = onGet((request) => {
       cancelAmbientPushRef.current();
-      const reply = (): Promise<void> =>
-        respond({
+      const reply = (): Promise<void> => {
+        // Cancel any ambient debounce scheduled while the bounded flush was in
+        // flight so a stale pre-flush push cannot overwrite our fresh reply.
+        cancelAmbientPushRef.current();
+        return respond({
           requestId: request.requestId,
           snapshot: registry.getUnsyncedEditsAfterFlush(),
         });
+      };
       if (request.reviewOnly === true) {
         void boundedFlushHeldBodyJournal(
           registry,
@@ -559,15 +569,11 @@ function mergeEntries(
  */
 function useDebouncedPushSnapshot(
   appLifecycle: AppLifecycleWindowBridge | null,
+  registry: OpenEpicSessionRegistry,
   snapshot: ReadonlyArray<UnsyncedEditsEntry>,
   cancelRef: React.RefObject<() => void>,
 ): void {
-  const pendingRef = useRef<ReadonlyArray<UnsyncedEditsEntry>>(snapshot);
   const prevHadUnsyncableRef = useRef<boolean | null>(null);
-
-  useEffect(() => {
-    pendingRef.current = snapshot;
-  }, [snapshot]);
 
   useEffect(() => {
     if (appLifecycle === null) {
@@ -584,7 +590,7 @@ function useDebouncedPushSnapshot(
       return;
     }
     const timer = setTimeout(() => {
-      void appLifecycle.setUnsyncedEditsSnapshot(pendingRef.current);
+      void appLifecycle.setUnsyncedEditsSnapshot(registry.getUnsyncedEdits());
     }, SNAPSHOT_DEBOUNCE_MS);
     cancelRef.current = () => {
       clearTimeout(timer);
@@ -593,5 +599,5 @@ function useDebouncedPushSnapshot(
       clearTimeout(timer);
       cancelRef.current = () => undefined;
     };
-  }, [appLifecycle, snapshot, cancelRef]);
+  }, [appLifecycle, registry, snapshot, cancelRef]);
 }

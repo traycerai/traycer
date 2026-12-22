@@ -3166,12 +3166,16 @@ export class OpenEpicSessionRegistry {
           journal.isWriteFailed(cut) ||
           (this.stalledBodyCuts.has(cut) && !journal.isStored(cut)),
       );
+    const uncapturedLiveBodyWork = handles.some(
+      (handle) => handle.hasUnsyncableBodyWork?.() === true,
+    );
     return (
       unresolvedLocalWork ||
       live === null ||
       retained.length > 0 ||
       this.holdsUnreadableBody(epicId) ||
-      unstoredJournalFault
+      unstoredJournalFault ||
+      uncapturedLiveBodyWork
     );
   }
 

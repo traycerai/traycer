@@ -777,6 +777,40 @@ describe("quit with several windows", () => {
     expect(shell.dialogCalls).toEqual([]);
   });
 
+  it("picks the most recently focused dirty window when a third clean window was focused last", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], [OTHER_WORDS]);
+    // Open a third clean window C and focus A -> B -> C so B is the MRU dirty window.
+    await invoke(RunnerHostInvoke.windowsRequestNew, b.window, null);
+    const windowC = bootWindows()[2];
+    const c = new FakeRenderer(windowC, invoke);
+    await c.push([]);
+    await invoke(
+      RunnerHostInvoke.windowsRequestFocus,
+      a.window,
+      a.window.windowId,
+    );
+    await invoke(
+      RunnerHostInvoke.windowsRequestFocus,
+      b.window,
+      b.window.windowId,
+    );
+    await invoke(
+      RunnerHostInvoke.windowsRequestFocus,
+      c.window,
+      c.window.windowId,
+    );
+    b.answer = "userConfirmedDiscard";
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(a.quitQuestions).toHaveLength(0);
+    expect(c.quitQuestions).toHaveLength(0);
+    expect(b.quitQuestions).toHaveLength(1);
+    expect(b.quitAggregated).toEqual([true]);
+    expect(b.quitEpicIds[0]).toEqual(["epic-words", "epic-other"]);
+  });
+
   it.each(["clears", "closes", "crashes"] as const)(
     "aggregated quit modal stays open when MRU clears locally, then withdraws and quits once the other dirty window %s",
     async (otherResolution) => {
