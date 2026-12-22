@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { LogicalStream } from "@traycer/protocol/host-transport/remote/logical-stream";
-import { QosClass } from "@traycer/protocol/host-transport/mux";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -12,7 +10,7 @@ import {
   CANVAS_PRESENCE_MAX_DRAG_ITEMS,
   CANVAS_SUBSCRIBE_METHOD,
   canvasSubscribeClientFrameSchemaV10,
-  type CanvasSubscribeOpenRequestV10,
+  type CanvasSubscribeOpenRequestV11,
   type CanvasSubscribeServerFrameV10,
 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
@@ -22,7 +20,7 @@ import {
 
 interface CapturedSession {
   readonly method: string;
-  readonly params: CanvasSubscribeOpenRequestV10;
+  readonly params: CanvasSubscribeOpenRequestV11;
   readonly sent: StreamFrameEnvelope[];
   readonly emit: (frame: CanvasSubscribeServerFrameV10) => void;
   readonly emitStatus: (
@@ -38,14 +36,14 @@ function createFakeStreamClient(): {
 } {
   const sessions: CapturedSession[] = [];
   const client: CanvasStreamClient = {
-    subscribe: (method, params): IStreamSession => {
+    subscribeWithParamsProvider: (method, params): IStreamSession => {
       let frameHandler:
         | ((envelope: StreamFrameEnvelope, binary: Uint8Array | null) => void)
         | null = null;
       let statusHandler: StatusChangeHandler | null = null;
       const captured: CapturedSession = {
         method,
-        params,
+        params: params(),
         sent: [],
         emit: (frame) => {
           frameHandler?.(frame, null);
@@ -130,15 +128,23 @@ function reconnectSnapshot(readOnly: boolean): CanvasSubscribeServerFrameV10 {
   });
 }
 
-describe("RecordsCanvasLayoutStore", () => {
+function openStore(client: CanvasStreamClient): RecordsCanvasLayoutStore {
+  const store = new RecordsCanvasLayoutStore("epic-1", "art-1");
+  store.setPeer({ hostId: "computer", client });
+  return store;
+}
+
+describe("RecordsCanvasLayoutStore with a computer that speaks only 1.0", () => {
   it("subscribes on canvas.subscribe, waits for first snapshot, and sends typed mutations", () => {
     const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const store = openStore(client);
     expect(sessions).toHaveLength(1);
     expect(sessions[0].method).toBe(CANVAS_SUBSCRIBE_METHOD);
     expect(sessions[0].params).toEqual({
       epicId: "epic-1",
       artifactId: "art-1",
+      seenPosition: 0,
+      restoreEpoch: null,
     });
     expect(store.isReady()).toBe(false);
 
@@ -259,7 +265,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("surfaces non-auto writeRefused, ignores auto writeRefused, and keeps deletions enabled while tooLarge", () => {
     const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const store = openStore(client);
     sessions[0].emit(
       baseSnapshotFrame({
         tooLarge: true,
@@ -309,7 +315,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("drops local mutations in viewer readOnly mode", () => {
     const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const store = openStore(client);
     sessions[0].emit(
       baseSnapshotFrame({
         tooLarge: false,
@@ -339,7 +345,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("publishes monotonic cursor/drag presence, filters out self, and clears on dispose", () => {
     const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const store = openStore(client);
     sessions[0].emit(reconnectSnapshot(false));
     const user = { name: "Ada", color: "#2244aa" };
     store.presence.publishCursor("p1", 10, 20, user);
@@ -438,232 +444,27 @@ describe("RecordsCanvasLayoutStore", () => {
     ]);
   });
 
-  it("drops a removed note on rebuild and only sends text after a held reconnect", () => {
+  it("takes no edits while the computer is away, and none after it answers read-only", () => {
     const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
-    const fresh = reconnectSnapshot(false);
-    if (fresh.kind !== "snapshot") throw new Error("Expected a snapshot");
-    sessions[0].emit(fresh);
-    sessions[0].emitStatus("reconnecting", "held");
-    store.setNoteText("n1", "removed while offline");
-    sessions[0].emitStatus("reconnecting", null);
-    sessions[0].emitStatus("open", null);
-    sessions[0].emit({ ...fresh, snapshot: { ...fresh.snapshot, notes: {} } });
-    expect(store.getSnapshot().layout.notes).toEqual({});
-    sessions[0].emit(fresh);
-    expect(sessions[0].sent).toEqual([]);
-
-    sessions[0].emitStatus("reconnecting", "held");
-    expect(store.getSnapshot().readOnly).toBe(true);
-    store.setNoteText("n1", "first held note");
-    store.setNoteText("n1", "latest held note");
-    store.renameBoard("a.html", "first held title");
-    store.renameBoard("a.html", "latest held title");
-
-    store.moveItems(
-      [{ boardPath: "a.html", x: 10, y: 20 }],
-      [{ noteId: "n1", x: 30, y: 40 }],
-    );
-    expect(
-      store.resizeBoard("a.html", { x: 0, y: 0, w: 320, h: 500 }, false),
-    ).toBe(false);
-    store.updateNote("n1", { color: "#112233" }, false);
-    store.addNote("n2", {
-      type: "sticky",
-      x: 0,
-      y: 0,
-      text: "blocked add",
-      page: "p1",
-    });
-    store.removeNotes(["n1"]);
-    expect(sessions[0].sent).toHaveLength(0);
-
-    sessions[0].emitStatus("open", "continued");
-    expect(store.getSnapshot().readOnly).toBe(false);
-    expect(sessions[0].sent).toHaveLength(2);
-    expect(sessions[0].sent).toEqual([
-      {
-        kind: "updateNote",
-        hasBinaryPayload: false,
-        noteId: "n1",
-        patch: { text: "latest held note" },
-        auto: false,
-      },
-      {
-        kind: "setBoardMetadata",
-        hasBinaryPayload: false,
-        boardPath: "a.html",
-        patch: { title: "latest held title" },
-      },
-    ]);
-
-    sessions[0].emitStatus("closed", null);
-    expect(store.getSnapshot().readOnly).toBe(true);
-    store.setNoteText("n1", "blocked after close");
-    store.renameBoard("a.html", "blocked after close");
-    expect(sessions[0].sent).toHaveLength(2);
-    store.dispose();
-  });
-
-  it.each([
-    { outcome: "continued", rebuild: false, readOnly: false },
-    { outcome: "continued as read-only", rebuild: false, readOnly: true },
-    { outcome: "rebuilt", rebuild: true, readOnly: false },
-  ])(
-    "blocks a late first snapshot until the host returns ($outcome)",
-    ({ rebuild, readOnly }) => {
-      let hostAttached = true;
-      const attachedListeners = new Set<() => void>();
-      const sendStreamFrame = vi.fn();
-      const stream = new LogicalStream({
-        streamId: 1,
-        method: CANVAS_SUBSCRIBE_METHOD,
-        paramsProvider: () => ({ epicId: "epic-1", artifactId: "art-1" }),
-        schemaVersion: { major: 1, minor: 0 },
-        requiredSchemaVersion: null,
-        qos: QosClass.INTERACTIVE,
-        port: {
-          sendStreamFrame,
-          closeStream: vi.fn(),
-          requestSessionReconnect: vi.fn(),
-          streamOutboundDebtBytes: () => 0,
-        },
-        hostAttachment: {
-          isHostAttached: () => hostAttached,
-          subscribeAttachmentChange: (listener) => {
-            attachedListeners.add(listener);
-            return () => {
-              attachedListeners.delete(listener);
-            };
-          },
-        },
-      });
-      const client: CanvasStreamClient = {
-        subscribe: () => stream,
-      };
-      const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
-
-      const setHostAttached = (attached: boolean): void => {
-        hostAttached = attached;
-        for (const listener of attachedListeners) listener();
-      };
-      setHostAttached(false);
-      stream.notifyHeld();
-      stream.deliverServerFrame(reconnectSnapshot(readOnly), null);
-      expect(store.isReady()).toBe(true);
-      expect(store.getSnapshot().readOnly).toBe(true);
-      store.renameBoard("a.html", "blocked while detached");
-      expect(sendStreamFrame).not.toHaveBeenCalled();
-
-      if (rebuild) stream.notifyStatus("reconnecting", null, null);
-      setHostAttached(true);
-      if (!rebuild) stream.notifyContinued();
-      if (rebuild) {
-        expect(store.getSnapshot().readOnly).toBe(true);
-        store.renameBoard("a.html", "blocked until a fresh snapshot");
-        expect(sendStreamFrame).not.toHaveBeenCalled();
-        stream.deliverServerFrame(reconnectSnapshot(false), null);
-      }
-      expect(store.getSnapshot().readOnly).toBe(readOnly);
-      store.renameBoard("a.html", "after the host returns");
-      expect(sendStreamFrame).toHaveBeenCalledTimes(readOnly ? 0 : 1);
-      store.dispose();
-      expect(attachedListeners.size).toBe(0);
-    },
-  );
-
-  it("keeps the latest note edit across a writable held straggler until continued open", () => {
-    const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const store = openStore(client);
     sessions[0].emit(reconnectSnapshot(false));
 
     sessions[0].emitStatus("reconnecting", "held");
     expect(store.getSnapshot().readOnly).toBe(true);
-    sessions[0].emit(reconnectSnapshot(false));
-    expect(store.getSnapshot().readOnly).toBe(true);
-
-    store.setNoteText("n1", "held note draft");
-    store.setNoteText("n1", "latest held note draft");
-    expect(sessions[0].sent).toHaveLength(0);
-
-    sessions[0].emitStatus("open", "continued");
-    expect(store.getSnapshot().readOnly).toBe(false);
-    expect(sessions[0].sent).toEqual([
-      {
-        kind: "updateNote",
-        hasBinaryPayload: false,
-        noteId: "n1",
-        patch: { text: "latest held note draft" },
-        auto: false,
-      },
-    ]);
-    store.dispose();
-  });
-
-  it("keeps a viewer straggler read-only after a held stream continues", () => {
-    const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
-    sessions[0].emit(reconnectSnapshot(false));
-
-    sessions[0].emitStatus("reconnecting", "held");
-    store.setNoteText("n1", "held draft before viewer snapshot");
-    store.renameBoard("a.html", "held title before viewer snapshot");
+    store.setNoteText("n1", "typed while away");
+    store.renameBoard("a.html", "typed while away");
     sessions[0].emit(reconnectSnapshot(true));
-    expect(store.getSnapshot().readOnly).toBe(true);
 
     sessions[0].emitStatus("open", "continued");
     expect(store.getSnapshot().readOnly).toBe(true);
     store.setNoteText("n1", "viewer cannot edit");
-    store.renameBoard("a.html", "viewer cannot rename");
     expect(sessions[0].sent).toHaveLength(0);
-    store.dispose();
-  });
-
-  it("flushes only the latest text after reset when the fresh snapshot arrives", () => {
-    const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
-    sessions[0].emit(reconnectSnapshot(false));
-
-    sessions[0].emitStatus("reconnecting", "held");
-    store.setNoteText("n1", "first draft before replacement");
-    store.renameBoard("a.html", "first title before replacement");
-    sessions[0].emitStatus("reconnecting", null);
-    sessions[0].emit(reconnectSnapshot(false));
-    expect(store.getSnapshot().readOnly).toBe(true);
-    expect(store.getSnapshot().layout.notes.n1.text).toBe(
-      "first draft before replacement",
-    );
-    expect(sessions[0].sent).toHaveLength(0);
-
-    sessions[0].emitStatus("open", null);
-    expect(store.getSnapshot().readOnly).toBe(true);
-    store.setNoteText("n1", "latest draft before fresh snapshot");
-    store.renameBoard("a.html", "latest title before fresh snapshot");
-    expect(sessions[0].sent).toHaveLength(0);
-
-    sessions[0].emit(reconnectSnapshot(false));
-    expect(store.getSnapshot().readOnly).toBe(false);
-    expect(sessions[0].sent).toEqual([
-      {
-        kind: "updateNote",
-        hasBinaryPayload: false,
-        noteId: "n1",
-        patch: { text: "latest draft before fresh snapshot" },
-        auto: false,
-      },
-      {
-        kind: "setBoardMetadata",
-        hasBinaryPayload: false,
-        boardPath: "a.html",
-        patch: { title: "latest title before fresh snapshot" },
-      },
-    ]);
     store.dispose();
   });
 
   it("preserves host readOnly when a stream reconnects", () => {
     const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const store = openStore(client);
     sessions[0].emit(
       baseSnapshotFrame({
         tooLarge: false,
@@ -686,7 +487,7 @@ describe("RecordsCanvasLayoutStore", () => {
 
   it("preserves back-to-back unconfirmed resizes and note text edits before the next snapshot, and caps drag presence items", () => {
     const { client, sessions } = createFakeStreamClient();
-    const store = new RecordsCanvasLayoutStore(client, "epic-1", "art-1");
+    const store = openStore(client);
     sessions[0].emit(
       baseSnapshotFrame({
         tooLarge: false,

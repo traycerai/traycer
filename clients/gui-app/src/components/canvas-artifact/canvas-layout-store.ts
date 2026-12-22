@@ -85,7 +85,6 @@ export interface CanvasLayoutStorePort {
   readonly getLatestLayout: () => CanvasLayoutSnapshot;
   readonly presence: CanvasRecordsPresencePort | null;
   readonly dismissWriteRefusal: () => void;
-  readonly discardPendingText?: () => void;
   readonly renameBoard: (boardPath: string, title: string) => void;
   readonly resizeBoard: (
     boardPath: string,

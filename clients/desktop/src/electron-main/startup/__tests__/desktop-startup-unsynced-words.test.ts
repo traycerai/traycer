@@ -1817,7 +1817,7 @@ it(
       ).toBe(true);
       expect(reviews).toMatchObject([{ snapshot: [] }]);
       expect(canvas.readOnly()).toBe(false);
-      canvas.editAndDetach(draft);
+      canvas.editAndDrop(draft);
       expect(canvas.visibleNote(draft)).toBeTruthy();
       expect(canvas.text()).toBe(draft);
       expect(canvas.sent).toHaveLength(0);
@@ -1847,7 +1847,6 @@ it(
       expect(canvas.visibleNote(draft)).toBeTruthy();
       expect(canvas.text()).toBe(draft);
       expect(canvas.closed).toBe(false);
-      expect(canvas.hostAttached).toBe(false);
       expect(canvas.sent).toHaveLength(0);
 
       // A new quit, this time with explicit discard. B already makes the
@@ -1887,7 +1886,7 @@ it(
       expect(canvas.sent).toMatchObject([
         { kind: "updateNote", noteId: "n1", patch: { text: draft } },
       ]);
-      canvas.echo(draft);
+      canvas.answer(draft);
       expect(canvas.text()).toBe(draft);
       expect(registry.getUnsyncedEdits()).toHaveLength(0);
       shell.quitStayedOpen = 0;

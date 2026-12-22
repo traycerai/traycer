@@ -1,8 +1,7 @@
 // A comment on a canvas tile whose task Traycer cloud holds. The REAL popover
 // over the REAL `useArtboardEdit`, with one real `HostClient` and a recording
 // transport: a comment on an element with an id saves to the pool, and one on
-// an element with no id needs an id written into its source first, which is a
-// computer's edit, so it says so and sends nothing.
+// an element with no id has the pool write an id into its source first.
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -34,6 +33,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
 import {
   BOARD_PATH,
@@ -62,18 +62,20 @@ const ARTIFACT_ID = "canvas-1";
 const TILE_ID = "tile-1";
 
 const mocks = vi.hoisted(() => ({
-  tileClient: null as HostClient<HostRpcRegistry> | null,
+  taskClient: null as HostClient<HostRpcRegistry> | null,
 }));
 
-// The tile's own client: the pool's requester, as on a cloud-served task.
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => mocks.tileClient,
+// The task's own client: the pool's requester, as on a cloud-served task.
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => mocks.taskClient,
 }));
 vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/providers/use-open-epic-handle")
   >()),
-  useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
+  useOpenEpicHandle: () => ({
+    store: createStore(() => ({ epicId: EPIC_ID, chats: {} })),
+  }),
 }));
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => null,
@@ -97,11 +99,14 @@ function storeDraft(overrides: Partial<AnchoredCommentDraft>): void {
     },
     quotedText: "",
     rect: { x: 10, y: 10, width: 100, height: 20 },
-    selection: quotedSelection("Hello big world", 6, 9, {
-      tid: "t",
-      tagName: "p",
-      marker: 0,
-    }),
+    selection: {
+      ...quotedSelection("Hello big world", 6, 9, {
+        tid: "t",
+        tagName: "p",
+        marker: 0,
+      }),
+      servedSha256: "a".repeat(64),
+    },
     retargeted: false,
     ...overrides,
   });
@@ -133,6 +138,7 @@ beforeEach(() => {
   mountTestSelectionAuthority({ hosts: [], readyComputers: [], pool: "ready" });
   recordNegotiatedHostManifest(POOL_HOST_ID, {
     "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
+    "epic.editArtboard": epicEditArtboardV10.schemaVersion,
   });
   const queryClient = new QueryClient();
   messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -146,6 +152,12 @@ beforeEach(() => {
       "epic.createCommentThread": () => {
         throw new Error("the pool was asked to save a thread");
       },
+      "epic.editArtboard": () => ({
+        ok: true,
+        tid: "written-id",
+        sha256After: "b".repeat(64),
+        splices: [],
+      }),
     },
   });
   const spine = new HostClient<HostRpcRegistry>({
@@ -168,7 +180,7 @@ beforeEach(() => {
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   poolClient = spine.createRequesterForHostId(POOL_HOST_ID);
-  mocks.tileClient = poolClient;
+  mocks.taskClient = poolClient;
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAuthStore
     .getState()
@@ -185,7 +197,7 @@ afterEach(() => {
   onClosed.mockReset();
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAuthStore.setState({ status: "signed-out" });
-  mocks.tileClient = null;
+  mocks.taskClient = null;
 });
 
 function sentMethods(): string[] {
@@ -208,7 +220,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
     }));
     onTestFinished(() => host.dispose());
     poolClient = host.requester;
-    mocks.tileClient = poolClient;
+    mocks.taskClient = poolClient;
     host.fates.push("dropped-ambiguous");
     const bridge = realBridge();
     onTestFinished(disposeBridges);
@@ -248,15 +260,26 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
     expect(threads).toBe(1);
   });
 
-  it("on an element with no id says a computer is needed, keeps the draft and sends nothing", async () => {
+  it("on an element with no id has the pool write one, then sends the thread to the pool on that id", async () => {
     storeDraft({});
     renderPopover();
 
-    await screen.findByTestId("comment-draft-computer-needed");
-
-    expect(sentMethods()).toEqual([]);
-    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
-    expect(onClosed).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(sentMethods()).toEqual([
+        "epic.editArtboard",
+        "epic.createCommentThread",
+      ]);
+    });
+    const [edit, thread] = messenger.calls.filter(
+      (call) => call.method !== "epic.listCollaborators",
+    );
+    expect(edit.params).toMatchObject({ edit: { kind: "insert-tid-only" } });
+    expect(thread.params).toMatchObject({
+      anchor: { kind: "element", elementId: "written-id" },
+    });
+    for (const call of [edit, thread])
+      expect(call.authority.endpoint.hostId).toBe(POOL_HOST_ID);
+    expect(screen.queryByTestId("comment-draft-computer-needed")).toBeNull();
   });
 
   it("on an element with an id sends the thread to the pool", async () => {
