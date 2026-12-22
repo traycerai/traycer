@@ -2150,6 +2150,27 @@ export const epicContinueSubagentV10 = defineRpcContract({
   responseSchema: continueSubagentResponseSchema,
 });
 
+// `epic.continueSubagent@1.1` adds Antigravity CLI subagents (forked first so
+// the original child session is never modified) with the same wire request and
+// response schemas as 1.0. Clients gate the control on @1.1 for Antigravity
+// cards so a 1.0 host is never asked to continue one.
+export const epicContinueSubagentV11 = defineRpcContract({
+  method: "epic.continueSubagent",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: continueSubagentRequestSchema,
+  responseSchema: continueSubagentResponseSchema,
+});
+
+export const epicContinueSubagentUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicContinueSubagentV10,
+  typeof epicContinueSubagentV11
+>({
+  from: epicContinueSubagentV10.schemaVersion,
+  to: epicContinueSubagentV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export {
   epicSubscribeV10,
   epicSubscribeV11,

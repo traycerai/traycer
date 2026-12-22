@@ -919,6 +919,8 @@ import {
   epicCreateChatV12,
   epicCreateChatV13,
   epicContinueSubagentV10,
+  epicContinueSubagentV11,
+  epicContinueSubagentUpgradeV10ToV11,
   epicCreateCommentThreadV10,
   epicCreateCommentThreadV11,
   epicCreateCommentThreadV12,
@@ -10144,11 +10146,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   },
   "epic.continueSubagent": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicContinueSubagentV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicContinueSubagentV11,
+          upgradeFromPreviousVersion: epicContinueSubagentUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
