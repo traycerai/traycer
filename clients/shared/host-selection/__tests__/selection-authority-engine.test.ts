@@ -9111,7 +9111,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     authority.dispose();
   });
 
-  it("keeps unscoped local-ws sockets from making a draining old host ready when ensure returns ok before /rpc closes", async () => {
+  it("re-schedules local ensure across 30 s holds when an ok lands while the stopping host is still draining, then settles without promoting unscoped local-ws sockets", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
@@ -9160,9 +9160,35 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
     expect(ensure.calls.count).toBe(2);
 
-    // Shutdown-drain window (~500 ms): ensure probes the draining old host and returns ok,
-    // and another unscoped /rpc socket opens before rpcHandle.close() finishes.
+    // Shutdown-drain window (~400 ms): ensure probes the draining old host and returns ok.
+    // It must NOT clear finalStop or stop retrying; it paces one recheck after the 30 s hold.
     clock.advance(400);
+    await ensure.resolve(true);
+    expect(ensure.calls.count).toBe(2);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+    expect(serving(authority)).toEqual({ kind: "pool" });
+
+    // Old host finishes closing at +200 ms; across two 30 s holds while gone, exactly one ensure fires per hold.
+    clock.advance(200);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "local-ws:rpc-1", "lost", clock.now()),
+    );
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS - 200);
+    expect(ensure.calls.count).toBe(3);
+    await ensure.resolveDeferred();
+    expect(ensure.calls.count).toBe(3);
+
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    expect(ensure.calls.count).toBe(4);
+    await ensure.resolveDeferred();
+    expect(ensure.calls.count).toBe(4);
+
+    // Host is back when the next 30 s hold expires (> 90 s after final-stop): ensure returns ok and settles,
+    // while an unscoped /rpc socket opened before OPEN_ACK still cannot promote the lease to ready.
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    expect(ensure.calls.count).toBe(5);
     await ensure.resolve(true);
     engine.ingestEvidence("window", window, {
       kind: "session",
@@ -9172,17 +9198,20 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
       transportKind: "local-ws",
       at: clock.now(),
     });
-
-    // Lease moves out of dead without looping, and never becomes ready on unscoped /rpc sockets.
-    expect(ensure.calls.count).toBe(2);
+    expect(ensure.calls.count).toBe(5);
     expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
     expect(serving(authority)).toEqual({ kind: "pool" });
+
+    // Advancing another full hold fires no further ensure once settled.
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    expect(ensure.calls.count).toBe(5);
 
     // Only an authenticated replacement OPEN_ACK lifts the fence and restores readiness.
     establish(authority, window, "L", "instance-2");
     expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
     clock.advance(RETURN_TO_TARGET_STABILITY_MS);
     expect(serving(authority)).toEqual(OWN);
+    expect(ensure.calls.count).toBe(5);
 
     authority.dispose();
   });
