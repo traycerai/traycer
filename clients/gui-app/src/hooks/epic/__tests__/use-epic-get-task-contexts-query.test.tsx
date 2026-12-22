@@ -269,35 +269,62 @@ describe("useEpicGetTaskContexts", () => {
     useAuthStore.getState().setSignedOut();
   });
 
-  it("marks a task in a context-only host answer as pending first sync", async () => {
-    request.mockImplementationOnce(() =>
-      Promise.resolve({
-        tasks: {
-          "epic-context-only": {
-            status: "found",
-            task: listTaskLight("epic-context-only", "Context only"),
-          },
-        },
+  it.each([
+    {
+      host: "a @1.7 host, as pending first sync with its owner answered",
+      siblings: {
+        ownerEnvironmentIdByTaskId: {},
         syncPendingTaskIds: ["epic-context-only"],
-      }),
-    );
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const { result } = renderHook(
-      () =>
-        useEpicGetTaskContexts(["epic-context-only"], USER_ID, {
-          enabled: true,
+      },
+      syncPending: true,
+      ownerAnswered: true,
+    },
+    {
+      host: "a @1.6 host, with its owner answered and nothing about sync",
+      siblings: { ownerEnvironmentIdByTaskId: {} },
+      syncPending: undefined,
+      ownerAnswered: true,
+    },
+    {
+      host: "a @1.5 host, with neither",
+      siblings: {},
+      syncPending: undefined,
+      ownerAnswered: false,
+    },
+  ])(
+    "reads a context-only task from $host",
+    async ({ siblings, syncPending, ownerAnswered }) => {
+      const taskId = "epic-context-only";
+      request.mockImplementationOnce(() =>
+        Promise.resolve({
+          tasks: {
+            [taskId]: {
+              status: "found",
+              task: listTaskLight(taskId, "Context only"),
+            },
+          },
+          ...siblings,
         }),
-      { wrapper: makeWrapper(queryClient) },
-    );
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { result } = renderHook(
+        () => useEpicGetTaskContexts([taskId], USER_ID, { enabled: true }),
+        { wrapper: makeWrapper(queryClient) },
+      );
 
-    await waitFor(() => {
-      expect(
-        result.current.tasksById.get("epic-context-only")?.syncPending,
-      ).toBe(true);
-    });
-  });
+      await waitFor(() => {
+        expect(result.current.tasksById.has(taskId)).toBe(true);
+      });
+      expect(result.current.tasksById.get(taskId)?.syncPending).toBe(
+        syncPending,
+      );
+      expect(result.current.ownerEnvironmentAnsweredTaskIds.has(taskId)).toBe(
+        ownerAnswered,
+      );
+    },
+  );
 
   it("reuses a completed batch across a remount inside the stale window", async () => {
     // History remounts whenever the route is revisited. With the default zero

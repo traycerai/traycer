@@ -976,39 +976,13 @@ export function useCloudEpicTasksQueryForClient(
         ) ?? queryData;
       if (firstPage === undefined) return null;
       return collectPageTasks([
-<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
-        projectHistoryPage(
-          queryClient.getQueryData<ListTasksResponse>(
-            cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
-          ) ?? queryData,
-          {
-            hostId,
-            request: effectiveRequest,
-            ...local,
-            userId,
-            cursorPage: false,
-          },
-        ),
-||||||| 42ef7bc4c3
-        projectHistoryPage(
-          queryClient.getQueryData<ListTasksResponse>(
-            cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
-          ) ?? queryData,
-          {
-            hostId,
-            request: effectiveRequest,
-            ...local,
-            cursorPage: false,
-          },
-        ),
-=======
         projectHistoryPage(firstPage, {
           hostId,
           request: effectiveRequest,
           ...local,
+          userId,
           cursorPage: false,
         }),
->>>>>>> refs/private/keeper/main2
         ...(
           useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity] ?? []
         ).map((page) =>

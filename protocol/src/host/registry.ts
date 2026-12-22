@@ -956,7 +956,9 @@ import {
   epicFinishArtifactImageV10,
   epicGetTaskContextsV15,
   epicGetTaskContextsV16,
+  epicGetTaskContextsV17,
   epicGetTaskContextsUpgradeV15ToV16,
+  epicGetTaskContextsUpgradeV16ToV17,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -9665,7 +9667,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   // E_HOST_UNSUPPORTED for this call only and degrade to cache-only titles.
   "epic.getTaskContexts": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         5: {
           contract: epicGetTaskContextsV15,
@@ -9674,6 +9676,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         6: {
           contract: epicGetTaskContextsV16,
           upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV15ToV16,
+        },
+        7: {
+          contract: epicGetTaskContextsV17,
+          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},

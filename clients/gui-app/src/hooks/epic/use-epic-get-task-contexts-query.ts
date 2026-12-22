@@ -225,25 +225,15 @@ function combineTaskContextResults(
     // A row is attributed to the requester's own host, so only a known host
     // lists one.
     if (hostId !== null) {
-<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
       const pending = new Set(result.data.syncPendingTaskIds);
-||||||| 42ef7bc4c3
-=======
       const answeredOwner =
         result.data.ownerEnvironmentIdByTaskId !== undefined;
->>>>>>> refs/private/keeper/main2
       for (const [taskId, task] of foundTaskContextRows(result.data)) {
-<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
         tasksById.set(
           taskId,
           withHistorySyncPending(withHistoryRowPeer(task, hostId), pending),
         );
-||||||| 42ef7bc4c3
-        tasksById.set(taskId, withHistoryRowPeer(task, hostId));
-=======
-        tasksById.set(taskId, withHistoryRowPeer(task, hostId));
         if (answeredOwner) ownerEnvironmentAnsweredTaskIds.add(taskId);
->>>>>>> refs/private/keeper/main2
       }
     }
     addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });

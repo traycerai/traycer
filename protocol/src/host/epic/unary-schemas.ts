@@ -1648,14 +1648,8 @@ export function isConfirmedAbsentTaskContext(
   return result?.status === "confirmed-absent";
 }
 
-<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
-export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
-||||||| 42ef7bc4c3
-export const getTaskContextsResponseSchema = lazySchema(() =>
-=======
 /** Frozen `@1.5` response schema for `epic.getTaskContexts` (pre-`ownerEnvironmentIdByTaskId`). */
 export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
->>>>>>> refs/private/keeper/main2
   z.object({
     tasks: z.record(z.string(), taskContextResolutionSchema),
     /**
@@ -1681,16 +1675,9 @@ export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
     taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
   }),
 );
-<<<<<<< b58a1fea8a57f4c7b9a74d610af157793d29aba9
-export const getTaskContextsResponseSchema = lazySchema(() =>
-  getTaskContextsResponseSchemaPre16.extend({
-    syncPendingTaskIds: z.array(z.string()).optional(),
-  }),
-);
-||||||| 42ef7bc4c3
-=======
 
-export const getTaskContextsResponseSchema = lazySchema(() =>
+/** Frozen `@1.6` response schema for `epic.getTaskContexts` (pre-`syncPendingTaskIds`). */
+export const getTaskContextsResponseSchemaPre17 = lazySchema(() =>
   z.object({
     tasks: z.record(z.string(), taskContextResolutionSchema),
     localHomedTaskIds: z.array(z.string()).optional(),
@@ -1707,7 +1694,12 @@ export const getTaskContextsResponseSchema = lazySchema(() =>
     ownerEnvironmentIdByTaskId: z.record(z.string(), z.string()).optional(),
   }),
 );
->>>>>>> refs/private/keeper/main2
+
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  getTaskContextsResponseSchemaPre17.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
+  }),
+);
 export type GetTaskContextsResponse = z.infer<
   typeof getTaskContextsResponseSchema
 >;
