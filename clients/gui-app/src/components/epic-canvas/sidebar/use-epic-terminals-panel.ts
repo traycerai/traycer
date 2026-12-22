@@ -283,17 +283,31 @@ export function useEpicTerminalRows(epicId: string): EpicTerminalRowsRead {
 export function useEpicTerminalRowOpen(
   epicId: string,
 ): (row: TerminalSidebarSessionRow) => EpicTerminalRef | null {
-  const resolveOwnerClient = useResolvePlainTerminalOwnerHostClient();
   const directory = useHostDirectory();
-  const taskHomeFor = useTaskHomeDirectoryFor(epicId);
+  const rowTile = useEpicTerminalRowTile(epicId);
   return useCallback(
     (row: TerminalSidebarSessionRow): EpicTerminalRef | null => {
-      if (row.durable && resolveOwnerClient(row.hostId) === null) {
+      const tile = rowTile(row);
+      if (tile === null) {
         toast(
           `Can't open this terminal right now: ${hostNameFromLabel(directory.findById(row.hostId)?.label ?? null, row.hostId)} isn't reachable. Try again when it's back online.`,
         );
-        return null;
       }
+      return tile;
+    },
+    [directory, rowTile],
+  );
+}
+
+/** {@link useEpicTerminalRowOpen}, saying nothing where there is no ref. */
+export function useEpicTerminalRowTile(
+  epicId: string,
+): (row: TerminalSidebarSessionRow) => EpicTerminalRef | null {
+  const resolveOwnerClient = useResolvePlainTerminalOwnerHostClient();
+  const taskHomeFor = useTaskHomeDirectoryFor(epicId);
+  return useCallback(
+    (row: TerminalSidebarSessionRow): EpicTerminalRef | null => {
+      if (row.durable && resolveOwnerClient(row.hostId) === null) return null;
       return makeListedEpicTerminalRef({
         session: row.session,
         hostId: row.hostId,
@@ -302,7 +316,7 @@ export function useEpicTerminalRowOpen(
         taskHome: taskHomeFor(row.hostId),
       });
     },
-    [directory, resolveOwnerClient, taskHomeFor],
+    [resolveOwnerClient, taskHomeFor],
   );
 }
 

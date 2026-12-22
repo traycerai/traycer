@@ -16,7 +16,6 @@ import type {
   ChatSearchPageError,
 } from "@/hooks/chats/use-chat-search-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TaskBotSummary } from "./task-bots-model";
@@ -26,12 +25,11 @@ import {
   type TaskSearchMessageSource,
   type TaskSearchResults,
 } from "./task-bots-search-model";
-import { useOpenTaskChatRows } from "./use-task-bots";
+import { useOpenTaskChatRows, useOpenTaskHoldings } from "./use-task-bots";
 import {
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
 } from "./use-teammate-task-bots";
-import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The message half of the search: the one answer the panel asks for. */
 export type TaskBotsMessageSearch =
@@ -115,9 +113,8 @@ export function useTaskBotsSearch(input: {
     roleFilter: conversation.roleFilter,
   });
   const chats = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  const { artifacts, deletedArtifacts, uncheckedChatIds } =
+    useOpenTaskHoldings();
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const ownMatches = readyMatches(ownWords.status);

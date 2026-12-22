@@ -246,10 +246,6 @@ const UNVERIFIED_NO_GATE_FOUND: Readonly<Record<string, string>> = {
     "hooks/notifications/use-notification-mark-entity-read-mutation.ts:25 and stores/notifications/merged-notifications.ts:988 - no gate found",
   "providers.consumeRateLimitResetCredit":
     "hooks/providers/use-consume-rate-limit-reset-credit-mutation.ts:52 - no gate found",
-  "providers.fallbackPolicy.reset":
-    "hooks/providers/use-fallback-policy-reset-mutation.ts:69 - no gate found",
-  "providers.fallbackPolicy.restoreTierGroups":
-    "hooks/providers/use-fallback-policy-restore-tier-groups-mutation.ts:44 - no gate found",
   "providers.fallbackPolicy.set":
     "hooks/providers/use-fallback-policy-set-mutation.ts:42 - no gate found",
   "providers.submitLoginCode":

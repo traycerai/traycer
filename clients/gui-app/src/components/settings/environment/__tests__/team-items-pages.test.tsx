@@ -16,8 +16,10 @@ import { EnvironmentProviderSource } from "@/components/settings/environment/env
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
+import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -283,6 +285,36 @@ describe("Environment page subtitles", () => {
       expect(headerCount - descriptionCount).toBe(1);
     },
   );
+});
+
+describe("A team's Model routing for somebody who can't change it", () => {
+  it.each([
+    ["a phone, where no sidebar says it", true],
+    ["a desktop, beside the sidebar that says it", false],
+  ])("on %s", async (_name, phone) => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    setPhoneLayoutOnly(phone);
+    const harness = mountTeamPage(poolSource("viewer"), {
+      "environment.configuration.items": () => ({ items: [] }),
+    });
+    render(
+      <TooltipProvider>
+        <FallbackSettingsPanel />
+      </TooltipProvider>,
+      { wrapper: harness.Wrapper },
+    );
+
+    expect(
+      await screen.findByRole("switch", { name: "Model routing" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      screen.queryByText(
+        "This is set for your whole team. You can look at it, but not change it.",
+      ) !== null,
+    ).toBe(phone);
+  });
 });
 
 describe("A cloud page's failed read", () => {

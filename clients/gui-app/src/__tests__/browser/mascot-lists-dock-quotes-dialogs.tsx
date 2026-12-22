@@ -785,6 +785,7 @@ function QuoteStrips(): ReactNode {
     <CourierChatScopeContext value={COURIER_SCOPE}>
       <Item name="block">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author={BOT_TITLE}
           text="the bot's line"
@@ -793,6 +794,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="sent-text">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author={BOT_TITLE}
           text="the bot's sent line"
@@ -806,6 +808,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="message">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author="Viewer"
           text="a person's line"
@@ -814,6 +817,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="null-target">
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author="Viewer"
           text="a line with no target"
@@ -822,6 +826,7 @@ function QuoteStrips(): ReactNode {
       </Item>
       <Item name="bot-side">
         <CourierQuoteStrip
+          findUnitId={null}
           side="bot"
           author={BOT_TITLE}
           text="the bot's own bubble quote"

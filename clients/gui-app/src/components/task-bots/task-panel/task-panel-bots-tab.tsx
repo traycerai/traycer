@@ -1,3 +1,5 @@
+import { ThreadMovePending } from "./inline-thread-move";
+import { useThreadDrop } from "./use-thread-drop";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
@@ -25,7 +27,9 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import { useMutation, type Mutation } from "@tanstack/react-query";
 import type {
@@ -133,6 +137,7 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import type {
   ArchivedTaskBot,
@@ -188,7 +193,10 @@ import {
   taskChatIdentity,
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
-import { TaskBotsSearchingContext } from "./task-rail-context";
+import {
+  TaskBotsSearchDraftContext,
+  TaskBotsSearchingContext,
+} from "./task-rail-context";
 import {
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
@@ -260,7 +268,7 @@ interface TaskPanelBotsTabProps {
 }
 
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useSearchText(props.epicId);
   useReportSearching(query.trim().length > 0);
   // A reveal lands on a list row, so it clears any query hiding that row.
   const tabId = useEpicViewTabId() ?? "";
@@ -317,6 +325,25 @@ function TaskBotsOrderSyncNote(props: { readonly epicId: string }): ReactNode {
   if (pending !== "retrying" && pending !== "authentication-required")
     return null;
   return <BotOrderSyncNote status={pending} />;
+}
+
+/**
+ * The search box's text. Until the task's session is open it is also held
+ * above the panel, so the panel drawn in its place as the session opens starts
+ * from it. Leaving the panel drops what is held along with the box.
+ */
+function useSearchText(
+  epicId: string,
+): readonly [string, Dispatch<SetStateAction<string>>] {
+  const draft = use(TaskBotsSearchDraftContext);
+  const sessionOpen = useMaybeOpenEpicHandle() !== null;
+  const [text, setText] = useState(() => draft?.read(epicId) ?? "");
+  useEffect(() => {
+    if (draft === null || sessionOpen) return;
+    draft.write(epicId, text);
+    return () => draft.write(epicId, "");
+  }, [draft, epicId, sessionOpen, text]);
+  return [text, setText];
 }
 
 /** Reports whether search results replace the list in the column header. */
@@ -557,7 +584,14 @@ function TaskBotsList(
       };
     });
   }, [bots, isSetAside, props.bots]);
+  const threadDrop = useThreadDrop({
+    epicId,
+    tabId,
+    rows: live.focusChats,
+    isSetAside,
+  });
   const target = useBotOrderDropTarget({
+    threadDrop,
     epicId,
     tabId,
     listId,
@@ -608,6 +642,7 @@ function TaskBotsList(
       {filter === null && hidden.length > 0 && (
         <HiddenChatAttention hidden={hidden} />
       )}
+      {threadDrop.pending ? <ThreadMovePending /> : null}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>

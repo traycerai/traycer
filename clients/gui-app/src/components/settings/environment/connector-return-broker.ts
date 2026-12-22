@@ -595,6 +595,8 @@ class Connection {
   private epoch = 0;
   private cancelling = false;
   private cancelOnly = false;
+  /** Why the app, not the person, cancelled this attempt. */
+  private withdrawn: string | null = null;
   private retirement: number | undefined;
   private queuedReceipt: string | null = null;
   private claimingReceipt: string | null = null;
@@ -792,9 +794,8 @@ class Connection {
     readonly admission: ConnectorReturnAdmission;
     readonly selection: ConnectorReturnSelection;
     readonly current: () => boolean;
-    readonly epoch: number;
-  }): Promise<{ attempt: Attempt; expiresAtMs: number } | null> {
-    const { admission, selection, current, epoch } = input;
+  }): Promise<{ attempt: Attempt; expiresAtMs: number }> {
+    const { admission, selection, current } = input;
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     const { provider, environmentId } = admission;
     const verifier = generateCodeVerifier();
@@ -813,15 +814,9 @@ class Connection {
     };
     this.retain(attempt);
     await this.app.store.save(this.app.scope, { ...attempt });
-    if (!current()) {
-      if (this.live() && epoch === this.epoch) this.remove();
-      return null;
-    }
+    if (!current()) throw new SetupRefusal("revision_conflict", null);
     publish();
-    if (!current()) {
-      if (this.live() && epoch === this.epoch) this.remove();
-      return null;
-    }
+    if (!current()) throw new SetupRefusal("revision_conflict", null);
     const draft = await prepareConnectorReturn(admission, {
       attemptId,
       challenge,
@@ -851,16 +846,16 @@ class Connection {
       if (!admitted) return;
       const { admission } = admitted;
       selection = admitted.selection;
-      const prepared = await this.prepareStart({
+      const { attempt, expiresAtMs } = await this.prepareStart({
         admission,
         selection,
         current,
-        epoch,
       });
-      if (!prepared) return;
-      const { attempt, expiresAtMs } = prepared;
       if (!current() || expiresAtMs <= Date.now()) {
-        if (owned()) this.cancel();
+        if (owned())
+          this.withdraw(
+            current() ? "connector_state_expired" : "revision_conflict",
+          );
         return;
       }
       starting = true;
@@ -870,7 +865,7 @@ class Connection {
       });
       if (!owned()) return;
       if (!current() && answer.result.kind === "authorize") {
-        this.cancel();
+        this.withdraw("revision_conflict");
         return;
       }
       await this.accept(attempt, answer, "start");
@@ -1056,7 +1051,7 @@ class Connection {
       this.cancelling = false;
       if (result.kind === "waiting" && attempt.phaseId === null) {
         if (!cancelled && !this.cancelOnly) {
-          this.cancel();
+          this.withdraw("invalid");
           return "stop";
         }
         this.cancelOnly = true;
@@ -1106,7 +1101,7 @@ class Connection {
   ): Promise<void> {
     const { expiresAtMs, phaseId } = envelope;
     if (expiresAtMs <= Date.now()) {
-      this.cancel();
+      this.withdraw("connector_state_expired");
       return;
     }
     const epoch = this.epoch;
@@ -1193,6 +1188,10 @@ class Connection {
         await this.verifyGithub(attempt, result);
         return;
       }
+    }
+    if (result.kind === "cancelled" && this.withdrawn !== null) {
+      this.fail(this.withdrawn, null);
+      return;
     }
     await this.applyResult(attempt, envelope, source, samePhase);
   }
@@ -1306,6 +1305,7 @@ class Connection {
     if (!this.live() || this.cancelling || this.view.state.kind === "rereading")
       return;
     const attempt = this.attempt;
+    this.withdrawn = null;
     this.cancelling = true;
     this.claimingReceipt = null;
     this.epoch++;
@@ -1326,6 +1326,13 @@ class Connection {
         await this.reconcile(attempt);
       }
     });
+  }
+
+  /** Cancels on the server, then says why. A closed page or card is told nothing. */
+  private withdraw(code: string): void {
+    const explain = !this.cancelling && this.press.lifetime();
+    this.cancel();
+    if (explain) this.withdrawn = code;
   }
 
   private drainReceipt(): void {

@@ -58,6 +58,7 @@ import { normalizeSearchableText } from "@/lib/find-engine/searchable-text";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { isThinkingShown } from "@/stores/layout/layout-store";
+import type { DrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import type {
   ActivityGroupModel,
   ChatActivityTimelineItem,
@@ -139,6 +140,12 @@ interface ChatFindRendering {
    * carrying a part key there would send a hit to a row the list never built.
    */
   readonly splitLongTurns: boolean;
+  /**
+   * How a person's reply is drawn where its quote is a strip of the author and
+   * one line (`useDrawnReplyQuoteReader`); `null` where a quote is drawn whole
+   * in the message.
+   */
+  readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
 }
 
 const NO_PART_CUTS: readonly string[] = [];
@@ -197,6 +204,11 @@ export function markdownToChatSearchText(markdown: string): string {
 
 export function chatFindMessageContentUnitId(messageId: string): string {
   return `message:${messageId}:content`;
+}
+
+/** The strip of a reply's quote, above the message's own content. */
+export function chatFindReplyQuoteUnitId(messageId: string): string {
+  return `message:${messageId}:reply-quote`;
 }
 
 export function chatFindSegmentUnitId(segmentId: string): string {
@@ -370,6 +382,14 @@ function chatFindUnitsForMessage(
     return segmentSearchUnits(specialSegment, tileInstanceId, []);
   }
 
+  return personMessageSearchUnits(message, rendering);
+}
+
+/** A message drawn by `UserMessageBody` as its content, and a reply's quote above it. */
+function personMessageSearchUnits(
+  message: ChatMessageModel,
+  rendering: ChatFindRendering,
+): ReadonlyArray<ChatFindUnit> {
   // Every other user/system message renders its whole body as ONE anchor
   // (message:{id}:content) via UserMessageBody - never per-segment anchors. Its
   // `text` segments mirror that content, so also projecting them would
@@ -378,11 +398,21 @@ function chatFindUnitsForMessage(
   // The DISPLAY projection, not the clipboard one: find has to index the text
   // the DOM actually paints, or a `$`-written chip is unfindable by what it
   // reads as and findable by a `/name` the highlighter cannot locate.
+  // A reply's quote is drawn apart, one line of it: the rest of what it quotes
+  // is on screen only at the message it answers.
+  const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
+  const content = replyQuote?.rest ?? message.structuredContent;
   const contentText =
-    message.structuredContent === null
-      ? message.content
-      : composerDisplayPlainText(message.structuredContent);
+    content === null ? message.content : composerDisplayPlainText(content);
   return compactUnits([
+    replyQuote === null
+      ? null
+      : chatFindUnit({
+          unitId: chatFindReplyQuoteUnitId(message.id),
+          // On two lines, as the strip draws them: no match spans both.
+          text: [replyQuote.author, replyQuote.line].join("\n"),
+          owningChain: [],
+        }),
     chatFindUnit({
       unitId: chatFindMessageContentUnitId(message.id),
       text: contentText,

@@ -46,6 +46,7 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import { requestSimulatorConnect } from "@/lib/simulator-view/simulator-connect-requests";
 import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
@@ -173,11 +174,13 @@ export function sourceToTileRef(
     );
   }
   if (source.kind === TERMINAL_TILE_DND_TYPE) return source.tile;
-  if (source.kind === BROWSER_TILE_DND_TYPE) return source.tile;
   if (source.kind === SIMULATOR_TILE_DND_TYPE) return source.tile;
   // A control carries one ref for as long as it is mounted, and its next drop
-  // may open in another header tab, so a diff's and a file's instance id is
-  // fresh per call (constraint C2).
+  // may open in another header tab, so a browser's, a diff's and a file's
+  // instance id is fresh per call (constraint C2).
+  if (source.kind === BROWSER_TILE_DND_TYPE) {
+    return { ...source.tile, instanceId: uuidv4() };
+  }
   if (source.kind === DIFF_TILE_DND_TYPE) {
     return { ...source.tile, instanceId: uuidv4() };
   }
@@ -687,7 +690,7 @@ export function commitResolvedCanvasDrop(
     );
     if (placed) {
       requestConnectForDroppedSimulator(drop.source);
-      revealDroppedFileLine(drop.source, drop.source.viewTabId);
+      goToDroppedPlace(drop.source, tile, drop.source.viewTabId);
     }
     return placed;
   }
@@ -733,23 +736,37 @@ export function commitHeaderStripDrop(
   if (tabId === null) return null;
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
-  revealDroppedFileLine(source, tabId);
+  goToDroppedPlace(source, tile, tabId);
   return { epicId: source.epicId, tabId };
 }
 
 /**
- * A dropped link to a line of a file scrolls to that line, as its click does.
- * Only in a tile the drop opened: a drop on a pane that has just closed opens
- * none, and the file would jump to the line whenever it was next opened.
+ * A dropped link to a line of a file, or name of a chat whose click goes to a
+ * message in it, goes there, as its click does. Only in the tile the drop
+ * opened: a drop on a pane that has just closed opens none, and a chat's
+ * published copy takes no jump, so either would go there whenever it was next
+ * opened; and another tab showing the same chat would take the jump first.
  */
-function revealDroppedFileLine(
+function goToDroppedPlace(
   source: EpicCanvasDragSourceData,
+  tile: EpicCanvasTileRef,
   viewTabId: string,
 ): void {
-  if (source.kind !== WORKSPACE_FILE_DND_TYPE || !source.reveal) return;
-  if (findOpenTileInTab(viewTabId, source.ref) === null) return;
-  const { line, col } = source.reveal;
-  setWorkspaceFileRevealTarget(viewTabId, source.ref.id, line, col);
+  const open = findOpenTileInTab(viewTabId, tile);
+  if (open === null) return;
+  if (source.kind === WORKSPACE_FILE_DND_TYPE && source.reveal) {
+    const { line, col } = source.reveal;
+    setWorkspaceFileRevealTarget(viewTabId, tile.id, line, col);
+  }
+  if (
+    source.kind === SIDEBAR_NODE_DND_TYPE &&
+    source.jump &&
+    tile.type === "chat"
+  ) {
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileJump(tile.hostId, tile.id, open.instanceId, source.jump);
+  }
 }
 
 /**

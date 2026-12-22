@@ -33,6 +33,7 @@ import {
   sameReaderAnchorPlacements,
   type SavedCourierAnchorBodyInset,
 } from "@/components/chat/chat-reader-anchor";
+import { useDrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
 import {
@@ -110,7 +111,10 @@ import {
 } from "@/components/chat/chat-find-index";
 import { ChatFindIndexSource } from "@/components/chat/chat-find-index-source";
 import { ChatFindIndexReadSource } from "@/components/chat/chat-find-index-read-source";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  useChatTranscriptJumpStore,
+  type BotChatView,
+} from "@/stores/chats/chat-transcript-jump-store";
 import {
   CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
   chatBlockCenteredScrollTop,
@@ -275,6 +279,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
+  botChatView,
   useCourierJudgingApprovals,
   useCourierOldHistory,
   useCourierSkin,
@@ -768,10 +773,10 @@ export type ChatMessageScrollRequest =
       readonly requestId: number;
       /**
        * Scroll visibly to the row while motion is on, rather than landing in
-       * one frame (`QUOTE_GLIDE_NEAR_VIEWPORTS`). Only the conversation view
-       * takes it: another view of the chat drops it.
+       * one frame (`QUOTE_GLIDE_NEAR_VIEWPORTS`). Holds the view of the bot's
+       * chat it was asked for in: the other view drops it.
        */
-      readonly glide?: true;
+      readonly glide?: BotChatView;
     }
   | {
       readonly kind: "end";
@@ -949,16 +954,20 @@ function sideOf(offset: number): 1 | -1 {
 
 /** Whether a scroll request is a reply quote's (`ChatMessageScrollRequest`). */
 function isQuoteGlide(request: ChatMessageScrollRequest): boolean {
-  return request.kind === "message" && request.glide === true;
+  return request.kind === "message" && request.glide !== undefined;
 }
 
-/** Whether a reply quote's request reached a view other than the
- *  conversation it was pressed in (`courierSkin` false). */
+/** Whether a reply quote's request reached a view of the chat other than the
+ *  one it was pressed in. */
 function quoteGlideOutsideItsView(
   request: ChatMessageScrollRequest,
-  courierSkin: boolean,
+  view: BotChatView,
 ): boolean {
-  return !courierSkin && isQuoteGlide(request);
+  return (
+    request.kind === "message" &&
+    request.glide !== undefined &&
+    request.glide !== view
+  );
 }
 
 /** A landing's glide fields from its request. */
@@ -2485,7 +2494,7 @@ function observeManualFallbackAction({
   hold,
   chatKind,
 }: ManualObservation): ManualFallbackAnnouncementObservation {
-  const { labelFor, modelLabelFor, modelCatalogueSettledFor } = resolvers;
+  const { modelCatalogueSettledFor } = resolvers;
   // Every exit that is not a hold clears the hold. A held record outliving the
   // event it names is not merely stale: the deadline below is woken by a timer
   // armed from this field, so a record with nothing left to announce would
@@ -2535,7 +2544,7 @@ function observeManualFallbackAction({
           manual.sequence,
         ]),
         text: `Switched this ${chatNoun(chatKind)} to ${fallbackDestinationSentence(
-          fallbackDestinationOfTuple(target, labelFor, modelLabelFor),
+          fallbackDestinationOfTuple(target, resolvers),
           true,
         )}.`,
       },
@@ -2874,12 +2883,15 @@ function ChatFallbackAnnouncementSource(
   // `settledFor` beside the resolver, because this surface is the one that
   // cannot take back a name it has already spoken - see its use in
   // `observeState` below.
-  const { labelFor: modelLabelFor, settledFor: modelCatalogueSettledFor } =
-    useFallbackModelCatalogues(
-      client,
-      catalogueSubjects,
-      props.visible && announcing,
-    );
+  const {
+    labelFor: modelLabelFor,
+    effortLabelFor,
+    settledFor: modelCatalogueSettledFor,
+  } = useFallbackModelCatalogues(
+    client,
+    catalogueSubjects,
+    props.visible && announcing,
+  );
   const observerRef = useRef<FallbackAnnouncementObserver | null>(null);
   const lastManualSequence = useRef(0);
   const lastUnattendedSequence = useRef(0);
@@ -2898,13 +2910,13 @@ function ChatFallbackAnnouncementSource(
     const observer = observerRef.current;
     if (observer === null) return;
     const pending = state.pendingFallback;
+    const names = { labelFor, modelLabelFor, effortLabelFor };
     const targetIdentity =
       pending === undefined
         ? null
         : fallbackResolvedIdentitySentence(
             { kind: "fallback", pending },
-            labelFor,
-            modelLabelFor,
+            names,
           );
     // The card's plan for this frame, never a second reading of it.
     const plan =
@@ -2917,8 +2929,7 @@ function ChatFallbackAnnouncementSource(
         ? null
         : fallbackResolvedIdentitySentence(
             { kind: "return", pending: returning },
-            labelFor,
-            modelLabelFor,
+            names,
           );
     // A store rebase can precede React's new transcript props. Do not pair
     // that epoch with the OLD rows, or its history would arrive as live news.
@@ -2964,7 +2975,7 @@ function ChatFallbackAnnouncementSource(
       manual: state.confirmedManualFallbackAction,
       scope: props,
       lastSequence: lastManualSequence.current,
-      resolvers: { labelFor, modelLabelFor, modelCatalogueSettledFor },
+      resolvers: { ...names, modelCatalogueSettledFor },
       hold: holdClock,
       chatKind,
     });
@@ -3007,11 +3018,7 @@ function ChatFallbackAnnouncementSource(
           pending === undefined
             ? ""
             : fallbackDestinationSentence(
-                fallbackDestinationOfTuple(
-                  pending.failedTuple,
-                  labelFor,
-                  modelLabelFor,
-                ),
+                fallbackDestinationOfTuple(pending.failedTuple, names),
                 true,
               ),
         targetIdentity,
@@ -3141,6 +3148,7 @@ function ChatFallbackAnnouncementSource(
     // `useFallbackModelCatalogues`), so this dependency does not re-run the
     // effect on every render.
     modelLabelFor,
+    effortLabelFor,
     // The other half of the same subscription, and it is what actually
     // releases a HELD manual switch: `observeManualFallbackAction` declines to
     // consume one whose catalogue has not settled, and this dependency is the
@@ -8412,6 +8420,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
 
+  const drawnReplyQuote = useDrawnReplyQuoteReader();
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
     scheduleMountedHighlightSync: scheduleChatFindMountedHighlightSync,
@@ -8426,6 +8435,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
+    drawnReplyQuote,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump: requestFindIndexJump,
@@ -8703,9 +8713,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       scrollRequestRef.current = null;
       return;
     }
-    if (quoteGlideOutsideItsView(request, courierSkin)) {
-      // A reply quote's jump belongs to the conversation it was pressed in.
-      // Another view of the chat, mounted by a switch while it was on its
+    if (quoteGlideOutsideItsView(request, botChatView(courierSkin))) {
+      // A reply quote's jump belongs to the view it was pressed in. The
+      // chat's other view, mounted by a switch while it was on its
       // way, keeps its own place and retires it: it was never this list's
       // pending landing, so the tile is told directly.
       reportScrollRequestCancelled(request.requestId);

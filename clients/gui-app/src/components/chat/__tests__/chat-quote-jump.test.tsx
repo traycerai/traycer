@@ -35,6 +35,7 @@ function Tile(props: {
 }): ReactNode {
   const { onValue } = props;
   const value = useChatQuoteJumpValue({
+    memberName: () => null,
     enabled: true,
     jump: () => undefined,
     messages: props.messages,
@@ -64,6 +65,7 @@ describe("a reply's quote while the chat's rows change", () => {
         }}
       >
         <CourierQuoteStrip
+          findUnitId={null}
           side="person"
           author="Release helper"
           text="Done."

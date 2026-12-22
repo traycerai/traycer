@@ -22904,6 +22904,24 @@ function reduceContentBlockDelta(
     witnesses,
   );
   if (carryoverRouted !== null) return carryoverRouted;
+  // A background workflow can start its next agent after its own turn, when no
+  // turn runs or while an unrelated one does. That card belongs in the settled
+  // message that holds the workflow.
+  const detachedParentBlockId = detachedParentOfNewCard(
+    state,
+    assistantIndex,
+    effectiveTurnId,
+    event,
+  );
+  if (detachedParentBlockId !== null) {
+    const routed = applyEventToOwningMessage(
+      state,
+      event,
+      detachedParentBlockId,
+      witnesses,
+    );
+    if (routed !== null) return routed;
+  }
   if (assistantIndex >= 0) {
     const target = state.messages[assistantIndex];
     if (target.role !== "assistant") {
@@ -23011,6 +23029,26 @@ function reduceContentBlockDelta(
       timestamp: event.timestamp,
     },
   };
+}
+
+/**
+ * The parent block a new subagent or workflow card names, when the active turn
+ * holds neither the card nor that parent. Null for every other event.
+ */
+function detachedParentOfNewCard(
+  state: ChatSessionState,
+  assistantIndex: number,
+  effectiveTurnId: string | null,
+  event: OpenRuntimeEvent,
+): string | null {
+  if (!isSubagentCardOpeningEvent(event)) return null;
+  const parentBlockId = event.parentBlockId ?? null;
+  if (parentBlockId === null) return null;
+  const activeTurnOwnsCardOrParent = [event.blockId, parentBlockId].some(
+    (blockId) =>
+      activeTurnOwnsBlock(state, assistantIndex, blockId, effectiveTurnId),
+  );
+  return activeTurnOwnsCardOrParent ? null : parentBlockId;
 }
 
 function findAssistantMessageIndex(

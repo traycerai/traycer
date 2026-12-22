@@ -3,6 +3,7 @@ import {
   connectorMentionProviderSchema,
   connectorMentionUpdateSchema,
   type ConnectorMentionChoice,
+  type ConnectorMentionProject,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -16,6 +17,11 @@ export type MentionWorkspace = NonNullable<
 >[number] & {
   readonly id: string;
 };
+/** What one read of the bot's mentions answers. */
+export interface MentionListing {
+  readonly mentions: readonly ConnectorMentionChoice[];
+  readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
+}
 type Install =
   ConnectorTriggerDescriptors["providers"][number]["installs"][number];
 
@@ -27,11 +33,16 @@ export interface MentionService {
   readonly identity: string;
   readonly choice: ConnectorMentionChoice | null;
   readonly workspaces: readonly MentionWorkspace[];
+  /** The projects this bot keeps connected. Null when none can be connected. */
+  readonly projects: readonly ConnectorMentionProject[] | null;
+  /** The project the next save connects. */
+  readonly connecting: MentionScope | null;
 }
 export interface MentionDraft {
   readonly identity: string;
   readonly state: ConnectorMentionChoice["state"];
   readonly scopes: readonly MentionScope[];
+  readonly connecting: MentionScope | null;
   readonly installKey: string;
 }
 
@@ -83,8 +94,9 @@ function groupedNames(
 
 export function mentionServices(
   descriptors: ConnectorTriggerDescriptors["providers"],
-  choices: readonly ConnectorMentionChoice[],
+  listing: MentionListing,
 ): MentionService[] | null {
+  const choices = listing.mentions;
   const rows: MentionService[] = [];
   const byProvider = new Map(
     choices.map((choice) => [choice.provider, choice]),
@@ -119,6 +131,8 @@ export function mentionServices(
       workspaces,
       optionsKind,
       allLabel: scope.label,
+      projects: provider === "gitlab" ? listing.gitlabProjects : null,
+      connecting: null,
     });
     byProvider.delete(provider);
   }
@@ -130,6 +144,7 @@ export function sameChoice(
   draft: MentionDraft,
 ): boolean {
   return (
+    draft.connecting === null &&
     choice.state === draft.state &&
     choice.scopes.length === draft.scopes.length &&
     draft.scopes.every((scope) =>
@@ -149,8 +164,14 @@ export function mentionWrite(
   draft: MentionDraft,
 ): ConnectorMentionUpdate | null {
   const input = { ...bot, provider, installKey: draft.installKey };
-  if (draft.state !== "narrowed")
-    return { ...input, scopeKeys: draft.state === "removed" ? [] : ["all"] };
+  if (draft.state === "removed") return { ...input, scopeKeys: [] };
+  if (draft.state === "everywhere")
+    return {
+      ...input,
+      scopeKeys: draft.connecting
+        ? ["all", draft.connecting.scopeKey]
+        : ["all"],
+    };
   const grouped = new Map<string, string[]>();
   for (const scope of draft.scopes) {
     const keys = grouped.get(scope.installKey) ?? [];

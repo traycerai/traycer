@@ -60,6 +60,7 @@ function renderStrip(session: OpenEpicStoreHandle, text: string): void {
         transcriptWindow={null}
       >
         <CourierQuoteStrip
+          findUnitId={null}
           side="bot"
           author="You"
           text={text}
@@ -152,6 +153,7 @@ describe("a mention in a reply's quote", () => {
   it("reads as @agent where no open task holds the chat", () => {
     render(
       <CourierQuoteStrip
+        findUnitId={null}
         side="person"
         author={null}
         text={TEXT}
