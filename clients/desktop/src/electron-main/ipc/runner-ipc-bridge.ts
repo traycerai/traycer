@@ -93,6 +93,7 @@ import type {
   TokenStoreChange,
   SignInSaveResult,
 } from "@traycer-clients/shared/platform/runner-host";
+import type { VerificationFleetReadResult } from "../selection/desktop-selection-ports";
 import {
   DesktopAuthSession,
   type VerifiedDesktopAuthSessionSnapshot,
@@ -996,6 +997,12 @@ export class RunnerIpcBridge {
   private flushRemotePartitions: (() => Promise<void>) | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
   private endLandingPickCopy: (() => Promise<void>) | null = null;
+  private warmBearerKeysFn: (() => Promise<void>) | null = null;
+  joinPendingVerificationFleetRead:
+    | ((
+        session: VerifiedDesktopAuthSessionSnapshot,
+      ) => Promise<VerificationFleetReadResult> | null)
+    | null = null;
   private readonly systemResumedListeners = new Set<() => void>();
 
   readonly sandboxArtifacts: SandboxArtifactServer;
@@ -1129,7 +1136,8 @@ export class RunnerIpcBridge {
 
   install(): void {
     registerSandboxArtifactIpc(this);
-    registerAuthIpc(this);
+    const authIpc = registerAuthIpc(this);
+    this.warmBearerKeysFn = authIpc.warmBearerKeys;
     registerDeviceFlowIpc(this);
     registerTrayIpc(this);
     registerLifecycleIpc(this);
@@ -1192,6 +1200,10 @@ export class RunnerIpcBridge {
           })
         : null,
     );
+  }
+
+  warmBearerKeys(): void {
+    void this.warmBearerKeysFn?.();
   }
 
   /**
@@ -1691,6 +1703,8 @@ export class RunnerIpcBridge {
 
   dispose(): void {
     this.beginMarkedDraftMove = null;
+    this.warmBearerKeysFn = null;
+    this.joinPendingVerificationFleetRead = null;
     this.sandboxArtifacts.dispose();
     if (this.options.tray !== null) {
       this.options.tray.setEpicSelectedHandler(null);

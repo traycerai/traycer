@@ -566,6 +566,7 @@ vi.mock("../../auth/bearer-verifier", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/bearer-verifier")>()),
   createDesktopBearerVerifier: () => ({
     verify: () => Promise.resolve(null),
+    warm: () => Promise.resolve(),
   }),
 }));
 

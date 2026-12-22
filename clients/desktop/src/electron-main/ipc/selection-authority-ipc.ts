@@ -124,6 +124,8 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
     fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
   bridge.selectionSnapshot = () => engine.snapshot();
+  bridge.joinPendingVerificationFleetRead = (session) =>
+    fleet.joinPendingVerificationRead(session);
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);

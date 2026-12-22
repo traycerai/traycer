@@ -1336,6 +1336,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
+  bridge.warmBearerKeys();
   registerConnectorAttemptIpc(
     bridge,
     windowRegistry,
