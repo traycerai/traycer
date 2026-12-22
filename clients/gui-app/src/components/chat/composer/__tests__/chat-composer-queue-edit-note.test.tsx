@@ -98,9 +98,7 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => ["/repo"],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
   usePaneFocused: () => true,
 }));

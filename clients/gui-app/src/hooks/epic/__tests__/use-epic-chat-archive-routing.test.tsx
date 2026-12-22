@@ -330,12 +330,6 @@ function withHostId(
   return {
     ...handle,
     hostId,
-    get doc() {
-      return handle.doc;
-    },
-    get awareness() {
-      return handle.awareness;
-    },
   };
 }
 

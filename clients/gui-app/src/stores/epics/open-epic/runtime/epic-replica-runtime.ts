@@ -232,15 +232,8 @@ export interface EpicLaneUnaries {
 
 export interface EpicReplicaRuntime {
   /**
-   * The live root `Y.Doc`. A getter: a replica replacement mints a new one, and
-   * a captured reference would observe a destroyed doc.
-   */
-  readonly doc: Y.Doc;
-  readonly awareness: Awareness;
-  /**
-   * Bumped every time the root replica is REPLACED. The consumer compares it to
-   * decide whether the doc/awareness handles it publishes are still current -
-   * those are live objects, not projections, so they cannot cross a sink.
+   * Bumped every time the client asks for a fresh snapshot and drops what it
+   * holds.
    */
   replicaGeneration(): number;
 
@@ -443,11 +436,6 @@ export interface EpicReplicaRuntime {
     need: ArtifactPublishedSeqDemand | null,
   ): void;
   acquireArtifactBodyLease(artifactId: string): () => void;
-  hasAttachmentBytes(hash: string): boolean;
-  readAttachmentBytes(
-    hash: string,
-    signal: AbortSignal,
-  ): Promise<Uint8Array | null>;
 
   // ── Lifecycle ───────────────────────────────────────────────────────────
   /** Stop the socket, keep every replica and every unsynced edit addressable. */
@@ -669,11 +657,6 @@ export function createEpicReplicaRuntime(
     onRetainedOverlayChanged: (size) => {
       metadataOverlaySize = size;
       settleReplicaData();
-    },
-    // Published from HERE because the control slice is the runtime's; the
-    // records replica owns the doc but its sink is typed to the records slice.
-    onHeldAttachmentsChanged: (heldAttachmentHashes) => {
-      options.delivery.publish({ heldAttachmentHashes });
     },
     environment,
     session: control.facts,
@@ -1956,12 +1939,6 @@ export function createEpicReplicaRuntime(
   }
 
   return {
-    get doc() {
-      return records.doc;
-    },
-    get awareness() {
-      return records.awareness;
-    },
     replicaGeneration: () => replicaGenerationCounter,
 
     start(): void {
@@ -2372,10 +2349,6 @@ export function createEpicReplicaRuntime(
         if (bodyDemanded) laneArm.bodies.release(artifactId, "superseded");
       };
     },
-
-    hasAttachmentBytes: (hash) => records.hasAttachmentBytes(hash),
-    readAttachmentBytes: (hash, signal) =>
-      records.readAttachmentBytes(hash, signal),
 
     detachTransport,
 

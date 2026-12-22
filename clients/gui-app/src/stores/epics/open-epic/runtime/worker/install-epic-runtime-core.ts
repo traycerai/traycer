@@ -114,9 +114,6 @@ export function epicRuntimeCorePortSourceOf(
   runtime: EpicReplicaRuntime,
 ): EpicRuntimeCorePortSource {
   return {
-    hasAttachmentBytes: (hash) => runtime.hasAttachmentBytes(hash),
-    readAttachmentBytes: (hash, signal) =>
-      runtime.readAttachmentBytes(hash, signal),
     acquireBodyLease: (artifactId) =>
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),

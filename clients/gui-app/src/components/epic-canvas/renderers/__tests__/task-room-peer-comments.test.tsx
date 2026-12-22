@@ -187,10 +187,6 @@ vi.mock("../use-artifact-doc-title-follow", () => ({
 vi.mock("../use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
 }));
-vi.mock("@/lib/epic-replica-reads", () => ({
-  readHeldEpicAttachmentBytes: () => Promise.resolve(null),
-  readEpicAttachmentBytes: () => Promise.resolve(null),
-}));
 vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   (
     await import("@/components/canvas-artifact/__tests__/canvas-edit-test-support")

@@ -1,24 +1,3 @@
-/**
- * The core ports, and one property that a defect proved is worth its own file.
- *
- * `attachments.read` must SETTLE for a hash the replica does not hold. The
- * runtime's own read waits indefinitely for a hash that has not synced and
- * resolves only when its abort signal fires; across the bridge there is no
- * signal to abort, so an unguarded read holds a call slot open for the life of
- * the worker and the caller's `attachment/read` never answers.
- *
- * That is not hypothetical. It SHIPPED in the first cut of this seam, which
- * called the runtime with a freshly constructed, never-aborted signal and
- * carried a comment explaining why the fresh signal was fine - the comment
- * reasoned about the response being dropped if the caller went away, and never
- * about the promise not settling at all. It was latent only because nothing
- * called `attachment/read` yet.
- *
- * So the pin below is written the way that defect would have failed it: a
- * runtime whose waiting read NEVER resolves, and an assertion that the port
- * answers anyway. A test that used a resolving fake would pass against the
- * defect.
- */
 import { describe, expect, it, vi } from "vitest";
 
 import type { EpicRuntimeCorePortSource } from "../epic-runtime-core-ports";
@@ -40,17 +19,10 @@ function buildPorts(source: EpicRuntimeCorePortSource): EpicRuntimeCorePorts {
   });
 }
 
-/** Never resolves. The whole point: a park is observable only against this. */
-function neverResolves(): Promise<Uint8Array | null> {
-  return new Promise<Uint8Array | null>(() => {});
-}
-
 function createSource(
   overrides: Partial<EpicRuntimeCorePortSource>,
 ): EpicRuntimeCorePortSource {
   return {
-    hasAttachmentBytes: () => false,
-    readAttachmentBytes: neverResolves,
     acquireBodyLease: () => () => {},
     bodyDocKey: () => null,
     encodeColdState: () => null,
@@ -98,45 +70,6 @@ function createSource(
     ...overrides,
   };
 }
-
-describe("attachments.read", () => {
-  it("settles with null for a hash the replica does not hold", async () => {
-    const source = createSource({ hasAttachmentBytes: () => false });
-    const ports = buildPorts(source);
-
-    // `await` is the assertion. Against the parking version this line never
-    // returns and the test fails on the suite timeout rather than on a value,
-    // which is the honest shape for "it did not answer".
-    await expect(ports.attachments.read("missing-hash")).resolves.toBeNull();
-  });
-
-  it("does not call the waiting read at all when the hash is not held", async () => {
-    // Stronger than the outcome: the guard must short-circuit BEFORE the
-    // waiting read, not race it. A version that started the read and then
-    // resolved null separately would leak a pending promise per miss.
-    const readAttachmentBytes = vi.fn(neverResolves);
-    const ports = buildPorts(
-      createSource({ hasAttachmentBytes: () => false, readAttachmentBytes }),
-    );
-
-    await expect(ports.attachments.read("missing-hash")).resolves.toBeNull();
-    expect(readAttachmentBytes).not.toHaveBeenCalled();
-  });
-
-  it("reads through for a hash the replica does hold", async () => {
-    // The other direction, so the pin above cannot be satisfied by a port that
-    // answers null for everything.
-    const bytes = new Uint8Array([1, 2, 3]);
-    const ports = buildPorts(
-      createSource({
-        hasAttachmentBytes: () => true,
-        readAttachmentBytes: () => Promise.resolve(bytes),
-      }),
-    );
-
-    await expect(ports.attachments.read("present-hash")).resolves.toBe(bytes);
-  });
-});
 
 describe("the shutdown order", () => {
   it("closes the transport before the durable store", () => {

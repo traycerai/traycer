@@ -176,12 +176,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
   return {
     handle: {
       ...base,
-      get doc() {
-        return base.doc;
-      },
-      get awareness() {
-        return base.awareness;
-      },
       get store() {
         return base.store;
       },
