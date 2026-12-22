@@ -881,6 +881,9 @@ describe("DesktopVideoHelperHost", () => {
     readonly debugger = new FakeHelperDebugger();
     destroyed = false;
     closed = false;
+    loadResult: Promise<void> = Promise.resolve();
+    /** Settles once the host has asked this page to load. */
+    readonly loadStarted = Promise.withResolvers<void>();
     private readonly willNavigateListeners: Array<
       (event: { preventDefault(): void }, url: string) => void
     > = [];
@@ -893,7 +896,8 @@ describe("DesktopVideoHelperHost", () => {
     }
 
     loadURL(_url: string): Promise<void> {
-      return Promise.resolve();
+      this.loadStarted.resolve();
+      return this.loadResult;
     }
 
     close(): void {
@@ -988,16 +992,16 @@ describe("DesktopVideoHelperHost", () => {
 
   class FakeHelperPartition implements DesktopVideoHelperPartition {
     readonly configuredTargets: Array<{
-      readonly allowedOrigin: string;
+      readonly isHelperUrl: (url: string) => boolean;
       readonly readTargetMainFrame: () => WebFrameMain | null;
     }> = [];
     clearHandlersCalls = 0;
 
     configureForTarget(
-      allowedOrigin: string,
+      isHelperUrl: (url: string) => boolean,
       readTargetMainFrame: () => WebFrameMain | null,
     ): void {
-      this.configuredTargets.push({ allowedOrigin, readTargetMainFrame });
+      this.configuredTargets.push({ isHelperUrl, readTargetMainFrame });
     }
 
     clearHandlers(): void {
@@ -1025,6 +1029,7 @@ describe("DesktopVideoHelperHost", () => {
     let cpuShort = false;
     let throwOnCreateView: Error | null = null;
     let throwOnCreateHiddenWindow: Error | null = null;
+    let nextView: FakeHelperView | null = null;
 
     const runtime: DesktopVideoHelperRuntime = {
       createHiddenWindow: () => {
@@ -1042,7 +1047,8 @@ describe("DesktopVideoHelperHost", () => {
       createView: (partitionName) => {
         if (throwOnCreateView !== null) throw throwOnCreateView;
         viewCreationPartitions.push(partitionName);
-        const view = new FakeHelperView();
+        const view = nextView ?? new FakeHelperView();
+        nextView = null;
         createdViews.push(view);
         return view;
       },
@@ -1097,6 +1103,9 @@ describe("DesktopVideoHelperHost", () => {
       callbacks,
       setCpuShort: (next: boolean) => {
         cpuShort = next;
+      },
+      setNextView: (view: FakeHelperView) => {
+        nextView = view;
       },
       setThrowOnCreateView: (error: Error | null) => {
         throwOnCreateView = error;
@@ -1194,12 +1203,21 @@ describe("DesktopVideoHelperHost", () => {
     expect(partition0?.clearHandlersCalls).toBe(0);
     expect(partition0?.configuredTargets).toHaveLength(1);
     expect(partition1?.configuredTargets).toHaveLength(1);
-    expect(partition0?.configuredTargets[0]?.allowedOrigin).toBe(
-      "http://127.0.0.1:7001",
-    );
-    expect(partition1?.configuredTargets[0]?.allowedOrigin).toBe(
-      "http://127.0.0.1:7002",
-    );
+    const grants = (
+      partition: FakeHelperPartition | undefined,
+      port: number,
+    ): boolean | undefined =>
+      partition?.configuredTargets
+        .at(-1)
+        ?.isHelperUrl(`http://127.0.0.1:${port}/`);
+    expect([grants(partition0, 7001), grants(partition0, 7002)]).toEqual([
+      true,
+      false,
+    ]);
+    expect([grants(partition1, 7002), grants(partition1, 7001)]).toEqual([
+      true,
+      false,
+    ]);
     partition0?.configuredTargets[0]?.readTargetMainFrame();
     partition1?.configuredTargets[0]?.readTargetMainFrame();
     expect(readsA).toBe(1);
@@ -1227,9 +1245,50 @@ describe("DesktopVideoHelperHost", () => {
       "video-helper-slot-0",
     ]);
     expect(partition1?.clearHandlersCalls).toBe(0);
-    expect(partition0?.configuredTargets.at(-1)?.allowedOrigin).toBe(
-      "http://127.0.0.1:7003",
+    expect([grants(partition0, 7003), grants(partition0, 7001)]).toEqual([
+      true,
+      false,
+    ]);
+    h.host.dispose();
+  });
+
+  it("grants permissions to the helper's own origin only, in the form Electron reports it", async () => {
+    const h = createVideoHelperHarness();
+    const helperUrl = "http://127.0.0.1:5123/session/browser-helper";
+    await h.host.openHelper({
+      helperId: "vh-origin",
+      owner: Symbol("owner-origin"),
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url: helperUrl,
+      callbacks: h.callbacks,
+    });
+    const target = h.createdPartitions.get("video-helper-slot-0")
+      ?.configuredTargets[0];
+    if (target === undefined) throw new Error("expected a configured target");
+
+    const answers = Object.fromEntries(
+      [
+        // Electron reports an origin with a trailing slash.
+        "http://127.0.0.1:5123/",
+        helperUrl,
+        // A port the helper's port is a prefix of.
+        "http://127.0.0.1:51234/",
+        "http://localhost:5123/",
+        "https://127.0.0.1:5123/",
+        "not a url",
+        "",
+      ].map((url) => [url, target.isHelperUrl(url)]),
     );
+
+    expect(answers).toEqual({
+      "http://127.0.0.1:5123/": true,
+      [helperUrl]: true,
+      "http://127.0.0.1:51234/": false,
+      "http://localhost:5123/": false,
+      "https://127.0.0.1:5123/": false,
+      "not a url": false,
+      "": false,
+    });
     h.host.dispose();
   });
 
@@ -1303,6 +1362,39 @@ describe("DesktopVideoHelperHost", () => {
       url: "http://127.0.0.1:7777/browser-helper",
       callbacks: h.callbacks,
     });
+    expect(h.viewCreationPartitions).toEqual([
+      "video-helper-slot-0",
+      "video-helper-slot-0",
+    ]);
+    h.host.dispose();
+  });
+
+  it("rejects an open whose helper is closed while its page never finishes loading", async () => {
+    const h = createVideoHelperHarness();
+    const owner = Symbol("owner-loading");
+    const entry = createNativeCaptureEntry(new FakeWebContents());
+    const open = {
+      helperId: "vh-loading",
+      owner,
+      entry,
+      url: "http://127.0.0.1:7777/browser-helper",
+      callbacks: h.callbacks,
+    };
+    const view = new FakeHelperView();
+    view.webContents.loadResult = new Promise<void>(() => undefined);
+    h.setNextView(view);
+
+    const rejected = expect(h.host.openHelper(open)).rejects.toThrow(
+      "Video helper closed while loading.",
+    );
+    await view.webContents.loadStarted.promise;
+    h.host.closeForOwner("vh-loading", owner);
+
+    // Without the close ending the open, this never settles and the test's
+    // own timeout fails it.
+    await rejected;
+    expect(h.heldDraws[0]?.releaseCount).toBe(1);
+    await h.host.openHelper({ ...open, helperId: "vh-next" });
     expect(h.viewCreationPartitions).toEqual([
       "video-helper-slot-0",
       "video-helper-slot-0",

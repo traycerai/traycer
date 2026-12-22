@@ -80,8 +80,14 @@ export interface DesktopVideoHelperWindow {
 }
 
 export interface DesktopVideoHelperPartition {
+  /**
+   * `isHelperUrl` answers for the URL or origin Electron reports with a
+   * permission check or request. A granted media check is what makes the
+   * helper offer its real addresses on every interface instead of `.local`
+   * names a phone may not resolve.
+   */
   configureForTarget(
-    allowedOrigin: string,
+    isHelperUrl: (url: string) => boolean,
     readTargetMainFrame: () => WebFrameMain | null,
   ): void;
   clearHandlers(): void;
@@ -174,7 +180,7 @@ function createDefaultRuntime(): DesktopVideoHelperRuntime {
     createPartition: (partitionName) => {
       const part = session.fromPartition(partitionName, { cache: false });
       return {
-        configureForTarget: (allowedOrigin, readTargetMainFrame) => {
+        configureForTarget: (isHelperUrl, readTargetMainFrame) => {
           part.setSSLConfig({ minVersion: "tls1.2" });
           part.setDevicePermissionHandler(() => false);
           part.setUSBProtectedClassesHandler(() => []);
@@ -183,17 +189,14 @@ function createDefaultRuntime(): DesktopVideoHelperRuntime {
           });
           part.setPermissionCheckHandler(
             (_wc, permission, requestingOrigin) => {
-              return (
-                permission === "media" && requestingOrigin === allowedOrigin
-              );
+              return permission === "media" && isHelperUrl(requestingOrigin);
             },
           );
           part.setPermissionRequestHandler(
             (_wc, permission, callback, details) => {
-              const requestingUrl = details.requestingUrl ?? "";
               callback(
                 (permission === "media" || permission === "display-capture") &&
-                  requestingUrl.startsWith(allowedOrigin),
+                  isHelperUrl(details.requestingUrl ?? ""),
               );
             },
           );
@@ -310,6 +313,9 @@ interface ActiveHelperRecord {
   readonly detachGuestDestroyed: () => void;
   cancelFollowupRepaint: (() => void) | null;
   closed: boolean;
+  /** Settles when the helper closes, so an open still loading can end. */
+  readonly whenClosed: Promise<void>;
+  readonly settleClosed: () => void;
 }
 
 export interface DesktopVideoHelperHostOptions {
@@ -405,6 +411,7 @@ export class DesktopVideoHelperHost {
       this.closeHelper(input.helperId, "guest-destroyed");
     };
     input.entry.webContents.on("destroyed", onGuestDestroyed);
+    const closing = Promise.withResolvers<void>();
     const record: ActiveHelperRecord = {
       helperId: input.helperId,
       owner: input.owner,
@@ -419,12 +426,18 @@ export class DesktopVideoHelperHost {
       },
       cancelFollowupRepaint: null,
       closed: false,
+      whenClosed: closing.promise,
+      settleClosed: closing.resolve,
     };
     this.helpers.set(input.helperId, record);
     this.ensureCpuSampler();
 
     try {
-      partition.configureForTarget(allowedOrigin, () => {
+      // Electron reports an origin with a trailing slash, so the origins are
+      // compared parsed, never as text.
+      const isHelperUrl = (url: string): boolean =>
+        URL.canParse(url) && new URL(url).origin === allowedOrigin;
+      partition.configureForTarget(isHelperUrl, () => {
         if (record.closed || input.entry.webContents.isDestroyed()) {
           return null;
         }
@@ -448,7 +461,11 @@ export class DesktopVideoHelperHost {
         throw new Error("Video helper closed during guest draw setup.");
       }
 
-      await view.webContents.loadURL(input.url);
+      // Closing removes the listeners the load settles on, so a helper closed
+      // while it loads is told by the close itself.
+      const loading = view.webContents.loadURL(input.url);
+      loading.catch(() => undefined);
+      await Promise.race([loading, record.whenClosed]);
       if (record.closed || view.webContents.isDestroyed()) {
         throw new Error("Video helper closed while loading.");
       }
@@ -637,6 +654,7 @@ export class DesktopVideoHelperHost {
       return;
     }
     record.closed = true;
+    record.settleClosed();
     record.cancelFollowupRepaint?.();
     record.cancelFollowupRepaint = null;
     record.detachGuestDestroyed();
