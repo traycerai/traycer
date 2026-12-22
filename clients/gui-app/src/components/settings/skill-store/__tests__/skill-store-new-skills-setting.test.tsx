@@ -199,7 +199,9 @@ describe("the New skills control on the Skills page", () => {
       shell.newSkillsMode = "supervised";
       mountSkillsPageForPick(shell, pick, "admin", {});
 
-      expect(await findNewSkillsTrigger("traycerai", "Supervised")).toBeTruthy();
+      expect(
+        await findNewSkillsTrigger("traycerai", "Supervised"),
+      ).toBeTruthy();
       expect(screen.getByText("New skills in traycerai")).toBeTruthy();
       expect(screen.queryByText(`New skills in ${pickedName}`)).toBeNull();
     },

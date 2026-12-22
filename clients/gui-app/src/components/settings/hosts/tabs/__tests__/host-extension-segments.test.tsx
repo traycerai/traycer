@@ -1229,7 +1229,10 @@ describe("host extension segments", () => {
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [shipped, edited] }),
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [shipped, edited],
+      }),
     });
     const save = holdPut(harness, "skill_provider_toggle");
     render(
@@ -1335,7 +1338,10 @@ describe("host extension segments", () => {
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [shipped] }),
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [shipped],
+      }),
     });
     const props = {
       ...emptySegmentProps(),
@@ -1372,7 +1378,10 @@ describe("host extension segments", () => {
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [listedSkill({ skillId, builtIn })] }),
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [listedSkill({ skillId, builtIn })],
+      }),
     });
     await harness.queryClient.refetchQueries({
       queryKey: skillStoreQueryKeys.list(TEAM_TEST_VIEWER, "env-a"),
@@ -1447,7 +1456,10 @@ describe("host extension segments", () => {
       harness.skillsRequest.mockResolvedValue({
         kind: "answered",
         status: 200,
-        text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [copy] }),
+        text: JSON.stringify({
+          newSkillsMode: "self_evolving",
+          skills: [copy],
+        }),
       });
       const opposite: HostOverrideRow = {
         hostId: localHostId,
@@ -1642,7 +1654,10 @@ describe("host extension segments", () => {
     harness.skillsRequest.mockResolvedValue({
       kind: "answered",
       status: 200,
-      text: JSON.stringify({ newSkillsMode: "self_evolving", skills: [narrowed] }),
+      text: JSON.stringify({
+        newSkillsMode: "self_evolving",
+        skills: [narrowed],
+      }),
     });
     const stored: HostOverrideRow = {
       hostId: localHostId,

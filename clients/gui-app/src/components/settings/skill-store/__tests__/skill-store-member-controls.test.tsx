@@ -199,70 +199,78 @@ describe("what Remove tells a member, and what the store's answer says afterward
   it.each(["supervised", "frozen"] as const)(
     "sends a member's removal of a %s skill for approval, and the skill stays with View",
     async (mode) => {
-    const shell = shellOf(everywhere({ mode }));
-    shell.addVersion(
-      "w-gone",
-      { "SKILL.md": "old line\n" },
-      { name: "notes", gone: true },
-    );
-    shell.onWrite = () => {
-      shell.skills = [
-        everywhere({
-          mode,
-          waiting: [
-            waitingChange({
-              version: "w-gone",
-              name: "notes",
-              gone: true,
-              reason: "Removed",
-              by: byPerson("Me"),
-            }),
-          ],
-        }),
-      ];
-      return answered({
-        outcome: "waiting",
-        skillId: "notes",
-        version: "w-gone",
+      const shell = shellOf(everywhere({ mode }));
+      shell.addVersion(
+        "w-gone",
+        { "SKILL.md": "old line\n" },
+        { name: "notes", gone: true },
+      );
+      shell.onWrite = () => {
+        shell.skills = [
+          everywhere({
+            mode,
+            waiting: [
+              waitingChange({
+                version: "w-gone",
+                name: "notes",
+                gone: true,
+                reason: "Removed",
+                by: byPerson("Me"),
+              }),
+            ],
+          }),
+        ];
+        return answered({
+          outcome: "waiting",
+          skillId: "notes",
+          version: "w-gone",
+        });
+      };
+      mountSkillsPage(shell, "team", "editor");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+      const question = await askToRemove(user, dialog);
+
+      expect(within(question).getByText(WAITING_REMOVAL)).toBeTruthy();
+      expect(within(question).queryByText(STOPS_HERE)).toBeNull();
+      expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
+
+      await user.click(
+        within(question).getByRole("button", { name: "Remove" }),
+      );
+
+      await findNotice("Sent for approval");
+      expect(noticeIsShown("Removed")).toBe(false);
+      expect(noticeIsShown("Removed. Sent for approval.")).toBe(false);
+      expect(shell.writes()).toEqual([
+        {
+          kind: "delete",
+          skillId: "notes",
+          base: "v1",
+          reason: "Removed",
+        },
+      ]);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
       });
-    };
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-    const dialog = await openNotes(user);
-    const question = await askToRemove(user, dialog);
+      expect(await findListRow("notes")).toBeTruthy();
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+      expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
+      expect(
+        within(strip).queryByRole("button", { name: "Accept" }),
+      ).toBeNull();
+      expect(
+        within(strip).getByRole("button", { name: "An admin decides." }),
+      ).toBeTruthy();
 
-    expect(within(question).getByText(WAITING_REMOVAL)).toBeTruthy();
-    expect(within(question).queryByText(STOPS_HERE)).toBeNull();
-    expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
-
-    await user.click(within(question).getByRole("button", { name: "Remove" }));
-
-    await findNotice("Sent for approval");
-    expect(noticeIsShown("Removed")).toBe(false);
-    expect(noticeIsShown("Removed. Sent for approval.")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "delete",
-        skillId: "notes",
-        base: "v1",
-        reason: "Removed",
-      },
-    ]);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
-    });
-    expect(await findListRow("notes")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
-    expect(within(strip).queryByRole("button", { name: "Accept" })).toBeNull();
-    expect(
-      within(strip).getByRole("button", { name: "An admin decides." }),
-    ).toBeTruthy();
-
-    await user.click(needsApprovalRowButton(strip, "notes", false));
-    const review = await screen.findByRole("dialog");
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
-    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
+      await user.click(needsApprovalRowButton(strip, "notes", false));
+      const review = await screen.findByRole("dialog");
+      expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+      expect(
+        await within(review).findByText("Removes this skill."),
+      ).toBeTruthy();
     },
   );
 
@@ -318,26 +326,30 @@ describe("what Remove tells a member, and what the store's answer says afterward
   it.each(["supervised", "frozen"] as const)(
     "offers a reviewer Applies to and an ordinary removal on a %s Everywhere skill, and Cancel writes nothing",
     async (mode) => {
-    const shell = shellOf(everywhere({ reviewer: true, mode }));
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openNotes(user);
-    expect(
-      within(dialog)
-        .getByRole("button", { name: /^Applies to/ })
-        .hasAttribute("disabled"),
-    ).toBe(false);
-    const question = await askToRemove(user, dialog);
+      const shell = shellOf(everywhere({ reviewer: true, mode }));
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: /^Applies to/ })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      const question = await askToRemove(user, dialog);
 
-    expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
-    expect(within(question).queryByText(WAITING_REMOVAL)).toBeNull();
-    expect(within(question).queryByText(STOPS_HERE)).toBeNull();
+      expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
+      expect(within(question).queryByText(WAITING_REMOVAL)).toBeNull();
+      expect(within(question).queryByText(STOPS_HERE)).toBeNull();
 
-    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+      await user.click(
+        within(question).getByRole("button", { name: "Cancel" }),
+      );
 
-    expect(screen.queryByRole("dialog", { name: "Remove notes?" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(shell.writes()).toEqual([]);
+      expect(
+        screen.queryByRole("dialog", { name: "Remove notes?" }),
+      ).toBeNull();
+      expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
+      expect(shell.writes()).toEqual([]);
     },
   );
 });

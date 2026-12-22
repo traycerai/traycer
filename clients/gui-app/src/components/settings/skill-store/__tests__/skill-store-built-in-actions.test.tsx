@@ -118,9 +118,7 @@ describe("built-ins on the Skills tab", () => {
     );
     expect(
       within(listbox).getByTestId("skill-mode-option-frozen").textContent,
-    ).toContain(
-      "Agents can't change it, and no update from Traycer arrives.",
-    );
+    ).toContain("Agents can't change it, and no update from Traycer arrives.");
     closeModeSelect();
   });
 
@@ -1067,7 +1065,9 @@ describe("built-ins on the Skills tab", () => {
   });
 
   it("asks a member once before removing a changed built-in, without a reviewer-only control, and queues that removal", async () => {
-    const shell = shellWith(changedSkill({ reviewer: false, mode: "supervised" }));
+    const shell = shellWith(
+      changedSkill({ reviewer: false, mode: "supervised" }),
+    );
     const removal = waitingChange({
       version: "gone-v1",
       name: "traycer-changed",

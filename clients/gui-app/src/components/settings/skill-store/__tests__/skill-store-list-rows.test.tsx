@@ -579,9 +579,9 @@ describe("what marks a row", () => {
     expect(await tooltipOf(within(repoRow).getByText("Customized"))).toBe(
       "Updates from acme/skills wait for approval.",
     );
-    expect(
-      await tooltipOf(within(frozenRepoRow).getByText("Customized")),
-    ).toBe("Edited here.");
+    expect(await tooltipOf(within(frozenRepoRow).getByText("Customized"))).toBe(
+      "Edited here.",
+    );
     expect(
       within(untouchedRepoRow).getByText("From acme/untouched"),
     ).toBeTruthy();

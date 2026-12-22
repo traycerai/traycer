@@ -439,7 +439,8 @@ describe("switching back to Follows Traycer", () => {
 
   it.each([
     {
-      label: "an uncustomized Supervised built-in with a waiting Traycer update",
+      label:
+        "an uncustomized Supervised built-in with a waiting Traycer update",
       initialMode: "supervised" as const,
       waiting: [
         waitingChange({
@@ -473,9 +474,7 @@ describe("switching back to Follows Traycer", () => {
         { name: "traycer-new" },
       );
       shell.onWrite = () => {
-        shell.skills = [
-          { ...copy, mode: "auto_update", waiting: [] },
-        ];
+        shell.skills = [{ ...copy, mode: "auto_update", waiting: [] }];
         return answered({
           outcome: "mode_set",
           skillId: "copy-new",
