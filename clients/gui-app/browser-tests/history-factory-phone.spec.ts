@@ -2,12 +2,11 @@ import { expect, test } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
-// A task's "⋯" on the phone's History list opens Labels as a sheet, with
-// Factory first under System labels, marked System, and wholly on screen.
-// This pins the row's place, not whether it can be pressed: the fixture's task
-// list never loads, so the row is drawn disabled, and its states are the unit
-// tests'. The fixture is the real History row for one cloud task; the
-// pictures are attached, dark and light.
+// A task's "⋯" on the phone's History list offers its type, Task or Factory,
+// in the menu itself, with Factory marked System and wholly on screen. This
+// pins the rows' place, not whether they can be pressed: that is the unit
+// tests'. The fixture is the real History row for one cloud task; the pictures
+// are attached, dark and light.
 
 const TITLE = "Migrate the notification store";
 
@@ -18,33 +17,30 @@ for (const theme of ["dark", "light"] as const) {
       colorScheme: theme,
     });
 
-    test("offers Factory first under System labels in the Labels sheet, marked System and wholly on screen", async ({
+    test("offers Task and Factory as its type, Factory marked System and wholly on screen", async ({
       page,
     }, testInfo) => {
       await page.goto(`${fixture("history-row-organize")}?theme=${theme}`);
       await page.getByRole("button", { name: `Organize ${TITLE}` }).click();
-      await page.getByRole("menuitem", { name: "Labels" }).click();
 
-      const sheet = page.getByRole("dialog", { name: "Labels" });
-      await expect(sheet).toBeVisible();
-      const systemLabels = sheet.getByRole("group", { name: "System labels" });
-      const factory = systemLabels.getByRole("checkbox", { name: /Factory/ });
+      const menu = page.getByRole("menu");
+      await expect(
+        menu.getByRole("menuitemradio", { name: "Task" }),
+      ).toBeVisible();
+      const factory = menu.getByRole("menuitemradio", { name: /Factory/ });
       await expect(factory).toBeVisible();
       await expect(factory).toContainText("System");
-      await expect(systemLabels.getByRole("checkbox").first()).toHaveText(
-        /Factory/,
-      );
       await factory.evaluate(async (element) => {
-        const sheetElement = element.closest('[role="dialog"]');
-        if (sheetElement === null)
-          throw new Error("Factory is outside its sheet");
+        const menuElement = element.closest('[role="menu"]');
+        if (menuElement === null)
+          throw new Error("Factory is outside its menu");
         let stableFrames = 0;
         let previous: DOMRect | null = null;
         while (stableFrames < 4) {
           await new Promise<void>((resolve) => {
             requestAnimationFrame(() => resolve());
           });
-          const animations = sheetElement.getAnimations({ subtree: true });
+          const animations = menuElement.getAnimations({ subtree: true });
           const animating = animations.some(
             (animation) =>
               animation.playState !== "finished" &&

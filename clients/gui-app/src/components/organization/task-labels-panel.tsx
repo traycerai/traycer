@@ -68,9 +68,9 @@ export interface TaskLabelsPanelHandle {
 }
 
 /**
- * Where the panel is drawn. In a menu, the rows that leave the panel
- * (Factory, copying another person's label) are menu items, so choosing one
- * closes the whole menu; on the phone's sheet they close the sheet.
+ * Where the panel is drawn. In a menu, the row that leaves the panel (copying
+ * another person's label) is a menu item, so choosing it closes the whole menu;
+ * on the phone's sheet it closes the sheet.
  */
 type TaskLabelsSurface =
   | { readonly kind: "menu"; readonly dropdown: boolean }
