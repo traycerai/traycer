@@ -117,12 +117,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => mocks.binding.current,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: null,
-    isError: false,
-    isFetching: false,
-    refetch: vi.fn(),
-  }),
+  useSandboxRow: () => undefined,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),

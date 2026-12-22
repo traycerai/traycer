@@ -677,6 +677,21 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
         ? real
         : { ...real, data: { sandboxes }, isLoading: false };
     },
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const real = actual.useSandboxRow(...args);
+      const [field, id] = args;
+      const sandboxes = taskSandboxTestState.sandboxes;
+      return sandboxes === null
+        ? real
+        : sandboxes.find((row) => row[field] === id);
+    },
+    useSandboxHostListed: (hostId: string) => {
+      const real = actual.useSandboxHostListed(hostId);
+      return (
+        taskSandboxTestState.sandboxes?.some((row) => row.hostId === hostId) ??
+        real
+      );
+    },
     useSandboxListSelection: <T,>(
       ...args: Parameters<typeof actual.useSandboxListSelection<T>>
     ) => {

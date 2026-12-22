@@ -1,7 +1,8 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   notifyManager,
   queryOptions,
+  replaceEqualDeep,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -19,6 +20,10 @@ import { sandboxQueryKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 import * as setup from "./use-sandbox-setup-held";
 import { releaseAnsweredDestroysCoveredByList } from "@/hooks/sandboxes/record-answered-destroy-state";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -258,4 +263,97 @@ export function useSandboxListSelection<T>(
     refetchInterval,
     refetchIntervalInBackground: false,
   });
+}
+
+type SandboxListProjection<T> = (list: SandboxListResponse | null) => T;
+type SandboxLookup = "hostId" | "id";
+
+interface SandboxListScope {
+  readonly auth: AuthService | null;
+  readonly userId: string | null;
+  readonly active: boolean;
+}
+
+function useSignedInListScope(active: boolean): SandboxListScope {
+  const auth = useHostBinding()?.auth ?? null;
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  return { auth, userId, active };
+}
+
+/** Only this observer's projection can be shared. Every answer keeps its own read evidence. */
+function useSandboxListProjection<T>(
+  { auth, userId, active }: SandboxListScope,
+  project: SandboxListProjection<T>,
+): SandboxListProjection<T> {
+  const viewer = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+    currentViewerGeneration,
+  );
+  // Even a batched switch away and back must start with a fresh selection.
+  const scope = useMemo(
+    () => ({ auth, userId, viewer, active, project }),
+    [auth, userId, viewer, active, project],
+  );
+  return useMemo(() => sandboxListSelector(scope.project), [scope]);
+}
+
+function sandboxListSelector<T>(
+  project: SandboxListProjection<T>,
+): SandboxListProjection<T> {
+  let last: T | undefined;
+  return (list) => {
+    last = replaceEqualDeep(last, project(list));
+    return last;
+  };
+}
+
+export function useSandboxRowSelect(
+  scope: SandboxListScope,
+  field: SandboxLookup,
+  id: string | null,
+): SandboxListProjection<SandboxSummary | undefined> {
+  const project = useCallback(
+    (list: SandboxListResponse | null) =>
+      id === null
+        ? undefined
+        : list?.sandboxes.find((row) => row[field] === id),
+    [field, id],
+  );
+  return useSandboxListProjection(scope, project);
+}
+
+export function useSandboxRow(
+  field: SandboxLookup,
+  id: string | null,
+  active: boolean,
+): SandboxSummary | undefined {
+  const scope = useSignedInListScope(active);
+  const select = useSandboxRowSelect(scope, field, id);
+  // Track data even with no target, or the observer listens to every fetch.
+  return useQuery({ ...useSignedInSandboxList(active), select }).data;
+}
+
+const orderedRows = (list: SandboxListResponse | null) =>
+  list === null ? null : list.sandboxes;
+
+export function useSandboxRows(): UseQueryResult<
+  readonly SandboxSummary[] | null
+> {
+  const scope = useSignedInListScope(true);
+  const select = useSandboxListProjection(scope, orderedRows);
+  return useQuery({ ...useSignedInSandboxList(true), select });
+}
+
+export function useSandboxHostListed(hostId: string): boolean {
+  const { data } = useQuery({
+    ...useSignedInSandboxList(true),
+    select: (list) =>
+      list?.sandboxes.some((row) => row.hostId === hostId) ?? false,
+  });
+  return data === true;
+}
+
+export function useSandboxListAnswered(): UseQueryResult<boolean> {
+  return useQuery({ ...useSignedInSandboxList(true), select: () => true });
 }

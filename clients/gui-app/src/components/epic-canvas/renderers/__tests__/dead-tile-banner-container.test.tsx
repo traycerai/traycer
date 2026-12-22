@@ -399,9 +399,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: () => ({
-      data: { sandboxes: sandboxHookSources.sandboxes },
-    }),
+    useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+      sandboxHookSources.sandboxes.find((row) => row[field] === id),
   };
 });
 

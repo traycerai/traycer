@@ -575,16 +575,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
       const sources = sandboxSurface.sources;
-      if (sources === null) return actual.useSandboxList(...args);
-      return {
-        data:
-          sources.sandboxes === null
-            ? undefined
-            : { sandboxes: sources.sandboxes },
-        isLoading: false,
-      };
+      if (sources === null) return actual.useSandboxRow(...args);
+      const [field, id] = args;
+      return sources.sandboxes?.find((row) => row[field] === id);
     },
   };
 });
