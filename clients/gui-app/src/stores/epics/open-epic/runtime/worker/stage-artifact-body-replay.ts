@@ -33,17 +33,6 @@ import {
   type Schema,
 } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import {
-  applyCanvasJson,
-  canvasLayoutBoardsKey,
-  canvasLayoutNotesKey,
-  canvasLayoutPagesKey,
-  canvasLayoutRootKey,
-  type CanvasJsonV1,
-  openCanvasLayout,
-  projectCanvasJson,
-  readCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import * as Y from "yjs";
 import type {
   ArtifactBodyReplaySource,
@@ -60,15 +49,6 @@ import type {
 type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
-
-function canvasReplayRoots(artifactId: string): string[] {
-  return [
-    canvasLayoutRootKey(artifactId),
-    canvasLayoutPagesKey(artifactId),
-    canvasLayoutBoardsKey(artifactId),
-    canvasLayoutNotesKey(artifactId),
-  ];
-}
 
 /** Stage a new-lineage edit without rebroadcasting old-lineage update bytes. */
 export function stageArtifactBodyReplay(
@@ -90,12 +70,10 @@ export function stageArtifactBodyReplay(
     }
     if (![base, local, fresh].every(hasCompleteHistory))
       return { kind: "unplaced" };
-    const layoutRoots = canvasReplayRoots(artifactId);
     const bodyName = artifactBodyFragmentName(artifactId);
-    const knownRoots = new Set([bodyName, ...layoutRoots]);
     if (
       [...base.share.keys(), ...local.share.keys()].some(
-        (key) => !knownRoots.has(key),
+        (key) => key !== bodyName,
       )
     ) {
       return { kind: "unplaced" };
@@ -125,25 +103,6 @@ export function stageArtifactBodyReplay(
     fresh.on("update", record);
     try {
       applyMarkdown?.();
-      if (
-        layoutRoots.some((key) => base.share.has(key) || local.share.has(key))
-      ) {
-        const previous = projectCanvasJson(
-          readCanvasLayout(openCanvasLayout(base, artifactId)),
-        );
-        const edited = projectCanvasJson(
-          readCanvasLayout(openCanvasLayout(local, artifactId)),
-        );
-        const destination = openCanvasLayout(fresh, artifactId);
-        const seed = projectCanvasJson(readCanvasLayout(destination));
-        const merged = mergeCanvasReplayOrder(previous, edited, seed);
-        fresh.transact(() => {
-          applyCanvasJson(destination, merged, {
-            baseline: previous,
-            protectedBoardPaths: [],
-          });
-        });
-      }
     } finally {
       fresh.off("update", record);
     }
@@ -425,133 +384,6 @@ export function stageBodyObligation(
   return { update, completion };
 }
 
-function mergeCanvasReplayOrder(
-  base: CanvasJsonV1,
-  local: CanvasJsonV1,
-  seed: CanvasJsonV1,
-): CanvasJsonV1 {
-  const pageOrder = replayOrder(pageIds(base), pageIds(local), pageIds(seed));
-  const boardOrder = replayOrder(
-    base.order ?? [],
-    local.order ?? [],
-    seed.order ?? [],
-  );
-  if (pageOrder === undefined && boardOrder === undefined) return local;
-
-  const pagesById = new Map(
-    [...(seed.pages ?? []), ...(local.pages ?? [])].map((page) => [
-      page.id,
-      page,
-    ]),
-  );
-  return {
-    ...local,
-    pages:
-      pageOrder === undefined
-        ? local.pages
-        : pageOrder.flatMap((id) => {
-            const page = pagesById.get(id);
-            return page === undefined ? [] : [page];
-          }),
-    order: boardOrder ?? local.order,
-  };
-}
-
-function pageIds(canvas: CanvasJsonV1): string[] {
-  return (canvas.pages ?? []).flatMap(({ id }) =>
-    id === undefined ? [] : [id],
-  );
-}
-
-function replayOrder(
-  base: readonly string[],
-  local: readonly string[],
-  seed: readonly string[],
-): string[] | undefined {
-  if (
-    local.length === base.length &&
-    local.every((id, index) => id === base[index])
-  ) {
-    return undefined;
-  }
-
-  const baseIds = new Set(base);
-  const localIds = new Set(local);
-  const current = seed.filter((id) => !baseIds.has(id) || localIds.has(id));
-  const seeded = new Set(current);
-  const shared = base.filter((id) => localIds.has(id) && seeded.has(id));
-  const ranks = new Map(shared.map((id, index) => [id, index]));
-  const order = sharedSeedOrder(
-    shared,
-    local.filter((id) => ranks.has(id)),
-    current.filter((id) => ranks.has(id)),
-    ranks,
-  );
-  let next = 0;
-  const placed = current.map((id) => (ranks.has(id) ? order[next++] : id));
-  return insertAlongsideLocalAnchors(local, placed, seeded);
-}
-
-function insertAlongsideLocalAnchors(
-  local: readonly string[],
-  placed: readonly string[],
-  seeded: ReadonlySet<string>,
-): string[] {
-  const after = new Map<string, string[]>();
-  const leading: string[] = [];
-  let additions = leading;
-  for (const id of local) {
-    if (seeded.has(id)) {
-      additions = [];
-      after.set(id, additions);
-    } else {
-      // Include seed-deleted IDs as candidates. Field reconciliation decides
-      // whether a locally changed record earns restoration.
-      additions.push(id);
-    }
-  }
-
-  const firstAnchor = local.find((id) => seeded.has(id));
-  const order = firstAnchor === undefined ? [...leading] : [];
-  for (const id of placed) {
-    if (id === firstAnchor) {
-      for (const addition of leading) order.push(addition);
-    }
-    order.push(id);
-    for (const addition of after.get(id) ?? []) order.push(addition);
-  }
-  return order;
-}
-
-function sharedSeedOrder(
-  base: readonly string[],
-  local: readonly string[],
-  seed: readonly string[],
-  ranks: ReadonlyMap<string, number>,
-): string[] {
-  const order: string[] = [];
-  let start = 0;
-  let localEnd = -1;
-  let seedEnd = -1;
-  let localChanged = false;
-
-  // A common boundary closes a span once both orders have emitted all IDs
-  // through that base position. Overlapping reorder spans therefore close
-  // together and take the later local order. Seed-only spans keep seed order.
-  for (let index = 0; index < base.length; index++) {
-    localEnd = Math.max(localEnd, ranks.get(local[index]) ?? index);
-    seedEnd = Math.max(seedEnd, ranks.get(seed[index]) ?? index);
-    localChanged ||= local[index] !== base[index];
-    if (localEnd !== index || seedEnd !== index) continue;
-    const chosen = localChanged ? local : seed;
-    for (let offset = start; offset <= index; offset++)
-      order.push(chosen[offset]);
-    start = index + 1;
-    localChanged = false;
-  }
-  return order;
-}
-
 function hasCompleteHistory(doc: Y.Doc): boolean {
   return doc.store.pendingStructs === null && doc.store.pendingDs === null;
 }
@@ -661,8 +493,8 @@ export function readHeldBlockKeys(artifactId: string): ReadBlockKeys {
   };
 }
 
-// This proof is deliberately limited to pure Markdown. Any canvas or other
-// root may carry work outside the body fragment and uses ordinary staging.
+// This proof is deliberately limited to pure Markdown. Any other root may
+// carry work outside the body fragment and uses ordinary staging.
 // A proof's body is read with `artifactProofSchema`: it holds what the host
 // keeps of the body, and only that is compared.
 export interface MarkdownBodyProof {
@@ -686,7 +518,6 @@ export function readMarkdownBodyProof(
 
 export interface ArtifactBodyReplayProof {
   readonly body: ProseMirrorNode | null;
-  readonly canvas: CanvasJsonV1 | null;
   readonly snapshot: Y.Snapshot;
 }
 
@@ -694,23 +525,9 @@ export function readArtifactBodyReplayProof(
   doc: Y.Doc,
   artifactId: string,
 ): ArtifactBodyReplayProof | null {
-  if (!hasCompleteHistory(doc)) return null;
-  const bodyName = artifactBodyFragmentName(artifactId);
-  if (doc.share.size === 1 && doc.share.has(bodyName)) {
-    const markdown = readMarkdownBodyProof(doc, bodyName);
-    return markdown === null ? null : { ...markdown, canvas: null };
-  }
-  const layoutRoots = canvasReplayRoots(artifactId);
-  const knownRoots = new Set([bodyName, ...layoutRoots]);
-  if ([...doc.share.keys()].some((key) => !knownRoots.has(key))) return null;
-  const body = doc.share.has(bodyName)
-    ? readReplayBody(doc, bodyName, artifactProofSchema)
-    : undefined;
-  if (body === null) return null;
-  const canvas = layoutRoots.some((key) => doc.share.has(key))
-    ? projectCanvasJson(readCanvasLayout(openCanvasLayout(doc, artifactId)))
-    : null;
-  return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
+  // A body nothing has written to yet has no root at all.
+  if (doc.share.size === 0) return { body: null, snapshot: Y.snapshot(doc) };
+  return readMarkdownBodyProof(doc, artifactBodyFragmentName(artifactId));
 }
 
 // An empty source fragment has no child ID. Reuse the binding's existing
