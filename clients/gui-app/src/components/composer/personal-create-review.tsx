@@ -120,20 +120,20 @@ function ReviewSelection(
     const selection = {};
     token.current = selection;
     const origin = pressSignIn(binding.auth);
-    const current = () =>
-      token.current === selection &&
+    const actor = () =>
       origin.isCurrent() &&
       signedInUserId(useAuthStore.getState()) === owner &&
-      getHostBindingSnapshot()?.auth === binding.auth &&
+      getHostBindingSnapshot()?.auth === binding.auth;
+    const selected = () =>
+      token.current === selection &&
       !stagedSandboxMoveInFlight(surfaceKey) &&
       readStagedSandbox(surfaceKey) === stage;
+    const current = () => actor() && selected();
     try {
-      const snapshot = await preparePersonalCreate(
-        props,
-        target,
-        previous,
-        current,
-      );
+      const snapshot = await preparePersonalCreate(props, target, previous, {
+        actor,
+        selected,
+      });
       if (current() && typeof snapshot === "number") {
         token.current = null;
         setPrevious(snapshot);

@@ -7,7 +7,8 @@ import type { StageShape } from "@traycer-clients/shared/sandboxes/sandbox-stage
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 
 type Entry =
-  | { readonly status: "prepared" | "accepted" }
+  | { readonly status: "prepared" }
+  | { readonly status: "accepted"; readonly actor: () => boolean }
   | {
       readonly status: "issued";
       readonly selection: string;
@@ -93,7 +94,16 @@ async function append(key: string, entry: Entry, value: string): Promise<void> {
       if (entry.status === "issued") {
         store.add(key, [entry.selection, "purchase", entry.previous]);
       }
-      store.add(value, [key, entry.status]);
+      if (entry.status === "accepted" && !entry.actor()) {
+        tx.abort();
+        return;
+      }
+      const write = store.add(value, [key, entry.status]);
+      if (entry.status === "accepted") {
+        write.onsuccess = () => {
+          if (!entry.actor()) tx.abort();
+        };
+      }
     });
   } finally {
     db.close();
@@ -138,12 +148,19 @@ export async function preparePersonalCreate(
   offer: Offer,
   target: { readonly name: string; readonly shape: StageShape },
   acknowledged: number,
-  current: () => boolean,
+  continuity: {
+    readonly actor: () => boolean;
+    readonly selected: () => boolean;
+  },
 ): Promise<CreateReview | number> {
   const { name, shape } = target;
   const { owner, environment, allocation, provider, quote } = offer;
+  const requireActor = () => {
+    if (!continuity.actor()) throw new Error("Review the sandbox again.");
+  };
   const requireCurrent = () => {
-    if (!current()) throw new Error("Review the sandbox again.");
+    requireActor();
+    if (!continuity.selected()) throw new Error("Review the sandbox again.");
   };
   requireCurrent();
   if (!owner || !environment || !name.trim() || !quote.trim())
@@ -196,7 +213,9 @@ export async function preparePersonalCreate(
       await append(key, { status: "issued", selection, previous }, commitment);
       requireCurrent();
       const accepted = await send();
-      requireCurrent();
+      // The picker can close while the server answers. Only the original
+      // sign-in can accept the answer for this already issued request.
+      requireActor();
       const row = accepted.sandbox;
       if (
         !accepted.sandboxId ||
@@ -221,9 +240,13 @@ export async function preparePersonalCreate(
         row.id,
         row.hostId,
       ]);
-      requireCurrent();
-      await append(key, { status: "accepted" }, receipt);
-      requireCurrent();
+      requireActor();
+      await append(
+        key,
+        { status: "accepted", actor: continuity.actor },
+        receipt,
+      );
+      requireActor();
       return accepted;
     },
   };

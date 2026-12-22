@@ -382,34 +382,97 @@ describe("Personal create review from the draft sandbox picker", () => {
     },
   );
 
-  it("requires a new purchase decision when the previous answer is pending", async () => {
-    if (!attachment) throw new Error("Missing runner");
-    const user = userEvent.setup();
-    const answer = Promise.withResolvers<never>();
-    const create = vi
-      .spyOn(attachment.auth, "createSandbox")
-      .mockReturnValue(answer.promise);
-    const picker = renderPicker(queryClient);
-    await user.click(
-      screen.getByRole("button", { name: "Review a separate sandbox" }),
-    );
-    await user.click(
-      await screen.findByRole("button", { name: "Create separately" }),
-    );
-    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-    picker.unmount();
-    renderPicker(queryClient);
-    await user.click(
-      screen.getByRole("button", { name: "Review a separate sandbox" }),
-    );
-    await screen.findByRole("button", { name: "Review a new purchase" });
-    expect(
-      screen.queryByRole("button", { name: "Create separately" }),
-    ).toBeNull();
-    expect(create).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      answer.reject(new Error("lost"));
-      await answer.promise.catch(() => undefined);
-    });
-  });
+  it.each([
+    { switched: false, expected: "Matches this sandbox on this computer." },
+    { switched: true, expected: "Couldn’t confirm a match on this computer." },
+  ])(
+    "checks a pending reply in Details after picker dismissal (account changed: $switched)",
+    async ({ switched, expected }) => {
+      if (!attachment) throw new Error("Missing runner");
+      const user = userEvent.setup();
+      const answer = Promise.withResolvers<{
+        readonly kind: "ok";
+        readonly accepted: SandboxCreateAccepted;
+      }>();
+      const create = vi
+        .spyOn(attachment.auth, "createSandbox")
+        .mockReturnValue(answer.promise);
+      const picker = renderPicker(queryClient);
+      await user.click(
+        screen.getByRole("button", { name: "Review a separate sandbox" }),
+      );
+      const reference = (
+        await screen.findByText(/Request reference/)
+      ).textContent.replace("Request reference ", "");
+      await user.click(
+        await screen.findByRole("button", { name: "Create separately" }),
+      );
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      picker.unmount();
+      const reopened = renderPicker(queryClient);
+      await user.click(
+        screen.getByRole("button", { name: "Review a separate sandbox" }),
+      );
+      await screen.findByRole("button", { name: "Review a new purchase" });
+      expect(
+        screen.queryByRole("button", { name: "Create separately" }),
+      ).toBeNull();
+      expect(create).toHaveBeenCalledTimes(1);
+
+      reopened.unmount();
+      const { contextMetadata, profile } = useAuthStore.getState();
+      if (switched)
+        useAuthStore.setState({
+          contextMetadata: { userId: "user-b", username: "user-b" },
+          profile: null,
+        });
+      const created = sandboxSummaryFixture({
+        displayName: STAGED_NEW_TARGET.name,
+        idleMinutes: STAGED_NEW_TARGET.shape.idleMinutes,
+        environmentId: "personal-env",
+        state: "creating",
+        setupBuild: false,
+      });
+      const cache = queryClient.getMutationCache();
+      const pending = cache
+        .getAll()
+        .filter((m) => m.state.status === "pending");
+      expect(pending).toHaveLength(1);
+      const settled = new Promise<void>((resolve) => {
+        const unsubscribe = cache.subscribe((event) => {
+          if (
+            event.type === "updated" &&
+            event.mutation === pending[0] &&
+            (event.action.type === "success" || event.action.type === "error")
+          ) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+      await act(async () => {
+        answer.resolve({
+          kind: "ok",
+          accepted: {
+            sandboxId: created.id,
+            hostId: created.hostId,
+            sandbox: created,
+          },
+        });
+        await settled;
+      });
+      useAuthStore.setState({ contextMetadata, profile });
+      details.rows = [created];
+      act(() => openSandboxDetails(created.id));
+      renderDetails(queryClient);
+      await user.click(screen.getByText("Check a request reference"));
+      await user.type(
+        screen.getByRole("textbox", { name: "Request reference" }),
+        reference,
+      );
+      await user.click(screen.getByRole("button", { name: "Check" }));
+      await screen.findByText(expected);
+      expect(create).toHaveBeenCalledTimes(1);
+    },
+  );
 });
