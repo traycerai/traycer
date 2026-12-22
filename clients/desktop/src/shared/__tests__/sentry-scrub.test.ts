@@ -42,21 +42,26 @@ describe("desktop Sentry scrub wiring", () => {
    * `@traycer/protocol/utils/text/redaction`; a module that declares a
    * credential pattern of its own has, by definition, forked the set.
    */
-  // This serially scans four client source trees and can exceed 5s on CI.
+  // This scans four client source trees and can exceed 5s on CI.
   it("declares no credential pattern outside the shared leaf", async () => {
     const offenders: string[] = [];
     const stack = [DESKTOP_SRC, GUI_APP_SRC, SHARED_ROOT, MOBILE_SRC];
     while (stack.length > 0) {
       const current = stack.pop() as string;
+      const files: string[] = [];
       for (const entry of await fs.readdir(current, { withFileTypes: true })) {
         if (entry.name === "node_modules" || entry.name === "dist") continue;
         const full = path.join(current, entry.name);
-        if (entry.isDirectory()) {
-          stack.push(full);
-          continue;
-        }
-        if (!/\.tsx?$/.test(entry.name)) continue;
-        const source = await fs.readFile(full, "utf8");
+        if (entry.isDirectory()) stack.push(full);
+        else if (/\.tsx?$/.test(entry.name)) files.push(full);
+      }
+      const sources = await Promise.all(
+        files.map(async (full) => ({
+          full,
+          source: await fs.readFile(full, "utf8"),
+        })),
+      );
+      for (const { full, source } of sources) {
         if (
           /\b(?:SENSITIVE_(?:KEY|QUERY_PARAM|INLINE_VALUE)_PATTERN|BEARER_PATTERN|BASIC_AUTH_PATTERN|TOKEN_SHAPE_PATTERN|SESSION_COOKIE_PATTERN|COOKIE_HEADER_PATTERN|AUTHORIZATION_HEADER_PATTERN)\s*=/.test(
             source,
