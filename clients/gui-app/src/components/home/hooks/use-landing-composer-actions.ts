@@ -3882,6 +3882,7 @@ export function useLandingComposerActions(
           const response = await createEpicMutateAsync({
             ...request,
             openingIntent: true,
+            openingRetry: true,
             issueCurrent: createIssueCheck(submitClient, hostId, current),
           });
           const live = held();
