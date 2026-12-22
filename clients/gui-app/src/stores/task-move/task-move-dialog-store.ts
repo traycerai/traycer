@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { MoveChoices } from "@/lib/task-move/task-move-overview";
+import { samePausedThreads } from "@/stores/task-move/task-move-setup-store";
 
 type MoveEnd = "watched" | "told";
 
@@ -21,11 +22,6 @@ export interface TaskMoveAcceptTarget {
   readonly moveId: string;
   /** `null`: the dialog reads the open task's title itself. */
   readonly taskTitle: string | null;
-  /**
-   * Opens straight at the merged recipient review; kept on the target shape
-   * so existing entry points (notifications, self-request) continue working.
-   */
-  readonly atOverview: boolean;
 }
 
 /**
@@ -78,14 +74,38 @@ export type SuspendedMoveForConnectors =
   | {
       readonly kind: "overview";
       readonly target: TaskMoveDialogTarget;
+      readonly draftKey: string;
+      readonly returnPathname: string;
     }
   | {
       readonly kind: "accept";
       readonly target: TaskMoveAcceptTarget;
+      readonly draftKey: string;
+      readonly returnPathname: string;
     };
 
 export function moveDraftKey(taskId: string, environmentId: string): string {
   return `${taskId}\n${environmentId}`;
+}
+
+export function taskMoveInstanceKey(taskId: string, moveId: string): string {
+  return `${taskId}\n${moveId}`;
+}
+
+export interface ChatMoveSwapRecord {
+  readonly verifiedHostId: string | null;
+  readonly verifiedEpoch: number | null;
+  readonly fallbackApplied: boolean;
+  readonly lineageHostIds: ReadonlySet<string>;
+  readonly foreignHostIds: ReadonlySet<string>;
+}
+
+export function chatMoveSwapKey(
+  epicId: string,
+  moveId: string,
+  chatId: string,
+): string {
+  return `${epicId}\n${moveId}\n${chatId}`;
 }
 
 interface TaskMoveDialogState {
@@ -100,8 +120,12 @@ interface TaskMoveDialogState {
   readonly resumeOnDetails: boolean;
   readonly requests: ReadonlyMap<string, WaitingTaskMoveRequest>;
   readonly started: StartedTaskMove | null;
+  /** Keyed by `taskMoveInstanceKey(taskId, moveId)`. */
   readonly hiddenMoveIds: ReadonlySet<string>;
+  /** Keyed by `taskMoveInstanceKey(taskId, moveId)`. */
   readonly moveEnds: ReadonlyMap<string, MoveEnd>;
+  /** Keyed by `chatMoveSwapKey(epicId, moveId, chatId)`. */
+  readonly chatMoveSwaps: ReadonlyMap<string, ChatMoveSwapRecord>;
   readonly frozenTasks: ReadonlyMap<string, FrozenTaskMove>;
   readonly completedMoves: ReadonlyMap<string, CompletedTaskMove>;
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
@@ -115,14 +139,25 @@ interface TaskMoveDialogState {
     suspended: SuspendedMoveForConnectors,
   ) => void;
   readonly resumeFromConnectors: () => void;
+  readonly cancelSuspendedForConnectors: () => void;
   readonly clearResumeOnDetails: () => void;
   readonly setTaskRequest: (
     taskId: string,
     request: WaitingTaskMoveRequest | null,
   ) => void;
   readonly showStarted: (started: StartedTaskMove) => void;
-  readonly setMoveHidden: (moveId: string, hidden: boolean) => void;
-  readonly setMoveEnd: (moveId: string, end: MoveEnd) => void;
+  readonly setMoveHidden: (
+    taskId: string,
+    moveId: string,
+    hidden: boolean,
+  ) => void;
+  readonly setMoveEnd: (taskId: string, moveId: string, end: MoveEnd) => void;
+  readonly recordChatMoveSwap: (
+    epicId: string,
+    moveId: string,
+    chatId: string,
+    update: ChatMoveSwapRecord,
+  ) => void;
   readonly setFrozenTask: (
     taskId: string,
     frozen: FrozenTaskMove | null,
@@ -131,23 +166,7 @@ interface TaskMoveDialogState {
     taskId: string,
     completed: CompletedTaskMove | null,
   ) => void;
-}
-
-function samePausedThreads(
-  left: TaskMove["pausedThreads"],
-  right: TaskMove["pausedThreads"],
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (
-      left[index].chatId !== right[index].chatId ||
-      left[index].provider !== right[index].provider ||
-      (left[index].scopeLabel ?? null) !== (right[index].scopeLabel ?? null)
-    ) {
-      return false;
-    }
-  }
-  return true;
+  readonly reset: () => void;
 }
 
 function samePlace(left: TaskMove["to"], right: TaskMove["to"]): boolean {
@@ -161,29 +180,155 @@ function samePlace(left: TaskMove["to"], right: TaskMove["to"]): boolean {
   return true;
 }
 
+function emptyDialogFields(): Pick<
+  TaskMoveDialogState,
+  | "target"
+  | "requestTarget"
+  | "acceptTarget"
+  | "draftsByKey"
+  | "suspendedForConnectors"
+  | "resumeOnDetails"
+  | "requests"
+  | "started"
+  | "hiddenMoveIds"
+  | "moveEnds"
+  | "chatMoveSwaps"
+  | "frozenTasks"
+  | "completedMoves"
+> {
+  return {
+    target: null,
+    requestTarget: null,
+    acceptTarget: null,
+    draftsByKey: new Map(),
+    suspendedForConnectors: null,
+    resumeOnDetails: false,
+    requests: new Map(),
+    started: null,
+    hiddenMoveIds: new Set(),
+    moveEnds: new Map(),
+    chatMoveSwaps: new Map(),
+    frozenTasks: new Map(),
+    completedMoves: new Map(),
+  };
+}
+
+function sameStringSet(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const item of left) {
+    if (!right.has(item)) return false;
+  }
+  return true;
+}
+
+function advanceVerifiedSwap(
+  current: ChatMoveSwapRecord | undefined,
+  update: ChatMoveSwapRecord,
+): {
+  readonly verifiedHostId: string | null;
+  readonly verifiedEpoch: number | null;
+} {
+  const heldHostId = current?.verifiedHostId ?? null;
+  const heldEpoch = current?.verifiedEpoch ?? null;
+  if (update.verifiedHostId === null) {
+    return { verifiedHostId: heldHostId, verifiedEpoch: heldEpoch };
+  }
+  if (heldHostId === null || heldEpoch === null) {
+    return {
+      verifiedHostId: update.verifiedHostId,
+      verifiedEpoch: update.verifiedEpoch,
+    };
+  }
+  if (
+    update.verifiedEpoch !== null &&
+    (update.verifiedEpoch > heldEpoch ||
+      (update.verifiedEpoch === heldEpoch &&
+        update.verifiedHostId === heldHostId))
+  ) {
+    return {
+      verifiedHostId: update.verifiedHostId,
+      verifiedEpoch: update.verifiedEpoch,
+    };
+  }
+  return { verifiedHostId: heldHostId, verifiedEpoch: heldEpoch };
+}
+
+function mergeChatMoveSwapRecord(
+  current: ChatMoveSwapRecord | undefined,
+  update: ChatMoveSwapRecord,
+): ChatMoveSwapRecord {
+  const verified = advanceVerifiedSwap(current, update);
+  const lineageHostIds = new Set<string>([
+    ...(current?.lineageHostIds ?? []),
+    ...update.lineageHostIds,
+  ]);
+  if (verified.verifiedHostId !== null) {
+    lineageHostIds.add(verified.verifiedHostId);
+  }
+  const foreignHostIds = new Set<string>();
+  for (const hostId of [
+    ...(current?.foreignHostIds ?? []),
+    ...update.foreignHostIds,
+  ]) {
+    if (!lineageHostIds.has(hostId)) foreignHostIds.add(hostId);
+  }
+  return {
+    verifiedHostId: verified.verifiedHostId,
+    verifiedEpoch: verified.verifiedEpoch,
+    fallbackApplied:
+      update.fallbackApplied || (current?.fallbackApplied ?? false),
+    lineageHostIds,
+    foreignHostIds,
+  };
+}
+
+function sameChatMoveSwapRecord(
+  left: ChatMoveSwapRecord | undefined,
+  right: ChatMoveSwapRecord,
+): boolean {
+  return (
+    left !== undefined &&
+    left.verifiedHostId === right.verifiedHostId &&
+    left.verifiedEpoch === right.verifiedEpoch &&
+    left.fallbackApplied === right.fallbackApplied &&
+    sameStringSet(left.lineageHostIds, right.lineageHostIds) &&
+    sameStringSet(left.foreignHostIds, right.foreignHostIds)
+  );
+}
+
+function dropReplacedSuspendedDraft(
+  state: TaskMoveDialogState,
+  incomingKey: string | null,
+): ReadonlyMap<string, MoveChoices> {
+  const suspended = state.suspendedForConnectors;
+  if (suspended === null || suspended.draftKey === incomingKey) {
+    return state.draftsByKey;
+  }
+  if (!state.draftsByKey.has(suspended.draftKey)) return state.draftsByKey;
+  const next = new Map(state.draftsByKey);
+  next.delete(suspended.draftKey);
+  return next;
+}
+
 /**
  * The move dialogs open from the Sharing panel ("Move here"), the task menu
  * ("Move to…") and notifications, and are mounted once app-wide.
  */
 export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
-  target: null,
-  requestTarget: null,
-  acceptTarget: null,
-  draftsByKey: new Map(),
-  suspendedForConnectors: null,
-  resumeOnDetails: false,
-  requests: new Map(),
-  started: null,
-  hiddenMoveIds: new Set(),
-  moveEnds: new Map(),
-  frozenTasks: new Map(),
-  completedMoves: new Map(),
+  ...emptyDialogFields(),
   openOverview: (target) =>
-    set({
+    set((state) => ({
       target,
+      draftsByKey: dropReplacedSuspendedDraft(
+        state,
+        moveDraftKey(target.taskId, target.environmentId),
+      ),
       suspendedForConnectors: null,
       resumeOnDetails: false,
-    }),
+    })),
   closeOverview: () =>
     set((state) => {
       if (state.target === null) return state;
@@ -199,11 +344,17 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
   openRequest: (requestTarget) => set({ requestTarget }),
   closeRequest: () => set({ requestTarget: null }),
   openAccept: (acceptTarget) =>
-    set({
+    set((state) => ({
       acceptTarget,
+      draftsByKey: dropReplacedSuspendedDraft(
+        state,
+        state.suspendedForConnectors?.target.taskId === acceptTarget.taskId
+          ? state.suspendedForConnectors.draftKey
+          : null,
+      ),
       suspendedForConnectors: null,
       resumeOnDetails: false,
-    }),
+    })),
   closeAccept: () =>
     set((state) => {
       if (state.acceptTarget === null) return state;
@@ -246,6 +397,18 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
             resumeOnDetails: true,
           };
     }),
+  cancelSuspendedForConnectors: () =>
+    set((state) => {
+      const suspended = state.suspendedForConnectors;
+      if (suspended === null) return state;
+      const nextDrafts = new Map(state.draftsByKey);
+      nextDrafts.delete(suspended.draftKey);
+      return {
+        suspendedForConnectors: null,
+        draftsByKey: nextDrafts,
+        resumeOnDetails: false,
+      };
+    }),
   clearResumeOnDetails: () =>
     set((state) =>
       state.resumeOnDetails ? { resumeOnDetails: false } : state,
@@ -281,19 +444,31 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
         started,
       };
     }),
-  setMoveHidden: (moveId, hidden) =>
+  setMoveHidden: (taskId, moveId, hidden) =>
     set((state) => {
+      const key = taskMoveInstanceKey(taskId, moveId);
       const next = new Set(state.hiddenMoveIds);
-      if (hidden) next.add(moveId);
-      else next.delete(moveId);
+      if (hidden) next.add(key);
+      else next.delete(key);
       return { hiddenMoveIds: next };
     }),
-  setMoveEnd: (moveId, end) =>
-    set((state) =>
-      state.moveEnds.get(moveId) === end
+  setMoveEnd: (taskId, moveId, end) =>
+    set((state) => {
+      const key = taskMoveInstanceKey(taskId, moveId);
+      return state.moveEnds.get(key) === end
         ? state
-        : { moveEnds: new Map(state.moveEnds).set(moveId, end) },
-    ),
+        : { moveEnds: new Map(state.moveEnds).set(key, end) };
+    }),
+  recordChatMoveSwap: (epicId, moveId, chatId, update) =>
+    set((state) => {
+      const key = chatMoveSwapKey(epicId, moveId, chatId);
+      const current = state.chatMoveSwaps.get(key);
+      const next = mergeChatMoveSwapRecord(current, update);
+      if (sameChatMoveSwapRecord(current, next)) return state;
+      return {
+        chatMoveSwaps: new Map(state.chatMoveSwaps).set(key, next),
+      };
+    }),
   setFrozenTask: (taskId, frozen) =>
     set((state) => {
       const current = state.frozenTasks.get(taskId) ?? null;
@@ -334,4 +509,5 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       else next.set(taskId, completed);
       return { completedMoves: next };
     }),
+  reset: () => set(emptyDialogFields()),
 }));

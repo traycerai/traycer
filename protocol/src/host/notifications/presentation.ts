@@ -387,7 +387,7 @@ function taskMoveEndedPresentation(
     case "auto-cancelled":
       return {
         title: "Task move cancelled",
-        body: "It made no progress for 24 hours. The task stayed where it was",
+        body: "It could not finish, so the task stayed where it was",
       };
   }
 }

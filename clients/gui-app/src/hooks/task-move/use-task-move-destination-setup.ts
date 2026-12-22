@@ -6,7 +6,7 @@ import {
   mayChangeConfiguration,
   personalReadOnlyOnTeamComputer,
 } from "@/components/settings/environment/configuration-source";
-import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
+import { isEnvironmentListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import {
@@ -17,12 +17,14 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
 import type {
+  DestinationConnectorServicesRead,
   DestinationConnectorsRead,
+  DestinationMcpServersRead,
   DestinationSecretsRead,
 } from "@/lib/task-move/task-move-dependencies";
 import type { MoveDestinationAccess } from "@/lib/task-move/task-move-overview";
 
-export interface TaskMoveDestinationSetup {
+interface TaskMoveDestinationSetup {
   readonly access: MoveDestinationAccess;
   readonly secrets: DestinationSecretsRead;
   readonly connectors: DestinationConnectorsRead;
@@ -53,7 +55,8 @@ export function useTaskMoveDestinationSetup(input: {
   );
   const resolvedEnvironmentId = descriptor?.environmentId ?? null;
   const authorized = descriptor !== undefined;
-  const canRead = enabled && authorized && resolvedEnvironmentId !== null;
+  const canRead =
+    enabled && !envList.isError && authorized && resolvedEnvironmentId !== null;
   const transportReadOnly = personalReadOnlyOnTeamComputer(
     destinationKind,
     windowOwnership !== "not-team",
@@ -90,8 +93,8 @@ export function useTaskMoveDestinationSetup(input: {
   });
 
   const secrets = useMemo<DestinationSecretsRead>(() => {
-    if (!enabled) return { status: "loading" };
-    if (envList.isPending) return { status: "loading" };
+    if (!enabled || envList.isPending) return { status: "loading" };
+    if (envList.isError) return { status: "unavailable" };
     if (!authorized) return { status: "unauthorized" };
     if (secretsQuery.data !== undefined) {
       const names = new Set<string>();
@@ -99,7 +102,7 @@ export function useTaskMoveDestinationSetup(input: {
         if (
           secret.revoked ||
           secret.state === "removed" ||
-          !isListedSecret(secret)
+          !isEnvironmentListedSecret(secret)
         ) {
           continue;
         }
@@ -115,37 +118,22 @@ export function useTaskMoveDestinationSetup(input: {
   }, [
     authorized,
     enabled,
+    envList.isError,
     envList.isPending,
     secretsQuery.data,
     secretsQuery.isError,
   ]);
 
-  const connectors = useMemo<DestinationConnectorsRead>(() => {
-    if (!enabled) return { status: "loading" };
-    if (envList.isPending) return { status: "loading" };
+  const services = useMemo<DestinationConnectorServicesRead>(() => {
+    if (!enabled || envList.isPending) return { status: "loading" };
+    if (envList.isError) return { status: "unavailable" };
     if (!authorized || connectorServices.accessRefused) {
       return { status: "unauthorized" };
     }
     if (connectorServices.data !== undefined) {
-      if (mcpServersQuery.data !== undefined || mcpServersQuery.isError) {
-        return {
-          status: "ok",
-          services: connectorServices.data.connectors,
-          servers: mcpServersQuery.data ?? [],
-        };
-      }
-      return { status: "loading" };
+      return { status: "ok", services: connectorServices.data.connectors };
     }
-    if (connectorServices.isError) {
-      if (mcpServersQuery.data !== undefined) {
-        return {
-          status: "ok",
-          services: [],
-          servers: mcpServersQuery.data,
-        };
-      }
-      return { status: "unavailable" };
-    }
+    if (connectorServices.isError) return { status: "unavailable" };
     return { status: "loading" };
   }, [
     authorized,
@@ -153,10 +141,32 @@ export function useTaskMoveDestinationSetup(input: {
     connectorServices.data,
     connectorServices.isError,
     enabled,
+    envList.isError,
+    envList.isPending,
+  ]);
+
+  const servers = useMemo<DestinationMcpServersRead>(() => {
+    if (!enabled || envList.isPending) return { status: "loading" };
+    if (envList.isError) return { status: "unavailable" };
+    if (!authorized) return { status: "unauthorized" };
+    if (mcpServersQuery.data !== undefined) {
+      return { status: "ok", servers: mcpServersQuery.data };
+    }
+    if (mcpServersQuery.isError) return { status: "unavailable" };
+    return { status: "loading" };
+  }, [
+    authorized,
+    enabled,
+    envList.isError,
     envList.isPending,
     mcpServersQuery.data,
     mcpServersQuery.isError,
   ]);
+
+  const connectors = useMemo<DestinationConnectorsRead>(
+    () => ({ services, servers }),
+    [servers, services],
+  );
 
   const refetchServices = connectorServices.refetch;
   const refresh = useCallback(() => {

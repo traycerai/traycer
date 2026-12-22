@@ -1,7 +1,9 @@
 import {
-  CONNECTOR_CATALOGUE,
-  CONNECTOR_CATALOGUE_PROVIDERS,
+  canonicalizeMcpEndpointUrl,
+  connectorCatalogueIdForProvider,
   connectorCatalogueName,
+  mcpCatalogueEntryForName,
+  mcpCatalogueEntryForUrl,
 } from "@traycer/protocol/environment/connector-catalogue";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -31,23 +33,35 @@ export type DestinationSecretsRead =
   | { readonly status: "ok"; readonly names: ReadonlySet<string> }
   | { readonly status: "loading" | "unavailable" | "unauthorized" };
 
-/** Live destination connectors and MCP servers read. */
-export type DestinationConnectorsRead =
+/** Live destination catalogue connector services read. */
+export type DestinationConnectorServicesRead =
   | {
       readonly status: "ok";
       readonly services: ReadonlyArray<EnvironmentConnectorSummary>;
+    }
+  | { readonly status: "loading" | "unavailable" | "unauthorized" };
+
+/** Live destination custom/configured MCP servers read. */
+export type DestinationMcpServersRead =
+  | {
+      readonly status: "ok";
       readonly servers: ReadonlyArray<ConfigurationConnectorServer>;
     }
   | { readonly status: "loading" | "unavailable" | "unauthorized" };
 
-export interface SetupDestination {
+/** Independent read states for destination connectors and MCP servers. */
+export interface DestinationConnectorsRead {
+  readonly services: DestinationConnectorServicesRead;
+  readonly servers: DestinationMcpServersRead;
+}
+
+interface SetupDestination {
   readonly label: string;
   readonly kind: "team" | "personal";
   readonly canEdit: boolean;
   /** Personal settings are read-only while the window runs on a team computer. */
   readonly transportReadOnly: boolean;
   readonly targetHost: {
-    readonly hostId: string;
     readonly label: string;
     readonly sandbox: boolean;
   } | null;
@@ -55,9 +69,7 @@ export interface SetupDestination {
 
 export interface PreMoveBindingRow {
   readonly id: string;
-  readonly chatId: string;
   readonly bot: SetupBotRef;
-  readonly provider: string;
   readonly providerLabel: string;
   readonly catalogueId: string | null;
   readonly scopeLabel: string | null;
@@ -75,16 +87,15 @@ export interface PreMoveSecretRow {
   readonly targetHostLabel: string | null;
 }
 
-export interface PreMoveMcpRow {
+interface PreMoveMcpRow {
   readonly id: string;
   readonly name: string;
   readonly catalogueId: string | null;
-  readonly url: string | null;
   readonly bots: ReadonlyArray<SetupBotRef>;
   readonly status: "missing" | "unchecked";
 }
 
-export interface AlreadyConfiguredItem {
+interface AlreadyConfiguredItem {
   readonly id: string;
   readonly label: string;
   readonly kind: "secret" | "mcp";
@@ -104,7 +115,7 @@ export interface TaskMoveSetupModel {
   readonly alreadyConfiguredFolded: string | null;
 }
 
-/** Captured safe names from a started move; contains no secret values or credentials. */
+/** Captured safe names and hashed endpoint fingerprints; contains no secrets or raw custom paths. */
 export interface CapturedMoveSetupSnapshot {
   readonly movingBots: ReadonlyArray<{
     readonly chatId: string;
@@ -117,7 +128,8 @@ export interface CapturedMoveSetupSnapshot {
   readonly mcpServers: ReadonlyArray<{
     readonly name: string;
     readonly catalogueId: string | null;
-    readonly url: string | null;
+    readonly endpointHash: string | null;
+    readonly hostname: string | null;
     readonly botIds: ReadonlyArray<string>;
   }>;
 }
@@ -153,7 +165,6 @@ export type PostMoveSetupItem =
       readonly id: string;
       readonly chatId: string;
       readonly bot: SetupBotRef;
-      readonly provider: string;
       readonly providerLabel: string;
       readonly catalogueId: string | null;
       readonly scopeLabel: string | null;
@@ -162,80 +173,20 @@ export type PostMoveSetupItem =
 
 export interface TaskMovePostMoveSetupModel {
   readonly items: ReadonlyArray<PostMoveSetupItem>;
-  readonly setupItemCount: number;
-  readonly pausedCount: number;
+  readonly unavailableNote: string | null;
   readonly summaryText: string;
 }
 
-function plural(count: number, one: string, many: string): string {
+export function plural(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
 
-/** Normalizes an HTTP(S) MCP endpoint URL for matching without query, hash, or credentials. */
-export function normalizeMcpUrl(raw: string | null): string | null {
-  if (raw === null) return null;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return null;
-    }
-    if (
-      parsed.username.length > 0 ||
-      parsed.password.length > 0 ||
-      parsed.search.length > 0 ||
-      parsed.hash.length > 0
-    ) {
-      return null;
-    }
-    return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}`;
-  } catch {
-    return null;
-  }
-}
-
-/** Resolves a built-in catalogue id from an observed MCP endpoint URL. */
-function catalogueIdForUrl(raw: string | null): string | null {
-  const normalized = normalizeMcpUrl(raw);
-  if (normalized === null) return null;
-  for (const entry of CONNECTOR_CATALOGUE) {
-    if (normalizeMcpUrl(entry.url) === normalized) return entry.id;
-  }
-  return null;
-}
-
-/** Resolves a built-in catalogue id from a case-folded MCP name. */
-function catalogueIdForName(name: string): string | null {
-  const folded = name.trim().toLowerCase();
-  if (folded.length === 0) return null;
-  for (const entry of CONNECTOR_CATALOGUE) {
-    if (
-      entry.id.toLowerCase() === folded ||
-      entry.name.toLowerCase() === folded
-    ) {
-      return entry.id;
-    }
-  }
-  return null;
-}
-
-/** Reverse-maps a binding provider (e.g. `jira`) to its catalogue mark id (`atlassian`). */
-export function catalogueIdForBindingProvider(provider: string): string | null {
-  for (const [catalogueId, mapped] of Object.entries(
-    CONNECTOR_CATALOGUE_PROVIDERS,
-  )) {
-    if (mapped === provider) return catalogueId;
-  }
-  return null;
-}
-
-/** Human-readable provider name for binding rows (`unknown` degrades neutrally). */
-export function bindingProviderLabel(provider: string): string {
+function bindingProviderLabel(provider: string): string {
   if (provider === "unknown") return "External connection";
   return connectorProviderLabel(provider);
 }
 
-/** Messaging channel providers open the bot's Channels tab; all others open Triggers. */
-export function isChannelBindingProvider(provider: string): boolean {
+function isChannelBindingProvider(provider: string): boolean {
   return (
     provider === "slack" ||
     provider === "discord" ||
@@ -259,106 +210,169 @@ function serverConfiguredAndConnected(
   return true;
 }
 
-function catalogueConnected(
+function serviceConnectedForCatalogue(
   catalogueId: string,
   services: ReadonlyArray<EnvironmentConnectorSummary>,
-  servers: ReadonlyArray<ConfigurationConnectorServer>,
 ): boolean {
   const service = services.find((entry) => entry.catalogueId === catalogueId);
-  if (service !== undefined) {
-    if (service.tools !== null) return service.tools.status === "connected";
-    if (service.events !== null) return service.events.status === "connected";
-  }
+  if (service === undefined) return false;
+  if (service.tools !== null) return service.tools.status === "connected";
+  if (service.events !== null) return service.events.status === "connected";
+  return false;
+}
+
+function serverConnectedForCatalogue(
+  catalogueId: string,
+  servers: ReadonlyArray<ConfigurationConnectorServer>,
+): boolean {
   return servers.some(
     (server) =>
-      catalogueIdForUrl(server.url) === catalogueId &&
+      mcpCatalogueEntryForUrl(server.url)?.id === catalogueId &&
       serverConfiguredAndConnected(server),
   );
 }
 
-/**
- * Matches an observed MCP server against the destination's live connectors/MCP servers:
- * 1. `catalogueId` first,
- * 2. else normalized `url`,
- * 3. else case-folded `name`.
- */
-function isMcpConfiguredInDestination(
+type McpMatchState =
+  | "configured"
+  | "missing"
+  | "loading"
+  | "unavailable"
+  | "unauthorized";
+
+function classifyCatalogueMcp(
+  catalogueId: string,
+  connectors: DestinationConnectorsRead,
+): McpMatchState {
+  if (
+    connectors.services.status === "ok" &&
+    serviceConnectedForCatalogue(catalogueId, connectors.services.services)
+  ) {
+    return "configured";
+  }
+  if (
+    connectors.servers.status === "ok" &&
+    serverConnectedForCatalogue(catalogueId, connectors.servers.servers)
+  ) {
+    return "configured";
+  }
+  if (
+    connectors.services.status === "loading" ||
+    connectors.servers.status === "loading"
+  ) {
+    return "loading";
+  }
+  if (
+    connectors.services.status === "ok" &&
+    connectors.servers.status === "ok"
+  ) {
+    return "missing";
+  }
+  if (
+    connectors.services.status === "unavailable" ||
+    connectors.servers.status === "unavailable"
+  ) {
+    return "unavailable";
+  }
+  return "unauthorized";
+}
+
+function classifyServerOnlyMcp(
   mcp: {
     readonly name: string;
-    readonly catalogueId: string | null;
-    readonly url: string | null;
+    readonly endpointHash: string | null;
   },
-  connectors: Extract<DestinationConnectorsRead, { readonly status: "ok" }>,
-): boolean {
-  const catalogueId = mcp.catalogueId ?? catalogueIdForUrl(mcp.url);
-  if (catalogueId !== null) {
-    return catalogueConnected(
-      catalogueId,
-      connectors.services,
-      connectors.servers,
-    );
-  }
-  const normalizedUrl = normalizeMcpUrl(mcp.url);
-  if (normalizedUrl !== null) {
-    return connectors.servers.some(
+  serversRead: DestinationMcpServersRead,
+): McpMatchState {
+  if (serversRead.status !== "ok") return serversRead.status;
+  if (mcp.endpointHash !== null) {
+    const matched = serversRead.servers.some(
       (server) =>
-        normalizeMcpUrl(server.url) === normalizedUrl &&
-        serverConfiguredAndConnected(server),
+        canonicalizeMcpEndpointUrl(server.url)?.endpointHash ===
+          mcp.endpointHash && serverConfiguredAndConnected(server),
     );
+    return matched ? "configured" : "missing";
   }
   const folded = mcp.name.trim().toLowerCase();
-  const byNameCatalogue = catalogueIdForName(mcp.name);
-  if (
-    byNameCatalogue !== null &&
-    catalogueConnected(byNameCatalogue, connectors.services, connectors.servers)
-  ) {
-    return true;
-  }
-  return connectors.servers.some((server) => {
+  const matched = serversRead.servers.some((server) => {
     if (!serverConfiguredAndConnected(server)) return false;
     if (server.name.trim().toLowerCase() === folded) return true;
     return server.item?.key.trim().toLowerCase() === folded;
   });
+  return matched ? "configured" : "missing";
 }
 
-function canonicalMcpIdentity(mcp: EpicMoveSourceMcpServer): {
+/**
+ * Evaluates an observed MCP server against independent destination reads:
+ * 1. `catalogueId` first (checks both services and servers),
+ * 2. else `endpointHash` (exact canonical endpoint SHA-256 against configured servers, no name fallback),
+ * 3. else case-folded `name` (catalogue lookup first, then custom servers).
+ */
+function classifyMcpInDestination(
+  mcp: {
+    readonly name: string;
+    readonly catalogueId: string | null;
+    readonly endpointHash: string | null;
+  },
+  connectors: DestinationConnectorsRead,
+): McpMatchState {
+  if (mcp.catalogueId !== null) {
+    return classifyCatalogueMcp(mcp.catalogueId, connectors);
+  }
+  if (mcp.endpointHash !== null) {
+    return classifyServerOnlyMcp(mcp, connectors.servers);
+  }
+  const byNameCatalogue = mcpCatalogueEntryForName(mcp.name);
+  if (byNameCatalogue !== null) {
+    return classifyCatalogueMcp(byNameCatalogue.id, connectors);
+  }
+  return classifyServerOnlyMcp(mcp, connectors.servers);
+}
+
+interface CanonicalMcpIdentity {
   readonly id: string;
   readonly name: string;
   readonly catalogueId: string | null;
-  readonly url: string | null;
-} {
-  const catalogueId = mcp.catalogueId ?? catalogueIdForUrl(mcp.url);
-  if (catalogueId !== null) {
+  readonly endpointHash: string | null;
+  readonly hostname: string | null;
+}
+
+function canonicalMcpIdentity(
+  mcp: EpicMoveSourceMcpServer,
+): CanonicalMcpIdentity {
+  if (mcp.catalogueId !== null) {
     return {
-      id: `cat:${catalogueId}`,
-      name: connectorCatalogueName(catalogueId) ?? mcp.name,
-      catalogueId,
-      url: normalizeMcpUrl(mcp.url),
+      id: `cat:${mcp.catalogueId}`,
+      name: connectorCatalogueName(mcp.catalogueId) ?? mcp.name,
+      catalogueId: mcp.catalogueId,
+      endpointHash: mcp.endpointHash,
+      hostname: mcp.hostname,
     };
   }
-  const normalizedUrl = normalizeMcpUrl(mcp.url);
-  if (normalizedUrl !== null) {
+  if (mcp.endpointHash !== null) {
     return {
-      id: `url:${normalizedUrl}`,
+      id: `hash:${mcp.endpointHash}`,
       name: mcp.name,
       catalogueId: null,
-      url: normalizedUrl,
+      endpointHash: mcp.endpointHash,
+      hostname: mcp.hostname,
     };
   }
-  const byNameCatalogue = catalogueIdForName(mcp.name);
+  const byNameCatalogue = mcpCatalogueEntryForName(mcp.name);
   if (byNameCatalogue !== null) {
     return {
-      id: `cat:${byNameCatalogue}`,
-      name: connectorCatalogueName(byNameCatalogue) ?? mcp.name,
-      catalogueId: byNameCatalogue,
-      url: null,
+      id: `cat:${byNameCatalogue.id}`,
+      name: byNameCatalogue.name,
+      catalogueId: byNameCatalogue.id,
+      endpointHash: null,
+      hostname: null,
     };
   }
   return {
     id: `name:${mcp.name.trim().toLowerCase()}`,
     name: mcp.name,
     catalogueId: null,
-    url: null,
+    endpointHash: null,
+    hostname: null,
   };
 }
 
@@ -379,7 +393,8 @@ export function captureMoveSetupSnapshot(input: {
     {
       readonly name: string;
       readonly catalogueId: string | null;
-      readonly url: string | null;
+      readonly endpointHash: string | null;
+      readonly hostname: string | null;
       readonly botIds: string[];
     }
   >();
@@ -398,7 +413,8 @@ export function captureMoveSetupSnapshot(input: {
         mcpMap.set(canonical.id, {
           name: canonical.name,
           catalogueId: canonical.catalogueId,
-          url: canonical.url,
+          endpointHash: canonical.endpointHash,
+          hostname: canonical.hostname,
           botIds: [bot.chatId],
         });
       } else if (!existing.botIds.includes(bot.chatId)) {
@@ -425,11 +441,11 @@ function readOnlyCopyFor(destination: {
   readonly canEdit: boolean;
   readonly transportReadOnly: boolean;
 }): string | null {
-  if (destination.canEdit) return null;
+  if (destination.canEdit && !destination.transportReadOnly) return null;
   if (destination.kind === "personal" && destination.transportReadOnly) {
     return "Open on a Personal computer";
   }
-  return `Ask an ${destination.label} admin or editor`;
+  return `Ask an admin or editor in ${destination.label}`;
 }
 
 function slackMayPauseLine(
@@ -551,11 +567,7 @@ function buildPreMoveSummaryLine(input: {
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-interface DeduplicatedMcpEntry {
-  readonly id: string;
-  readonly name: string;
-  readonly catalogueId: string | null;
-  readonly url: string | null;
+interface DeduplicatedMcpEntry extends CanonicalMcpIdentity {
   readonly bots: SetupBotRef[];
 }
 
@@ -648,30 +660,27 @@ function classifyPreMoveMcps(input: {
   const { destinationConnectors, alreadyConfigured } = input;
   const rows: PreMoveMcpRow[] = [];
   for (const entry of input.mcpEntries) {
-    if (destinationConnectors.status === "ok") {
-      if (isMcpConfiguredInDestination(entry, destinationConnectors)) {
-        alreadyConfigured.push({
-          id: entry.id,
-          label: entry.name,
-          kind: "mcp",
-          bots: entry.bots,
-        });
-      } else {
-        rows.push({
-          id: entry.id,
-          name: entry.name,
-          catalogueId: entry.catalogueId,
-          url: entry.url,
-          bots: entry.bots,
-          status: "missing",
-        });
-      }
-    } else if (destinationConnectors.status !== "loading") {
+    const state = classifyMcpInDestination(entry, destinationConnectors);
+    if (state === "configured") {
+      alreadyConfigured.push({
+        id: entry.id,
+        label: entry.name,
+        kind: "mcp",
+        bots: entry.bots,
+      });
+    } else if (state === "missing") {
       rows.push({
         id: entry.id,
         name: entry.name,
         catalogueId: entry.catalogueId,
-        url: entry.url,
+        bots: entry.bots,
+        status: "missing",
+      });
+    } else if (state !== "loading") {
+      rows.push({
+        id: entry.id,
+        name: entry.name,
+        catalogueId: entry.catalogueId,
         bots: entry.bots,
         status: "unchecked",
       });
@@ -699,11 +708,9 @@ function classifyPreMoveBindings(input: {
     seenBindingIds.add(id);
     const row: PreMoveBindingRow = {
       id,
-      chatId: impact.chatId,
       bot,
-      provider: impact.provider,
       providerLabel: bindingProviderLabel(impact.provider),
-      catalogueId: catalogueIdForBindingProvider(impact.provider),
+      catalogueId: connectorCatalogueIdForProvider(impact.provider),
       scopeLabel: impact.scopeLabel,
       outcome: impact.outcome,
       canConnectToPrevent: impact.canConnectToPrevent,
@@ -802,8 +809,8 @@ export function buildPreMoveSetup(input: {
   };
 }
 
-function buildPostMoveSnapshotItems(input: {
-  readonly snapshot: CapturedMoveSetupSnapshot;
+function buildPostMoveSecretItems(input: {
+  readonly secrets: CapturedMoveSetupSnapshot["secrets"];
   readonly resolveBots: (botIds: ReadonlyArray<string>) => SetupBotRef[];
   readonly destination: {
     readonly canEdit: boolean;
@@ -812,20 +819,16 @@ function buildPostMoveSnapshotItems(input: {
   };
   readonly readOnlyLine: string | null;
   readonly destinationSecrets: DestinationSecretsRead;
-  readonly destinationConnectors: DestinationConnectorsRead;
-}): PostMoveSetupItem[] {
-  const {
-    snapshot,
-    resolveBots,
-    destination,
-    readOnlyLine,
-    destinationSecrets,
-    destinationConnectors,
-  } = input;
+}): {
+  readonly items: PostMoveSetupItem[];
+  readonly unavailable: boolean;
+} {
+  const { destination, destinationSecrets } = input;
   const items: PostMoveSetupItem[] = [];
+  let unavailable = false;
 
-  for (const secret of snapshot.secrets) {
-    const bots = resolveBots(secret.botIds);
+  for (const secret of input.secrets) {
+    const bots = input.resolveBots(secret.botIds);
     if (!destination.targetIsSandbox) {
       const primaryChatId = secret.botIds[0] ?? "";
       if (primaryChatId.length === 0) continue;
@@ -839,41 +842,57 @@ function buildPostMoveSnapshotItems(input: {
       });
       continue;
     }
-    if (
-      destinationSecrets.status === "ok" &&
-      destinationSecrets.names.has(secret.key)
-    ) {
+    if (destinationSecrets.status === "unavailable") {
+      unavailable = true;
       continue;
     }
+    if (destinationSecrets.status !== "ok") continue;
+    if (destinationSecrets.names.has(secret.key)) continue;
     items.push({
       kind: "sandbox-secret",
       id: `sandbox-secret:${secret.key}`,
       key: secret.key,
       bots,
       canEdit: destination.canEdit,
-      readOnlyLine,
+      readOnlyLine: input.readOnlyLine,
     });
   }
 
-  for (const mcp of snapshot.mcpServers) {
-    if (
-      destinationConnectors.status === "ok" &&
-      isMcpConfiguredInDestination(mcp, destinationConnectors)
-    ) {
+  return { items, unavailable };
+}
+
+function buildPostMoveMcpItems(input: {
+  readonly mcpServers: CapturedMoveSetupSnapshot["mcpServers"];
+  readonly resolveBots: (botIds: ReadonlyArray<string>) => SetupBotRef[];
+  readonly canEdit: boolean;
+  readonly readOnlyLine: string | null;
+  readonly destinationConnectors: DestinationConnectorsRead;
+}): {
+  readonly items: PostMoveSetupItem[];
+  readonly unavailable: boolean;
+} {
+  const items: PostMoveSetupItem[] = [];
+  let unavailable = false;
+
+  for (const mcp of input.mcpServers) {
+    const state = classifyMcpInDestination(mcp, input.destinationConnectors);
+    if (state === "unavailable") {
+      unavailable = true;
       continue;
     }
+    if (state !== "missing") continue;
     items.push({
       kind: "mcp",
-      id: `mcp:${mcp.catalogueId ?? mcp.url ?? mcp.name.toLowerCase()}`,
+      id: `mcp:${mcp.catalogueId ?? mcp.endpointHash ?? mcp.name.toLowerCase()}`,
       name: mcp.name,
       catalogueId: mcp.catalogueId,
-      bots: resolveBots(mcp.botIds),
-      canEdit: destination.canEdit,
-      readOnlyLine,
+      bots: input.resolveBots(mcp.botIds),
+      canEdit: input.canEdit,
+      readOnlyLine: input.readOnlyLine,
     });
   }
 
-  return items;
+  return { items, unavailable };
 }
 
 function buildPostMovePausedItems(
@@ -894,9 +913,8 @@ function buildPostMovePausedItems(
       id,
       chatId: thread.chatId,
       bot,
-      provider: thread.provider,
       providerLabel: bindingProviderLabel(thread.provider),
-      catalogueId: catalogueIdForBindingProvider(thread.provider),
+      catalogueId: connectorCatalogueIdForProvider(thread.provider),
       scopeLabel,
       isChannel: isChannelBindingProvider(thread.provider),
     });
@@ -925,6 +943,7 @@ export function buildPostMoveSetup(input: {
   readonly destinationConnectors: DestinationConnectorsRead;
 }): TaskMovePostMoveSetupModel {
   const { destination, destinationSecrets, destinationConnectors } = input;
+  const canEdit = destination.canEdit && !destination.transportReadOnly;
   const readOnlyLine = readOnlyCopyFor(destination);
   const snapshotById = new Map(
     (input.snapshot?.movingBots ?? []).map((bot) => [bot.chatId, bot]),
@@ -944,26 +963,39 @@ export function buildPostMoveSetup(input: {
         resolveBot(chatId) ?? { chatId, title: "Bot", appearance: null },
     );
 
-  const snapshotItems =
+  const secretResult =
     input.snapshot === null
-      ? []
-      : buildPostMoveSnapshotItems({
-          snapshot: input.snapshot,
+      ? { items: [], unavailable: false }
+      : buildPostMoveSecretItems({
+          secrets: input.snapshot.secrets,
           resolveBots,
           destination: {
-            canEdit: destination.canEdit && !destination.transportReadOnly,
+            canEdit,
             targetHostLabel: destination.targetHostLabel,
             targetIsSandbox: destination.targetIsSandbox,
           },
           readOnlyLine,
           destinationSecrets,
+        });
+  const mcpResult =
+    input.snapshot === null
+      ? { items: [], unavailable: false }
+      : buildPostMoveMcpItems({
+          mcpServers: input.snapshot.mcpServers,
+          resolveBots,
+          canEdit,
+          readOnlyLine,
           destinationConnectors,
         });
   const pausedItems = buildPostMovePausedItems(input.pausedThreads, resolveBot);
-  const items = [...snapshotItems, ...pausedItems];
+  const items = [...secretResult.items, ...mcpResult.items, ...pausedItems];
+  const unavailableNote =
+    secretResult.unavailable || mcpResult.unavailable
+      ? `Couldn’t check ${destination.label} setup`
+      : null;
 
+  const setupItemCount = secretResult.items.length + mcpResult.items.length;
   const pausedCount = pausedItems.length;
-  const setupItemCount = snapshotItems.length;
   const summaryParts: string[] = [];
   if (setupItemCount > 0) {
     summaryParts.push(plural(setupItemCount, "setup item", "setup items"));
@@ -971,11 +1003,13 @@ export function buildPostMoveSetup(input: {
   if (pausedCount > 0) {
     summaryParts.push(plural(pausedCount, "paused trigger", "paused triggers"));
   }
+  if (unavailableNote !== null) {
+    summaryParts.push(unavailableNote);
+  }
 
   return {
     items,
-    setupItemCount,
-    pausedCount,
-    summaryText: summaryParts.join(", "),
+    unavailableNote,
+    summaryText: summaryParts.join(" · "),
   };
 }

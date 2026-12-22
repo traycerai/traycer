@@ -23,6 +23,7 @@ import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
@@ -142,6 +143,7 @@ export function EpicSessionLifecycleBridge(
       useOnePlanMoveStore.getState().close();
       useMoveProgressDialogStore.getState().closeDialog();
       useMoveSheetStore.getState().closeSheet();
+      useTaskMoveDialogStore.getState().reset();
       // A composer's staged sandbox names the outgoing account's
       // configuration, its create key and the host it made; account B would
       // otherwise send into A's team or resubmit A's create. A send's stage

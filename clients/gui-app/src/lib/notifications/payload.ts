@@ -764,7 +764,6 @@ export function routeNotificationForHost(
         taskId: payload.epicId,
         moveId: payload.moveId,
         taskTitle: null,
-        atOverview: false,
       });
       return true;
     // Opens over whatever the window shows; it navigates nowhere.

@@ -18,6 +18,7 @@ import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
   buildPreMoveSetup,
   captureMoveSetupSnapshot,
+  plural,
   type CapturedMoveSetupSnapshot,
   type DestinationConnectorsRead,
   type DestinationSecretsRead,
@@ -95,6 +96,7 @@ export interface MoveChat {
  * - `checking`: its `epic.move.sourceFacts` answer has not arrived.
  * - `off`: unreachable; Personal -> Team asks per tree, Team moves use last synced copy.
  * - `outdated`: cannot serve `epic.move.sourceFacts`; moves from last synced copy.
+ * - `error`: reachable, but its `epic.move.sourceFacts` call failed; shows incomplete local warning without forcing offline choices.
  */
 export type SourceComputer =
   | {
@@ -106,7 +108,7 @@ export type SourceComputer =
   | {
       readonly hostId: string;
       readonly label: string;
-      readonly state: "checking" | "off" | "outdated";
+      readonly state: "checking" | "off" | "outdated" | "error";
     };
 
 /**
@@ -181,7 +183,6 @@ export interface TargetOption {
   readonly hostId: string;
   readonly label: string;
   readonly sandbox: boolean;
-  readonly asleepOrOff: boolean;
   readonly statusLabel: string;
   readonly dotKind: "online" | "asleep" | "offline";
 }
@@ -196,29 +197,26 @@ export interface OfflineChoiceItem {
   readonly syncDisabledReason: string | null;
 }
 
-export interface LocalGitWorkspaceWarning {
+interface LocalGitWorkspaceWarning {
   readonly key: string;
   readonly name: string;
   readonly hostLabel: string;
-  readonly uncommittedFiles: number;
-  readonly unpushedCommits: number;
   readonly detailLine: string;
 }
 
-export interface LocalGitSummary {
+interface LocalGitSummary {
   readonly dirtyWorkspaces: ReadonlyArray<LocalGitWorkspaceWarning>;
-  readonly uncheckedNames: ReadonlyArray<string>;
   readonly subLine: string;
 }
 
-export interface PrivateBotRow {
+interface PrivateBotRow {
   readonly chatId: string;
   readonly title: string;
   readonly ticked: boolean;
   readonly refusal: string | null;
 }
 
-export interface PrivateOverview {
+interface PrivateOverview {
   readonly summaryLine: string;
   /** Non-collapsible visibility disclosure when shared roots have private children. */
   readonly privateUnderSharedWarning: string | null;
@@ -226,13 +224,13 @@ export interface PrivateOverview {
   readonly tickSub: string;
 }
 
-export interface AccessOverview {
+interface AccessOverview {
   readonly lossLine: string | null;
   readonly readersLine: string;
   readonly governanceLine: string;
 }
 
-export interface BotsOverview {
+interface BotsOverview {
   readonly countLine: string;
   readonly offlineChoices: ReadonlyArray<OfflineChoiceItem>;
   /** Informational notes for Team offline computers or outdated Personal computers (never radios). */
@@ -265,10 +263,6 @@ export interface MoveOverview {
   readonly plan: TaskMovePlan | null;
 }
 
-function plural(count: number, one: string, many: string): string {
-  return `${String(count)} ${count === 1 ? one : many}`;
-}
-
 export function listWords(words: ReadonlyArray<string>): string {
   if (words.length <= 1) return words.join("");
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
@@ -280,7 +274,7 @@ function formatSize(bytes: number): string {
   return `${String(Math.max(1, Math.round(bytes / 1e3)))} KB`;
 }
 
-export function isTargetAsleepOrOffline(target: TargetComputer): boolean {
+function isTargetAsleepOrOffline(target: TargetComputer): boolean {
   if (target.off) return true;
   if (
     target.sandbox &&
@@ -339,7 +333,7 @@ function destinationOf(inputs: MoveInputs): DestinationMeta {
     computers: `${team}'s computers`,
     credits: "team credits",
     moveLabel: `Move to ${team}`,
-    governanceLine: `Only an ${team} admin can move it out.`,
+    governanceLine: `Only an admin in ${team} can move it out.`,
   };
 }
 
@@ -562,16 +556,28 @@ function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
   };
 }
 
-/** Collects proven secret and MCP server dependencies from reachable source computers for moving chats. */
+const HOST_UNPUSHED_COMMIT_CAP = 100;
+
+function hostChatKey(hostId: string, chatId: string): string {
+  return `${hostId}\n${chatId}`;
+}
+
+/**
+ * Collects proven secret and MCP server dependencies from reachable source
+ * computers strictly matched by `(source.hostId, chat.chatId)` so sealed copies
+ * on another computer never pollute a moving chat's setup facts.
+ */
 function sourceFactsByChatIdOf(
   sources: ReadonlyArray<SourceComputer>,
-  movingIds: ReadonlySet<string>,
+  movingChatKeys: ReadonlySet<string>,
 ): ReadonlyMap<string, SourceChatDependencies> {
   const map = new Map<string, SourceChatDependencies>();
   for (const source of sources) {
     if (source.state !== "ok") continue;
     for (const chat of source.facts.chats) {
-      if (!movingIds.has(chat.chatId)) continue;
+      if (!movingChatKeys.has(hostChatKey(source.hostId, chat.chatId))) {
+        continue;
+      }
       const existing = map.get(chat.chatId);
       if (existing === undefined) {
         map.set(chat.chatId, {
@@ -600,17 +606,18 @@ interface MutableWorkspaceGit {
   readonly hostLabel: string;
   uncommittedFiles: number;
   unpushedCommits: number;
+  unpushedCapped: boolean;
   checkFailed: boolean;
 }
 
 function accumulateSourceGitFacts(
   source: Extract<SourceComputer, { readonly state: "ok" }>,
-  movingIds: ReadonlySet<string>,
+  movingChatKeys: ReadonlySet<string>,
   workspaces: Map<string, MutableWorkspaceGit>,
 ): void {
   const referencedPaths = new Set<string>();
   for (const chat of source.facts.chats) {
-    if (!movingIds.has(chat.chatId)) continue;
+    if (!movingChatKeys.has(hostChatKey(source.hostId, chat.chatId))) continue;
     for (const folderPath of chat.folderPaths) referencedPaths.add(folderPath);
   }
   const foldersByPath = new Map<string, EpicMoveSourceFolder>(
@@ -626,6 +633,7 @@ function accumulateSourceGitFacts(
       hostLabel: source.label,
       uncommittedFiles: 0,
       unpushedCommits: 0,
+      unpushedCapped: false,
       checkFailed: false,
     };
     existing.uncommittedFiles += folder.uncommittedFiles;
@@ -633,6 +641,9 @@ function accumulateSourceGitFacts(
       existing.unpushedCommits,
       folder.unpushedCommits,
     );
+    if (folder.unpushedCommits >= HOST_UNPUSHED_COMMIT_CAP) {
+      existing.unpushedCapped = true;
+    }
     if (folder.checkFailed) existing.checkFailed = true;
     workspaces.set(key, existing);
   }
@@ -651,7 +662,9 @@ function dirtyWorkspaceWarning(
       ),
     );
   }
-  if (workspace.unpushedCommits > 0) {
+  if (workspace.unpushedCapped) {
+    parts.push(`${String(HOST_UNPUSHED_COMMIT_CAP)}+ unpushed commits`);
+  } else if (workspace.unpushedCommits > 0) {
     parts.push(
       plural(workspace.unpushedCommits, "unpushed commit", "unpushed commits"),
     );
@@ -660,31 +673,41 @@ function dirtyWorkspaceWarning(
     key: workspace.key,
     name: workspace.name,
     hostLabel: workspace.hostLabel,
-    uncommittedFiles: workspace.uncommittedFiles,
-    unpushedCommits: workspace.unpushedCommits,
     detailLine: parts.join(", "),
   };
+}
+
+function pushUniqueName(list: string[], name: string): void {
+  if (!list.includes(name)) list.push(name);
 }
 
 function buildLocalGitSummary(
   sources: ReadonlyArray<SourceComputer>,
   moving: ReadonlyArray<MoveChat>,
 ): LocalGitSummary | null {
-  const movingIds = new Set(moving.map((chat) => chat.chatId));
+  const movingChatKeys = new Set(
+    moving.map((chat) => hostChatKey(chat.hostId, chat.chatId)),
+  );
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
   const workspaces = new Map<string, MutableWorkspaceGit>();
   const uncheckedComputers: string[] = [];
+  const truncatedComputers: string[] = [];
 
   for (const source of sources) {
     if (!movingHosts.has(source.hostId)) continue;
-    if (source.state === "off" || source.state === "outdated") {
-      if (!uncheckedComputers.includes(source.label)) {
-        uncheckedComputers.push(source.label);
-      }
+    if (
+      source.state === "off" ||
+      source.state === "outdated" ||
+      source.state === "error"
+    ) {
+      pushUniqueName(uncheckedComputers, source.label);
       continue;
     }
     if (source.state === "ok") {
-      accumulateSourceGitFacts(source, movingIds, workspaces);
+      accumulateSourceGitFacts(source, movingChatKeys, workspaces);
+      if (source.facts.truncated) {
+        pushUniqueName(truncatedComputers, source.label);
+      }
     }
   }
 
@@ -693,80 +716,141 @@ function buildLocalGitSummary(
   for (const workspace of workspaces.values()) {
     if (workspace.uncommittedFiles > 0 || workspace.unpushedCommits > 0) {
       dirtyWorkspaces.push(dirtyWorkspaceWarning(workspace));
-    } else if (workspace.checkFailed) {
-      failedWorkspaceNames.push(workspace.name);
+    }
+    if (workspace.checkFailed) {
+      pushUniqueName(failedWorkspaceNames, workspace.name);
     }
   }
 
   const uncheckedNames = [...failedWorkspaceNames, ...uncheckedComputers];
-  if (dirtyWorkspaces.length === 0 && uncheckedNames.length === 0) return null;
+  if (
+    dirtyWorkspaces.length === 0 &&
+    uncheckedNames.length === 0 &&
+    truncatedComputers.length === 0
+  ) {
+    return null;
+  }
 
-  const subLine = localGitSubLine(dirtyWorkspaces, uncheckedNames);
-  return { dirtyWorkspaces, uncheckedNames, subLine };
+  const subLine = localGitSubLine(
+    dirtyWorkspaces,
+    uncheckedNames,
+    truncatedComputers,
+  );
+  return { dirtyWorkspaces, subLine };
 }
 
 function localGitSubLine(
   dirtyWorkspaces: ReadonlyArray<LocalGitWorkspaceWarning>,
   uncheckedNames: ReadonlyArray<string>,
+  truncatedComputers: ReadonlyArray<string>,
 ): string {
-  if (dirtyWorkspaces.length === 0) {
-    return `Couldn’t check local Git on ${listWords(uncheckedNames)}. Commit and push first if you have local changes, or move anyway.`;
+  const sentences: string[] = [];
+  if (dirtyWorkspaces.length > 0) {
+    const dirtyHosts = [
+      ...new Set(dirtyWorkspaces.map((item) => item.hostLabel)),
+    ];
+    sentences.push(
+      `Commit and push on ${listWords(dirtyHosts)} first, or move anyway.`,
+    );
+    if (uncheckedNames.length > 0) {
+      sentences.push(`Couldn’t check ${listWords(uncheckedNames)}.`);
+    }
+  } else if (uncheckedNames.length > 0) {
+    sentences.push(
+      `Couldn’t check local Git on ${listWords(uncheckedNames)}. Commit and push first if you have local changes, or move anyway.`,
+    );
   }
-  const dirtyHosts = [
-    ...new Set(dirtyWorkspaces.map((item) => item.hostLabel)),
-  ];
-  const base = `Commit and push on ${listWords(dirtyHosts)} first, or move anyway.`;
-  return uncheckedNames.length > 0
-    ? `${base} Couldn’t check ${listWords(uncheckedNames)}.`
-    : base;
+  if (truncatedComputers.length > 0) {
+    const suffix =
+      sentences.length === 0
+        ? " Commit and push first if you have local changes, or move anyway."
+        : "";
+    sentences.push(
+      `Some local details on ${listWords(truncatedComputers)} couldn’t be checked.${suffix}`,
+    );
+  }
+  return sentences.join(" ");
 }
 
-function lossLabelFor(
-  loss: TaskMovePreviewResponse["losesAccess"][number],
+function capitalizeSentenceStart(value: string): string {
+  if (value.length === 0) return value;
+  return `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+}
+
+interface AccessLossSubject {
+  readonly label: string;
+  readonly plural: boolean;
+}
+
+function collectAccessLossSubjects(
+  losses: TaskMovePreviewResponse["losesAccess"],
   names: ReadonlyMap<string, string>,
-): string | null {
-  switch (loss.kind) {
-    case "person":
-      return displayPersonName(names.get(loss.userId)) ?? "someone you invited";
-    case "team":
-      return names.get(loss.environmentId) ?? "another team";
-    case "organization":
-      return "your organization";
-    case "link":
-      return null;
-    case "unknown":
-      return "others";
+): {
+  readonly subjects: ReadonlyArray<AccessLossSubject>;
+  readonly hasLink: boolean;
+} {
+  const subjects: AccessLossSubject[] = [];
+  const seenLabels = new Set<string>();
+  const unnamedPersonIds = new Set<string>();
+  let hasLink = false;
+
+  const pushSubject = (label: string, isPlural: boolean): void => {
+    if (seenLabels.has(label)) return;
+    seenLabels.add(label);
+    subjects.push({ label, plural: isPlural });
+  };
+
+  for (const loss of losses) {
+    if (loss.kind === "link") {
+      hasLink = true;
+    } else if (loss.kind === "person") {
+      const safe = displayPersonName(names.get(loss.userId));
+      if (safe !== null) pushSubject(safe, false);
+      else unnamedPersonIds.add(loss.userId);
+    } else if (loss.kind === "team") {
+      pushSubject(names.get(loss.environmentId) ?? "another team", false);
+    } else if (loss.kind === "organization") {
+      pushSubject("your organization", false);
+    } else {
+      pushSubject("others", true);
+    }
   }
+
+  if (unnamedPersonIds.size === 1) {
+    pushSubject("someone you invited", false);
+  } else if (unnamedPersonIds.size > 1) {
+    pushSubject(`${String(unnamedPersonIds.size)} people you invited`, true);
+  }
+
+  return { subjects, hasLink };
 }
 
 function accessLossLine(
-  uniqueNonLinks: ReadonlyArray<string>,
+  subjects: ReadonlyArray<AccessLossSubject>,
   hasLink: boolean,
 ): string | null {
-  if (uniqueNonLinks.length === 0) {
+  if (subjects.length === 0) {
     return hasLink ? "Share link stops working." : null;
   }
-  const verb = uniqueNonLinks.length === 1 ? "loses" : "lose";
+  const labels = subjects.map((subject, index) =>
+    index === 0 ? capitalizeSentenceStart(subject.label) : subject.label,
+  );
+  const isPlural = subjects.length > 1 || subjects[0].plural;
+  const verb = isPlural ? "lose" : "loses";
   return hasLink
-    ? `${listWords(uniqueNonLinks)} ${verb} access; share link stops working.`
-    : `${listWords(uniqueNonLinks)} ${verb} access.`;
+    ? `${listWords(labels)} ${verb} access; share link stops working.`
+    : `${listWords(labels)} ${verb} access.`;
 }
 
 function buildAccessOverview(
   inputs: MoveInputs,
   destination: DestinationMeta,
 ): AccessOverview {
-  const nonLinks: string[] = [];
-  let hasLink = false;
-  for (const loss of inputs.preview?.losesAccess ?? []) {
-    if (loss.kind === "link") {
-      hasLink = true;
-    } else {
-      const label = lossLabelFor(loss, inputs.names);
-      if (label !== null) nonLinks.push(label);
-    }
-  }
-  const lossLine = accessLossLine([...new Set(nonLinks)], hasLink);
+  const { subjects, hasLink } = collectAccessLossSubjects(
+    inputs.preview?.losesAccess ?? [],
+    inputs.names,
+  );
+  const lossLine = accessLossLine(subjects, hasLink);
   let readersLine: string;
   if (destination.person) {
     readersLine = "Only you can read its chats.";
@@ -800,15 +884,21 @@ function botCountLine(moving: ReadonlyArray<MoveChat>): string {
   return `${plural(bots, "bot", "bots")} (+ ${plural(workers, "worker chat", "worker chats")})`;
 }
 
-function freezeStopNoteOf(
-  moving: ReadonlyArray<MoveChat>,
-  activeTurnChatIds: ReadonlySet<string>,
-  runningShellChatIds: ReadonlySet<string>,
-): string | null {
+function freezeStopNoteOf(input: {
+  readonly moving: ReadonlyArray<MoveChat>;
+  readonly allChats: ReadonlyArray<MoveChat>;
+  readonly activeTurnChatIds: ReadonlySet<string>;
+  readonly runningShellChatIds: ReadonlySet<string>;
+}): string | null {
+  const { moving, allChats, activeTurnChatIds, runningShellChatIds } = input;
+  const freezingHosts = new Set(moving.map((chat) => chat.hostId));
   const hasTurn = moving.some((chat) => activeTurnChatIds.has(chat.chatId));
-  const hasShell = moving.some((chat) => runningShellChatIds.has(chat.chatId));
+  const hasShell = allChats.some(
+    (chat) =>
+      freezingHosts.has(chat.hostId) && runningShellChatIds.has(chat.chatId),
+  );
   if (hasTurn && hasShell) {
-    return "Active turns and running shells stop when the move starts.";
+    return "Running shells stop when the move starts. Active turns must finish or be stopped.";
   }
   if (hasShell) {
     return "Running shells stop when the move starts.";
@@ -908,9 +998,9 @@ function buildPrivateOverview(input: {
             : `${root.title} (+ ${plural(subs, "worker chat", "worker chats")})`,
         ticked: choices.privateTicked.has(root.chatId),
         refusal:
-          bytes === undefined
+          large === undefined || bytes === undefined
             ? null
-            : `${large === root ? "Its" : `${large?.title ?? "A worker chat"}'s`} history is too large to move (${formatSize(bytes)}).`,
+            : `${large === root ? "Its" : `${large.title}'s`} history is too large to move (${formatSize(bytes)}).`,
       };
     }),
     tickSub: `Everyone in ${inputs.teamName} will be able to read selected bots.`,
@@ -1078,7 +1168,7 @@ function blockersOf(input: {
   if (target === null) {
     blockers.push(noTargetBlocker(inputs, destination));
   }
-  return blockers;
+  return [...new Set(blockers)];
 }
 
 function computerSubOf(
@@ -1201,8 +1291,13 @@ export function buildMoveOverview(
     destination,
   });
 
-  const movingIds = new Set(split.moving.map((chat) => chat.chatId));
-  const sourceFactsByChatId = sourceFactsByChatIdOf(inputs.sources, movingIds);
+  const movingChatKeys = new Set(
+    split.moving.map((chat) => hostChatKey(chat.hostId, chat.chatId)),
+  );
+  const sourceFactsByChatId = sourceFactsByChatIdOf(
+    inputs.sources,
+    movingChatKeys,
+  );
   const movingBots: SetupBotRef[] = split.moving.map((chat) => ({
     chatId: chat.chatId,
     title: chat.title,
@@ -1222,7 +1317,6 @@ export function buildMoveOverview(
         target === null
           ? null
           : {
-              hostId: target.hostId,
               label: target.label,
               sandbox: target.sandbox,
             },
@@ -1253,14 +1347,19 @@ export function buildMoveOverview(
 
   const ready =
     inputs.preview !== null && choicesLeft === 0 && blockers.length === 0;
+  const sortedTargets = [
+    ...inputs.targets.filter(
+      (candidate) => !isTargetAsleepOrOffline(candidate),
+    ),
+    ...inputs.targets.filter((candidate) => isTargetAsleepOrOffline(candidate)),
+  ];
 
   return {
     target,
-    targetOptions: inputs.targets.map((candidate): TargetOption => ({
+    targetOptions: sortedTargets.map((candidate): TargetOption => ({
       hostId: candidate.hostId,
       label: candidate.label,
       sandbox: candidate.sandbox,
-      asleepOrOff: isTargetAsleepOrOffline(candidate),
       statusLabel: targetStatusLabel(candidate),
       dotKind: targetDotKind(candidate),
     })),
@@ -1274,11 +1373,12 @@ export function buildMoveOverview(
       countLine: botCountLine(split.moving),
       offlineChoices,
       offlineNotes: offlineNotesOf(inputs, split.moving),
-      freezeStopNote: freezeStopNoteOf(
-        split.moving,
-        inputs.activeTurnChatIds,
-        inputs.runningShellChatIds,
-      ),
+      freezeStopNote: freezeStopNoteOf({
+        moving: split.moving,
+        allChats: inputs.chats,
+        activeTurnChatIds: inputs.activeTurnChatIds,
+        runningShellChatIds: inputs.runningShellChatIds,
+      }),
       extraNotes: buildExtraBotNotes({ inputs, split, target, destination }),
     },
     privateSection: buildPrivateOverview({

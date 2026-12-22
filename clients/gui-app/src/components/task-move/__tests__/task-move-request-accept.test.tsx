@@ -15,6 +15,8 @@ import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-stor
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   loading: false,
+  personalAvailable: true,
+  declineGate: null as Promise<void> | null,
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -39,10 +41,24 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
       environments: [
         {
           environmentId: "env-acme",
-          ownerKind: "team",
+          ownerKind: "organization",
+          kind: "team",
+          ownerId: "team-acme",
+          effectiveRole: "admin",
           label: "Acme Platform",
         },
-        { environmentId: "env-personal", ownerKind: "user", label: "Personal" },
+        ...(harness.personalAvailable
+          ? [
+              {
+                environmentId: "env-personal",
+                ownerKind: "user",
+                kind: "personal",
+                ownerId: "user-me",
+                effectiveRole: "owner",
+                label: "Personal",
+              },
+            ]
+          : []),
       ],
     },
   }),
@@ -62,7 +78,7 @@ vi.mock("@/hooks/environment/use-environment-members-list", () => ({
       },
       {
         userId: "user-me",
-        displayName: "Me",
+        displayName: "me@acme.com",
         email: "me@acme.com",
         effectiveRole: "admin",
         inviteState: "accepted",
@@ -76,7 +92,7 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
       ...INPUTS,
       direction: "team-to-person",
       environmentId: "env-personal",
-      preview: null,
+      preview: harness.loading ? null : INPUTS.preview,
     },
     loading: harness.loading,
     recheckingSources: false,
@@ -107,7 +123,6 @@ function mountAccept(): void {
     taskId: "task-1",
     moveId: MOVE_ID,
     taskTitle: "Checkout latency",
-    atOverview: false,
   });
 }
 function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
@@ -117,6 +132,8 @@ function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
 }
 beforeEach(() => {
   harness.loading = false;
+  harness.personalAvailable = true;
+  harness.declineGate = null;
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -138,6 +155,12 @@ beforeEach(() => {
         move: request(),
         startsAllowed: true,
       });
+    if (call.op === "decline" && harness.declineGate !== null)
+      return harness.declineGate.then(() => ({
+        kind: "move",
+        move: { ...request(), state: "cancelled" },
+        startsAllowed: true,
+      }));
     return Promise.resolve({
       kind: "move",
       move: { ...request(), state: "cancelled" },
@@ -145,7 +168,10 @@ beforeEach(() => {
     });
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useTaskMoveDialogStore.getState().reset();
+});
 
 describe("task move request acceptance", () => {
   it("renders the merged take-over review with display names and no member email", async () => {
@@ -155,10 +181,18 @@ describe("task move request acceptance", () => {
         name: "Take over “Checkout latency”?",
       }),
     ).toBeTruthy();
+    expect(
+      await screen.findByRole("combobox", { name: "Computer" }),
+    ).toBeTruthy();
+    expect(screen.getByText(/Asked by Dana/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Accept and move" }),
+    ).toBeTruthy();
     expect(document.body.textContent).not.toContain("dana@acme.com");
+    expect(document.body.textContent).not.toContain("me@acme.com");
   });
 
-  it("shows display names and roles in Board 06 and sends a self-request straight to Personal review", async () => {
+  it("shows display names and roles and sends a self-request straight to Personal review", async () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -171,14 +205,14 @@ describe("task move request acceptance", () => {
       environmentId: "env-acme",
       teamName: "Acme Platform",
     });
-    expect(
-      await screen.findByRole("radio", { name: /You \(Me\)/ }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("radio", { name: /You/ })).toBeTruthy();
+    expect(screen.getByText("Dana")).toBeTruthy();
+    expect(screen.getByText("Editor")).toBeTruthy();
     expect(
       screen.getByText("Admin · Moves straight to your Personal review"),
     ).toBeTruthy();
     expect(document.body.textContent).not.toContain("dana@acme.com");
-    await user.click(screen.getByRole("radio", { name: /You \(Me\)/ }));
+    await user.click(screen.getByRole("radio", { name: /You/ }));
     await user.click(screen.getByTestId("task-move-send-request"));
     expect(
       await screen.findByRole("heading", {
@@ -196,5 +230,36 @@ describe("task move request acceptance", () => {
     expect(decline).toHaveProperty("disabled", false);
     await user.click(decline);
     await waitFor(() => expect(calls("decline")).toHaveLength(1));
+  });
+
+  it("keeps unresolved Personal distinct until its environment id arrives", async () => {
+    harness.personalAvailable = false;
+    harness.loading = true;
+    mountAccept();
+    expect(
+      await screen.findByRole("button", { name: "Decline" }),
+    ).toHaveProperty("disabled", false);
+    expect(screen.queryByRole("combobox", { name: "Computer" })).toBeNull();
+  });
+
+  it("locks Cancel and the dialog close control while decline is pending", async () => {
+    let finish: () => void = () => undefined;
+    harness.declineGate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const user = userEvent.setup();
+    mountAccept();
+    await user.click(await screen.findByRole("button", { name: "Decline" }));
+    expect(
+      await screen.findByRole("button", { name: "Cancel" }),
+    ).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    finish();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull(),
+    );
   });
 });

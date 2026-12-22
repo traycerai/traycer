@@ -2,7 +2,6 @@ import type { TaskMovePlan } from "@traycer/protocol/host/epic/task-move-cloud";
 
 /** Every task move read is the viewer's: an account switch never serves another's. */
 export const taskMoveQueryKeys = {
-  all: () => ["task-move"] as const,
   moves: () => ["task-move", "move"] as const,
   move: (viewerId: string, taskId: string) =>
     ["task-move", "move", viewerId, taskId] as const,

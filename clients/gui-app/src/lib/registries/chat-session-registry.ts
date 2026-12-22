@@ -390,21 +390,33 @@ export function noteChatSessionChatHost(
   sessionChatHostIds.set(handle, chatHostId);
 }
 
+export interface MovedChatSessionReleaseTarget {
+  readonly ownerHostId: string;
+  readonly canReleaseSession: (
+    hostId: string,
+    ownerUserId: string | null,
+  ) => boolean;
+}
+
 /**
- * Ends every session of a moved chat (`ownerHostIds`: chat to its computer
- * now) that reads it from a computer other than that one: leased, warm, or kept for one tile. The old computer closed its
- * copy when the move finished, so a warm session there would only keep asking
- * it again until it aged out.
+ * Ends every session of a moved chat (`targets`: chat to its new computer and
+ * eligible origin-session predicate) that reads it from another computer in the
+ * moved chat's ownership or lineage: leased, warm, or kept for one tile. A
+ * staying third owner's namesake session is left untouched.
  */
 export function releaseMovedChatSessions(
   epicId: string,
-  ownerHostIds: ReadonlyMap<string, string>,
+  targets: ReadonlyMap<string, MovedChatSessionReleaseTarget>,
 ): void {
   registry.forceReleaseWhere(epicId, (chatId, hostId, session) => {
-    const ownerHostId = ownerHostIds.get(chatId);
+    const target = targets.get(chatId);
+    if (target === undefined) return false;
+    const sessionHostId = sessionChatHostIds.get(session) ?? hostId;
+    const sessionOwnerUserId =
+      session.store.getState().access?.ownerUserId ?? null;
     return (
-      ownerHostId !== undefined &&
-      (sessionChatHostIds.get(session) ?? hostId) !== ownerHostId
+      sessionHostId !== target.ownerHostId &&
+      target.canReleaseSession(sessionHostId, sessionOwnerUserId)
     );
   });
 }

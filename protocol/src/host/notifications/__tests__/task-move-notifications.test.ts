@@ -53,6 +53,15 @@ describe("task.move.ended", () => {
     expect(formatHostNotificationPresentation(entry).title).toBe(title);
   });
 
+  it("explains that an auto-cancelled task stayed where it was", () => {
+    const entry = hostNotificationCloudEntrySchemaV213.parse(
+      endedEntry({ ...ENDED, endReason: "auto-cancelled" }),
+    );
+    expect(formatHostNotificationPresentation(entry).body).toBe(
+      "It could not finish, so the task stayed where it was",
+    );
+  });
+
   it("names where it went to a reader who lost access", () => {
     for (const [to, body] of [
       ["team", "It moved to another team"],

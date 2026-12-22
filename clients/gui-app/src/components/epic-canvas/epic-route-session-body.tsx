@@ -39,6 +39,7 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
       />
       <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
       <EpicPlainTerminalCreateOwner epicId={props.epicId} />
+      <TaskMoveLayer epicId={props.epicId} active={props.active} />
       <EpicSessionGate fallback={null}>
         <EpicRouteSessionEffects {...props} />
       </EpicSessionGate>
@@ -126,7 +127,6 @@ function EpicRouteActiveEffects(
         />
       )}
       <EpicMigrationModal tabId={props.tabId} />
-      <TaskMoveLayer epicId={props.epicId} />
     </>
   );
 }

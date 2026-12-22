@@ -2,7 +2,12 @@ import { queryOptions, useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
 import type { EpicMoveSourceFactsResponse } from "@traycer/protocol/host/epic/task-move";
@@ -26,7 +31,7 @@ const SOURCE_METHOD = "epic.move.sourceFacts";
 
 type SourceAnswer =
   | { readonly state: "ok"; readonly facts: EpicMoveSourceFactsResponse }
-  | { readonly state: "off" | "outdated" };
+  | { readonly state: "off" | "outdated" | "error" };
 
 function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
   let timer: number | undefined;
@@ -36,6 +41,22 @@ function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
   return Promise.race([work, timeout]).finally(() => {
     window.clearTimeout(timer);
   });
+}
+
+function classifySourceFactsError(
+  error: unknown,
+): "outdated" | "off" | "error" {
+  if (
+    error instanceof HostTransportFailureError ||
+    error instanceof RetryableTransportError ||
+    error instanceof HostRequestAbortedError
+  ) {
+    return "off";
+  }
+  if (error instanceof HostRpcError) {
+    return isUnservedMethodCode(error.code) ? "outdated" : "error";
+  }
+  return "off";
 }
 
 async function askSourceFacts(
@@ -48,12 +69,7 @@ async function askSourceFacts(
     );
     return facts === null ? { state: "off" } : { state: "ok", facts };
   } catch (error) {
-    return {
-      state:
-        error instanceof HostRpcError && isUnservedMethodCode(error.code)
-          ? "outdated"
-          : "off",
-    };
+    return { state: classifySourceFactsError(error) };
   }
 }
 
@@ -107,9 +123,15 @@ export function useTaskMoveSourceComputers(
   return { sources, isRefetching };
 }
 
+function canQueryTargetAccounts(host: EnvironmentHostRecordV13): boolean {
+  if (!host.reachable) return false;
+  if (host.kind !== "sandbox") return true;
+  return host.sandboxState === null || host.sandboxState === "awake";
+}
+
 /**
- * Destination computers and sandboxes. Never queries target clones and never
- * contacts unreachable computers or suspended/stopped sandboxes.
+ * Destination computers and sandboxes. Queries provider accounts only on
+ * reachable physical computers and awake sandboxes so asleep sandboxes stay asleep.
  */
 export function useTaskMoveTargetComputers(
   hosts: ReadonlyArray<EnvironmentHostRecordV13>,
@@ -122,7 +144,7 @@ export function useTaskMoveTargetComputers(
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions({
         queryKey: taskMoveQueryKeys.targetAccounts(viewerId, host.hostId),
-        enabled: host.reachable,
+        enabled: canQueryTargetAccounts(host),
         retry: false,
         staleTime: 0,
         queryFn: async (): Promise<ReadonlySet<string> | null> => {

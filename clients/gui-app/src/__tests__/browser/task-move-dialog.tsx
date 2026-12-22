@@ -133,16 +133,26 @@ const INPUTS: MoveInputs = {
         chats: [
           {
             chatId: "a1",
-            folderPaths: ["/Users/anurag/code/web-storefront"],
+            folderPaths: ["/workspace/web-storefront"],
             requestedSecrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"],
             mcpServers: [
-              { name: "Figma", catalogueId: "figma", url: null },
-              { name: "GitHub", catalogueId: "github", url: null },
+              {
+                name: "Figma",
+                catalogueId: "figma",
+                endpointHash: null,
+                hostname: null,
+              },
+              {
+                name: "GitHub",
+                catalogueId: "github",
+                endpointHash: null,
+                hostname: null,
+              },
             ],
           },
           {
             chatId: "a2",
-            folderPaths: ["/Users/anurag/code/web-storefront"],
+            folderPaths: ["/workspace/web-storefront"],
             requestedSecrets: [],
             mcpServers: [],
           },
@@ -155,16 +165,14 @@ const INPUTS: MoveInputs = {
         ],
         folders: [
           {
-            folderPath: "/Users/anurag/code/web-storefront",
-            workspacePath: "/Users/anurag/code/web-storefront",
-            repo: { owner: "acme", repo: "web-storefront" },
-            branch: "fix/p99-latency",
-            isGitRepo: true,
+            folderPath: "/workspace/web-storefront",
+            workspacePath: "/workspace/web-storefront",
             uncommittedFiles: 3,
             unpushedCommits: 1,
             checkFailed: false,
           },
         ],
+        truncated: false,
       },
     },
     STATE === "outdated"
@@ -195,7 +203,6 @@ const INPUTS: MoveInputs = {
     losesAccess: [{ kind: "person", userId: "user-maya" }, { kind: "link" }],
     blockingChats: BLOCKING_CHATS[STATE] ?? [],
     stayingChats: 1,
-    attachmentBytes: 12_400_000,
     bindingImpacts: [
       {
         chatId: "a3",
@@ -223,19 +230,21 @@ const INPUTS: MoveInputs = {
     names: new Set(["STRIPE_WEBHOOK_SECRET"]),
   },
   destinationConnectors: {
-    status: "ok",
-    services: [
-      {
-        catalogueId: "github",
-        tools: {
-          status: "connected",
-          serverId: "00000000-0000-4000-8000-000000000001",
+    services: {
+      status: "ok",
+      services: [
+        {
+          catalogueId: "github",
+          tools: {
+            status: "connected",
+            serverId: "00000000-0000-4000-8000-000000000001",
+          },
+          events: null,
+          actionSnapshot: { tools: null, install: null },
         },
-        events: null,
-        actionSnapshot: { tools: null, install: null },
-      },
-    ],
-    servers: [],
+      ],
+    },
+    servers: { status: "ok", servers: [] },
   },
 };
 
@@ -265,6 +274,7 @@ const CLEAN_INPUTS: MoveInputs = {
           },
         ],
         folders: [],
+        truncated: false,
       },
     },
   ],
@@ -273,7 +283,6 @@ const CLEAN_INPUTS: MoveInputs = {
     losesAccess: [],
     blockingChats: [],
     stayingChats: 0,
-    attachmentBytes: 0,
     bindingImpacts: [],
   },
 };
@@ -283,7 +292,24 @@ const PERSON_INPUTS: MoveInputs = {
   direction: "team-to-person",
   teamName: "Personal",
   environmentId: "env-me",
-  chats: INPUTS.chats.filter((chat) => !chat.isPrivate),
+  chats: INPUTS.chats
+    .filter((chat) => !chat.isPrivate)
+    .map((chat) => ({ ...chat, ownerUserId: "env-acme" })),
+  sources: INPUTS.sources.map((source) =>
+    source.state === "ok"
+      ? {
+          ...source,
+          facts: {
+            ...source.facts,
+            chats: source.facts.chats.map((chat) =>
+              chat.chatId === "a1"
+                ? { ...chat, requestedSecrets: ["STRIPE_SECRET_KEY"] }
+                : chat,
+            ),
+          },
+        }
+      : source,
+  ),
   targets: [
     {
       hostId: "host-me",
@@ -299,7 +325,6 @@ const PERSON_INPUTS: MoveInputs = {
     losesAccess: [{ kind: "team", environmentId: "env-acme" }],
     blockingChats: [],
     stayingChats: 0,
-    attachmentBytes: 0,
     bindingImpacts: [
       {
         chatId: "a3",
@@ -312,19 +337,21 @@ const PERSON_INPUTS: MoveInputs = {
   },
   names: new Map([["env-acme", "Acme Platform"]]),
   destinationConnectors: {
-    status: "ok",
-    services: [
-      {
-        catalogueId: "figma",
-        tools: {
-          status: "connected",
-          serverId: "00000000-0000-4000-8000-000000000002",
+    services: {
+      status: "ok",
+      services: [
+        {
+          catalogueId: "figma",
+          tools: {
+            status: "connected",
+            serverId: "00000000-0000-4000-8000-000000000002",
+          },
+          events: null,
+          actionSnapshot: { tools: null, install: null },
         },
-        events: null,
-        actionSnapshot: { tools: null, install: null },
-      },
-    ],
-    servers: [],
+      ],
+    },
+    servers: { status: "ok", servers: [] },
   },
 };
 
@@ -344,7 +371,6 @@ const TEAM_INPUTS: MoveInputs = {
     ],
     blockingChats: [],
     stayingChats: 1,
-    attachmentBytes: 0,
     bindingImpacts: [],
   },
   names: new Map([
@@ -391,6 +417,7 @@ const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
 
 const ANSWERED: MoveChoices = {
   ...INITIAL_MOVE_CHOICES,
+  targetHostId: "host-sandbox",
   offline: { a3: "sync" },
 };
 
@@ -467,7 +494,7 @@ function SampleTask(props: {
   readonly children: ReactElement | null;
 }): ReactElement {
   return (
-    <div className="flex h-screen bg-background text-foreground">
+    <div className="flex h-dvh w-full bg-background text-foreground">
       <aside className="w-1/4 max-w-60 shrink-0 border-r p-3 text-ui-sm text-muted-foreground">
         <p className="mb-2 text-ui-xs uppercase">Personal</p>
         <p className="rounded-md bg-foreground/8 px-2 py-1.5 text-foreground">
@@ -515,6 +542,7 @@ function MovingFixture(): ReactElement {
         top={
           <TaskMoveHiddenBarView
             line={taskMoveHiddenLine(model)}
+            forceFocusShow={false}
             onShow={NO_OP}
           />
         }
@@ -539,7 +567,13 @@ function MovingFixture(): ReactElement {
         })),
         secrets: [{ key: "STRIPE_SECRET_KEY", botIds: ["a1"] }],
         mcpServers: [
-          { name: "Figma", catalogueId: "figma", url: null, botIds: ["a1"] },
+          {
+            name: "Figma",
+            catalogueId: "figma",
+            endpointHash: null,
+            hostname: null,
+            botIds: ["a1"],
+          },
         ],
       },
       pausedThreads: move.pausedThreads,
@@ -558,7 +592,10 @@ function MovingFixture(): ReactElement {
         targetIsSandbox: true,
       },
       destinationSecrets: { status: "ok", names: new Set() },
-      destinationConnectors: { status: "ok", services: [], servers: [] },
+      destinationConnectors: {
+        services: { status: "ok", services: [] },
+        servers: { status: "ok", servers: [] },
+      },
     });
     return (
       <SampleTask
@@ -567,7 +604,6 @@ function MovingFixture(): ReactElement {
           <TaskMoveSetupStripView
             destinationLabel="Acme Platform"
             model={postMove}
-            defaultOpen
             actions={{
               onOpenSecrets: NO_OP,
               onOpenConnectors: NO_OP,
@@ -692,6 +728,11 @@ const REQUEST_MOVE: TaskMove = {
 
 function RequestFixture(): ReactElement {
   const [picked, setPicked] = useState<string | null>("user-alex");
+  const [acceptChoices, setAcceptChoices] =
+    useState<MoveChoices>(INITIAL_MOVE_CHOICES);
+  const [acceptScreen, setAcceptScreen] = useState<"overview" | "details">(
+    "overview",
+  );
   if (STATE === "waiting") {
     const waiting = taskMoveRequestLine(
       REQUEST_MOVE,
@@ -751,32 +792,53 @@ function RequestFixture(): ReactElement {
       />
     );
   } else {
-    dialogContent = (
-      <TaskMoveOverviewView
-        taskTitle="Checkout Flow Redesign"
-        mode={{
-          kind: "accept",
-          fromTeamName: "Acme Platform",
-          askedBy: "Jordan Lee",
-          expiresAt: REQUEST_EXPIRES_AT,
-          declining: false,
-          onDecline: NO_OP,
-        }}
-        overview={buildMoveOverview(PERSON_INPUTS, INITIAL_MOVE_CHOICES)}
-        rechecking={false}
-        starting={false}
-        focusDetails={false}
-        actions={{
-          onPickTarget: NO_OP,
-          onOfflineAnswer: NO_OP,
-          onTogglePrivate: NO_OP,
-          onCheckAgain: NO_OP,
-          onOpenDetails: NO_OP,
-          onCancel: NO_OP,
-          onStart: NO_OP,
-        }}
-      />
-    );
+    const acceptOverview = buildMoveOverview(PERSON_INPUTS, acceptChoices);
+    dialogContent =
+      acceptScreen === "details" ? (
+        <TaskMoveSetupDetailsView
+          breadcrumbLabel="Move to Personal"
+          destinationLabel="Personal"
+          setup={acceptOverview.setup}
+          rechecking={false}
+          focusCrumb={false}
+          onBack={() => setAcceptScreen("overview")}
+          onCheckAgain={NO_OP}
+          onOpenConnectors={NO_OP}
+        />
+      ) : (
+        <TaskMoveOverviewView
+          taskTitle="Checkout Flow Redesign"
+          mode={{
+            kind: "accept",
+            fromTeamName: "Acme Platform",
+            askedBy: "Jordan Lee",
+            expiresAt: REQUEST_EXPIRES_AT,
+            declining: false,
+            onDecline: NO_OP,
+          }}
+          overview={acceptOverview}
+          rechecking={false}
+          starting={false}
+          focusDetails={false}
+          actions={{
+            onPickTarget: (hostId) =>
+              setAcceptChoices((current) => ({
+                ...current,
+                targetHostId: hostId,
+              })),
+            onOfflineAnswer: (chatId, answer) =>
+              setAcceptChoices((current) => ({
+                ...current,
+                offline: { ...current.offline, [chatId]: answer },
+              })),
+            onTogglePrivate: NO_OP,
+            onCheckAgain: NO_OP,
+            onOpenDetails: () => setAcceptScreen("details"),
+            onCancel: NO_OP,
+            onStart: NO_OP,
+          }}
+        />
+      );
   }
   return (
     <SampleTask top={null} composer={OPEN_COMPOSER}>

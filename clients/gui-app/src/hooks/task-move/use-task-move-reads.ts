@@ -252,6 +252,51 @@ function useComputersNotInPersonal(
   };
 }
 
+function resolveOwnerHostState(input: {
+  readonly targetEnvironmentId: string;
+  readonly sourceEnvironmentId: string | null;
+  readonly readSinceOpen: ReadonlySet<string>;
+  readonly hostLists: EnvironmentHostLists;
+  readonly collaboratorsReady: boolean;
+  readonly collaboratorsError: boolean;
+  readonly outsideOwner: boolean;
+  readonly source: {
+    readonly hosts: ReadonlyArray<EnvironmentHostRecordV13>;
+    readonly known: boolean;
+    readonly failed: boolean;
+  };
+}): {
+  readonly teamHosts: ReadonlyArray<EnvironmentHostRecordV13> | null;
+  readonly known: boolean;
+  readonly failed: boolean;
+} {
+  const targetRead = input.readSinceOpen.has(input.targetEnvironmentId);
+  const sourceRead =
+    input.sourceEnvironmentId === null ||
+    input.readSinceOpen.has(input.sourceEnvironmentId);
+  const current =
+    targetRead &&
+    sourceRead &&
+    input.hostLists.hostsByEnvironmentId.has(input.targetEnvironmentId);
+  const known = input.collaboratorsReady && input.source.known && current;
+  const targetFailed =
+    targetRead &&
+    input.hostLists.failedEnvironmentIds.has(input.targetEnvironmentId);
+  return {
+    teamHosts: current
+      ? (input.hostLists.hostsByEnvironmentId.get(input.targetEnvironmentId) ??
+        null)
+      : null,
+    known,
+    failed:
+      !known &&
+      (input.outsideOwner ||
+        input.collaboratorsError ||
+        input.source.failed ||
+        targetFailed),
+  };
+}
+
 function useTaskMoveOwner(
   target: TaskMoveDialogTarget,
   toPerson: boolean,
@@ -286,41 +331,30 @@ function useTaskMoveOwner(
       : [target.environmentId, sourceEnvironmentId];
   const hostLists = useEnvironmentHostLists(listedEnvironmentIds, true);
   const readSinceOpen = useHostListsReadSinceOpen(listedEnvironmentIds);
-  const targetRead = readSinceOpen.has(target.environmentId);
-  const current =
-    targetRead &&
-    (sourceEnvironmentId === null || readSinceOpen.has(sourceEnvironmentId)) &&
-    hostLists.hostsByEnvironmentId.has(target.environmentId);
   const source = sourceHostsOf(hostLists, sourceEnvironmentId, direction);
   const names = useMemo(
     () => namesOf(collaborators.data, environments),
     [collaborators.data, environments],
   );
-  const known = collaborators.data !== undefined && source.known && current;
+  const status = resolveOwnerHostState({
+    targetEnvironmentId: target.environmentId,
+    sourceEnvironmentId,
+    readSinceOpen,
+    hostLists,
+    collaboratorsReady: collaborators.data !== undefined,
+    collaboratorsError: collaborators.isError,
+    outsideOwner,
+    source,
+  });
   return {
     direction,
     names,
-    teamHosts: current
-      ? (hostLists.hostsByEnvironmentId.get(target.environmentId) ?? null)
-      : null,
+    teamHosts: status.teamHosts,
     sourceTeamHosts: source.hosts,
-    known,
+    known: status.known,
     outsideOwner,
-    failed:
-      !known &&
-      (outsideOwner ||
-        collaborators.isError ||
-        source.failed ||
-        targetListFailed(hostLists, target.environmentId, targetRead)),
+    failed: status.failed,
   };
-}
-
-function targetListFailed(
-  hostLists: EnvironmentHostLists,
-  environmentId: string,
-  readSinceOpen: boolean,
-): boolean {
-  return readSinceOpen && hostLists.failedEnvironmentIds.has(environmentId);
 }
 
 function useHostListsReadSinceOpen(

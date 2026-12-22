@@ -30,7 +30,10 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import {
+  makeOpenableNodeRef,
+  type EpicArtifactRef,
+} from "@/stores/epics/canvas/types";
 
 const CONTINUE_METHOD = "chat.continueHere";
 
@@ -291,21 +294,67 @@ function liveMoveUnavailable(): void {
   toast("This chat can't move to that computer right now.");
 }
 
+function makeReplacedChatTileRef(input: {
+  readonly chatId: string;
+  readonly name: string;
+  readonly ownerHostId: string;
+  readonly ownerUserId: string | undefined;
+}): EpicArtifactRef {
+  const replacement = makeOpenableNodeRef({
+    id: input.chatId,
+    instanceId: crypto.randomUUID(),
+    type: "chat",
+    name: input.name,
+    hostId: input.ownerHostId,
+  });
+  return input.ownerUserId === undefined
+    ? replacement
+    : { ...replacement, ownerUserId: input.ownerUserId };
+}
+
+function shouldReplaceMovedChatTile(
+  tile: EpicArtifactRef,
+  criteria: {
+    readonly chatId: string;
+    readonly sourceHostId: string | null;
+    readonly ownerHostId: string;
+    readonly canReplaceTile: ((tile: EpicArtifactRef) => boolean) | null;
+  },
+): boolean {
+  if (tile.id !== criteria.chatId || tile.hostId === criteria.ownerHostId) {
+    return false;
+  }
+  if (criteria.sourceHostId !== null && tile.hostId !== criteria.sourceHostId) {
+    return false;
+  }
+  return criteria.canReplaceTile === null || criteria.canReplaceTile(tile);
+}
+
 /**
- * Swaps every chat tile for `(chatId, sourceHostId)` in `epicId`'s task tabs
- * for a fresh instance bound to `ownerHostId`, keeping its pane, index, and
- * active state without mutating the old instance's bound host. A `null`
- * source swaps the chat's tiles on every host but `ownerHostId`: a task move
- * names no source per chat.
+ * Swaps matching chat tiles for `chatId` in `epicId`'s task tabs for a fresh
+ * instance bound to `ownerHostId`, keeping pane, index, and active state
+ * without mutating the old instance's bound host. Pass `sourceHostId` for a
+ * single-host Continue Here, or `canReplaceTile` for a task move so staying
+ * same-id chats owned by another user stay untouched.
  */
 export function replaceMovedChatTabs(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string | null;
+  readonly canReplaceTile: ((tile: EpicArtifactRef) => boolean) | null;
   readonly ownerHostId: string;
+  readonly nextOwnerUserId: string | null;
   readonly name: string;
 }): boolean {
-  const { epicId, chatId, sourceHostId, ownerHostId, name } = args;
+  const {
+    epicId,
+    chatId,
+    sourceHostId,
+    canReplaceTile,
+    ownerHostId,
+    nextOwnerUserId,
+    name,
+  } = args;
   if (ownerHostId === sourceHostId) return false;
   const state = useEpicCanvasStore.getState();
   let replaced = false;
@@ -318,9 +367,12 @@ export function replaceMovedChatTabs(args: {
         const tile = canvas.tilesByInstanceId[instanceId];
         if (
           tile?.type !== "chat" ||
-          tile.id !== chatId ||
-          tile.hostId === ownerHostId ||
-          (sourceHostId !== null && tile.hostId !== sourceHostId)
+          !shouldReplaceMovedChatTile(tile, {
+            chatId,
+            sourceHostId,
+            ownerHostId,
+            canReplaceTile,
+          })
         ) {
           continue;
         }
@@ -328,12 +380,11 @@ export function replaceMovedChatTabs(args: {
           tab.tabId,
           pane.id,
           instanceId,
-          makeOpenableNodeRef({
-            id: chatId,
-            instanceId: crypto.randomUUID(),
-            type: "chat",
+          makeReplacedChatTileRef({
+            chatId,
             name,
-            hostId: ownerHostId,
+            ownerHostId,
+            ownerUserId: nextOwnerUserId ?? tile.ownerUserId,
           }),
         );
         replaced = true;
@@ -400,7 +451,9 @@ function useContinueMutation(
             epicId,
             chatId,
             sourceHostId,
+            canReplaceTile: null,
             ownerHostId,
+            nextOwnerUserId: null,
             name,
           })
         ) {

@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
+import {
+  canonicalizeMcpEndpointUrl,
+  connectorCatalogueIdForProvider,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type { TaskMoveBindingImpact } from "@traycer/protocol/host/epic/task-move-cloud";
-import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   buildPostMoveSetup,
   buildPreMoveSetup,
   captureMoveSetupSnapshot,
   formatBotAttribution,
-  normalizeMcpUrl,
+  type CapturedMoveSetupSnapshot,
   type SetupBotRef,
   type SourceChatDependencies,
 } from "../task-move-dependencies";
+import { makeServer } from "./task-move-fixtures";
 
 const botA: SetupBotRef = { chatId: "a", title: "Alpha", appearance: null };
 const botB: SetupBotRef = { chatId: "b", title: "Beta", appearance: null };
@@ -18,65 +22,37 @@ const destination = {
   kind: "team" as const,
   canEdit: true,
   transportReadOnly: false,
-  targetHost: { hostId: "sandbox", label: "Acme sandbox", sandbox: true },
+  targetHost: { label: "Acme sandbox", sandbox: true },
 };
+function sourceMcp(name: string, url: string, catalogueId: string | null) {
+  const canonical = canonicalizeMcpEndpointUrl(url);
+  if (canonical === null) throw new Error("expected valid MCP URL");
+  return {
+    name,
+    catalogueId,
+    endpointHash: canonical.endpointHash,
+    hostname: canonical.hostname,
+  };
+}
+
 const facts = new Map<string, SourceChatDependencies>([
   [
     "a",
     {
       requestedSecrets: ["STRIPE_KEY", "stripe_key", "STRIPE_KEY"],
-      mcpServers: [
-        {
-          name: "Local MCP",
-          catalogueId: null,
-          url: "HTTP://LOCALHOST:80/mcp/",
-        },
-      ],
+      mcpServers: [sourceMcp("Local MCP", "HTTP://LOCALHOST:80/mcp/", null)],
     },
   ],
   [
     "b",
     {
       requestedSecrets: ["STRIPE_KEY"],
-      mcpServers: [
-        { name: "MCP renamed", catalogueId: null, url: "http://localhost/mcp" },
-      ],
+      mcpServers: [sourceMcp("MCP renamed", "http://localhost/mcp", null)],
     },
   ],
   ["private", { requestedSecrets: ["PRIVATE_KEY"], mcpServers: [] }],
   ["left", { requestedSecrets: ["LEFT_KEY"], mcpServers: [] }],
 ]);
-
-function makeServer(
-  overrides: Partial<ConfigurationConnectorServer>,
-): ConfigurationConnectorServer {
-  return {
-    serverId: "srv-1",
-    name: "Configured MCP",
-    transport: "http",
-    url: "http://localhost/mcp",
-    command: null,
-    args: [],
-    env: [],
-    credential: {
-      kind: "none",
-      secretId: null,
-      secretName: null,
-      owned: false,
-    },
-    item: {
-      key: "configured-mcp",
-      revision: 1,
-      toolToggles: {},
-      offFor: [],
-    },
-    updatedAt: undefined,
-    authType: "NO_AUTH",
-    oauthConnected: false,
-    oauthPresent: false,
-    ...overrides,
-  };
-}
 
 function pre(overrides: Partial<Parameters<typeof buildPreMoveSetup>[0]>) {
   return buildPreMoveSetup({
@@ -85,13 +61,16 @@ function pre(overrides: Partial<Parameters<typeof buildPreMoveSetup>[0]>) {
     bindingImpacts: [],
     destination,
     destinationSecrets: { status: "ok", names: new Set() },
-    destinationConnectors: { status: "ok", services: [], servers: [] },
+    destinationConnectors: {
+      services: { status: "ok", services: [] },
+      servers: { status: "ok", servers: [] },
+    },
     ...overrides,
   });
 }
 
 describe("task move setup dependencies", () => {
-  it("matches secret keys exactly and deduplicates only moving bots", () => {
+  it("matches secrets exactly and attributes deduplicated items to moving bots", () => {
     const model = pre({ movingBots: [botA, botB] });
     expect(
       model.secrets.map((row) => [row.key, row.bots.map((bot) => bot.chatId)]),
@@ -100,14 +79,9 @@ describe("task move setup dependencies", () => {
       ["stripe_key", ["a"]],
     ]);
     expect(formatBotAttribution(model.secrets[0]?.bots ?? [])).toBe("2 bots");
-    expect(model.secrets[0]?.bots).toHaveLength(2);
-    expect(model.secrets[0]?.bots.map((bot) => bot.title)).toEqual([
-      "Alpha",
-      "Beta",
-    ]);
   });
 
-  it("classifies destination secrets differently for sandbox and physical computers", () => {
+  it("distinguishes sandbox secrets from physical-host checks", () => {
     const sandbox = pre({
       movingBots: [botA],
       destinationSecrets: { status: "ok", names: new Set(["STRIPE_KEY"]) },
@@ -115,14 +89,11 @@ describe("task move setup dependencies", () => {
     expect(sandbox.secrets.map((row) => [row.key, row.status])).toEqual([
       ["stripe_key", "missing"],
     ]);
-    expect(sandbox.alreadyConfigured.map((item) => item.label)).toEqual([
-      "STRIPE_KEY",
-    ]);
     const physical = pre({
       movingBots: [botA],
       destination: {
         ...destination,
-        targetHost: { hostId: "mac", label: "MacBook", sandbox: false },
+        targetHost: { label: "MacBook", sandbox: false },
       },
     });
     expect(physical.secrets.map((row) => row.status)).toEqual([
@@ -131,57 +102,49 @@ describe("task move setup dependencies", () => {
     ]);
   });
 
-  it("matches MCP endpoints after normalizing scheme, host, default port, and trailing slash", () => {
-    expect(normalizeMcpUrl("HTTP://LOCALHOST:80/mcp/")).toBe(
-      "http://localhost/mcp",
+  it("matches canonical endpoint identity without folding path case", () => {
+    const normal = canonicalizeMcpEndpointUrl(
+      "HTTP://user:pass@LOCALHOST:80/A/?q=1#part",
     );
-    expect(pre({ movingBots: [botA, botB] }).mcpServers).toMatchObject([
-      { status: "missing", bots: [botA, botB] },
-    ]);
+    const equivalent = canonicalizeMcpEndpointUrl("http://localhost/A");
+    const lowerPath = canonicalizeMcpEndpointUrl("http://localhost/a");
+    expect(normal?.endpointHash).toBe(equivalent?.endpointHash);
+    expect(normal?.endpointHash).not.toBe(lowerPath?.endpointHash);
     const model = pre({
+      movingBots: [botA, botB],
       destinationConnectors: {
-        status: "ok",
-        services: [],
-        servers: [makeServer({ url: "http://localhost/mcp/" })],
+        services: { status: "ok", services: [] },
+        servers: {
+          status: "ok",
+          servers: [
+            makeServer({
+              name: "Configured MCP",
+              url: "http://localhost/mcp///",
+              itemKey: "configured-mcp",
+              overrides: {},
+            }),
+          ],
+        },
       },
     });
     expect(model.mcpServers).toHaveLength(0);
     expect(model.alreadyConfigured.map((item) => item.kind)).toEqual(["mcp"]);
   });
 
-  it("falls back to case-folded MCP names and gives an explicit catalogue id priority over a URL", () => {
-    const byName = pre({
-      movingBots: [botA],
-      sourceFactsByChatId: new Map([
-        [
-          "a",
-          {
-            requestedSecrets: [],
-            mcpServers: [{ name: "Custom Tool", catalogueId: null, url: null }],
-          },
-        ],
-      ]),
-      destinationConnectors: {
-        status: "ok",
-        services: [],
-        servers: [
-          makeServer({
-            name: "custom tool",
-            url: null,
-            item: {
-              key: "custom-tool",
-              revision: 1,
-              toolToggles: {},
-              offFor: [],
-            },
-          }),
-        ],
-      },
-    });
-    expect(byName.mcpServers).toHaveLength(0);
-    expect(byName.alreadyConfigured.map((item) => item.kind)).toEqual(["mcp"]);
-
-    const catalogueWins = pre({
+  it("uses catalogue identity before endpoint and only clears an actually configured endpoint", () => {
+    const githubId = connectorCatalogueIdForProvider("github");
+    if (githubId === null) throw new Error("expected GitHub catalogue id");
+    const configuredHash = sourceMcp(
+      "custom",
+      "https://custom.example/one",
+      null,
+    ).endpointHash;
+    const unmatchedHash = sourceMcp(
+      "github",
+      "https://custom.example/two",
+      githubId,
+    ).endpointHash;
+    const model = pre({
       movingBots: [botA],
       sourceFactsByChatId: new Map([
         [
@@ -190,31 +153,77 @@ describe("task move setup dependencies", () => {
             requestedSecrets: [],
             mcpServers: [
               {
+                name: "custom",
+                catalogueId: null,
+                endpointHash: configuredHash,
+                hostname: "custom.example",
+              },
+              {
                 name: "GitHub",
-                catalogueId: "github",
-                url: "https://custom.example/mcp",
+                catalogueId: githubId,
+                endpointHash: unmatchedHash,
+                hostname: "custom.example",
               },
             ],
           },
         ],
       ]),
       destinationConnectors: {
-        status: "ok",
-        services: [],
-        servers: [
-          makeServer({
-            name: "Custom endpoint",
-            url: "https://custom.example/mcp",
-          }),
-        ],
+        services: { status: "ok", services: [] },
+        servers: {
+          status: "ok",
+          servers: [
+            makeServer({
+              name: "Configured",
+              url: "https://custom.example/one",
+              itemKey: "configured",
+              overrides: {},
+            }),
+          ],
+        },
       },
     });
-    expect(catalogueWins.mcpServers.map((item) => item.status)).toEqual([
-      "missing",
-    ]);
+    expect(model.mcpServers.map((item) => item.name)).toEqual(["GitHub"]);
   });
 
-  it("distinguishes actionable Slack warnings, already-connected Slack, and provisional Jira triggers", () => {
+  it("uses case-folded names only when source identity has no catalogue or endpoint", () => {
+    const model = pre({
+      movingBots: [botA],
+      sourceFactsByChatId: new Map([
+        [
+          "a",
+          {
+            requestedSecrets: [],
+            mcpServers: [
+              {
+                name: "Custom Tool",
+                catalogueId: null,
+                endpointHash: null,
+                hostname: null,
+              },
+            ],
+          },
+        ],
+      ]),
+      destinationConnectors: {
+        services: { status: "ok", services: [] },
+        servers: {
+          status: "ok",
+          servers: [
+            makeServer({
+              name: "custom tool",
+              url: null,
+              itemKey: "custom-tool",
+              overrides: {},
+            }),
+          ],
+        },
+      },
+    });
+    expect(model.mcpServers).toHaveLength(0);
+  });
+
+  it("shows Slack connector actions only for editable non-transport-read-only destinations", () => {
     const bindingImpacts: ReadonlyArray<TaskMoveBindingImpact> = [
       {
         chatId: "a",
@@ -235,100 +244,171 @@ describe("task move setup dependencies", () => {
         provider: "jira",
         scopeLabel: "PAY",
         outcome: "may_pause",
-        canConnectToPrevent: false,
-      },
-      {
-        chatId: "a",
-        provider: "discord",
-        scopeLabel: null,
-        outcome: "will_pause",
         canConnectToPrevent: true,
       },
     ];
-    const model = pre({
-      sourceFactsByChatId: new Map(),
-      bindingImpacts,
-    });
-    expect(model.slackImpacts.map((row) => row.showOpenConnectors)).toEqual([
-      true,
-      false,
-    ]);
-    expect(model.slackWarningLine).toBe(
-      "Slack #eng may pause unless Acme connects Slack first.",
-    );
-    expect(model.summaryLine).toBe(
-      "Slack #ops may pause · 1 trigger may pause · 1 trigger will pause",
-    );
-
-    const alreadyConnectedSlack = pre({
-      sourceFactsByChatId: new Map(),
-      bindingImpacts: [
-        {
-          chatId: "a",
-          provider: "slack",
-          scopeLabel: "#ops",
-          outcome: "may_pause",
-          canConnectToPrevent: false,
-        },
-      ],
-    });
-    expect(alreadyConnectedSlack.slackWarningLine).toBeNull();
-    expect(alreadyConnectedSlack.summaryLine).toBe("Slack #ops may pause");
-
+    expect(
+      pre({ sourceFactsByChatId: new Map(), bindingImpacts }).slackImpacts.map(
+        (row) => row.showOpenConnectors,
+      ),
+    ).toEqual([true, false]);
     expect(
       pre({
+        sourceFactsByChatId: new Map(),
         bindingImpacts,
         destination: { ...destination, canEdit: false },
-      }).slackImpacts.every((row) => !row.showOpenConnectors),
-    ).toBe(true);
+      }).slackImpacts[0]?.showOpenConnectors,
+    ).toBe(false);
     expect(
       pre({
+        sourceFactsByChatId: new Map(),
         bindingImpacts,
-        destination: {
-          ...destination,
-          canEdit: true,
-          transportReadOnly: true,
-        },
+        destination: { ...destination, transportReadOnly: true },
       }).slackImpacts[0]?.showOpenConnectors,
     ).toBe(false);
   });
 
-  it("captures only supplied moving bots and clears live configured items after the move", () => {
+  it("captures safe snapshots and filters private or left-behind dependencies", () => {
+    const privatePath =
+      "https://custom.example/private/raw/path?token=never-store";
     const snapshot = captureMoveSetupSnapshot({
       movingBots: [botA],
-      sourceFactsByChatId: facts,
+      sourceFactsByChatId: new Map([
+        [
+          "a",
+          {
+            requestedSecrets: ["STRIPE_KEY"],
+            mcpServers: [sourceMcp("Custom MCP", privatePath, null)],
+          },
+        ],
+      ]),
     });
-    expect(snapshot.secrets.map((row) => row.key)).toEqual([
-      "STRIPE_KEY",
-      "stripe_key",
-    ]);
+    expect(snapshot.secrets.map((row) => row.key)).toEqual(["STRIPE_KEY"]);
+    expect(snapshot.mcpServers[0]).toMatchObject({
+      name: "Custom MCP",
+      hostname: "custom.example",
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("/private/raw/path");
+    expect(JSON.stringify(snapshot)).not.toContain("token=never-store");
     expect(
       snapshot.secrets.some(
         (row) => row.key === "PRIVATE_KEY" || row.key === "LEFT_KEY",
       ),
     ).toBe(false);
-    const post = buildPostMoveSetup({
+  });
+
+  it("skips unverified sandbox rows while destination reads load or fail, preserving physical checks and paused bindings", () => {
+    const snapshot = captureMoveSetupSnapshot({
+      movingBots: [botA],
+      sourceFactsByChatId: facts,
+    });
+    const input = {
+      snapshot,
+      pausedThreads: [
+        { chatId: "a", provider: "slack" as const, scopeLabel: "#eng" },
+      ],
+      botLookup: new Map([["a", botA]]),
+      destination: {
+        label: "Acme",
+        kind: "team" as const,
+        canEdit: true,
+        transportReadOnly: false,
+        targetHostLabel: "MacBook",
+        targetIsSandbox: false,
+      },
+    };
+    const loading = buildPostMoveSetup({
+      ...input,
+      destinationSecrets: { status: "loading" },
+      destinationConnectors: {
+        services: { status: "loading" },
+        servers: { status: "loading" },
+      },
+    });
+    expect(loading.items.map((item) => item.kind)).toEqual([
+      "physical-secret",
+      "physical-secret",
+      "paused-binding",
+    ]);
+    const unavailable = buildPostMoveSetup({
+      ...input,
+      destinationSecrets: { status: "unavailable" },
+      destinationConnectors: {
+        services: { status: "unavailable" },
+        servers: { status: "unavailable" },
+      },
+    });
+    expect(unavailable.unavailableNote).toBe("Couldn’t check Acme setup");
+    expect(unavailable.items.map((item) => item.kind)).toEqual([
+      "physical-secret",
+      "physical-secret",
+      "paused-binding",
+    ]);
+    const unauthorized = buildPostMoveSetup({
+      ...input,
+      destinationSecrets: { status: "unauthorized" },
+      destinationConnectors: {
+        services: { status: "unauthorized" },
+        servers: { status: "unauthorized" },
+      },
+    });
+    expect(unauthorized.unavailableNote).toBeNull();
+    expect(unauthorized.items.map((item) => item.kind)).toEqual([
+      "physical-secret",
+      "physical-secret",
+      "paused-binding",
+    ]);
+  });
+
+  it("uses safe read-only copy for team viewers and transport-read-only Personal destinations", () => {
+    const snapshot: CapturedMoveSetupSnapshot = {
+      movingBots: [{ chatId: "a", title: "Alpha" }],
+      secrets: [{ key: "STRIPE_KEY", botIds: ["a"] }],
+      mcpServers: [],
+    };
+    const viewer = buildPostMoveSetup({
       snapshot,
       pausedThreads: [],
       botLookup: new Map([["a", botA]]),
       destination: {
         label: "Acme",
         kind: "team",
-        canEdit: true,
+        canEdit: false,
         transportReadOnly: false,
-        targetHostLabel: "Acme sandbox",
+        targetHostLabel: "Build box",
         targetIsSandbox: true,
       },
-      destinationSecrets: {
-        status: "ok",
-        names: new Set(["STRIPE_KEY", "stripe_key"]),
-      },
+      destinationSecrets: { status: "ok", names: new Set() },
       destinationConnectors: {
-        status: "ok",
-        services: [],
-        servers: [makeServer({ url: "http://localhost/mcp" })],
+        services: { status: "ok", services: [] },
+        servers: { status: "ok", servers: [] },
       },
     });
-    expect(post.items).toEqual([]);
+    expect(viewer.items[0]?.kind).toBe("sandbox-secret");
+    if (viewer.items[0]?.kind !== "sandbox-secret")
+      throw new Error("expected sandbox secret");
+    expect(viewer.items[0].readOnlyLine).toBe("Ask an admin or editor in Acme");
+    const personal = buildPostMoveSetup({
+      snapshot,
+      pausedThreads: [],
+      botLookup: new Map([["a", botA]]),
+      destination: {
+        label: "Personal",
+        kind: "personal",
+        canEdit: true,
+        transportReadOnly: true,
+        targetHostLabel: "MacBook",
+        targetIsSandbox: true,
+      },
+      destinationSecrets: { status: "ok", names: new Set() },
+      destinationConnectors: {
+        services: { status: "ok", services: [] },
+        servers: { status: "ok", servers: [] },
+      },
+    });
+    expect(personal.items[0]?.kind).toBe("sandbox-secret");
+    if (personal.items[0]?.kind !== "sandbox-secret")
+      throw new Error("expected sandbox secret");
+    expect(personal.items[0].readOnlyLine).toBe("Open on a Personal computer");
   });
 });

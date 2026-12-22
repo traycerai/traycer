@@ -162,10 +162,7 @@ export function TaskMoveRequestPickerView(props: {
   );
 }
 
-/**
- * "A person…": the Admin picks a member of the owning team (or themself) and
- * sends the request. Asking themself skips directly to the merged Personal review.
- */
+/** Picks a team member to ask to take over a team task. */
 export function TaskMoveRequestDialog(props: {
   readonly target: TaskMoveDialogTarget;
   readonly onClose: () => void;
@@ -220,7 +217,6 @@ export function TaskMoveRequestDialog(props: {
         taskId: target.taskId,
         moveId: held?.moveId ?? call.body.moveId,
         taskTitle,
-        atOverview: true,
       });
       return;
     }
@@ -288,7 +284,7 @@ export function TaskMoveRequestClosedView(props: {
   );
 }
 
-/** The `38.5px` line a waiting request shows above the task's tabs. */
+/** Top bar shown above the task's tabs while a transfer request awaits a member. */
 export function TaskMoveRequestBarView(props: {
   readonly line: string;
   readonly action: {
@@ -320,7 +316,7 @@ export function TaskMoveRequestBarView(props: {
               className={undefined}
               testId={undefined}
               variant={undefined}
-              tone="muted"
+              tone={props.action.primary ? undefined : "muted"}
             />
           ) : null}
           {props.action.label}

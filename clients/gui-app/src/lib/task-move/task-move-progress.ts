@@ -82,7 +82,7 @@ export interface TaskMoveSurroundings {
   readonly viewer: TaskMoveViewer;
 }
 
-export interface TaskMoveAgentRow {
+interface TaskMoveAgentRow {
   readonly chatId: string;
   readonly title: string;
   readonly appearance: ChatAppearance | null;

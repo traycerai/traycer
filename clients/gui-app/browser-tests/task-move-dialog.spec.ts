@@ -105,6 +105,7 @@ test("landed task renders toast and persistent setup strip popover instead of a 
   await expect(page.getByTestId("task-move-setup-strip")).toContainText(
     "Moved to Acme Platform",
   );
+  await page.getByTestId("task-move-review-setup").click();
   await expect(page.getByTestId("task-move-setup-popover")).toContainText(
     "Setup in Acme Platform",
   );

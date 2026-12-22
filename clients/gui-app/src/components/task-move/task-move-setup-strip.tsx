@@ -45,16 +45,19 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import {
   useTaskMoveDialogStore,
   type CompletedTaskMove,
+  type FrozenTaskMove,
+  type WaitingTaskMoveRequest,
 } from "@/stores/task-move/task-move-dialog-store";
 import {
   latestLandedSetupRecord,
+  samePausedThreads,
   taskMoveSetupRecordKey,
   useTaskMoveSetupStore,
   type TaskMoveSetupRecord,
 } from "@/stores/task-move/task-move-setup-store";
 import { SetupMarkBox } from "./task-move-views";
 
-export interface TaskMoveSetupStripActions {
+interface TaskMoveSetupStripActions {
   readonly onOpenSecrets: () => void;
   readonly onOpenConnectors: () => void;
   readonly onOpenBot: (chatId: string) => void;
@@ -65,19 +68,15 @@ export interface TaskMoveSetupStripActions {
   readonly onDismiss: () => void;
 }
 
-/**
- * Pure `38.5px` post-move task setup strip and its `Review setup` popover.
- * Rendered directly by both `TaskMoveSetupStrip` and browser fixtures.
- */
+/** Post-move task setup strip and its `Review setup` popover. */
 export function TaskMoveSetupStripView(props: {
   readonly destinationLabel: string;
   readonly model: TaskMovePostMoveSetupModel;
-  readonly defaultOpen: boolean;
   readonly actions: TaskMoveSetupStripActions;
 }): ReactNode {
   const { model, actions } = props;
-  const [open, setOpen] = useState(props.defaultOpen);
-  if (model.items.length === 0) return null;
+  const [open, setOpen] = useState(false);
+  if (model.items.length === 0 && model.unavailableNote === null) return null;
 
   return (
     <div
@@ -92,43 +91,53 @@ export function TaskMoveSetupStripView(props: {
         · {model.summaryText}
       </p>
       <div className="flex shrink-0 items-center gap-1.5">
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              data-testid="task-move-review-setup"
+        {model.items.length > 0 ? (
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="task-move-review-setup"
+              >
+                Review setup
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              layout="panel"
+              align="end"
+              className="w-[min(92vw,26rem)]"
+              data-testid="task-move-setup-popover"
             >
-              Review setup
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            layout="panel"
-            align="end"
-            className="w-[min(92vw,26rem)]"
-            data-testid="task-move-setup-popover"
-          >
-            <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
-              <span className="text-ui-sm font-medium">
-                Setup in {props.destinationLabel}
-              </span>
-              <span className="text-ui-xs text-muted-foreground">
-                Clears automatically as you configure
-              </span>
-            </div>
-            <ul className="max-h-80 divide-y overflow-y-auto">
-              {model.items.map((item) => (
-                <SetupPopoverRow
-                  key={item.id}
-                  item={item}
-                  onClose={() => setOpen(false)}
-                  actions={actions}
-                />
-              ))}
-            </ul>
-          </PopoverContent>
-        </Popover>
+              <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5">
+                <span className="text-ui-sm font-medium">
+                  Setup in {props.destinationLabel}
+                </span>
+                <span className="text-ui-xs text-muted-foreground">
+                  Clears automatically as you configure
+                </span>
+              </div>
+              <ul className="max-h-80 divide-y overflow-y-auto">
+                {model.items.map((item) => (
+                  <SetupPopoverRow
+                    key={item.id}
+                    item={item}
+                    onClose={() => setOpen(false)}
+                    actions={actions}
+                  />
+                ))}
+                {model.unavailableNote === null ? null : (
+                  <li
+                    className="px-3.5 py-2.5 text-ui-xs text-muted-foreground"
+                    data-testid="task-move-setup-unavailable"
+                  >
+                    {model.unavailableNote}
+                  </li>
+                )}
+              </ul>
+            </PopoverContent>
+          </Popover>
+        ) : null}
         <Button
           type="button"
           variant="ghost"
@@ -328,10 +337,9 @@ function ownerKeyFromCompleted(
     if (completed.to.kind === "personal") return completed.to.userId;
     return null;
   }
-  if (record !== null && record.destinationKind === "team") {
-    return record.destinationEnvironmentId;
-  }
-  return null;
+  if (record === null) return null;
+  if (record.destinationKind === "team") return record.destinationEnvironmentId;
+  return record.userId.length > 0 ? record.userId : null;
 }
 
 function settingsPickForDestination(
@@ -369,8 +377,8 @@ interface SetupCandidate {
 function resolveSetupCandidate(input: {
   readonly epicId: string;
   readonly viewerId: string;
-  readonly frozen: unknown;
-  readonly request: unknown;
+  readonly frozen: FrozenTaskMove | null;
+  readonly request: WaitingTaskMoveRequest | null;
   readonly completed: CompletedTaskMove | null;
   readonly records: ReadonlyMap<string, TaskMoveSetupRecord>;
   readonly dismissedKeys: ReadonlySet<string>;
@@ -506,13 +514,19 @@ function buildBotLookupMap(
   return map;
 }
 
-function firstNonNull(
-  values: ReadonlyArray<string | null | undefined>,
-): string | null {
-  for (const value of values) {
-    if (value !== null && value !== undefined) return value;
-  }
-  return null;
+function resolveOwnerHostId(input: {
+  readonly chatHostId: string | null | undefined;
+  readonly completed: CompletedTaskMove | null;
+  readonly record: TaskMoveSetupRecord | null;
+  readonly handleHostId: string | null | undefined;
+}): string | null {
+  return (
+    input.chatHostId ??
+    input.completed?.targetHostId ??
+    input.record?.targetHostId ??
+    input.handleHostId ??
+    null
+  );
 }
 
 function resolveBotHostAndTitle(input: {
@@ -530,15 +544,15 @@ function resolveBotHostAndTitle(input: {
   const handle = getOpenEpicRegistry().peek(input.epicId);
   const chat = handle?.store.getState().chats.byId[input.chatId] ?? null;
   const fallback = input.botLookup.get(input.chatId);
-  const ownerHostId = firstNonNull([
-    chat?.hostId,
-    input.completed?.targetHostId,
-    input.record?.targetHostId,
-    handle?.hostId,
-  ]);
-  const sessionHostId = firstNonNull([handle?.hostId, ownerHostId]) ?? "";
+  const ownerHostId = resolveOwnerHostId({
+    chatHostId: chat?.hostId,
+    completed: input.completed,
+    record: input.record,
+    handleHostId: handle?.hostId,
+  });
+  const sessionHostId = handle?.hostId ?? ownerHostId ?? "";
   if (sessionHostId.length === 0) return null;
-  const rawTitle = firstNonNull([chat?.title, fallback?.title]) ?? "";
+  const rawTitle = chat?.title ?? fallback?.title ?? "";
   return {
     name: displayTitle(rawTitle, "bot"),
     ownerHostId,
@@ -582,21 +596,6 @@ function hasCapturedDependencies(record: TaskMoveSetupRecord | null): boolean {
   return (
     record.snapshot.secrets.length > 0 || record.snapshot.mcpServers.length > 0
   );
-}
-
-function samePausedThreads(
-  a: CompletedTaskMove["pausedThreads"],
-  b: TaskMoveSetupRecord["pausedThreads"],
-): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((item, idx) => {
-    const other = b[idx];
-    return (
-      item.chatId === other.chatId &&
-      item.provider === other.provider &&
-      (item.scopeLabel ?? null) === other.scopeLabel
-    );
-  });
 }
 
 function useLivePausedThreads(
@@ -661,10 +660,7 @@ function useLivePausedThreads(
   return liveMove?.pausedThreads ?? source?.pausedThreads ?? [];
 }
 
-/**
- * Persistent `38.5px` post-move task setup strip mounted in `EpicShell`
- * (`CanvasColumn.top`), mutually exclusive with active request and progress bars.
- */
+/** Persistent post-move setup strip mounted above the task's tabs. */
 export function TaskMoveSetupStrip(props: {
   readonly epicId: string;
 }): ReactNode {
@@ -756,13 +752,12 @@ export function TaskMoveSetupStrip(props: {
     destinationConnectors: destinationSetup.connectors,
   });
 
-  if (model.items.length === 0) return null;
+  if (model.items.length === 0 && model.unavailableNote === null) return null;
 
   return (
     <TaskMoveSetupStripView
       destinationLabel={source.destinationLabel}
       model={model}
-      defaultOpen={false}
       actions={{
         onOpenSecrets: () => openDestinationSettings("secrets"),
         onOpenConnectors: () => openDestinationSettings("mcp-servers"),

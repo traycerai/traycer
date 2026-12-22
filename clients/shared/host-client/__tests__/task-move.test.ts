@@ -3,11 +3,7 @@ import type {
   EnvironmentTransport,
   EnvironmentTransportAnswer,
 } from "../../environment/environment-cloud";
-import {
-  taskMoveCallSchema,
-  taskMoveViaHttp,
-  type TaskMoveCall,
-} from "../task-move";
+import { taskMoveViaHttp, type TaskMoveCall } from "../task-move";
 
 const BASE = "https://server.example.test";
 const MOVE_ID = "6f1c2b4e-8a3d-4c55-9b7e-2d1f0a9c8e71";
@@ -89,20 +85,7 @@ describe("taskMoveViaHttp", () => {
     expect(offline).toEqual({ kind: "unavailable" });
   });
 
-  it("reads preview blocking reasons and binding impacts, and rejects unknown ops before transport", async () => {
-    expect(
-      taskMoveCallSchema.safeParse({
-        op: "problem",
-        body: {
-          taskId: "task-1",
-          moveId: MOVE_ID,
-          sourceHostId: "host-1",
-          folderPath: "/code/web",
-          answer: "without-code",
-        },
-      }).success,
-    ).toBe(false);
-
+  it("reads preview blocking reasons and binding impacts", async () => {
     const preview = await taskMoveViaHttp(
       BASE,
       "jwt",
@@ -118,7 +101,6 @@ describe("taskMoveViaHttp", () => {
             { chatId: "chat-3", reason: "being-audited" },
           ],
           stayingChats: 0,
-          attachmentBytes: 0,
           bindingImpacts: [
             {
               chatId: "chat-1",
@@ -163,5 +145,75 @@ describe("taskMoveViaHttp", () => {
         ],
       }),
     });
+  });
+
+  it("does not send an invalid typed call and omits the proxy header without a token", async () => {
+    const requests: Parameters<EnvironmentTransport>[0][] = [];
+    const invalidCall: TaskMoveCall = { op: "get", body: { taskId: "" } };
+    const invalid = await taskMoveViaHttp(
+      BASE,
+      "jwt",
+      null,
+      async (request) => {
+        requests.push(request);
+        return {
+          status: 200,
+          text: JSON.stringify({ move: null, startsAllowed: true }),
+        };
+      },
+      invalidCall,
+    );
+    expect(invalid).toEqual({ kind: "unavailable" });
+    expect(requests).toHaveLength(0);
+
+    const result = await taskMoveViaHttp(
+      BASE,
+      "jwt",
+      null,
+      async (request) => {
+        requests.push(request);
+        return {
+          status: 200,
+          text: JSON.stringify({ move: null, startsAllowed: true }),
+        };
+      },
+      GET,
+    );
+    expect(result).toEqual({ kind: "move", move: null, startsAllowed: true });
+    expect(requests[0]?.headers).toMatchObject({ Authorization: "Bearer jwt" });
+    expect(requests[0]?.headers).not.toHaveProperty("Proxy-Authorization");
+  });
+
+  it("sends both authorization headers for a proxy token and treats 401 and 502 as unavailable", async () => {
+    let requestHeaders: Readonly<Record<string, string>> | null = null;
+    const proxied = await taskMoveViaHttp(
+      BASE,
+      "jwt",
+      "proxy-jwt",
+      async (request) => {
+        requestHeaders = request.headers;
+        return {
+          status: 200,
+          text: JSON.stringify({ move: null, startsAllowed: true }),
+        };
+      },
+      GET,
+    );
+    expect(proxied.kind).toBe("move");
+    expect(requestHeaders).toMatchObject({
+      Authorization: "Bearer jwt",
+      "Proxy-Authorization": "Bearer proxy-jwt",
+    });
+
+    for (const status of [401, 502]) {
+      const unavailable = await taskMoveViaHttp(
+        BASE,
+        "jwt",
+        null,
+        answering({ status, text: null }),
+        GET,
+      );
+      expect(unavailable).toEqual({ kind: "unavailable" });
+    }
   });
 });

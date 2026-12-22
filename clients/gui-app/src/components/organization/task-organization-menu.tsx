@@ -5,6 +5,7 @@ import {
   TaskMoveSubmenu,
   type TaskMoveSource,
 } from "@/components/task-move/task-move-submenu";
+import { useTaskMoveMenuVisible } from "@/hooks/task-move/use-task-move-teams";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   DropdownMenu,
@@ -91,14 +92,14 @@ export function TaskOrganizationDropdown(props: {
 }) {
   const organization = useOrganization();
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
-  // The same availability question the menu inside answers, asked the same
-  // way. Hiding the trigger on `supported` alone threw away everything that
-  // change was for: a readiness or authorization flap would take the
-  // account's cached labels off screen, and a host too old for the RPC
-  // would show nothing at all rather than saying so. The trigger appears
-  // when the menu has something to put behind it, and not otherwise.
-  if (organization === null) return null;
-  if (!hasView && organization.hostSupport !== false) return null;
+  const hasOrgItems =
+    organization !== null && (hasView || organization.hostSupport === false);
+  const hasMoveMenu = useTaskMoveMenuVisible(
+    props.taskId,
+    props.moveSource,
+    !hasOrgItems,
+  );
+  if (!hasOrgItems && !hasMoveMenu) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -119,13 +120,15 @@ export function TaskOrganizationDropdown(props: {
           source={props.moveSource}
           dropdown
         />
-        <TaskOrganizationMenu
-          taskId={props.taskId}
-          canEdit={props.canEdit}
-          title={props.title}
-          dropdown
-          rightsUnknown={false}
-        />
+        {hasOrgItems ? (
+          <TaskOrganizationMenu
+            taskId={props.taskId}
+            canEdit={props.canEdit}
+            title={props.title}
+            dropdown
+            rightsUnknown={false}
+          />
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

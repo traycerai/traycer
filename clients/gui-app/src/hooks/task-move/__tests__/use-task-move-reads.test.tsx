@@ -197,7 +197,10 @@ vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
   useTaskMoveDestinationSetup: () => ({
     access: { canEdit: true, transportReadOnly: false },
     secrets: { status: "ok", names: new Set() },
-    connectors: { status: "ok", services: [], servers: [] },
+    connectors: {
+      services: { status: "ok", services: [] },
+      servers: { status: "ok", servers: [] },
+    },
     refresh: vi.fn(),
   }),
 }));
@@ -215,7 +218,7 @@ vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
         hostId,
         label: "build-box-01",
         state: "ok",
-        facts: { chats: [], folders: [] },
+        facts: { truncated: false, chats: [], folders: [] },
       })),
       isRefetching: false,
     };

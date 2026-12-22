@@ -24,7 +24,10 @@ const harness = vi.hoisted(() => ({
   asked: [] as Array<string | null>,
 }));
 
-vi.mock("@/hooks/task-move/use-task-move-teams", () => ({
+vi.mock("@/hooks/task-move/use-task-move-teams", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/task-move/use-task-move-teams")
+  >()),
   useTaskMoveTeams: () => harness.teams,
 }));
 vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
@@ -80,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useTaskMoveDialogStore.getState().reset();
 });
 
 describe("TaskMoveSubmenu", () => {

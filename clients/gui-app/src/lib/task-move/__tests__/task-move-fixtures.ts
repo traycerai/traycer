@@ -1,4 +1,5 @@
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { MoveInputs } from "../task-move-overview";
 import type { TaskMoveSurroundings } from "../task-move-progress";
 
@@ -39,6 +40,40 @@ export function surroundingsOf(
 
 export const LAPTOP = "host-laptop";
 export const MINI = "host-mini";
+
+export function makeServer(input: {
+  readonly name: string;
+  readonly url: string | null;
+  readonly itemKey: string;
+  readonly overrides: Partial<ConfigurationConnectorServer>;
+}): ConfigurationConnectorServer {
+  return {
+    serverId: "srv-1",
+    name: input.name,
+    transport: "http",
+    url: input.url,
+    command: null,
+    args: [],
+    env: [],
+    credential: {
+      kind: "none",
+      secretId: null,
+      secretName: null,
+      owned: false,
+    },
+    item: {
+      key: input.itemKey,
+      revision: 1,
+      toolToggles: {},
+      offFor: [],
+    },
+    updatedAt: undefined,
+    authType: "NO_AUTH",
+    oauthConnected: false,
+    oauthPresent: false,
+    ...input.overrides,
+  };
+}
 
 export const INPUTS: MoveInputs = {
   direction: "personal-to-team",
@@ -100,6 +135,7 @@ export const INPUTS: MoveInputs = {
       label: "MacBook Pro",
       state: "ok",
       facts: {
+        truncated: false,
         chats: [
           {
             chatId: "c-api",
@@ -124,9 +160,6 @@ export const INPUTS: MoveInputs = {
           {
             folderPath: "/code/checkout-api",
             workspacePath: "/code/checkout-api",
-            repo: null,
-            branch: null,
-            isGitRepo: true,
             unpushedCommits: 3,
             uncommittedFiles: 4,
             checkFailed: false,
@@ -134,9 +167,6 @@ export const INPUTS: MoveInputs = {
           {
             folderPath: "/code/latency-notes",
             workspacePath: "/code/latency-notes",
-            repo: null,
-            branch: null,
-            isGitRepo: true,
             unpushedCommits: 0,
             uncommittedFiles: 0,
             checkFailed: false,
@@ -163,7 +193,6 @@ export const INPUTS: MoveInputs = {
     losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],
     blockingChats: [],
     stayingChats: 1,
-    attachmentBytes: 0,
     bindingImpacts: [],
   },
   names: new Map([["user-priya", "Priya Shah"]]),
@@ -171,5 +200,8 @@ export const INPUTS: MoveInputs = {
   runningShellChatIds: new Set(),
   destinationAccess: { canEdit: true, transportReadOnly: false },
   destinationSecrets: { status: "ok", names: new Set() },
-  destinationConnectors: { status: "ok", services: [], servers: [] },
+  destinationConnectors: {
+    services: { status: "ok", services: [] },
+    servers: { status: "ok", servers: [] },
+  },
 };

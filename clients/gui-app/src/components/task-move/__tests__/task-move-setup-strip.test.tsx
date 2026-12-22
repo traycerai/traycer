@@ -1,65 +1,33 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
-import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
-import type { TaskMoveRead } from "@/hooks/task-move/use-task-move-calls";
+import { canonicalizeMcpEndpointUrl } from "@traycer/protocol/environment/connector-catalogue";
 import type {
-  CapturedMoveSetupSnapshot,
   DestinationConnectorsRead,
   DestinationSecretsRead,
-  SetupBotRef,
-  TaskMovePostMoveSetupModel,
+  CapturedMoveSetupSnapshot,
 } from "@/lib/task-move/task-move-dependencies";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
-  useTaskMoveSetupStore,
-  type TaskMoveSetupRecord,
-} from "@/stores/task-move/task-move-setup-store";
-
-function makeServer(
-  overrides: Partial<ConfigurationConnectorServer>,
-): ConfigurationConnectorServer {
-  return {
-    serverId: "srv-1",
-    name: "Custom MCP",
-    transport: "http",
-    url: "https://mcp.example/tools",
-    command: null,
-    args: [],
-    env: [],
-    credential: {
-      kind: "none",
-      secretId: null,
-      secretName: null,
-      owned: false,
-    },
-    item: {
-      key: "mcp",
-      revision: 1,
-      toolToggles: {},
-      offFor: [],
-    },
-    updatedAt: undefined,
-    authType: "NO_AUTH",
-    oauthConnected: false,
-    oauthPresent: false,
-    ...overrides,
-  };
-}
+  baseMove,
+  makeServer,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
 
 const harness = vi.hoisted(() => ({
   access: { canEdit: true, transportReadOnly: false },
   secrets: { status: "ok", names: new Set<string>() } as DestinationSecretsRead,
   connectors: {
-    status: "ok",
-    services: [],
-    servers: [],
+    services: { status: "ok", services: [] },
+    servers: { status: "ok", servers: [] },
   } as DestinationConnectorsRead,
-  liveMoveRead: undefined as TaskMoveRead | undefined,
+  liveMove: null as TaskMove | null,
   navigate: vi.fn(),
   openBotSettings: vi.fn(),
+  openTile: vi.fn(),
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
@@ -72,12 +40,16 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
         {
           environmentId: "env-acme",
           ownerKind: "organization",
+          kind: "team",
           label: "Acme",
+          effectiveRole: "viewer",
         },
         {
           environmentId: "env-personal",
           ownerKind: "user",
+          kind: "personal",
           label: "Personal",
+          effectiveRole: "owner",
         },
       ],
     },
@@ -92,17 +64,20 @@ vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
   }),
 }));
 vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
-  useTaskMoveQuery: () => ({ data: harness.liveMoveRead }),
+  useTaskMoveQuery: () => ({
+    data:
+      harness.liveMove === null
+        ? undefined
+        : { kind: "move", move: harness.liveMove, startsAllowed: true },
+  }),
 }));
 vi.mock("@/hooks/task-move/use-task-move-progress", () => ({
   useTaskMoveFreeze: () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+  useEpicTileNavigation: () => ({ openTile: harness.openTile }),
 }));
-vi.mock("@/hooks/use-epic-store", () => ({
-  useMaybeEpicStore: () => null,
-}));
+vi.mock("@/hooks/use-epic-store", () => ({ useMaybeEpicStore: () => null }));
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   getOpenEpicRegistry: () => ({ peek: () => null }),
 }));
@@ -116,69 +91,15 @@ vi.mock(
       await importOriginal<
         typeof import("@/components/task-bots/bot-settings-dialog-store")
       >();
-    return {
-      ...actual,
-      openUsageBotSettings: harness.openBotSettings,
-    };
+    return { ...actual, openUsageBotSettings: harness.openBotSettings };
   },
 );
 
-const { TaskMoveSetupStrip, TaskMoveSetupStripView } =
-  await import("../task-move-setup-strip");
-
-const bot: SetupBotRef = {
-  chatId: "chat-a",
-  title: "Release helper",
-  appearance: null,
-};
-
-function actions() {
-  return {
-    onOpenSecrets: vi.fn(),
-    onOpenConnectors: vi.fn(),
-    onOpenBot: vi.fn(),
-    onOpenBotSettings: vi.fn(),
-    onDismiss: vi.fn(),
-  };
-}
-
-function model(
-  items: TaskMovePostMoveSetupModel["items"],
-): TaskMovePostMoveSetupModel {
-  return {
-    items,
-    setupItemCount: items.length,
-    pausedCount: 0,
-    summaryText: `${String(items.length)} setup item`,
-  };
-}
-
-let queryClient: QueryClient;
-
-afterEach(cleanup);
-beforeEach(() => {
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  window.localStorage.clear();
-  useTaskMoveSetupStore.setState((state) => ({
-    ...state,
-    records: new Map(),
-    dismissedKeys: new Set(),
-  }));
-  useTaskMoveDialogStore.setState((state) => ({
-    ...state,
-    requests: new Map(),
-    completedMoves: new Map(),
-  }));
-  harness.access = { canEdit: true, transportReadOnly: false };
-  harness.secrets = { status: "ok", names: new Set() };
-  harness.connectors = { status: "ok", services: [], servers: [] };
-  harness.liveMoveRead = undefined;
-  harness.navigate.mockReset();
-  harness.openBotSettings.mockReset();
-});
-
+const { TaskMoveSetupStrip } = await import("../task-move-setup-strip");
+const mcpFingerprint = canonicalizeMcpEndpointUrl(
+  "https://mcp.example.com/tools",
+);
+if (mcpFingerprint === null) throw new Error("expected valid MCP URL");
 const snapshot: CapturedMoveSetupSnapshot = {
   movingBots: [{ chatId: "chat-a", title: "Release helper" }],
   secrets: [{ key: "API_KEY", botIds: ["chat-a"] }],
@@ -186,41 +107,43 @@ const snapshot: CapturedMoveSetupSnapshot = {
     {
       name: "Custom MCP",
       catalogueId: null,
-      url: "https://mcp.example/tools",
+      endpointHash: mcpFingerprint.endpointHash,
+      hostname: mcpFingerprint.hostname,
       botIds: ["chat-a"],
     },
   ],
 };
 
-type SaveRecordInput = Omit<
-  TaskMoveSetupRecord,
-  "dismissed" | "landed" | "pausedThreads" | "updatedAt"
->;
-
-function saveLandedSetup(overrides: Partial<SaveRecordInput>): void {
-  const record = {
+let queryClient: QueryClient;
+function resetSetupStore(): void {
+  const state = useTaskMoveSetupStore.getState();
+  useTaskMoveSetupStore.setState({
+    ...state,
+    records: new Map(),
+    dismissedKeys: new Set(),
+  });
+}
+function saveSetup(moveId: string): void {
+  useTaskMoveSetupStore.getState().saveRecord({
     userId: "user-me",
     taskId: "task-1",
-    moveId: "move-1",
-    destinationKind: "team" as const,
+    moveId,
+    destinationKind: "team",
     destinationEnvironmentId: "env-acme",
     destinationLabel: "Acme",
     targetHostId: "host-box",
     targetHostLabel: "Build box",
     targetIsSandbox: true,
     snapshot,
-    ...overrides,
-  };
-  useTaskMoveSetupStore.getState().saveRecord(record);
+  });
   useTaskMoveSetupStore.getState().markLanded({
-    userId: record.userId,
-    taskId: record.taskId,
-    moveId: record.moveId,
+    userId: "user-me",
+    taskId: "task-1",
+    moveId,
     pausedThreads: [],
   });
 }
-
-function mountConnected() {
+function mount() {
   return render(
     <QueryClientProvider client={queryClient}>
       <TaskMoveSetupStrip epicId="task-1" />
@@ -228,221 +151,242 @@ function mountConnected() {
   );
 }
 
-describe("task move setup strip", () => {
-  it("routes a physical secret to Open bot and never offers a variable editor", async () => {
-    const user = userEvent.setup();
-    const handlers = actions();
-    render(
-      <TaskMoveSetupStripView
-        destinationLabel="Acme"
-        model={model([
-          {
-            kind: "physical-secret",
-            id: "secret:API_KEY",
-            key: "API_KEY",
-            bots: [bot],
-            hostLabel: "MacBook",
-            primaryChatId: bot.chatId,
-          },
-        ])}
-        defaultOpen={false}
-        actions={handlers}
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: "Review setup" }));
-    const row = await screen.findByTestId("task-move-setup-item");
-    expect(within(row).getByText(/API_KEY/)).toBeTruthy();
-    expect(row.textContent).toContain("MacBook");
-    expect(screen.queryByText(/Open Variables|Add variable/i)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Open bot" }));
-    expect(handlers.onOpenBot).toHaveBeenCalledWith("chat-a");
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
   });
+  window.localStorage.clear();
+  useTaskMoveDialogStore.getState().reset();
+  resetSetupStore();
+  useSettingsEnvironmentPickStore.getState().setPick(null);
+  harness.access = { canEdit: true, transportReadOnly: false };
+  harness.secrets = { status: "ok", names: new Set() };
+  harness.connectors = {
+    services: { status: "ok", services: [] },
+    servers: { status: "ok", servers: [] },
+  };
+  harness.liveMove = null;
+  harness.navigate.mockReset();
+  harness.openBotSettings.mockReset();
+  harness.openTile.mockReset();
+});
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+});
 
-  it("shows the permission path for a read-only sandbox secret", async () => {
-    const handlers = actions();
-    render(
-      <TaskMoveSetupStripView
-        destinationLabel="Acme"
-        model={model([
-          {
-            kind: "sandbox-secret",
-            id: "secret:API_KEY",
-            key: "API_KEY",
-            bots: [bot],
-            canEdit: false,
-            readOnlyLine: "Ask an Acme admin or editor",
-          },
-        ])}
-        defaultOpen={false}
-        actions={handlers}
-      />,
-    );
+describe("TaskMoveSetupStrip", () => {
+  it("keeps landed setup through Hide and remount, dismisses persistently, and omits a cancelled move", async () => {
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Review setup" }));
-    expect(await screen.findByText("Ask an Acme admin or editor")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Open Secrets ↗" })).toBeNull();
-  });
-
-  it("keeps the landed strip through Hide and remount, but omits a pending move", async () => {
-    const user = userEvent.setup();
-    saveLandedSetup({});
-    const view = mountConnected();
+    saveSetup("move-1");
+    const view = mount();
     expect(await screen.findByTestId("task-move-setup-strip")).toBeTruthy();
-    useTaskMoveDialogStore.getState().setMoveHidden("move-1", true);
+    useTaskMoveDialogStore.getState().setMoveHidden("task-1", "move-1", true);
     expect(screen.getByTestId("task-move-setup-strip")).toBeTruthy();
     view.unmount();
-    mountConnected();
+    mount();
     expect(await screen.findByTestId("task-move-setup-strip")).toBeTruthy();
     await user.click(screen.getByTestId("task-move-setup-dismiss"));
     cleanup();
-    mountConnected();
+    mount();
     expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
-
     cleanup();
-    useTaskMoveSetupStore.setState((state) => ({
-      ...state,
-      records: new Map(),
-      dismissedKeys: new Set(),
-    }));
-    saveLandedSetup({});
-    const pendingRecord = useTaskMoveSetupStore
+    resetSetupStore();
+    useTaskMoveSetupStore.getState().saveRecord({
+      userId: "user-me",
+      taskId: "task-1",
+      moveId: "cancelled",
+      destinationKind: "team",
+      destinationEnvironmentId: "env-acme",
+      destinationLabel: "Acme",
+      targetHostId: "host-box",
+      targetHostLabel: "Build box",
+      targetIsSandbox: true,
+      snapshot,
+    });
+    useTaskMoveSetupStore
       .getState()
-      .records.get("user-me\ntask-1\nmove-1");
-    if (pendingRecord === undefined) {
-      throw new Error("expected saved setup record");
-    }
-    useTaskMoveSetupStore.setState((state) => ({
-      records: new Map([
-        ["user-me\ntask-1\nmove-1", { ...pendingRecord, landed: false }],
-      ]),
-      dismissedKeys: state.dismissedKeys,
-    }));
-    mountConnected();
+      .discardPending("user-me", "task-1", "cancelled");
+    mount();
     expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
   });
 
-  it("routes sandbox secrets, MCP servers, paused bindings, and personal read-only setup", async () => {
+  it("routes secret and MCP setup to the selected destination settings", async () => {
     const user = userEvent.setup();
-    saveLandedSetup({});
-    const view = mountConnected();
+    saveSetup("move-1");
+    const view = mount();
     await user.click(
       await screen.findByRole("button", { name: "Review setup" }),
     );
     await user.click(screen.getByRole("button", { name: "Open Secrets ↗" }));
     expect(harness.navigate).toHaveBeenCalledWith("secrets");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-acme",
+    });
     view.unmount();
-
-    mountConnected();
+    mount();
     await user.click(
       await screen.findByRole("button", { name: "Review setup" }),
     );
     await user.click(screen.getByRole("button", { name: "Open Connectors ↗" }));
     expect(harness.navigate).toHaveBeenCalledWith("mcp-servers");
-    cleanup();
+  });
 
-    useTaskMoveSetupStore.setState((state) => ({
-      ...state,
-      records: new Map(),
-      dismissedKeys: new Set(),
-    }));
-    saveLandedSetup({
-      snapshot: {
-        movingBots: [{ chatId: "chat-a", title: "Release helper" }],
-        secrets: [],
-        mcpServers: [],
-      },
+  it("shows physical host checks, team viewer guidance, and Personal transport read-only guidance", async () => {
+    const user = userEvent.setup();
+    useTaskMoveSetupStore.getState().saveRecord({
+      userId: "user-me",
+      taskId: "task-1",
+      moveId: "physical",
+      destinationKind: "team",
+      destinationEnvironmentId: "env-acme",
+      destinationLabel: "Acme",
+      targetHostId: "host-mac",
+      targetHostLabel: "MacBook",
+      targetIsSandbox: false,
+      snapshot,
     });
     useTaskMoveSetupStore.getState().markLanded({
       userId: "user-me",
       taskId: "task-1",
-      moveId: "move-1",
-      pausedThreads: [
-        { chatId: "chat-a", provider: "slack", scopeLabel: "#ops" },
-      ],
+      moveId: "physical",
+      pausedThreads: [],
     });
-    mountConnected();
+    harness.access = { canEdit: false, transportReadOnly: false };
+    mount();
     await user.click(
       await screen.findByRole("button", { name: "Review setup" }),
     );
-    await user.click(screen.getByRole("button", { name: "Open bot settings" }));
-    expect(harness.openBotSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ botChatId: "chat-a" }),
-      "channels",
-      expect.any(HTMLElement),
+    expect(document.body.textContent).toContain("Check API_KEY on MacBook");
+    expect(screen.queryByText(/Open Variables|Add variable/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open bot" })).toBeTruthy();
+    cleanup();
+    resetSetupStore();
+    saveSetup("viewer");
+    harness.access = { canEdit: false, transportReadOnly: false };
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Review setup" }),
+    );
+    expect(screen.getAllByText("Ask an admin or editor in Acme")).toHaveLength(
+      2,
     );
     cleanup();
-
-    useTaskMoveSetupStore.setState((state) => ({
-      ...state,
-      records: new Map(),
-      dismissedKeys: new Set(),
-    }));
-    saveLandedSetup({
+    resetSetupStore();
+    saveSetup("personal");
+    const key = "user-me\ntask-1\npersonal";
+    const record = useTaskMoveSetupStore.getState().records.get(key);
+    if (record === undefined) throw new Error("expected setup record");
+    useTaskMoveSetupStore.getState().saveRecord({
+      ...record,
       destinationKind: "personal",
       destinationEnvironmentId: "env-personal",
+      destinationLabel: "Personal",
+      targetIsSandbox: true,
+      snapshot,
     });
     harness.access = { canEdit: false, transportReadOnly: true };
-    mountConnected();
+    mount();
     await user.click(
       await screen.findByRole("button", { name: "Review setup" }),
     );
-    expect(
-      await screen.findAllByText("Open on a Personal computer"),
-    ).toHaveLength(2);
+    expect(screen.getAllByText("Open on a Personal computer")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Open Secrets ↗" })).toBeNull();
   });
 
-  it("clears configured secrets, connectors, and repaired paused bindings live", async () => {
-    saveLandedSetup({});
+  it("keeps destination read failures neutral and live configuration clears setup", async () => {
+    const user = userEvent.setup();
+    saveSetup("move-1");
+    harness.secrets = { status: "unavailable" };
+    harness.connectors = {
+      services: { status: "ok", services: [] },
+      servers: { status: "unavailable" },
+    };
+    const view = mount();
+    expect(
+      (await screen.findByTestId("task-move-setup-strip")).textContent,
+    ).toContain("Couldn’t check Acme setup");
+    expect(screen.queryByTestId("task-move-review-setup")).toBeNull();
+    view.unmount();
+    resetSetupStore();
+    useTaskMoveSetupStore.getState().saveRecord({
+      userId: "user-me",
+      taskId: "task-1",
+      moveId: "physical-unavailable",
+      destinationKind: "team",
+      destinationEnvironmentId: "env-acme",
+      destinationLabel: "Acme",
+      targetHostId: "host-mac",
+      targetHostLabel: "MacBook",
+      targetIsSandbox: false,
+      snapshot,
+    });
     useTaskMoveSetupStore.getState().markLanded({
       userId: "user-me",
       taskId: "task-1",
-      moveId: "move-1",
-      pausedThreads: [
-        { chatId: "chat-a", provider: "gitlab", scopeLabel: "acme/web" },
-      ],
+      moveId: "physical-unavailable",
+      pausedThreads: [],
     });
-    const view = mountConnected();
-    expect(await screen.findByTestId("task-move-setup-strip")).toBeTruthy();
-
+    const physicalView = mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Review setup" }),
+    );
+    expect(screen.getByTestId("task-move-setup-unavailable").textContent).toBe(
+      "Couldn’t check Acme setup",
+    );
+    physicalView.unmount();
+    resetSetupStore();
+    harness.secrets = { status: "ok", names: new Set() };
+    harness.connectors = {
+      services: { status: "ok", services: [] },
+      servers: { status: "ok", servers: [] },
+    };
+    saveSetup("auto-clear");
+    const autoClearView = mount();
     harness.secrets = { status: "ok", names: new Set(["API_KEY"]) };
     harness.connectors = {
-      status: "ok",
-      services: [],
-      servers: [makeServer({})],
+      services: { status: "ok", services: [] },
+      servers: {
+        status: "ok",
+        servers: [
+          makeServer({
+            name: "Custom MCP",
+            url: "https://mcp.example.com/tools",
+            itemKey: "mcp",
+            overrides: {},
+          }),
+        ],
+      },
     };
-    const doneMove: TaskMove = {
-      moveId: "move-1",
-      from: { kind: "personal", userId: "user-me" },
-      to: { kind: "team", environmentId: "env-acme" },
-      targetHostId: "host-box",
-      state: "done",
-      endReason: "moved",
-      chats: [],
-      requestedByUserId: null,
-      expiresAt: null,
-      pausedThreads: [],
-    };
-    harness.liveMoveRead = {
-      kind: "move",
-      move: doneMove,
-      startsAllowed: true,
-    };
-
-    view.rerender(
+    autoClearView.rerender(
       <QueryClientProvider client={queryClient}>
         <TaskMoveSetupStrip epicId="task-1" />
       </QueryClientProvider>,
     );
     expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
-    expect(
-      useTaskMoveSetupStore.getState().records.get("user-me\ntask-1\nmove-1")
-        ?.pausedThreads,
-    ).toEqual([]);
   });
 
-  it("rehydrates gitlab, sentry, teams, pagerduty, and webhook paused records even beside a corrupt entry", async () => {
-    saveLandedSetup({
+  it("opens paused binding settings using the persisted Personal owner after reload", async () => {
+    const user = userEvent.setup();
+    harness.liveMove = baseMove({
+      state: "done",
+      endReason: "moved",
+      to: { kind: "personal", userId: "user-me" },
+      pausedThreads: [
+        { chatId: "chat-a", provider: "slack", scopeLabel: "#ops" },
+      ],
+    });
+    useTaskMoveSetupStore.getState().saveRecord({
+      userId: "user-me",
+      taskId: "task-1",
+      moveId: "personal",
+      destinationKind: "personal",
+      destinationEnvironmentId: "env-personal",
+      destinationLabel: "Personal",
+      targetHostId: "host-mac",
+      targetHostLabel: "MacBook",
+      targetIsSandbox: false,
       snapshot: {
         movingBots: [{ chatId: "chat-a", title: "Release helper" }],
         secrets: [],
@@ -452,37 +396,20 @@ describe("task move setup strip", () => {
     useTaskMoveSetupStore.getState().markLanded({
       userId: "user-me",
       taskId: "task-1",
-      moveId: "move-1",
+      moveId: "personal",
       pausedThreads: [
-        { chatId: "chat-a", provider: "gitlab", scopeLabel: "acme/web" },
-        { chatId: "chat-a", provider: "sentry", scopeLabel: "frontend" },
-        { chatId: "chat-a", provider: "teams" },
-        { chatId: "chat-a", provider: "pagerduty", scopeLabel: "ops" },
-        { chatId: "chat-a", provider: "webhook" },
+        { chatId: "chat-a", provider: "slack", scopeLabel: "#ops" },
       ],
     });
-    const stored = JSON.parse(
-      window.localStorage.getItem("traycer.task-move-setup.v1") ?? "{}",
-    ) as { records: unknown[]; dismissedKeys: string[] };
-    window.localStorage.setItem(
-      "traycer.task-move-setup.v1",
-      JSON.stringify({
-        records: [{ broken: true }, ...stored.records],
-        dismissedKeys: stored.dismissedKeys,
-      }),
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Review setup" }),
     );
-
-    vi.resetModules();
-    const freshStore = await import("@/stores/task-move/task-move-setup-store");
-    const restored = freshStore.useTaskMoveSetupStore
-      .getState()
-      .records.get("user-me\ntask-1\nmove-1");
-    expect(restored?.pausedThreads.map((row) => row.provider)).toEqual([
-      "gitlab",
-      "sentry",
-      "teams",
-      "pagerduty",
-      "webhook",
-    ]);
+    await user.click(screen.getByRole("button", { name: "Open bot settings" }));
+    expect(harness.openBotSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ botOwnerKey: "user-me", botChatId: "chat-a" }),
+      "channels",
+      expect.any(HTMLElement),
+    );
   });
 });

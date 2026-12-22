@@ -88,7 +88,7 @@ export type TaskMoveReviewMode =
       readonly onDecline: () => void;
     };
 
-export interface TaskMoveOverviewActions {
+interface TaskMoveOverviewActions {
   readonly onPickTarget: (hostId: string) => void;
   readonly onOfflineAnswer: (chatId: string, answer: "sync" | "leave") => void;
   readonly onTogglePrivate: (chatId: string) => void;
@@ -114,6 +114,7 @@ export function TaskMoveOverviewView(props: {
     mode.kind === "accept" && mode.expiresAt !== null,
   );
   const header = reviewHeaderOf(props.taskTitle, mode, now);
+  const busy = props.starting || (mode.kind === "accept" && mode.declining);
 
   return (
     <>
@@ -156,7 +157,7 @@ export function TaskMoveOverviewView(props: {
             <Button
               type="button"
               variant="destructive"
-              disabled={mode.declining || props.starting}
+              disabled={busy}
               onClick={mode.onDecline}
               data-testid="task-move-decline"
             >
@@ -165,7 +166,6 @@ export function TaskMoveOverviewView(props: {
                   className={undefined}
                   testId={undefined}
                   variant={undefined}
-                  tone="muted"
                 />
               ) : null}
               Decline
@@ -190,19 +190,14 @@ export function TaskMoveOverviewView(props: {
         <Button
           type="button"
           variant="ghost"
-          disabled={props.starting}
+          disabled={busy}
           onClick={actions.onCancel}
         >
           Cancel
         </Button>
         <Button
           type="button"
-          disabled={
-            overview === null ||
-            overview.plan === null ||
-            props.starting ||
-            (mode.kind === "accept" && mode.declining)
-          }
+          disabled={overview === null || overview.plan === null || busy}
           aria-busy={props.starting}
           onClick={actions.onStart}
           data-testid="task-move-start"
@@ -281,6 +276,7 @@ function ComputerSelectRow(props: {
     <OverviewRow label="Computer" action={null}>
       <Select
         value={overview.target?.hostId ?? ""}
+        disabled={overview.targetOptions.length === 0}
         onValueChange={props.onPickTarget}
       >
         <SelectTrigger
@@ -501,9 +497,9 @@ function OverviewBody(props: {
 
   return (
     <>
-      {overview.blockers.map((blocker) => (
+      {overview.blockers.map((blocker, index) => (
         <p
-          key={blocker}
+          key={`${String(index)}:${blocker}`}
           className="text-foreground"
           data-testid="task-move-blocker"
         >
@@ -554,14 +550,14 @@ function OverviewBody(props: {
                 }
               />
             ))}
-            {overview.bots.offlineNotes.map((note) => (
-              <Sub key={note}>{note}</Sub>
+            {overview.bots.offlineNotes.map((note, index) => (
+              <Sub key={`${String(index)}:${note}`}>{note}</Sub>
             ))}
             {overview.bots.freezeStopNote === null ? null : (
               <Sub>{overview.bots.freezeStopNote}</Sub>
             )}
-            {overview.bots.extraNotes.map((note) => (
-              <Sub key={note}>{note}</Sub>
+            {overview.bots.extraNotes.map((note, index) => (
+              <Sub key={`${String(index)}:${note}`}>{note}</Sub>
             ))}
           </div>
         </OverviewRow>
@@ -680,11 +676,7 @@ function secretRowStatusLabel(row: PreMoveSecretRow): string {
   return "Couldn’t check";
 }
 
-/**
- * Breadcrumb `Integrations & secrets` read-only sub-view.
- * Zero inline secret editors or OAuth modals; renders `Open Connectors ↗`
- * strictly on eligible Slack bindings (`canConnectToPrevent && canEdit`).
- */
+/** Read-only `Integrations & secrets` breakdown inside the move dialog. */
 export function TaskMoveSetupDetailsView(props: {
   readonly breadcrumbLabel: string;
   readonly destinationLabel: string;
@@ -870,7 +862,7 @@ export function TaskMoveSetupDetailsView(props: {
                       bots={[row.bot]}
                       suffix={
                         row.outcome === "may_pause"
-                          ? "Re-links if site matches; otherwise pauses"
+                          ? "Re-links if workspace matches; otherwise pauses"
                           : "Recreate in Bot Settings after move"
                       }
                     />
@@ -920,6 +912,14 @@ export function TaskMoveSetupDetailsView(props: {
               onClick={props.onCheckAgain}
               data-testid="task-move-details-check-again"
             >
+              {props.rechecking ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                  tone="muted"
+                />
+              ) : null}
               Check again
             </Button>
           </div>
@@ -998,7 +998,7 @@ export function SetupMarkBox(props: {
   );
 }
 
-export function BotAttributionLine(props: {
+function BotAttributionLine(props: {
   readonly bots: ReadonlyArray<SetupBotRef>;
   readonly suffix: string | null;
 }): ReactNode {
@@ -1073,7 +1073,7 @@ export function LabelledControl(props: {
 }
 
 /** One banded row of the review: muted label, body column, right action. */
-export function OverviewRow(props: {
+function OverviewRow(props: {
   readonly label: string;
   readonly action: ReactNode;
   readonly children: ReactNode;
@@ -1100,7 +1100,7 @@ function SubRow(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-export function Sub(props: {
+function Sub(props: {
   readonly children: ReactNode;
   readonly className?: string;
 }): ReactNode {

@@ -11,8 +11,7 @@ import {
 } from "@/lib/notifications/payload";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
-
-const MOVE_ID = "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f";
+import { MOVE_ID } from "@/lib/task-move/__tests__/task-move-fixtures";
 
 function moveRow(
   kind: "task.move.requested" | "task.move.ended",
@@ -82,7 +81,6 @@ describe("a task move's notification rows", () => {
       taskId: "task-1",
       moveId: MOVE_ID,
       taskTitle: null,
-      atOverview: false,
     });
   });
 

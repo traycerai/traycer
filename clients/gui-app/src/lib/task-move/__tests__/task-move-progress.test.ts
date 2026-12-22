@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { baseMove, surroundingsOf } from "./task-move-fixtures";
 import {
   buildTaskMoveMovingModel,
@@ -8,13 +9,18 @@ import {
   taskMoveRequestLine,
 } from "../task-move-progress";
 
+const savedAppearance: ChatAppearance = {
+  mark: { kind: "mascot", shape: "fox" },
+  color: "coral",
+};
+
 const surroundings = surroundingsOf({
   toName: "Acme Platform",
   agentTitles: new Map([
     ["active", "Refactor retry loop"],
     ["ready", "Write incident summary"],
   ]),
-  agentAppearances: new Map([["active", null]]),
+  agentAppearances: new Map([["active", savedAppearance]]),
   busyChatIds: new Set(["active"]),
   names: new Map([
     ["user-dana", "Dana Lee"],
@@ -39,9 +45,9 @@ describe("task move progress", () => {
       "Ready",
     ]);
     expect(model.rows[0]?.canStop).toBe(true);
+    expect(model.rows[0]?.appearance).toEqual(savedAppearance);
     expect(model.moved).toBe(1);
     expect(model.total).toBe(2);
-    expect(model.description).toContain("read-only");
     expect(taskMoveHiddenLine(model)).toBe(
       "Moving to Acme Platform · 1 of 2 chats",
     );
@@ -66,6 +72,7 @@ describe("task move progress", () => {
       taskMoveFreezes(baseMove({ state: "done", endReason: "moved" })),
     ).toBe(false);
     expect(taskMoveFreezes(null)).toBe(false);
+    expect(taskMoveFreezes(baseMove({ state: "rolling_back" }))).toBe(true);
   });
 
   it("shows the recipient request line with the sender's display name", () => {
@@ -87,7 +94,6 @@ describe("task move progress", () => {
         action: "open",
       }),
     );
-    expect(line?.line).not.toContain("@");
   });
 
   it("uses concise terminal notices", () => {

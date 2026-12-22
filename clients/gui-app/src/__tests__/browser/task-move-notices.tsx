@@ -109,7 +109,7 @@ export function Page(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <NotificationFeedModeContext.Provider value="cloud">
-        <div className="min-h-screen bg-background p-6">
+        <div className="min-h-dvh w-full bg-background p-6">
           <div className="w-full max-w-md rounded-xl bg-popover text-popover-foreground ring-1 ring-foreground/10">
             <ul data-testid="task-move-notices">
               {ROWS.map((row) => (

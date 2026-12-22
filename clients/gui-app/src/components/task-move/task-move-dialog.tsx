@@ -19,6 +19,7 @@ import type {
 import { Dialog } from "@/components/ui/dialog";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
+  useTaskMoveDeclining,
   useTaskMovePreviewQuery,
   useTaskMoveQuery,
   useTaskMoveSendMutation,
@@ -50,7 +51,7 @@ import {
   type MoveOverview,
 } from "@/lib/task-move/task-move-overview";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
 import {
   moveDraftKey,
   useTaskMoveDialogStore,
@@ -70,9 +71,34 @@ import {
   type TaskMoveReviewMode,
 } from "./task-move-views";
 
+function isSettingsActiveInLayout(state: TabsStoreState): boolean {
+  const active = state.items.find((item) => item.id === state.activeItemId);
+  if (active === undefined) return false;
+  if (active.kind === "tab") return active.ref.kind === "settings";
+  return (
+    (active.left.kind === "tab" && active.left.ref.kind === "settings") ||
+    (active.right.kind === "tab" && active.right.ref.kind === "settings")
+  );
+}
+
+function epicIdFromPathname(pathname: string): string | null {
+  const match = /^\/epics\/([^/]+)/.exec(pathname);
+  return match?.[1] ?? null;
+}
+
+function matchesReturnPathname(
+  pathname: string,
+  returnPathname: string,
+): boolean {
+  if (pathname === returnPathname) return true;
+  const returnEpic = epicIdFromPathname(returnPathname);
+  return returnEpic !== null && epicIdFromPathname(pathname) === returnEpic;
+}
+
 /**
  * Watches Settings closing after a surgical `Open Connectors ↗` link-out and
- * automatically restores the suspended Move dialog onto `Integrations & secrets`.
+ * restores the suspended Move dialog onto `Integrations & secrets` only if the
+ * user returns to the same route; navigating elsewhere cancels the suspension.
  */
 function useResumeSuspendedMoveFromSettings(): void {
   const suspended = useTaskMoveDialogStore(
@@ -81,11 +107,19 @@ function useResumeSuspendedMoveFromSettings(): void {
   const resumeFromConnectors = useTaskMoveDialogStore(
     (state) => state.resumeFromConnectors,
   );
-  const settingsOpen = useRouterState({
+  const cancelSuspendedForConnectors = useTaskMoveDialogStore(
+    (state) => state.cancelSuspendedForConnectors,
+  );
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const settingsRouteOrOverlay = useRouterState({
     select: (state) =>
       parseSystemTabOverlayView(state.location.search).settingsOverlay ||
       state.location.pathname.startsWith("/settings"),
   });
+  const settingsTabVisible = useTabsStore(isSettingsActiveInLayout);
+  const settingsOpen = settingsRouteOrOverlay || settingsTabVisible;
   const sawSettingsOpen = useRef(false);
 
   useEffect(() => {
@@ -99,9 +133,23 @@ function useResumeSuspendedMoveFromSettings(): void {
     }
     if (sawSettingsOpen.current) {
       sawSettingsOpen.current = false;
-      resumeFromConnectors();
+      if (matchesReturnPathname(pathname, suspended.returnPathname)) {
+        resumeFromConnectors();
+      } else {
+        cancelSuspendedForConnectors();
+      }
+      return;
     }
-  }, [resumeFromConnectors, settingsOpen, suspended]);
+    if (!matchesReturnPathname(pathname, suspended.returnPathname)) {
+      cancelSuspendedForConnectors();
+    }
+  }, [
+    cancelSuspendedForConnectors,
+    pathname,
+    resumeFromConnectors,
+    settingsOpen,
+    suspended,
+  ]);
 }
 
 /**
@@ -116,6 +164,7 @@ export function TaskMoveDialogHost(): ReactNode {
   const acceptTarget = useTaskMoveDialogStore((state) => state.acceptTarget);
   const closeAccept = useTaskMoveDialogStore((state) => state.closeAccept);
   const starting = useTaskMoveStarting();
+  const declining = useTaskMoveDeclining();
   useResumeSuspendedMoveFromSettings();
 
   return (
@@ -156,10 +205,10 @@ export function TaskMoveDialogHost(): ReactNode {
       <Dialog
         open={acceptTarget !== null}
         onOpenChange={(open) => {
-          if (!open && !starting) closeAccept();
+          if (!open && !starting && !declining) closeAccept();
         }}
       >
-        <TaskMoveDialogContent closeDisabled={starting}>
+        <TaskMoveDialogContent closeDisabled={starting || declining}>
           {acceptTarget === null ? null : (
             <TaskMoveAcceptDialog
               key={acceptTarget.moveId}
@@ -455,15 +504,19 @@ function TaskMoveOverviewDialog(props: {
   );
   const checking = stillChecking(reads.loading, draftPlan, previewQuery);
 
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const { refreshDestinationSetup } = reads;
   const checkAgain = useCallback(() => {
-    reads.refreshDestinationSetup();
+    refreshDestinationSetup();
     void queryClient.invalidateQueries({
       queryKey: taskMoveQueryKeys.sourceFactsAll(),
     });
     void queryClient.invalidateQueries({
       queryKey: taskMoveQueryKeys.previews(),
     });
-  }, [queryClient, reads]);
+  }, [queryClient, refreshDestinationSetup]);
 
   // Refresh live destination connectors and preview on return from Settings or browser OAuth.
   useEffect(() => {
@@ -518,15 +571,26 @@ function TaskMoveOverviewDialog(props: {
     saveCurrentChoices(choices);
     const suspended: SuspendedMoveForConnectors =
       acceptContext !== null
-        ? { kind: "accept", target: acceptContext.acceptTarget }
-        : { kind: "overview", target };
-    const opened = navigateToSettingsSection("mcp-servers");
-    if (opened && getSystemTabModalApi() !== null) {
+        ? {
+            kind: "accept",
+            target: acceptContext.acceptTarget,
+            draftKey,
+            returnPathname: pathname,
+          }
+        : {
+            kind: "overview",
+            target,
+            draftKey,
+            returnPathname: pathname,
+          };
+    if (navigateToSettingsSection("mcp-servers")) {
       suspendForConnectors(suspended);
     }
   }, [
     acceptContext,
     choices,
+    draftKey,
+    pathname,
     saveCurrentChoices,
     suspendForConnectors,
     target,
@@ -624,13 +688,16 @@ function useStartedMoveHandOff(
   },
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const { moveId, onRequestRefused } = start;
+  const viewerId = useCloudChatViewerId();
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
+  const discardPending = useTaskMoveSetupStore((state) => state.discardPending);
   const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
   const queryClient = useQueryClient();
   const { taskId, teamName } = target;
   const send = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "start") return;
     if (answer.kind === "refused") {
+      if (viewerId.length > 0) discardPending(viewerId, taskId, moveId);
       if (onRequestRefused?.(answer.code) === true) return;
       if (answer.code === "CHAT_NOT_MOVABLE" || answer.code === "UNKNOWN") {
         void queryClient.invalidateQueries({
@@ -645,6 +712,7 @@ function useStartedMoveHandOff(
       return;
     }
     if (answer.move?.state === "requested") {
+      if (viewerId.length > 0) discardPending(viewerId, taskId, moveId);
       toast("The move didn't start. Check it, then press Move again.");
       return;
     }

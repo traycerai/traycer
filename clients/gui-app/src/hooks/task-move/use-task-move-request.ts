@@ -18,11 +18,10 @@ import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 
 /**
  * Verifies an open `Team -> Person` request for its recipient.
- * `open` turns true as soon as the server confirms the open request, allowing
+ * `checking` turns false as soon as the server confirms the open request, allowing
  * `Decline` to be enabled immediately while Personal computers and preview load.
  */
 export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
-  readonly open: boolean;
   readonly checking: boolean;
   readonly startedByViewer: boolean;
   readonly closedLine: string | null;
@@ -50,7 +49,6 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   );
   const open = move?.state === "requested" && closedLine === null;
   return {
-    open,
     checking: !open && closedLine === null && !startedByViewer,
     startedByViewer,
     closedLine,

@@ -262,7 +262,6 @@ export type TaskMoveBindingImpact = z.infer<typeof taskMoveBindingImpactSchema>;
  * `refusals`: empty when the task can move. `blockingChats`: chats that
  * cannot change owner now, and why. `stayingChats`: how many chats stay with
  * their owner (unticked private ones, ones left with the person).
- * `attachmentBytes`: the moving chats' images and files, in total.
  * `bindingImpacts`: moving chats' active external channel and trigger bindings
  * off the destination environment that may or will pause at commit.
  */
@@ -272,7 +271,6 @@ export const taskMovePreviewResponseSchema = lazySchema(() =>
     losesAccess: z.array(taskMoveAccessLossSchema).max(MAX_ITEMS),
     blockingChats: z.array(taskMoveBlockingChatSchema).max(MAX_ITEMS),
     stayingChats: z.number().int().nonnegative(),
-    attachmentBytes: z.number().int().nonnegative(),
     bindingImpacts: z
       .array(taskMoveBindingImpactSchema)
       .max(MAX_ITEMS)
@@ -343,6 +341,13 @@ export const taskMoveSchema = lazySchema(() =>
           // The computer the chat moved from; `null` for a chat taken from
           // its cloud copy.
           sourceHostId: idSchema.nullable(),
+          // The chat's own owner key (`chats.owner_user_id`) before the move,
+          // which differs from `from` when a collaborator's shared personal
+          // chat moves with the task.
+          fromOwnerUserId: idSchema.nullable().optional(),
+          // The chat's `owner_epoch` under its new owner once `rekeyed`, so an
+          // older cached record of the same owner never outranks `targetHostId`.
+          ownerEpoch: z.number().int().nonnegative().nullable().optional(),
         }),
       )
       .max(MAX_ITEMS),

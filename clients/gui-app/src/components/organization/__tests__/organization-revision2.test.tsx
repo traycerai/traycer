@@ -85,6 +85,8 @@ const state = vi.hoisted(() => {
     collaboratorRows,
     organization,
     override,
+    moveMenuVisible: false,
+    forceNoOrganization: false,
     view,
   };
 });
@@ -108,7 +110,10 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
     await import("@/__tests__/organization-view-source");
   return {
     ...actual,
-    useOrganization: () => state.override.current ?? state.organization,
+    useOrganization: () =>
+      state.forceNoOrganization
+        ? null
+        : (state.override.current ?? state.organization),
     useOrganizationTasks: () => state.override.current ?? state.organization,
     ...organizationViewHookOverrides(
       () => (state.override.current ?? state.organization).readView(),
@@ -119,7 +124,11 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
 
 // The task menu's "Move to…" has its own tests; these are about Labels.
 vi.mock("@/components/task-move/task-move-submenu", () => ({
-  TaskMoveSubmenu: () => null,
+  TaskMoveSubmenu: () =>
+    state.moveMenuVisible ? <div role="menuitem">Move to…</div> : null,
+}));
+vi.mock("@/hooks/task-move/use-task-move-teams", () => ({
+  useTaskMoveMenuVisible: () => state.moveMenuVisible,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -194,6 +203,8 @@ function renderDialog(dialog: OrganizationDialog) {
 
 function resetOrganization(): void {
   state.override.current = null;
+  state.forceNoOrganization = false;
+  state.moveMenuVisible = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   state.command.mockReset();
   state.command.mockImplementation(() => Promise.resolve());
@@ -891,5 +902,38 @@ describe("a History row's organize menus and their last row", () => {
     expect(last?.previousElementSibling?.getAttribute("role")).toBe(
       "separator",
     );
+  });
+});
+
+describe("task dropdown without organization data", () => {
+  it("offers Move to… when teams are available and hides the menu when none are offered", async () => {
+    state.override.current = null;
+    state.forceNoOrganization = true;
+    state.moveMenuVisible = true;
+    render(
+      <TaskOrganizationDropdown
+        taskId="task-1"
+        canEdit={false}
+        title="Task"
+        moveSource={{ teamId: null, permissionRole: "owner" }}
+      />,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Organize Task" }));
+    expect(screen.getByRole("menuitem", { name: "Move to…" })).toBeTruthy();
+    cleanup();
+    state.moveMenuVisible = false;
+    const empty = render(
+      <TaskOrganizationDropdown
+        taskId="task-1"
+        canEdit={false}
+        title="Task"
+        moveSource={{ teamId: null, permissionRole: "owner" }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Organize Task" })).toBeNull();
+    empty.unmount();
+    state.forceNoOrganization = false;
   });
 });

@@ -4,10 +4,11 @@ import { z } from "zod";
 import { create } from "zustand";
 import type { CapturedMoveSetupSnapshot } from "@/lib/task-move/task-move-dependencies";
 
-const STORAGE_KEY = "traycer.task-move-setup.v1";
+const STORAGE_KEY = "traycer.task-move-setup.v2";
+const LEGACY_STORAGE_KEY = "traycer.task-move-setup.v1";
 const MAX_STORED_RECORDS = 100;
 
-export interface PersistedPausedThread {
+interface PersistedPausedThread {
   readonly chatId: string;
   readonly provider: TaskMove["pausedThreads"][number]["provider"];
   readonly scopeLabel: string | null;
@@ -15,9 +16,10 @@ export interface PersistedPausedThread {
 
 /**
  * Persisted post-move setup state keyed by `(userId, taskId, moveId)`.
- * Stores only safe dependency names (never secret values or credentials) so
- * the post-move setup strip survives `Hide`, task reopen, and reload until
- * dismissed or every item clears live against destination settings.
+ * Stores only safe dependency names and hashed endpoint fingerprints (never
+ * secret values, credentials, or raw custom MCP URL paths) so the post-move
+ * setup strip survives `Hide`, task reopen, and reload until dismissed or
+ * every item clears live against destination settings.
  */
 export interface TaskMoveSetupRecord {
   readonly userId: string;
@@ -43,7 +45,11 @@ const snapshotSchema = z.object({
     z.object({
       name: z.string(),
       catalogueId: z.string().nullable(),
-      url: z.string().nullable(),
+      endpointHash: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/u)
+        .nullable(),
+      hostname: z.string().nullable(),
       botIds: z.array(z.string()),
     }),
   ),
@@ -77,6 +83,31 @@ const rawPersistedEnvelopeSchema = z.object({
   dismissedKeys: z.array(z.string()).catch([]),
 });
 
+export function samePausedThreads(
+  left: ReadonlyArray<{
+    readonly chatId: string;
+    readonly provider: string;
+    readonly scopeLabel?: string | null;
+  }>,
+  right: ReadonlyArray<{
+    readonly chatId: string;
+    readonly provider: string;
+    readonly scopeLabel?: string | null;
+  }>,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (
+      left[index].chatId !== right[index].chatId ||
+      left[index].provider !== right[index].provider ||
+      (left[index].scopeLabel ?? null) !== (right[index].scopeLabel ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function taskMoveSetupRecordKey(
   userId: string,
   taskId: string,
@@ -90,6 +121,7 @@ function loadPersistedState(): {
   readonly dismissedKeys: ReadonlySet<string>;
 } {
   try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw === null || raw.length === 0) {
       return { records: new Map(), dismissedKeys: new Set() };
@@ -135,6 +167,11 @@ function savePersistedState(
   }
 }
 
+/**
+ * Selects the newest landed setup record for `(userId, taskId)` first, then
+ * checks whether that latest landing was dismissed so an older undismissed
+ * move can never resurface after a newer move is dismissed.
+ */
 export function latestLandedSetupRecord(
   records: ReadonlyMap<string, TaskMoveSetupRecord>,
   dismissedKeys: ReadonlySet<string>,
@@ -142,14 +179,18 @@ export function latestLandedSetupRecord(
   taskId: string,
 ): TaskMoveSetupRecord | null {
   if (userId.length === 0) return null;
+  let latestKey: string | null = null;
   let latest: TaskMoveSetupRecord | null = null;
   for (const [key, record] of records) {
     if (record.userId !== userId || record.taskId !== taskId) continue;
-    if (!record.landed || record.dismissed || dismissedKeys.has(key)) continue;
+    if (!record.landed) continue;
     if (latest === null || record.updatedAt > latest.updatedAt) {
       latest = record;
+      latestKey = key;
     }
   }
+  if (latest === null || latestKey === null) return null;
+  if (latest.dismissed || dismissedKeys.has(latestKey)) return null;
   return latest;
 }
 
@@ -216,6 +257,12 @@ export const useTaskMoveSetupStore = create<TaskMoveSetupState>((set) => ({
           scopeLabel: thread.scopeLabel ?? null,
         }),
       );
+      if (
+        existing.landed &&
+        samePausedThreads(existing.pausedThreads, pausedThreads)
+      ) {
+        return state;
+      }
       const nextRecords = new Map(state.records);
       nextRecords.set(key, {
         ...existing,

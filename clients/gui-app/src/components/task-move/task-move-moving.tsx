@@ -1,13 +1,20 @@
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  QueryClientContext,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
+  useContext,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
+import { useShallow } from "zustand/react/shallow";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
@@ -27,12 +34,17 @@ import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-ta
 import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import {
+  movedChatOwnersOf,
   movedChatTileOffTarget,
   swapMovedTaskTabs,
+  useMovedChatPlacements,
   useTaskMove,
   useTaskMoveFreeze,
   useTaskMoveSurroundings,
+  type ChatMoveHostLineage,
+  type MovedChatTabRecords,
 } from "@/hooks/task-move/use-task-move-progress";
+import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import {
   taskMoveRefusalSentence,
@@ -52,6 +64,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  taskMoveInstanceKey,
   useTaskMoveDialogStore,
   type WaitingTaskMoveRequest,
 } from "@/stores/task-move/task-move-dialog-store";
@@ -68,6 +81,12 @@ const MOVED_TASK_READS = [
 
 /** Delay before showing the task-scoped progress modal so fast cloud moves don't flash. */
 const SURFACE_DEBOUNCE_MS = 250;
+
+/**
+ * Coordinates focus handoff from `Hide` to `Show` when unmounting Radix's
+ * `TaskMoveSurfaceLayer` restores focus to a non-body element.
+ */
+let pendingFocusShowKey: string | null = null;
 
 interface TaskMoveMovingActions {
   readonly onCancel: () => void;
@@ -86,7 +105,7 @@ function WorkingDots(): ReactNode {
   );
 }
 
-/** Lean task-scoped progress modal (~24 words, genuine BotMascot per row). */
+/** Task-scoped progress modal shown while a move is running. */
 export function TaskMoveMovingView(props: {
   readonly model: TaskMoveMovingModel;
   readonly slowLines: ReadonlyArray<string>;
@@ -161,12 +180,7 @@ export function TaskMoveMovingView(props: {
                     onClick={() => actions.onStop(row.chatId)}
                   >
                     {props.stoppingChatId === row.chatId ? (
-                      <AgentSpinningDots
-                        className={undefined}
-                        testId={undefined}
-                        variant={undefined}
-                        tone="muted"
-                      />
+                      <WorkingDots />
                     ) : null}
                     Stop now
                   </Button>
@@ -195,14 +209,7 @@ export function TaskMoveMovingView(props: {
             onClick={actions.onCancel}
             data-testid="task-move-cancel"
           >
-            {props.cancelling ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-                tone="muted"
-              />
-            ) : null}
+            {props.cancelling ? <WorkingDots /> : null}
             Cancel move
           </Button>
         ) : null}
@@ -290,21 +297,77 @@ function useDebouncedSurfaceVisible(
 }
 
 /**
- * The task's move over its surface: debounced task-scoped progress modal while
- * moving (unless hidden). On `done`: swaps moved chat tabs, refreshes lists,
- * fires one `Moved to {Destination}` toast, and publishes completion for the
- * persistent `TaskMoveSetupStrip` — never blocking with a Done modal.
+ * Owns every open task's move lifecycle observer independently from
+ * `TopLevelTabHost`'s five-surface LRU and renderer parking so freeze guards,
+ * request bars, completion toasts, setup snapshots, and tab swaps survive both
+ * surface eviction and idle parking.
  */
-export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
+export function TaskMoveControllerHost(): ReactNode {
+  const queryClient = useContext(QueryClientContext);
+  const { openTabOrder, tabsById } = useEpicCanvasStore(
+    useShallow((state) => ({
+      openTabOrder: state.openTabOrder,
+      tabsById: state.tabsById,
+    })),
+  );
+  const activeStartedTaskId = useTaskMoveDialogStore((state) => {
+    const started = state.started;
+    if (started === null) return null;
+    return state.moveEnds.get(
+      taskMoveInstanceKey(started.taskId, started.moveId),
+    ) === "told"
+      ? null
+      : started.taskId;
+  });
+  const epicIds = useMemo(() => {
+    const unique = new Set<string>();
+    for (const tabId of openTabOrder) {
+      const tab = tabsById[tabId];
+      if (tab !== undefined && tab.epicId.length > 0) {
+        unique.add(tab.epicId);
+      }
+    }
+    if (activeStartedTaskId !== null && activeStartedTaskId.length > 0) {
+      unique.add(activeStartedTaskId);
+    }
+    return [...unique];
+  }, [activeStartedTaskId, openTabOrder, tabsById]);
+
+  if (queryClient === undefined) return null;
+
+  return (
+    <>
+      {epicIds.map((epicId) => (
+        <TaskMoveObserver key={epicId} epicId={epicId} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * Non-visual lifecycle observer for one open task: polls cloud move state,
+ * publishes freeze/request/completion state, and swaps moved chat tabs without
+ * retaining or decoding parked Yjs rooms.
+ */
+export function TaskMoveObserver(props: {
+  readonly epicId: string;
+}): ReactNode {
   const { epicId } = props;
+  const parked = useEpicParked(epicId);
+  const sessionActive = !parked;
   const move = useTaskMove(epicId);
   const started = useTaskMoveDialogStore((state) =>
     state.started?.taskId === epicId ? state.started : null,
   );
-  const hidden = useTaskMoveDialogStore(
-    (state) => move !== null && state.hiddenMoveIds.has(move.moveId),
+  const surroundings = useTaskMoveSurroundings(
+    epicId,
+    move,
+    started,
+    sessionActive,
   );
-  const surroundings = useTaskMoveSurroundings(epicId, move, started);
+  const moveOwners = useMemo(() => movedChatOwnersOf(move), [move]);
+  const tabRecords = useMovedChatPlacements(epicId, sessionActive, moveOwners);
+  usePersistedMoveHostLineage(epicId, move, tabRecords.hostLineage);
   const frozen = taskMoveFreezes(move);
   const movingModel =
     move !== null && frozen
@@ -318,20 +381,69 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
     epicId,
     move,
     titles: surroundings.agentTitles,
-    agentHosts: surroundings.agentHosts,
+    tabRecords,
   });
-  const moving = useMovingActions(epicId, move, surroundings);
-  const slow = useSlowMoveSteps(move);
+  return null;
+}
+
+/**
+ * Active-tab progress dialog surface only. Non-visual freeze/completion/tab-swap
+ * watching lives in `TaskMoveControllerHost` so evicting this surface never
+ * drops `frozenTasks` or stops move completion watching.
+ */
+export function TaskMoveLayer(props: {
+  readonly epicId: string;
+  readonly active: boolean;
+}): ReactNode {
+  if (!props.active) return null;
+  return <TaskMoveLayerSurface epicId={props.epicId} />;
+}
+
+function TaskMoveLayerSurface(props: { readonly epicId: string }): ReactNode {
+  const { epicId } = props;
+  const move = useTaskMove(epicId);
+  const moveKey =
+    move === null ? null : taskMoveInstanceKey(epicId, move.moveId);
+  const started = useTaskMoveDialogStore((state) =>
+    state.started?.taskId === epicId ? state.started : null,
+  );
+  const hidden = useTaskMoveDialogStore(
+    (state) => moveKey !== null && state.hiddenMoveIds.has(moveKey),
+  );
+  const surroundings = useTaskMoveSurroundings(epicId, move, started, true);
+  const frozen = taskMoveFreezes(move);
+  const movingModel =
+    move !== null && frozen
+      ? buildTaskMoveMovingModel(move, surroundings)
+      : null;
   const showSurface = useDebouncedSurfaceVisible(
     move?.moveId ?? null,
     movingModel !== null && !hidden,
   );
   if (move === null || movingModel === null || !showSurface) return null;
   return (
+    <TaskMoveActiveSurface
+      epicId={epicId}
+      move={move}
+      movingModel={movingModel}
+      surroundings={surroundings}
+    />
+  );
+}
+
+function TaskMoveActiveSurface(props: {
+  readonly epicId: string;
+  readonly move: TaskMove;
+  readonly movingModel: TaskMoveMovingModel;
+  readonly surroundings: TaskMoveSurroundings;
+}): ReactNode {
+  const moving = useMovingActions(props.epicId, props.move, props.surroundings);
+  const slow = useSlowMoveSteps(props.move);
+  return (
     <TaskMoveSurfaceLayer>
       <TaskMoveMovingView
-        model={movingModel}
-        slowLines={taskMoveSlowLines(move, surroundings, slow)}
+        model={props.movingModel}
+        slowLines={taskMoveSlowLines(props.move, props.surroundings, slow)}
         cancelling={moving.cancelling}
         stoppingChatId={moving.stoppingChatId}
         actions={moving.actions}
@@ -415,7 +527,10 @@ function useMovingActions(
       }
     },
     onHide: () => {
-      if (moveId !== null) setMoveHidden(moveId, true);
+      if (moveId !== null) {
+        pendingFocusShowKey = taskMoveInstanceKey(epicId, moveId);
+        setMoveHidden(epicId, moveId, true);
+      }
     },
     onStop: (chatId) => {
       const hostId = surroundings.agentHosts.get(chatId);
@@ -431,21 +546,29 @@ function useMovingActions(
 }
 
 /**
- * The `38.5px` line above the task's tabs: shown ONLY when Hide was clicked
- * during a move (`TaskMoveHiddenBarView`), or while a transfer request waits
- * for its member (`TaskMoveRequestBar`). Never renders behind an open dialog.
+ * Top bar above the task's tabs while a move is hidden or a transfer request
+ * is waiting on its recipient.
  */
 export function TaskMoveHiddenBar(props: {
   readonly epicId: string;
 }): ReactNode {
   const frozen = useTaskMoveFreeze(props.epicId);
+  const frozenKey =
+    frozen === null ? null : taskMoveInstanceKey(props.epicId, frozen.moveId);
   const hidden = useTaskMoveDialogStore(
-    (state) => frozen !== null && state.hiddenMoveIds.has(frozen.moveId),
+    (state) => frozenKey !== null && state.hiddenMoveIds.has(frozenKey),
   );
   const request = useTaskMoveDialogStore(
     (state) => state.requests.get(props.epicId) ?? null,
   );
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
+  const forceFocusShow =
+    hidden && frozenKey !== null && pendingFocusShowKey === frozenKey;
+  useEffect(() => {
+    if (forceFocusShow && pendingFocusShowKey === frozenKey) {
+      pendingFocusShowKey = null;
+    }
+  }, [forceFocusShow, frozenKey]);
   if (frozen === null && request !== null) {
     return <TaskMoveRequestBar epicId={props.epicId} request={request} />;
   }
@@ -453,20 +576,30 @@ export function TaskMoveHiddenBar(props: {
   return (
     <TaskMoveHiddenBarView
       line={frozen.line}
-      onShow={() => setMoveHidden(frozen.moveId, false)}
+      forceFocusShow={forceFocusShow}
+      onShow={() => {
+        if (pendingFocusShowKey === frozenKey) pendingFocusShowKey = null;
+        setMoveHidden(props.epicId, frozen.moveId, false);
+      }}
     />
   );
 }
 
 export function TaskMoveHiddenBarView(props: {
   readonly line: string;
+  readonly forceFocusShow: boolean;
   readonly onShow: () => void;
 }): ReactNode {
   const showRef = useRef<HTMLButtonElement>(null);
+  const { forceFocusShow } = props;
   useEffect(() => {
+    if (forceFocusShow) {
+      showRef.current?.focus();
+      return;
+    }
     const active = document.activeElement;
     if (active === null || active === document.body) showRef.current?.focus();
-  }, []);
+  }, [forceFocusShow]);
   return (
     <div
       role="status"
@@ -513,7 +646,6 @@ function TaskMoveRequestBar(props: {
           taskId: epicId,
           moveId: request.moveId,
           taskTitle: null,
-          atOverview: false,
         }),
     };
   } else if (request.action === "cancel") {
@@ -596,15 +728,19 @@ function usePublishedCompletedMove(
       ? (surroundings.hostLabels.get(move.targetHostId) ?? "your computer")
       : "your computer";
   useEffect(() => {
-    if (move === null || move.state !== "done") {
+    if (move === null) {
       setCompletedMove(epicId, null);
       return;
     }
-    if (move.endReason !== "moved") {
+    if (move.state === "cancelled") {
       setCompletedMove(epicId, null);
       if (viewerId.length > 0) {
         discardPending(viewerId, epicId, move.moveId);
       }
+      return;
+    }
+    if (move.state !== "done") {
+      setCompletedMove(epicId, null);
       return;
     }
     if (viewerId.length > 0) {
@@ -644,11 +780,7 @@ function usePublishedCompletedMove(
   );
 }
 
-/**
- * Watches a move this window started or saw freeze. On `done`: refreshes task
- * lists and fires a single non-blocking `Moved to {Destination}` toast (no
- * blocking Done modal). On cancel: fires its one-time notice toast.
- */
+/** Watches a move this window started or saw freeze and posts one completion toast. */
 function useWatchedMoveEnd(
   epicId: string,
   move: TaskMove | null,
@@ -657,8 +789,10 @@ function useWatchedMoveEnd(
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
   const started = useTaskMoveDialogStore((state) => state.started);
+  const moveKey =
+    move === null ? null : taskMoveInstanceKey(epicId, move.moveId);
   const end = useTaskMoveDialogStore((state) =>
-    move === null ? undefined : state.moveEnds.get(move.moveId),
+    moveKey === null ? undefined : state.moveEnds.get(moveKey),
   );
   const setMoveEnd = useTaskMoveDialogStore((state) => state.setMoveEnd);
   const ownStart =
@@ -668,18 +802,18 @@ function useWatchedMoveEnd(
   useEffect(() => {
     if (move === null) return;
     if (taskMoveFreezes(move)) {
-      if (end === undefined) setMoveEnd(move.moveId, "watched");
+      if (end === undefined) setMoveEnd(epicId, move.moveId, "watched");
       return;
     }
     if (end === "told") return;
     if (end !== "watched" && !ownStart) {
       if (move.state === "done" || move.state === "cancelled") {
-        setMoveEnd(move.moveId, "told");
+        setMoveEnd(epicId, move.moveId, "told");
         rereadMovedTask(queryClient, epicId, userId);
       }
       return;
     }
-    setMoveEnd(move.moveId, "told");
+    setMoveEnd(epicId, move.moveId, "told");
     if (move.state === "done") {
       rereadMovedTask(queryClient, epicId, userId);
       toast(`Moved to ${toName}`);
@@ -702,31 +836,81 @@ function rereadMovedTask(
   invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
 }
 
+function usePersistedMoveHostLineage(
+  epicId: string,
+  move: TaskMove | null,
+  hostLineage: ReadonlyMap<string, ChatMoveHostLineage>,
+): void {
+  const recordChatMoveSwap = useTaskMoveDialogStore(
+    (state) => state.recordChatMoveSwap,
+  );
+  const activeMove =
+    move !== null && move.state !== "cancelled" && move.state !== "requested"
+      ? move
+      : null;
+  useEffect(() => {
+    if (activeMove === null || hostLineage.size === 0) return;
+    for (const chat of activeMove.chats) {
+      const observed = hostLineage.get(chat.chatId);
+      if (
+        observed === undefined ||
+        (observed.lineageHostIds.size === 0 &&
+          observed.foreignHostIds.size === 0)
+      ) {
+        continue;
+      }
+      recordChatMoveSwap(epicId, activeMove.moveId, chat.chatId, {
+        verifiedHostId: null,
+        verifiedEpoch: null,
+        fallbackApplied: false,
+        lineageHostIds: observed.lineageHostIds,
+        foreignHostIds: observed.foreignHostIds,
+      });
+    }
+  }, [activeMove, epicId, hostLineage, recordChatMoveSwap]);
+}
+
 function useMovedTabSwap(input: {
   readonly epicId: string;
   readonly move: TaskMove | null;
   readonly titles: ReadonlyMap<string, string>;
-  readonly agentHosts: ReadonlyMap<string, string>;
+  readonly tabRecords: MovedChatTabRecords;
 }): void {
-  const { epicId, move, titles, agentHosts } = input;
+  const { epicId, move, titles, tabRecords } = input;
+  const { placements, hostLineage, recordsLoaded } = tabRecords;
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
   const done = move?.state === "done" ? move : null;
   const offTarget = useEpicCanvasStore(
     (state) =>
-      done !== null && movedChatTileOffTarget(state, epicId, done, agentHosts),
+      done !== null && movedChatTileOffTarget(state, epicId, done, tabRecords),
   );
   const placed =
     done === null
       ? ""
-      : done.chats
+      : `${recordsLoaded ? "1" : "0"}\n${done.chats
           .filter((chat) => chat.state === "rekeyed")
-          .map((chat) => `${chat.chatId}@${agentHosts.get(chat.chatId) ?? ""}`)
-          .join("\n");
+          .map((chat) => {
+            const record = placements.get(chat.chatId);
+            const lineage = hostLineage.get(chat.chatId);
+            const lineageKey =
+              lineage === undefined
+                ? ""
+                : `${[...lineage.lineageHostIds].sort().join(",")}|${[...lineage.foreignHostIds].sort().join(",")}`;
+            return `${chat.chatId}@${record?.hostId ?? ""}:${record?.ownerUserId ?? ""}:${record?.ownerEpoch ?? ""}:${lineageKey}`;
+          })
+          .join("\n")}`;
   const swap = useEffectEvent(() => {
     if (done === null) return;
     if (
-      swapMovedTaskTabs({ epicId, move: done, titles, records: agentHosts })
+      swapMovedTaskTabs({
+        epicId,
+        move: done,
+        titles,
+        records: placements,
+        hostLineage,
+        recordsLoaded,
+      })
     ) {
       rereadMovedTask(queryClient, epicId, userId);
     }

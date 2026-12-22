@@ -175,11 +175,7 @@ export type TaskMoveWriteCall = Exclude<
   { readonly op: "get" | "preview" }
 >;
 
-/**
- * Whether a start is on its way to Traycer cloud: the overview cannot be
- * closed then, since the move may already exist when the answer lands.
- */
-export function useTaskMoveStarting(): boolean {
+function useTaskMoveMutationActive(op: TaskMoveWriteCall["op"]): boolean {
   return (
     useIsMutatingOf({
       mutationKey: taskMoveMutationKeys.send(),
@@ -189,11 +185,27 @@ export function useTaskMoveStarting(): boolean {
           typeof call === "object" &&
           call !== null &&
           "op" in call &&
-          call.op === "start"
+          call.op === op
         );
       },
     }) > 0
   );
+}
+
+/**
+ * Whether a start is on its way to Traycer cloud: the overview cannot be
+ * closed then, since the move may already exist when the answer lands.
+ */
+export function useTaskMoveStarting(): boolean {
+  return useTaskMoveMutationActive("start");
+}
+
+/**
+ * Whether a decline is on its way to Traycer cloud: the accept dialog stays
+ * locked so refusal feedback is never lost on unmount.
+ */
+export function useTaskMoveDeclining(): boolean {
+  return useTaskMoveMutationActive("decline");
 }
 
 /** What a call that failed outright says, by its op. */

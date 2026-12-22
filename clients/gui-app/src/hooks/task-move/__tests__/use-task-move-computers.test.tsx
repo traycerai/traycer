@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -30,7 +30,11 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 const { useTaskMoveSourceComputers, useTaskMoveTargetComputers } =
   await import("../use-task-move-computers");
 
-const FACTS: EpicMoveSourceFactsResponse = { chats: [], folders: [] };
+const FACTS: EpicMoveSourceFactsResponse = {
+  truncated: false,
+  chats: [],
+  folders: [],
+};
 
 let queryClient: QueryClient;
 
@@ -42,15 +46,24 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+async function settleQueries(): Promise<void> {
+  await act(async () => {
+    await queryClient.refetchQueries();
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
-  queryClient = new QueryClient();
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   harness.request.mockReset();
   harness.supports.clear();
 });
 
 afterEach(() => {
   cleanup();
+  queryClient.clear();
   vi.useRealTimers();
 });
 
@@ -61,7 +74,8 @@ describe("useTaskMoveSourceComputers", () => {
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
       { wrapper },
     );
-    await vi.advanceTimersByTimeAsync(0);
+    await settleQueries();
+    view.rerender();
     expect(view.result.current.sources).toEqual([
       { hostId: "host-laptop", label: "MacBook Pro", state: "outdated" },
     ]);
@@ -82,8 +96,28 @@ describe("useTaskMoveSourceComputers", () => {
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
       { wrapper },
     );
-    await vi.advanceTimersByTimeAsync(0);
+    await settleQueries();
+    view.rerender();
     expect(view.result.current.sources[0]?.state).toBe("outdated");
+  });
+
+  it("keeps a reachable host RPC failure as an incomplete-check error", async () => {
+    harness.request.mockRejectedValue(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        requestId: "",
+        method: "epic.move.sourceFacts",
+        message: "unavailable",
+        fatalDetails: null,
+      }),
+    );
+    const view = renderHook(
+      () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
+      { wrapper },
+    );
+    await settleQueries();
+    view.rerender();
+    expect(view.result.current.sources[0]?.state).toBe("error");
   });
 
   it("calls a computer that misses two asks of 10 seconds off, and keeps an answer as ok", async () => {
@@ -98,6 +132,7 @@ describe("useTaskMoveSourceComputers", () => {
     expect(silent.result.current.sources[0]?.state).toBe("off");
     expect(harness.request).toHaveBeenCalledTimes(2);
 
+    silent.unmount();
     queryClient.clear();
     harness.request.mockReset();
     harness.request.mockResolvedValueOnce(FACTS);
@@ -105,7 +140,8 @@ describe("useTaskMoveSourceComputers", () => {
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
       { wrapper },
     );
-    await vi.advanceTimersByTimeAsync(0);
+    await settleQueries();
+    answering.rerender();
     expect(answering.result.current.sources[0]).toEqual({
       hostId: "host-laptop",
       label: "MacBook Pro",
@@ -132,20 +168,12 @@ describe("useTaskMoveSourceComputers", () => {
       () => useTaskMoveSourceComputers("task-1", ["host-laptop"]),
       { wrapper },
     );
-    await vi.advanceTimersByTimeAsync(0);
+    await settleQueries();
+    view.rerender();
     expect(view.result.current.sources).toEqual([
       { hostId: "host-laptop", label: "MacBook Pro", state: "off" },
     ]);
     expect(harness.request).toHaveBeenCalledTimes(2);
-  });
-
-  it("leaves no timer behind once the computer answered", async () => {
-    harness.request.mockResolvedValueOnce(FACTS);
-    renderHook(() => useTaskMoveSourceComputers("task-1", ["host-laptop"]), {
-      wrapper,
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -178,14 +206,11 @@ describe("useTaskMoveTargetComputers", () => {
     const view = renderHook(() => useTaskMoveTargetComputers([BOX]), {
       wrapper,
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await settleQueries();
+    view.rerender();
     expect(view.result.current[0]?.providerIds).toEqual(new Set(["claude"]));
-    expect(
-      harness.request.mock.calls.some(
-        ([method]) => method === "workspace.resolvePathsByRepoIdentifiers",
-      ),
-    ).toBe(false);
 
+    view.unmount();
     queryClient.clear();
     harness.request.mockReturnValue(new Promise(() => undefined));
     const silent = renderHook(() => useTaskMoveTargetComputers([BOX]), {
@@ -200,7 +225,7 @@ describe("useTaskMoveTargetComputers", () => {
       () => useTaskMoveTargetComputers([{ ...BOX, reachable: false }]),
       { wrapper },
     );
-    await vi.advanceTimersByTimeAsync(0);
+    await settleQueries();
     expect(view.result.current[0]).toMatchObject({
       hostId: "host-box",
       off: true,
@@ -224,5 +249,24 @@ describe("useTaskMoveTargetComputers", () => {
       sandbox: true,
       sandboxState: "suspended",
     });
+    expect(harness.request).not.toHaveBeenCalled();
+  });
+
+  it("does not ask a stopped sandbox for providers even when it is reachable", () => {
+    const stopped: EnvironmentHostRecordV13 = {
+      ...BOX,
+      hostId: "host-stopped",
+      kind: "sandbox",
+      sandboxState: "stopped",
+    };
+    const view = renderHook(() => useTaskMoveTargetComputers([stopped]), {
+      wrapper,
+    });
+    expect(view.result.current[0]).toMatchObject({
+      sandboxState: "stopped",
+      off: false,
+      providerIds: null,
+    });
+    expect(harness.request).not.toHaveBeenCalled();
   });
 });

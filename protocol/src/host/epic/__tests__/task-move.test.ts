@@ -32,7 +32,6 @@ const PREVIEW = {
   losesAccess: [],
   blockingChats: [],
   stayingChats: 0,
-  attachmentBytes: 0,
   bindingImpacts: [],
 };
 
@@ -57,11 +56,17 @@ describe("task move host methods", () => {
           folderPaths: ["/worktrees/web/fix-login"],
           requestedSecrets: ["STRIPE_SECRET_KEY"],
           mcpServers: [
-            { name: "Figma", catalogueId: "figma", url: null },
+            {
+              name: "Figma",
+              catalogueId: "figma",
+              endpointHash: null,
+              hostname: null,
+            },
             {
               name: "Internal Docs",
               catalogueId: null,
-              url: "https://mcp.acme.example/sse",
+              endpointHash: "a".repeat(64),
+              hostname: "mcp.acme.example",
             },
           ],
         },
@@ -70,9 +75,6 @@ describe("task move host methods", () => {
         {
           folderPath: "/worktrees/web/fix-login",
           workspacePath: "/code/web",
-          repo: { owner: "acme", repo: "web" },
-          branch: "fix-login",
-          isGitRepo: true,
           uncommittedFiles: 3,
           unpushedCommits: 1,
           checkFailed: false,
@@ -80,9 +82,6 @@ describe("task move host methods", () => {
         {
           folderPath: "/code/notes",
           workspacePath: "/code/notes",
-          repo: null,
-          branch: null,
-          isGitRepo: false,
           uncommittedFiles: 0,
           unpushedCommits: 0,
           checkFailed: true,
@@ -94,19 +93,32 @@ describe("task move host methods", () => {
       folderPaths: ["/worktrees/web/fix-login"],
       requestedSecrets: ["STRIPE_SECRET_KEY"],
       mcpServers: [
-        { name: "Figma", catalogueId: "figma", url: null },
+        {
+          name: "Figma",
+          catalogueId: "figma",
+          endpointHash: null,
+          hostname: null,
+        },
         {
           name: "Internal Docs",
           catalogueId: null,
-          url: "https://mcp.acme.example/sse",
+          endpointHash: "a".repeat(64),
+          hostname: "mcp.acme.example",
         },
       ],
     });
     expect(facts.folders[1]).toMatchObject({
       folderPath: "/code/notes",
-      isGitRepo: false,
       checkFailed: true,
     });
+    expect(facts.truncated).toBe(false);
+    expect(
+      epicMoveSourceFactsResponseSchema.parse({
+        chats: [],
+        folders: [],
+        truncated: true,
+      }).truncated,
+    ).toBe(true);
   });
 });
 
@@ -132,12 +144,18 @@ describe("task move cloud routes", () => {
     ).toBe(false);
   });
 
-  it("refuses a move request aimed at a team instead of a person", () => {
+  it("requires the recipient user on a move request", () => {
     expect(
       taskMoveRequestRequestSchema.safeParse({
         taskId: "task-1",
         moveId: MOVE_ID,
-        to: { kind: "team", environmentId: "env-2" },
+        recipientUserId: "user-2",
+      }).success,
+    ).toBe(true);
+    expect(
+      taskMoveRequestRequestSchema.safeParse({
+        taskId: "task-1",
+        moveId: MOVE_ID,
       }).success,
     ).toBe(false);
   });

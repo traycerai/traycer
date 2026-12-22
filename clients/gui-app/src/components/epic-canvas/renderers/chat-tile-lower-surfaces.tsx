@@ -2103,7 +2103,7 @@ function readOnlyChatNotice(
 function TaskMovingNotice(props: { readonly epicId: string }): ReactNode {
   const toName = useTaskMoveFreeze(props.epicId)?.toName ?? null;
   if (toName === null) return TASK_MOVING_MESSAGE;
-  return `This task is moving to ${toName}. You can message its agents when it is done.`;
+  return `This task is moving to ${toName}. You can message its bots when it is done.`;
 }
 
 /**
