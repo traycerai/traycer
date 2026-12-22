@@ -9,6 +9,7 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
+  chatOnHostKey,
   teammateTaskBots,
   teammateThreadsOfOwnBots,
   type TeammateTaskBot,
@@ -58,18 +59,19 @@ export function useTeammateThreadsOfOwnBots(epicId: string): ThreadsOfOwnBots {
 const NO_KEYS: ReadonlyArray<string> = [];
 const keysByChats = new WeakMap<ChatsSlice, ReadonlyArray<string>>();
 
-/** The row keys of a task's records, read once for each change of its chats. */
+/** Both keys of each of a task's records, read once for each change of its chats. */
 function recordedChatKeys(
   taskId: string,
   chats: ChatsSlice,
 ): ReadonlyArray<string> {
   const cached = keysByChats.get(chats);
   if (cached !== undefined) return cached;
-  const keys = Object.values(chats.byId).flatMap(({ id, userId }) =>
-    userId === null
+  const keys = Object.values(chats.byId).flatMap(({ id, userId, hostId }) => [
+    ...(userId === null
       ? []
-      : [cloudChatRowKey({ taskId, ownerUserId: userId, chatId: id })],
-  );
+      : [cloudChatRowKey({ taskId, ownerUserId: userId, chatId: id })]),
+    ...(hostId === null ? [] : [chatOnHostKey(hostId, id)]),
+  ]);
   keysByChats.set(chats, keys);
   return keys;
 }

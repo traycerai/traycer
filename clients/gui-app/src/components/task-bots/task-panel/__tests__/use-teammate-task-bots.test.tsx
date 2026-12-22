@@ -358,6 +358,41 @@ describe("a mixed team's task on a team's computer", () => {
     expect(listed()).toEqual(ROWS.map((row) => row.id).sort());
   });
 
+  it.each([
+    ["only the window's temporary entry stands for it", { userId: "me" }],
+    ["the cloud has it and its record has not arrived", null],
+    ["its record has arrived", { userId: OWNER }],
+  ] as const)("lists the person's new copy once while %s", (_when, held) => {
+    coolAllEpics();
+    warmEpic(
+      EPIC_ID,
+      held === null
+        ? []
+        : [
+            chatProjection("copy", {
+              ...held,
+              hostId: "team-host",
+              chatKind: "bot",
+            }),
+          ],
+    );
+    listAnswers({
+      data: {
+        chats: [
+          chat("copy", {
+            identity: { taskId: EPIC_ID, chatId: "copy", ownerUserId: OWNER },
+            ownerHostId: "team-host",
+            isOwnedByViewer: true,
+            chatKind: "bot",
+          }),
+        ],
+      },
+      isError: false,
+    });
+
+    expect(listed()).toEqual(["copy"]);
+  });
+
   it("still lists a colleague's chat whose id one of the person's own has under another owner", () => {
     coolAllEpics();
     warmEpic(EPIC_ID, [

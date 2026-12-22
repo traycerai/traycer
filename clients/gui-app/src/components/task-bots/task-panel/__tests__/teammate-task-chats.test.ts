@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
   cloudThreadOriginOf,
   teammateTaskBots,
@@ -545,8 +546,13 @@ describe("teammateTaskBots", () => {
     ];
 
     it("gives every bot and thread the records do not list, each once", () => {
-      const bots = listBots(ROWS);
-      const underMine = teammateThreadsOfOwnBots(ROWS, new Set());
+      const recorded = new Set(
+        ROWS.slice(0, 3)
+          .filter((chat) => chat.isOwnedByViewer)
+          .map((chat) => cloudChatRowKey(chat.identity)),
+      );
+      const bots = teammateTaskBots(ROWS, STATED, recorded);
+      const underMine = teammateThreadsOfOwnBots(ROWS, recorded);
 
       expect(ids(bots)).toEqual(["their-bot"]);
       expect(bots[0]?.threads.map((thread) => thread.identity.chatId)).toEqual([

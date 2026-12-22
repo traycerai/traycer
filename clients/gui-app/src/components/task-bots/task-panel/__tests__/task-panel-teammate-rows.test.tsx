@@ -48,6 +48,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
   teammateTaskBots,
   teammateThreadsOfOwnBots,
@@ -310,6 +311,15 @@ function ThreadSurfaces(props: {
   );
 }
 
+/** The person's own bot as a team's computer records it. */
+const RECORDED: ReadonlySet<string> = new Set([
+  cloudChatRowKey({
+    taskId: EPIC_ID,
+    ownerUserId: "env_team",
+    chatId: "my-bot",
+  }),
+]);
+
 /** Whether the row's tooltips are off, as on a surface with no hover. */
 let tooltipsSuppressed = false;
 
@@ -337,14 +347,10 @@ function renderTabIn(
             value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
           >
             <TeammateTaskBotsContext
-              value={teammateTaskBots(
-                teammates,
-                { artifactIds: [] },
-                new Set(),
-              )}
+              value={teammateTaskBots(teammates, { artifactIds: [] }, RECORDED)}
             >
               <TeammateThreadsOfOwnBotsContext
-                value={teammateThreadsOfOwnBots(teammates, new Set())}
+                value={teammateThreadsOfOwnBots(teammates, RECORDED)}
               >
                 <TaskPanelDrawerContext value={inDrawer}>
                   <BotsTab />
@@ -561,7 +567,7 @@ describe("a teammate's bot in the Bots list", () => {
       expect(row.querySelector("svg.lucide-lock")).not.toBeNull();
     });
 
-    it("lists the person's own thread of a colleague's bot under My threads too, and a colleague's thread of the person's bot under All threads", () => {
+    it("lists the person's own threads the records do not have under My threads too, and a colleague's thread of the person's bot under All threads", () => {
       const own = { chatKind: "bot", isOwnedByViewer: true } as const;
       renderTab("bots", [
         TEAM_BOT,
@@ -575,19 +581,29 @@ describe("a teammate's bot in the Bots list", () => {
           chatKind: "thread",
           threadOf: "my-bot",
         }),
+        cloudRowForOwner("mine-on-mine", "env_team", {
+          chatKind: "thread",
+          threadOf: "my-bot",
+          isOwnedByViewer: true,
+          createdAt: 1,
+        }),
       ]);
       const listed = (): Array<string | null> =>
         screen
           .queryAllByTestId("task-panel-teammate-thread-row")
           .map((row) => row.getAttribute("data-chat-id"));
 
-      expect(listed()).toEqual(["mine-on-theirs"]);
+      expect(listed()).toEqual(["mine-on-mine", "mine-on-theirs"]);
 
       act(() => {
         useTaskPanelStore.getState().setThreadFilter(TAB, "all");
       });
 
-      expect(listed()).toEqual(["theirs-on-mine", "mine-on-theirs"]);
+      expect(listed()).toEqual([
+        "theirs-on-mine",
+        "mine-on-mine",
+        "mine-on-theirs",
+      ]);
     });
   });
 
