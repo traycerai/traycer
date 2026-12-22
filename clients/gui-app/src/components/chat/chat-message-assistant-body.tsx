@@ -159,6 +159,7 @@ import type { NextStepActionHandler } from "./segments/next-steps-action-group";
 import { PlanSegment } from "./segments/plan-segment";
 import { ProviderNoticeSegment } from "./segments/provider-notice-segment";
 import { ReasoningSegment } from "./segments/reasoning-segment";
+import { SandboxGroupSegment } from "./segments/sandbox-group-segment";
 import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
@@ -562,6 +563,9 @@ export function AssistantMessageBody({
         {partItems.map(({ item, index, key }) => {
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
+          }
+          if (item.kind === "sandbox_group") {
+            return <SandboxGroupSegment key={key} segments={item.segments} />;
           }
           if (item.kind === "promoted_subagent") {
             return (
@@ -2303,7 +2307,6 @@ export function AssistantSegment({
           connectorProposal={segment.connectorProposal}
           triggerProposal={segment.triggerProposal}
           deferredTriggerProposal={segment.deferredTriggerProposal}
-          sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           personNextSteps={
             segment.nextSteps === undefined ? null : (

@@ -640,9 +640,9 @@ describe("labels and helpers", () => {
     const refusal = (
       code: "verification-failed" | "below-security-floor" | "host-ineligible",
     ) => ({ ok: false as const, code, detail: null });
-    expect(
-      packVersionUseRefusalMessage(refusal("verification-failed")),
-    ).toMatch(/verif/i);
+    expect(packVersionUseRefusalMessage(refusal("verification-failed"))).toBe(
+      "Could not verify this install before switching — your choice was not saved",
+    );
     expect(
       packVersionUseRefusalMessage(refusal("below-security-floor")),
     ).toMatch(/security minimum/i);

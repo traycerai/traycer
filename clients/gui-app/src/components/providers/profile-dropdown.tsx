@@ -92,6 +92,8 @@ export interface ProfileDropdownShortcutHint {
 }
 
 export interface ProfileDropdownEligibilityControls {
+  /** Whether this profile has a switch at all. */
+  readonly offered: (profile: ProviderProfile) => boolean;
   readonly pending: (profileId: string | null) => boolean;
   readonly disabledReason: (profile: ProviderProfile) => string | null;
   readonly onSetEnabled:
@@ -329,7 +331,8 @@ function ProfileDropdownView({
               profile={triggerProfile}
               identity={triggerIdentity}
               besideSwitch={
-                triggerProfile !== null && eligibilityControls !== null
+                triggerProfile !== null &&
+                eligibilityControls?.offered(triggerProfile) === true
               }
             />
             <ChevronDown
@@ -912,7 +915,7 @@ function ProfileEnablementSwitch(props: {
   readonly disabledReason: string | null;
   readonly className: string | undefined;
 }): ReactNode {
-  if (props.controls === null) return null;
+  if (props.controls?.offered(props.profile) !== true) return null;
   const onSetEnabled = props.controls.onSetEnabled;
   // A reader sees the state where an editor sees the switch.
   if (onSetEnabled === null) {

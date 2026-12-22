@@ -17,7 +17,7 @@ function keepOpen(): void {}
 /**
  * The drawer's Artifacts tab: the desktop column's Artifacts panel, its tree
  * under its header. A tap opens the artifact and closes the drawer; on touch
- * the row's controls are shown.
+ * the row's add control is shown and a long press opens its menu.
  */
 export function TaskPanelArtifactsTreeTab(props: TreeTabProps): ReactNode {
   const close = useTaskPanelDrawerClose() ?? keepOpen;

@@ -29,16 +29,20 @@ export function FilterOption(props: {
   readonly leadingIcon: ReactNode | undefined;
   readonly trailing: ReactNode | undefined;
   readonly checked: boolean;
+  readonly disabled: boolean | undefined;
   readonly onToggle: () => void;
 }): ReactNode {
+  const disabled = props.disabled === true;
   return (
     <button
       type="button"
       role="checkbox"
       aria-checked={props.checked}
+      disabled={disabled}
       className={cn(
         "flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-ui-sm outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50",
         props.checked && "bg-accent/60",
+        disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
       )}
       onClick={props.onToggle}
     >

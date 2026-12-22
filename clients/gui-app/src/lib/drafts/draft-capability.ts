@@ -19,13 +19,15 @@ export const RELEASED_DRAFT_UPSERT_OPTIONS = {
 } as const;
 
 /**
+ * `@2.2` can bind an owner snapshot to its store instance.
  * `@2.1` names the drafts the caller holds. A host on `@2.0` or `@1.0` is sent
  * the request without them and lists every tombstone.
  */
 export const DRAFT_LIST_OPTIONS = {
   ...releasedDraftDispatchOptions,
-  callerVersion: { major: 2, minor: 1 },
+  callerVersion: { major: 2, minor: 2 },
   fallbackWireVersions: [
+    { major: 2, minor: 1 },
     { major: 2, minor: 0 },
     { major: 1, minor: 0 },
   ],

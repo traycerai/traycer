@@ -99,12 +99,14 @@ import {
 import {
   EpicsListChatHostFilterUnsupported,
   EpicsListError,
+  EpicsListFilterUnsupported,
   EpicsListHostRequiresCloudToList,
   EpicsListLoading,
   EpicsListNoRows,
   EpicsListReducedCoverage,
   EpicsListShowMore,
 } from "@/components/epics/epics-list-shared";
+import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { HistoryTaskRow } from "@/components/epics/history-task-row";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import { MobileHistoryList } from "@/components/epics/mobile/mobile-history-list";
@@ -145,6 +147,7 @@ import {
 import {
   DEFAULT_HISTORY_SEARCH,
   hasActiveHistoryFilters,
+  normalizeTrimmedSortedStrings,
   patchHistorySearch,
   type HistorySearchPatch,
   type HistorySearchState,
@@ -357,6 +360,7 @@ interface HistoryPanelView {
   readonly facets: HistoryFacets | undefined;
   readonly completeness: ListTasksCompleteness | null;
   readonly chatHostFilterUnsupported: boolean;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
 }
 
 /** The panel's read of a possibly-absent fetch result, with the no-settled-page
@@ -373,6 +377,7 @@ function historyPanelView(
       facets: undefined,
       completeness: null,
       chatHostFilterUnsupported: false,
+      filterUnsupported: null,
     };
   }
   return {
@@ -388,6 +393,7 @@ function historyPanelView(
     // crash.
     completeness: data.completeness ?? null,
     chatHostFilterUnsupported: data.chatHostFilterUnsupported,
+    filterUnsupported: data.filterUnsupported,
   };
 }
 
@@ -546,6 +552,8 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     enabled: indicatorEpicIds.length > 0,
   });
   const chatHostFilterUnsupported = view.chatHostFilterUnsupported;
+  const filterUnsupported = view.filterUnsupported;
+  const rowsWithheld = chatHostFilterUnsupported || filterUnsupported !== null;
   // `=== true` rather than a straight read, for the reason `historyPanelView`
   // spells out about `completeness`: this field is declared non-optional but
   // partial fixtures omit it, and an `undefined` must read as "not refused"
@@ -570,6 +578,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
       hostId,
       currentUserId,
       localContextMatchKey,
+      filterUnsupported,
     ],
   );
   // A fetch that starts for the same request (a refetch of the first page,
@@ -755,13 +764,15 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     hostId,
     currentUserId,
     deletePeerId,
+    filterUnsupported,
   });
   useEffect(() => {
     if (
       previousScope.current.matchingSetKey === matchingSetKey &&
       previousScope.current.hostId === hostId &&
       previousScope.current.currentUserId === currentUserId &&
-      previousScope.current.deletePeerId === deletePeerId
+      previousScope.current.deletePeerId === deletePeerId &&
+      previousScope.current.filterUnsupported === filterUnsupported
     )
       return;
     previousScope.current = {
@@ -769,6 +780,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
       hostId,
       currentUserId,
       deletePeerId,
+      filterUnsupported,
     };
     abortSelectAll();
     setSelectedIds(new Set());
@@ -780,6 +792,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     closeDeleteDialog,
     currentUserId,
     deletePeerId,
+    filterUnsupported,
     hostId,
     matchingSetKey,
   ]);
@@ -1018,9 +1031,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     )
       return;
     if (selectAllController.current !== null) return;
-    // An unsupported chat-host filter withholds its rows: there is no
-    // matching set on screen to walk or select.
-    if (chatHostFilterUnsupported) return;
+    // An unsupported filter withholds its rows: there is no matching set on
+    // screen to walk or select.
+    if (rowsWithheld) return;
     // Bulk selection requires every retained page to be fetchable.
     // Individual loaded rows remain selectable when paging is blocked.
     if (hasUnloadedItems && !hasNextPage) return;
@@ -1041,7 +1054,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   }, [
     bindSelectionAccountIfStarting,
     selectAll,
-    chatHostFilterUnsupported,
+    rowsWithheld,
     hasUnloadedItems,
     hasNextPage,
     isFetchingNextPage,
@@ -1217,7 +1230,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
             selectableCount: selectableItemIds.length,
             hasUnloadedItems,
             hasNextPage,
-            rowsWithheld: chatHostFilterUnsupported,
+            rowsWithheld,
             isBusy: [
               isFetching,
               isCountPending,
@@ -1254,7 +1267,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
             selectableCount: selectableItemIds.length,
             hasUnloadedItems,
             hasNextPage,
-            rowsWithheld: chatHostFilterUnsupported,
+            rowsWithheld,
             isFetching,
           }),
           onStart: enterSelectionMode,
@@ -1324,6 +1337,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
               isFetching={isFetching}
               hasActiveFilters={hasActiveFilters}
               chatHostFilterUnsupported={chatHostFilterUnsupported}
+              filterUnsupported={filterUnsupported}
               hostRequiresCloudToList={hostRequiresCloudToList}
               items={items}
               onRetry={handleRetry}
@@ -1448,6 +1462,7 @@ function historyMatchingSetKey(search: HistorySearchState): string {
     taskKinds: search.taskKinds ?? null,
     labelNames: search.labelNames ?? null,
     labelMode: search.labelMode ?? null,
+    environmentIds: normalizeTrimmedSortedStrings(search.environmentIds),
     query: search.query,
     repos: search.repos,
     repoMode: search.repoMode,
@@ -1472,6 +1487,7 @@ function hasActiveHistoryTaskFilters(search: HistorySearchState): boolean {
   return (
     (search.taskKinds?.length ?? 0) > 0 ||
     (search.labelNames?.length ?? 0) > 0 ||
+    (search.environmentIds?.length ?? 0) > 0 ||
     search.repos.length > 0 ||
     search.workspaces.length > 0 ||
     search.chatHosts.length > 0 ||
@@ -1718,6 +1734,7 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
           isFetching={props.isFetching}
           hasActiveFilters={props.hasActiveFilters}
           chatHostFilterUnsupported={props.chatHostFilterUnsupported}
+          filterUnsupported={props.filterUnsupported}
           hostRequiresCloudToList={props.hostRequiresCloudToList}
           items={props.items}
           completeness={props.completeness}
@@ -1752,6 +1769,7 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
       isFetching={props.isFetching}
       hasActiveFilters={props.hasActiveFilters}
       chatHostFilterUnsupported={props.chatHostFilterUnsupported}
+      filterUnsupported={props.filterUnsupported}
       hostRequiresCloudToList={props.hostRequiresCloudToList}
       items={props.items}
       onRetry={props.onRetry}
@@ -1813,7 +1831,8 @@ function historyTaskCount(props: HistoryListBodyProps): HistoryCount {
     props.surfaceHostId === null ||
     props.error !== null ||
     props.hostRequiresCloudToList ||
-    props.chatHostFilterUnsupported
+    props.chatHostFilterUnsupported ||
+    props.filterUnsupported !== null
   )
     return null;
   if (props.isCountPending) return "pending";
@@ -1832,6 +1851,7 @@ interface EpicsListBodyProps {
   readonly isFetching: boolean;
   readonly hasActiveFilters: boolean;
   readonly chatHostFilterUnsupported: boolean;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   /**
    * Nothing was asked for: no cloud verdict, and a host that cannot list
    * locally. Rendered ahead of every other empty branch - see
@@ -1882,6 +1902,7 @@ function EpicsListBody(props: EpicsListBodyProps): ReactNode {
     isFetching,
     hasActiveFilters,
     chatHostFilterUnsupported,
+    filterUnsupported,
     hostRequiresCloudToList,
     items,
     onRetry,
@@ -1939,6 +1960,9 @@ function EpicsListBody(props: EpicsListBodyProps): ReactNode {
   // "No tasks yet" would be an outright false statement about the account.
   if (chatHostFilterUnsupported) {
     return <EpicsListChatHostFilterUnsupported />;
+  }
+  if (filterUnsupported !== null) {
+    return <EpicsListFilterUnsupported reason={filterUnsupported} />;
   }
   // Every "there are no rows" reading, decided once for both responsive bodies
   // in `EpicsListNoRows` - the ordering there is load-bearing.

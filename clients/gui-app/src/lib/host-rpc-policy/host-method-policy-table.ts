@@ -1724,6 +1724,11 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "drafts.deleteChecked": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the
   // only one of the drafts methods whose BODY is megabytes rather than KB, so

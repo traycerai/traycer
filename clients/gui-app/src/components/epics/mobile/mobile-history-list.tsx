@@ -10,12 +10,14 @@ import type { ListTasksCompleteness } from "@traycer/protocol/host/epic/unary-sc
 import {
   EpicsListChatHostFilterUnsupported,
   EpicsListError,
+  EpicsListFilterUnsupported,
   EpicsListHostRequiresCloudToList,
   EpicsListLoading,
   EpicsListNoRows,
   EpicsListReducedCoverage,
   EpicsListShowMore,
 } from "@/components/epics/epics-list-shared";
+import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { MobileHistoryRow } from "@/components/epics/mobile/mobile-history-row";
 import {
   PULL_INDICATOR_REST_PX,
@@ -40,6 +42,7 @@ export interface MobileHistoryListProps {
   readonly isFetching: boolean;
   readonly hasActiveFilters: boolean;
   readonly chatHostFilterUnsupported: boolean;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly items: ReadonlyArray<HistoryItem>;
   readonly completeness: ListTasksCompleteness | null;
   readonly cloudPagePending: boolean;
@@ -86,6 +89,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
     isFetching,
     hasActiveFilters,
     chatHostFilterUnsupported,
+    filterUnsupported,
     items,
     completeness,
     cloudPagePending,
@@ -168,6 +172,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
           isFetching={isFetching}
           hasActiveFilters={hasActiveFilters}
           chatHostFilterUnsupported={chatHostFilterUnsupported}
+          filterUnsupported={filterUnsupported}
           items={items}
           completeness={completeness}
           cloudPagePending={cloudPagePending}
@@ -245,6 +250,7 @@ interface MobileHistoryListBodyProps {
   readonly isFetching: boolean;
   readonly hasActiveFilters: boolean;
   readonly chatHostFilterUnsupported: boolean;
+  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly items: ReadonlyArray<HistoryItem>;
   readonly completeness: ListTasksCompleteness | null;
   readonly cloudPagePending: boolean;
@@ -278,6 +284,9 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
   // "No tasks yet" would be an outright false statement about the account.
   if (props.chatHostFilterUnsupported) {
     return <EpicsListChatHostFilterUnsupported />;
+  }
+  if (props.filterUnsupported !== null) {
+    return <EpicsListFilterUnsupported reason={props.filterUnsupported} />;
   }
   // Every "there are no rows" reading, decided once for both responsive bodies
   // in `EpicsListNoRows` - the same rules as the desktop panel by construction.

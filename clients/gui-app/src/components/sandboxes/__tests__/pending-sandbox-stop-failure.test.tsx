@@ -28,6 +28,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 const SEND_ID = "pending-stop-credit";
 const SANDBOX_ID = "sandbox-pending-stop";
@@ -202,7 +203,7 @@ function teamAllowanceRefusal(): Extract<
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   restoreLock = installFakeWebLocks().restore;
   localStorage.clear();
   sessionStorage.clear();
@@ -210,6 +211,7 @@ beforeEach(() => {
   mocks.refreshHostFleet.mockReset();
   mocks.requestFleetRefresh.mockReset();
   signIn();
+  await useComposerDraftStore.persist.rehydrate();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
 });

@@ -450,6 +450,14 @@ export class PendingTask {
     };
   }
 
+  settleOpening(epicId: string, unsent: JsonContent[]): void {
+    if (this.issued?.ids.epicId === epicId) {
+      this.issued = null;
+      this.dismiss();
+    }
+    if (unsent.length > 0) this.restoreText(unsent);
+  }
+
   retry(): void {
     if (this.view.getState()?.failed !== true) return;
     if (this.retryPress === null) this.dismiss();

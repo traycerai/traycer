@@ -11,6 +11,7 @@ import type {
   SubagentSegment as SubagentSegmentModel,
 } from "@/stores/composer/chat-store";
 import { ActivityGroupSegment } from "./activity-group-segment";
+import { SandboxGroupSegment } from "./sandbox-group-segment";
 import { SubagentSegment } from "./subagent-segment";
 
 // A subagent's background work is traced by its own card, never promoted out
@@ -75,6 +76,9 @@ export function SubagentConversation(props: SubagentConversationProps) {
           const key = keys[index];
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
+          }
+          if (item.kind === "sandbox_group") {
+            return <SandboxGroupSegment key={key} segments={item.segments} />;
           }
           if (item.kind === "promoted_subagent") {
             return (

@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { cn } from "@/lib/utils";
@@ -434,24 +435,20 @@ export function HostOverrideDropdown(props: {
   };
 
   return (
-    <span
-      className="inline-flex min-w-0 items-center"
-      data-host-override-set-host=""
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
     >
-      <DropdownMenu
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) setQuery("");
-        }}
-      >
-        <DropdownMenuTrigger asChild>
+      <DropdownMenuTrigger asChild>
+        <TooltipWrapper label={label} side="top" sideOffset={4} align="center">
           <Button
             type="button"
             variant={props.active === true ? "default" : "outline"}
             aria-pressed={props.active}
-            disabled={candidateHosts.length === 0}
-            className="min-w-0 max-w-full"
+            className="min-w-0 max-w-72 shrink"
             size="sm"
             data-testid={props.testId}
           >
@@ -459,97 +456,96 @@ export function HostOverrideDropdown(props: {
             <span className="min-w-0 truncate">{label}</span>
             <ChevronDown className="size-3.5 shrink-0" aria-hidden />
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="end"
-          className="w-[min(var(--radix-dropdown-menu-content-available-width),20rem)] min-w-0"
-          onFocusCapture={(event) => {
-            if (
-              event.target !== event.currentTarget ||
-              searchInput.current === null ||
-              isCoarsePointer()
-            ) {
-              return;
-            }
-            // Give search the first keystroke before the menu selects a row.
-            event.stopPropagation();
-            searchInput.current.focus();
-          }}
-          onKeyDownCapture={(event) => {
-            if (event.key !== "ArrowUp" || searchInput.current === null) return;
-            const first =
-              event.currentTarget.querySelector('[role="menuitem"]');
-            if (event.target !== first) return;
+        </TooltipWrapper>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-[min(var(--radix-dropdown-menu-content-available-width),20rem)] min-w-0"
+        onFocusCapture={(event) => {
+          if (
+            event.target !== event.currentTarget ||
+            searchInput.current === null ||
+            isCoarsePointer()
+          ) {
+            return;
+          }
+          // Give search the first keystroke before the menu selects a row.
+          event.stopPropagation();
+          searchInput.current.focus();
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.key !== "ArrowUp" || searchInput.current === null) return;
+          const first = event.currentTarget.querySelector('[role="menuitem"]');
+          if (event.target !== first) return;
+          event.preventDefault();
+          event.stopPropagation();
+          searchInput.current.focus();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (pendingNavigation.current) {
+            pendingNavigation.current = false;
             event.preventDefault();
-            event.stopPropagation();
-            searchInput.current.focus();
-          }}
-          onCloseAutoFocus={(event) => {
-            if (pendingNavigation.current) {
-              pendingNavigation.current = false;
-              event.preventDefault();
-            }
-          }}
-        >
-          {searchable ? (
-            <div className="p-1.5">
-              <div
-                data-host-override-focus-within=""
-                className="relative flex items-center rounded-md"
-              >
-                <Search
-                  className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
-                  aria-hidden
-                />
-                <Input
-                  type="text"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  ref={searchInput}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape" || event.key === "Tab") return;
-                    event.stopPropagation();
-                    if (event.nativeEvent.isComposing) return;
-                    if (event.key !== "ArrowDown" && event.key !== "Enter")
-                      return;
-                    event.preventDefault();
-                    const first = event.currentTarget
-                      .closest('[role="menu"]')
-                      ?.querySelector<HTMLElement>('[role="menuitem"]');
-                    if (event.key === "Enter") first?.click();
-                    else first?.focus();
-                  }}
-                  placeholder="Find a host"
-                  aria-label="Find a host"
-                  autoComplete="off"
-                  spellCheck={false}
-                  size="xs"
-                  className="h-8 pl-8"
-                />
-              </div>
+          }
+        }}
+      >
+        {searchable ? (
+          <div className="p-1.5">
+            <div
+              data-host-override-focus-within=""
+              className="relative flex items-center rounded-md"
+            >
+              <Search
+                className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
+                aria-hidden
+              />
+              <Input
+                type="text"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                ref={searchInput}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" || event.key === "Tab") return;
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key !== "ArrowDown" && event.key !== "Enter")
+                    return;
+                  event.preventDefault();
+                  const first = event.currentTarget
+                    .closest('[role="menu"]')
+                    ?.querySelector<HTMLElement>('[role="menuitem"]');
+                  if (event.key === "Enter") first?.click();
+                  else first?.focus();
+                }}
+                placeholder="Find a host"
+                aria-label="Find a host"
+                autoComplete="off"
+                spellCheck={false}
+                size="xs"
+                className="h-8 pl-8"
+              />
             </div>
-          ) : null}
-          {normalizedQuery.length > 0 ? (
-            <HostPickerSearchedRows
-              filteredHosts={filteredHosts}
-              osFilter={osFilter}
-              selectedHostId={props.selectedHostId}
-              fieldSummariesByHostId={fieldSummariesByHostId}
-              onPick={(id) => choose(id, null)}
-            />
-          ) : (
-            <HostPickerGroupedRows
-              differingHosts={differingHosts}
-              otherHosts={otherHosts}
-              searchable={searchable}
-              osFilter={osFilter}
-              selectedHostId={props.selectedHostId}
-              fieldSummariesByHostId={fieldSummariesByHostId}
-              onOpenForHost={choose}
-            />
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </span>
+          </div>
+        ) : null}
+        {normalizedQuery.length > 0 ? (
+          <HostPickerSearchedRows
+            filteredHosts={filteredHosts}
+            osFilter={osFilter}
+            selectedHostId={props.selectedHostId}
+            fieldSummariesByHostId={fieldSummariesByHostId}
+            onPick={(id) => choose(id, null)}
+          />
+        ) : (
+          <HostPickerGroupedRows
+            differingHosts={differingHosts}
+            otherHosts={otherHosts}
+            searchable={searchable}
+            osFilter={osFilter}
+            selectedHostId={props.selectedHostId}
+            fieldSummariesByHostId={fieldSummariesByHostId}
+            onOpenForHost={choose}
+          />
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

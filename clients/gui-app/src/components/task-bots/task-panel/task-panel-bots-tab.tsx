@@ -178,6 +178,10 @@ import {
 import { TaskBotsSearchingContext } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
+import {
+  RowPressMenuContext,
+  useRowPressOpensMenu,
+} from "./row-press-menu-context";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 import { usePanelSetAside } from "./use-panel-set-aside";
@@ -317,6 +321,7 @@ function TaskBotsList(
   },
 ): ReactNode {
   const { epicId, tabId } = props;
+  const pressOpensMenu = useCoarsePointer();
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
     (state) => state.reportIssueAvailable,
@@ -499,14 +504,16 @@ function TaskBotsList(
   return (
     <PendingRestoresContext value={pendingRestores}>
       <BotOrderListContext value={listValue}>
-        <TaskPanelVirtualList
-          rows={rows}
-          testId="task-panel-bots"
-          revealActive={props.revealActive}
-          canFocusRow={canFocusRow}
-          arrange={null}
-          regionRef={target.setRegion}
-        />
+        <RowPressMenuContext value={pressOpensMenu}>
+          <TaskPanelVirtualList
+            rows={rows}
+            testId="task-panel-bots"
+            revealActive={props.revealActive}
+            canFocusRow={canFocusRow}
+            arrange={null}
+            regionRef={target.setRegion}
+          />
+        </RowPressMenuContext>
       </BotOrderListContext>
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
@@ -1320,10 +1327,11 @@ function threadLevelsIndent(levels: number): string {
 /**
  * The bot's own row: its mascot, name and state, with its "…" at the end, and
  * the same menu on a right-click or a long press (`BotRowMenuContent`), as a
- * thread row has its own. The name is the row's one open control, and its
- * overlay covers the whole row, so a press anywhere that is not another
- * control opens the bot. Every other control comes after the name and is
- * positioned, so it paints above that overlay and keeps its own press.
+ * thread row has its own. A touch device draws no "…" (`useRowPressOpensMenu`).
+ * The name is the row's one open control, and its overlay covers the whole row,
+ * so a press anywhere that is not another control opens the bot. Every other
+ * control comes after the name and is positioned, so it paints above that
+ * overlay and keeps its own press.
  *
  * The row drags to a message box to mention the bot, and onto the canvas to
  * open it there as an artifact row does. The "…" keeps its press from
@@ -1353,13 +1361,7 @@ function TaskBotRow(props: {
   const setAside = powers === "set-aside";
   // Opened by a press, and moved by a drag in the list.
   const movable = !setAside && !bot.chat.pendingMove;
-  // As a thread row's "…": always shown to a finger and in the phone's drawer.
-  const touch = useCoarsePointer() || revealed;
-  // The row is two lines tall, so in the phone layout its "…" is a
-  // finger-sized control of its own, as the panel's other icon controls are.
-  const phone = useIsMobileViewport();
-  // A set-aside row offers Report and nothing else, so it is always shown.
-  const controlsShown = touch || setAside;
+  const pressOpensMenu = useRowPressOpensMenu();
   const menuRow = useRef<HTMLDivElement | null>(null);
   const bindMenuRow = useCallback((element: HTMLDivElement | null) => {
     menuRow.current = element;
@@ -1413,7 +1415,11 @@ function TaskBotRow(props: {
             />
           )
         }
-        className="min-w-0 [-webkit-touch-callout:none]"
+        pressOpensMenu={pressOpensMenu}
+        className={cn(
+          "min-w-0 [-webkit-touch-callout:none]",
+          pressOpensMenu && "rounded-lg",
+        )}
       >
         <div
           ref={dragRef}
@@ -1438,7 +1444,9 @@ function TaskBotRow(props: {
           <div
             className={cn(
               "flex min-w-0 flex-1 flex-col gap-px",
-              botControlsInset(controlsShown, revealed),
+              // Report, all a set-aside row offers, is always shown.
+              (setAside || !pressOpensMenu) &&
+                botControlsInset(setAside, revealed),
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1456,6 +1464,10 @@ function TaskBotRow(props: {
                 <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
                   <button
                     type="button"
+                    // Its own slot, not the tooltip's: the phone's touch CSS
+                    // positions every `tooltip-trigger` button, which would
+                    // shrink the row-wide `::before` to the name.
+                    data-slot="task-panel-bot-open"
                     className={cn(
                       "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
                       props.unread && UNREAD_NAME_CLASS,
@@ -1479,43 +1491,78 @@ function TaskBotRow(props: {
             </div>
             <TaskBotRowLine epicId={epicId} bot={bot} powers={powers} />
           </div>
-          {/* Shown by opacity, never by display: a dialog its menu opens gives
-            focus back to the "…" on close, which a hidden "…" cannot take. */}
-          <span
-            className="absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center"
-            onPointerDown={stopRowDrag}
-          >
-            {setAside ? (
-              <ReportIssueAction
-                context={setAsideReportContext("bot")}
-                presentation="icon"
-                variant="muted"
-                className={undefined}
-              />
-            ) : (
-              <BotRowMenuContent
-                target={menuTarget}
-                render={(entries) => (
-                  <SidebarRowMoreMenu
-                    nodeId={bot.chat.id}
-                    label={`Bot actions for ${title}`}
-                    size={phone ? "icon-sm-touch" : rowControlSize(touch)}
-                    entries={entries}
-                    className={cn(
-                      "transition-opacity",
-                      touch
-                        ? "opacity-100"
-                        : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
-                    )}
-                  />
-                )}
-              />
-            )}
-          </span>
+          <BotRowControl
+            target={menuTarget}
+            title={title}
+            setAside={setAside}
+            pressOpensMenu={pressOpensMenu}
+            revealed={revealed}
+          />
         </div>
       </SidebarRowMenuHost>
       {privacy.confirm}
     </>
+  );
+}
+
+/**
+ * What stands at a bot row's end: its "…", or Report on a row set aside. Shown
+ * by opacity, never by display: a dialog its menu opens gives focus back to the
+ * "…" on close, which a hidden "…" cannot take. On touch the "…" is not drawn
+ * and takes no room.
+ */
+function BotRowControl(props: {
+  readonly target: BotRowMenuTarget;
+  readonly title: string;
+  readonly setAside: boolean;
+  readonly pressOpensMenu: boolean;
+  readonly revealed: boolean;
+}): ReactNode {
+  const { target, title, setAside, revealed } = props;
+  // The row is two lines tall, so in the phone layout its "…" is a
+  // finger-sized control of its own, as the panel's other icon controls are.
+  const phone = useIsMobileViewport();
+  const drawn = props.pressOpensMenu
+    ? null
+    : {
+        size: phone ? ("icon-sm-touch" as const) : rowControlSize(revealed),
+        className: cn(
+          "transition-opacity",
+          revealed
+            ? "opacity-100"
+            : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
+        ),
+      };
+  return (
+    <span
+      className={
+        setAside || drawn !== null
+          ? "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center"
+          : "contents"
+      }
+      onPointerDown={stopRowDrag}
+    >
+      {setAside ? (
+        <ReportIssueAction
+          context={setAsideReportContext("bot")}
+          presentation="icon"
+          variant="muted"
+          className={undefined}
+        />
+      ) : (
+        <BotRowMenuContent
+          target={target}
+          render={(entries) => (
+            <SidebarRowMoreMenu
+              nodeId={target.bot.id}
+              label={`Bot actions for ${title}`}
+              entries={entries}
+              drawn={drawn}
+            />
+          )}
+        />
+      )}
+    </span>
   );
 }
 
@@ -1645,6 +1692,7 @@ function TaskThreadRow(props: {
   ]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const menuRoom = useThreadRowMenuRoom(inDrawer);
   const external = useEpicStore((state) =>
     thread.chat.hostId !== null &&
     Object.hasOwn(state.chats.byId, thread.chat.id) &&
@@ -1721,8 +1769,7 @@ function TaskThreadRow(props: {
         data-sidebar-node-id={thread.chat.id}
         className={cn(
           THREAD_ROW_BODY_CLASS,
-          THREAD_ROW_MENU_ROOM_CLASS,
-          inDrawer && "pe-10",
+          menuRoom,
           "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
           threadToneClass(props.unread),
@@ -1911,6 +1958,7 @@ function ArchivedThreadRow(props: {
   const { thread } = props;
   const title = useThreadDisplayTitle(thread);
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const menuRoom = useThreadRowMenuRoom(inDrawer);
   const powers = useChatRowPowers(thread.id, thread.hostId);
   // Set aside: Report is all it offers, archived or not, as a live row.
   if (powers === "set-aside") {
@@ -1949,12 +1997,7 @@ function ArchivedThreadRow(props: {
       <div
         data-testid="task-panel-archived-thread-row"
         data-chat-id={thread.id}
-        className={cn(
-          THREAD_ROW_BODY_CLASS,
-          THREAD_ROW_MENU_ROOM_CLASS,
-          inDrawer && "pe-10",
-          "text-muted-foreground",
-        )}
+        className={cn(THREAD_ROW_BODY_CLASS, menuRoom, "text-muted-foreground")}
       >
         <ThreadMark className="size-3.5" />
         <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
@@ -2035,9 +2078,17 @@ const THREAD_RAIL_CLASS =
 const THREAD_ROW_BODY_CLASS =
   "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-[44px] items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
 
-/** Room at the row's end for its "…", while the "…" shows. */
-const THREAD_ROW_MENU_ROOM_CLASS =
-  "pointer-coarse:pe-10 group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8";
+/**
+ * Room at a thread row's end for its "…", while the "…" shows: always in the
+ * phone's drawer with a mouse, never on touch, which draws none.
+ */
+function useThreadRowMenuRoom(inDrawer: boolean): string | null {
+  if (useRowPressOpensMenu()) return null;
+  return cn(
+    "group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8",
+    inDrawer && "pe-10",
+  );
+}
 
 const subscribeToNothing = () => () => undefined;
 

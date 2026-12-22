@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { hitAreaOf } from "./support/hit-area.ts";
 
 type PaintedTreeKind =
   | "flat"
@@ -298,6 +297,7 @@ test.describe("phone drawer at the level-two indent cap", () => {
   test("keeps the capped rows and their touch controls inside the drawer", async ({
     page,
   }) => {
+    await page.clock.install();
     await page.goto(
       `${fixture("task-panel-bot-row")}?nested=deep&depth=4&drawer=1&col=261.4`,
     );
@@ -368,12 +368,11 @@ test.describe("phone drawer at the level-two indent cap", () => {
     const titleBox = await title.boundingBox();
     if (titleBox === null) throw new Error("depth-four title has no box");
     expect(titleBox.width).toBeGreaterThanOrEqual(120);
-    await expect(depthFour).toHaveClass(/\bpe-10\b/u);
-
     const more = page.getByTestId("epic-sidebar-more-thread-depth-4");
-    const menuArea = await hitAreaOf(more);
-    expect(menuArea.width).toBe(36);
-    expect(menuArea.height).toBe(26);
+    await expect(more.locator("svg")).toHaveCount(0);
+    expect(
+      await more.evaluate((node) => getComputedStyle(node).pointerEvents),
+    ).toBe("none");
 
     const box = await depthFour.boundingBox();
     if (box === null) throw new Error("depth-four row has no box");
@@ -383,6 +382,7 @@ test.describe("phone drawer at the level-two indent cap", () => {
       type: "touchStart",
       touchPoints: [{ x: point.x, y: point.y, id: 1 }],
     });
+    await page.clock.fastForward(700);
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await touch.send("Input.dispatchTouchEvent", {
       type: "touchEnd",

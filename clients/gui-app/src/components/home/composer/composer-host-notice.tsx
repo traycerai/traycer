@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { AlertTriangle, Info, X } from "lucide-react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -24,7 +25,7 @@ import { Button } from "@/components/ui/button";
 export interface ComposerHostNoticeState {
   readonly kind: "refused" | "mirror";
   readonly message: string;
-  /** Waiting on the catalogue; Send becomes available when that read settles. */
+  /** Keep the notice visible while its check or primary action is pending. */
   readonly pending?: boolean;
   /** The primary remedy the notice offers, or `null` for none. */
   readonly action: ComposerHostNoticeAction | null;
@@ -73,8 +74,16 @@ export function ComposerHostNotice(props: ComposerHostNoticeProps): ReactNode {
             variant="link"
             size="sm"
             data-testid="composer-host-notice-action"
+            disabled={notice.pending}
             onClick={notice.action.onAction}
           >
+            {notice.pending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId="composer-host-notice-action-pending"
+                variant="dots"
+              />
+            ) : null}
             {notice.action.label}
           </Button>
         )}

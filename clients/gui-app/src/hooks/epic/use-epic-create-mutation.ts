@@ -110,6 +110,7 @@ interface CreateEpicMutationContext {
 type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
+  readonly openingIntent?: true;
   readonly repairSignal?: AbortSignal;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
@@ -301,6 +302,7 @@ export function useEpicCreateForClient(
       const {
         deadline: _deadline,
         deadlineOwnsOutcome: _deadlineOwnsOutcome,
+        openingIntent: _openingIntent,
         repairSignal: _repairSignal,
         issueCurrent: _issueCurrent,
         ...request
@@ -308,7 +310,9 @@ export function useEpicCreateForClient(
       return request;
     },
     requiredHostMethodVersion: (variables) =>
-      createFloorFor(variables.owner ?? null),
+      variables.openingIntent === true
+        ? { method: "epic.create", version: { major: 1, minor: 7 } }
+        : createFloorFor(variables.owner ?? null),
     // The task ID stays stable over transport retries. A create carrying an
     // opening also compares its original content at the destination.
     idempotencyKey: (variables) => variables.epic.id,
@@ -469,6 +473,8 @@ export function useEpicCreateForClient(
         patchCreatedTaskIntoCloudTaskCaches(queryClient, ctx, task);
       },
       onError: (error, variables, ctx) => {
+        if (variables.openingIntent === true && createLeftNoAnswer(error))
+          return;
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
           source: "direct_ui",
           mode: "chat",

@@ -413,8 +413,8 @@ function HostInheritedEnvRow(props: {
       data-save-and-next-editor=""
       data-host-override-row={overrideRow !== null ? "" : undefined}
       className={cn(
-        "flex flex-col gap-1.5 px-3 py-2.5",
-        overrideRow !== null && "pl-4",
+        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
+        overrideRow !== null && "pl-5",
       )}
     >
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
@@ -448,7 +448,7 @@ function HostInheritedEnvRow(props: {
               <Button
                 type="button"
                 size="sm"
-                className="min-w-0 shrink"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -528,7 +528,7 @@ function HostAddedEnvRow(props: {
     <li
       data-save-and-next-editor=""
       data-host-override-row=""
-      className="flex flex-col gap-1.5 py-2.5 pr-3 pl-4"
+      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
     >
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
         <Input
@@ -561,7 +561,7 @@ function HostAddedEnvRow(props: {
               <Button
                 type="button"
                 size="sm"
-                className="min-w-0 shrink"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -969,20 +969,19 @@ export function HostEnvSegment(props: {
         </p>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-border/60">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2 border-b border-border/60 px-3 py-2 text-ui-xs font-medium text-muted-foreground">
+      <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
           <span>Name</span>
           <span>Value</span>
-          <span className="sr-only">Actions</span>
         </div>
 
         {totalCount === 0 && !adding ? (
-          <p className="px-3 py-4 text-ui-xs text-muted-foreground">
+          <p className="px-4 py-4 text-ui-xs text-muted-foreground">
             No variables for {providerName}.
           </p>
         ) : null}
 
-        <ul className="divide-y divide-border/60">
+        <ul className="divide-y divide-border/50">
           {envRows.map((item) => {
             const varName = stripPrefix(item.key, prefix);
             const overrideRow = overrideByKey.get(item.key) ?? null;
@@ -1085,7 +1084,7 @@ export function HostEnvSegment(props: {
         </ul>
 
         {adding ? (
-          <div className="flex flex-col gap-1.5 border-t border-border/60 px-3 py-2.5">
+          <div className="flex flex-col gap-1.5 border-t border-border/50 px-4 py-2.5">
             <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_fit-content(40%)] items-center gap-2">
               <Input
                 ref={addNameRef}
@@ -1160,7 +1159,7 @@ export function HostEnvSegment(props: {
             <HostOverrideWriteNotice failure={failures["add"] ?? null} />
           </div>
         ) : (
-          <div className="border-t border-border/60 px-3 py-2">
+          <div className="border-t border-border/50 px-4 py-2">
             <Button
               type="button"
               variant="outline"

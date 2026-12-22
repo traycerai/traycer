@@ -689,6 +689,10 @@ describe("Cloud provider writes", () => {
         }
         host={{
           hostId: reachableHost.hostId,
+          client: resolveNamedHostClient(
+            requireTeamEnvironmentAuthnBinding(),
+            reachableHost.hostId,
+          ),
           packId: "claude",
           macosRequirement: null,
           managedVersionsUnavailable: null,

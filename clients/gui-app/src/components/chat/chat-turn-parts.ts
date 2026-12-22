@@ -4,9 +4,9 @@ import type { ChatActivityTimelineItem } from "@/components/chat/chat-activity-g
  * Which part of a split assistant turn each timeline item belongs to, one
  * entry per item.
  *
- * The timeline is already ordered and an activity group never spans a text
- * segment (`buildChatActivityTimeline` flushes its run before every non-
- * activity segment), so a part is a contiguous run of items and the walk is
+ * The timeline is already ordered, and neither an activity group nor a sandbox
+ * card spans a segment that opens a part (`buildChatActivityTimeline` flushes
+ * its run and closes the card there), so a part is a contiguous run of items and the walk is
  * the whole rule: a new part opens at the item that draws the next cut.
  *
  * Shared between the renderer and chat find so a unit and the anchor it paints

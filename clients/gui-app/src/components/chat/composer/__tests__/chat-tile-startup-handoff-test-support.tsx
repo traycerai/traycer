@@ -16,6 +16,11 @@ import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
@@ -414,6 +419,7 @@ export let ChatLowerDock: Placement["ChatLowerDock"];
 let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 export let TileContext: ContextModule["ComposerStartupTileContext"];
 export let draftStore: DraftStoreModule;
+export let composerLocks: ComposerWebLocks;
 let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
 export let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
 export let chatDraftKey: typeof import("@/lib/drafts/chat-draft-address").chatDraftKey;
@@ -457,7 +463,14 @@ export function installChatTileStartupHandoffHooks(): void {
       await import("@/lib/composer/workspace-composer-availability"));
     ({ harnessRow, providerRow } =
       await import("@/lib/sandboxes/__tests__/pending-send-fixtures"));
+    composerLocks = installComposerWebLocks();
     window.localStorage.clear();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
+      contextMetadata: { userId: USER, username: USER },
+    });
+    await draftStore.useComposerDraftStore.persist.rehydrate();
     draftStore.useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -472,11 +485,6 @@ export function installChatTileStartupHandoffHooks(): void {
     answers.showToolbar = false;
     answers.openRequests = [];
     committedSettings = null;
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
-      contextMetadata: { userId: USER, username: USER },
-    });
     keys.keepStartupKeys(window);
     keys.bindStartupKeysToChat(TILE);
     keys.bindStartupKeysToAccount(USER);
@@ -484,7 +492,7 @@ export function installChatTileStartupHandoffHooks(): void {
     window.addEventListener("keydown", noteKey);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     keys.dropStartupKeys();
     window.removeEventListener("keydown", noteKey);
@@ -495,6 +503,8 @@ export function installChatTileStartupHandoffHooks(): void {
       profile: null,
       contextMetadata: null,
     });
+    await composerLocks.idle();
+    removeComposerWebLocks();
   });
 }
 

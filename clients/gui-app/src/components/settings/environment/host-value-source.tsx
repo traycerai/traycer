@@ -36,7 +36,7 @@ export function HostValueSource(props: {
       data-source={kind}
       data-host-override-only-tag={kind === "inherited" ? undefined : ""}
       className={cn(
-        "inline-flex min-w-0 items-center gap-1 text-ui-xs",
+        "inline-flex max-w-full min-w-0 items-center gap-1 text-ui-xs",
         kind === "inherited" && "text-muted-foreground",
         props.className,
       )}

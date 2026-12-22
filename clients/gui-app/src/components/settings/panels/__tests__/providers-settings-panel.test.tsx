@@ -33,6 +33,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
+  MockHandlerMap,
+  MockHostMessenger,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type {
   ProfileRecordColorClient,
   ProfileRecordEnablementResult,
 } from "@traycer-clients/shared/host-client/provider-profile-enablement";
@@ -7359,6 +7363,459 @@ describe("<ProvidersSettingsPanel />", () => {
         }),
       ).toBeNull();
     });
+
+    function disabledAmbientProfile(): ProviderProfile {
+      return {
+        ...profile({
+          profileId: "ambient",
+          kind: "ambient",
+          label: "Terminal account",
+          email: "ambient@example.test",
+          tier: null,
+          authStatus: "authenticated",
+          duplicateOfProfileId: null,
+          ambientDriftNotice: null,
+        }),
+        enabled: false,
+      };
+    }
+
+    async function renderLocalSignInHostPage(input: {
+      readonly hostId: string;
+      readonly getProvider: () => ProvidersListEnvelope["providers"][number];
+      readonly handlers: MockHandlerMap<HostRpcRegistry>;
+      readonly run: (ctx: {
+        readonly messenger: MockHostMessenger<HostRpcRegistry>;
+        readonly refetchList: () => Promise<void>;
+      }) => Promise<void> | void;
+    }): Promise<void> {
+      const previousScope = {
+        status: hostScopeMocks.status,
+        client: hostScopeMocks.client,
+        hostId: hostScopeMocks.hostId,
+        host: hostScopeMocks.host,
+        hosts: hostScopeMocks.hosts,
+      };
+      const scopeHost = hostScopeOptionFixture({
+        hostId: input.hostId,
+        name: "dev-box",
+      });
+      const { client, messenger } = buildEnvironmentClient({
+        hostId: input.hostId,
+        handlers: {
+          "providers.list": () => ({
+            providers: [input.getProvider()],
+            native: null,
+            offersSignIns: true,
+          }),
+          ...input.handlers,
+        },
+      });
+      providerMocks.liveList = true;
+      providerMocks.liveClient = client;
+      hostScopeMocks.hostId = input.hostId;
+      hostScopeMocks.host = scopeHost;
+      hostScopeMocks.hosts = [scopeHost];
+      hostScopeMocks.status = "ready";
+      hostScopeMocks.client = { getActiveHostId: () => input.hostId };
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: input.hostId, hostName: "dev-box" },
+      });
+      recordNegotiatedHostManifest(input.hostId, {
+        "providers.list": { major: 10, minor: 20 },
+        "providers.startLogin": { major: 1, minor: 5 },
+        "providers.awaitLogin": { major: 2, minor: 4 },
+        "providers.setProfileEnabled": { major: 1, minor: 0 },
+      });
+
+      const pageQueryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const listKey = providersListQueryKey(input.hostId);
+      const view = rtlRender(
+        <QueryClientProvider client={pageQueryClient}>
+          <TooltipProvider>
+            <PersonalPageContext.Provider
+              value={{
+                section: "providers",
+                pick: {
+                  kind: "local",
+                  hostId: input.hostId,
+                  hostName: "dev-box",
+                },
+                state: { kind: "unknown" },
+                hostName: "dev-box",
+                hostId: null,
+                client: null,
+                notices: [],
+              }}
+            >
+              <ProvidersSettingsPanel />
+            </PersonalPageContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+      try {
+        await screen.findByRole("tab", { name: "Profiles & Limits" });
+        fireEvent.click(railProviderRow(/^Codex/, false));
+        openProfilesTab();
+        await input.run({
+          messenger,
+          refetchList: () =>
+            pageQueryClient.refetchQueries({ queryKey: listKey, exact: true }),
+        });
+      } finally {
+        view.unmount();
+        hostScopeMocks.status = previousScope.status;
+        hostScopeMocks.client = previousScope.client;
+        hostScopeMocks.hostId = previousScope.hostId;
+        hostScopeMocks.host = previousScope.host;
+        hostScopeMocks.hosts = previousScope.hosts;
+      }
+    }
+
+    it("lists a signed-out localSignIn first on Profiles & Limits only, omits its switch, opens the sign-in dialog, and hides Manage profile", async () => {
+      providerMocks.realStartLogin = true;
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-out-host",
+        getProvider: uncoveredLocalSignInProviderState,
+        handlers: {
+          "providers.startLogin": () => ({
+            url: null,
+            started: false,
+            profileId: null,
+            userCode: null,
+            failure: null,
+            pending: null,
+            pack: null,
+            targetRefusal: "not-available-yet",
+            acceptsCode: null,
+          }),
+        },
+        run: async () => {
+          const menuItems = screen.getAllByRole("menuitem");
+          expect(menuItems[0]?.textContent).toContain(
+            "Local sign-in on dev-box",
+          );
+          expect(
+            screen.getByRole("button", {
+              name: "Codex profile: Local sign-in on dev-box",
+            }),
+          ).toBeDefined();
+          expect(
+            screen.queryByRole("switch", {
+              name: /^Allow agents to use Local sign-in/,
+            }),
+          ).toBeNull();
+          expect(
+            screen.getByRole("switch", { name: "Allow agents to use Work" }),
+          ).toBeDefined();
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected selected profile summary row");
+          }
+          expect(
+            within(row).getByRole("button", { name: "Sign in" }),
+          ).toBeDefined();
+          expect(
+            within(row).queryByRole("button", { name: "Manage profile" }),
+          ).toBeNull();
+
+          for (const tabName of ["CLI & Args", "Env"]) {
+            selectTab(tabName);
+            expect(screen.queryByText("Local sign-ins")).toBeNull();
+            expect(screen.queryByText("Not signed in")).toBeNull();
+            expect(
+              screen.queryByRole("button", { name: /^Sign in/ }),
+            ).toBeNull();
+          }
+
+          openProfilesTab();
+          fireEvent.click(
+            await screen.findByRole("button", { name: "Sign in" }),
+          );
+          expect(
+            await screen.findByRole("dialog", { name: "Sign in on dev-box" }),
+          ).toBeDefined();
+        },
+      });
+    });
+
+    it("lets Work turn on when the provider is off with signed-out localSignIn, and holds Work when on as the only enabled profile", async () => {
+      providerMocks.useRealProfileEnablementMutation = true;
+      const base = uncoveredLocalSignInProviderState();
+      const disabledWorkProvider = {
+        ...base,
+        enabled: false,
+        profiles: base.profiles.map((entry) => ({ ...entry, enabled: false })),
+      };
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-out-off-provider",
+        getProvider: () => disabledWorkProvider,
+        handlers: {
+          "providers.setProfileEnabled": (request) => ({
+            profileId: request.profileId,
+            enabled: request.enabled,
+          }),
+        },
+        run: async ({ messenger }) => {
+          const workSwitch = within(
+            screen.getByRole("group", { name: "Work profile controls" }),
+          ).getByRole("switch", { name: "Allow agents to use Work" });
+          expect(workSwitch.getAttribute("aria-checked")).toBe("false");
+          expect(workSwitch.getAttribute("aria-disabled")).toBeNull();
+          expect(tooltipTextNear(workSwitch)).not.toContain(
+            "is turned off. Turn it on to change its profiles.",
+          );
+          fireEvent.click(workSwitch);
+
+          await waitFor(() =>
+            expect(
+              messenger.calls.filter(
+                (call) => call.method === "providers.setProfileEnabled",
+              ),
+            ).toHaveLength(1),
+          );
+          expect(
+            messenger.calls.find(
+              (call) => call.method === "providers.setProfileEnabled",
+            )?.params,
+          ).toEqual({
+            providerId: "codex",
+            profileId: "managed-1",
+            enabled: true,
+          });
+        },
+      });
+
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-out-only-work-enabled",
+        getProvider: () => base,
+        handlers: {
+          "providers.setProfileEnabled": (request) => ({
+            profileId: request.profileId,
+            enabled: request.enabled,
+          }),
+        },
+        run: ({ messenger }) => {
+          const workSwitch = within(
+            screen.getByRole("group", { name: "Work profile controls" }),
+          ).getByRole("switch", { name: "Allow agents to use Work" });
+          expect(workSwitch.getAttribute("aria-checked")).toBe("true");
+          expect(workSwitch.getAttribute("aria-disabled")).toBe("true");
+          expect(tooltipTextNear(workSwitch)).toBe(
+            "Enable another profile before disabling this one.",
+          );
+          fireEvent.click(workSwitch);
+          expect(
+            messenger.calls.filter(
+              (call) => call.method === "providers.setProfileEnabled",
+            ),
+          ).toHaveLength(0);
+        },
+      });
+    });
+
+    it("lists a disabled localSignIn first with its dropdown switch and sends profileId ambient when switched on", async () => {
+      providerMocks.useRealProfileEnablementMutation = true;
+      const base = codePasteReauthProviderState();
+      await renderLocalSignInHostPage({
+        hostId: "local-disabled-host",
+        getProvider: () => ({
+          ...base,
+          profiles: base.profiles.filter(
+            (entry) => entry.profileId !== "ambient",
+          ),
+          localSignIn: {
+            status: "disabled",
+            needsSignIn: false,
+            disabledProfile: disabledAmbientProfile(),
+          },
+        }),
+        handlers: {
+          "providers.setProfileEnabled": (request) => ({
+            profileId: request.profileId,
+            enabled: request.enabled,
+          }),
+        },
+        run: async ({ messenger }) => {
+          const menuItems = screen.getAllByRole("menuitem");
+          expect(menuItems[0]?.textContent).toContain(
+            "Local sign-in on dev-box",
+          );
+          expect(screen.queryByRole("button", { name: /^Sign in/ })).toBeNull();
+
+          const dropdownSwitch = within(
+            screen.getByRole("group", {
+              name: "Local sign-in on dev-box profile controls",
+            }),
+          ).getByRole("switch", {
+            name: "Allow agents to use Local sign-in on dev-box",
+          });
+          expect(dropdownSwitch.getAttribute("aria-checked")).toBe("false");
+          fireEvent.click(dropdownSwitch);
+
+          await waitFor(() =>
+            expect(
+              messenger.calls.filter(
+                (call) => call.method === "providers.setProfileEnabled",
+              ),
+            ).toHaveLength(1),
+          );
+          expect(
+            messenger.calls.find(
+              (call) => call.method === "providers.setProfileEnabled",
+            )?.params,
+          ).toEqual({
+            providerId: "codex",
+            profileId: "ambient",
+            enabled: true,
+          });
+        },
+      });
+    });
+
+    it("opens with Work selected when localSignIn has disabledProfile and Work is usable, while keeping localSignIn first in the list", async () => {
+      const base = codePasteReauthProviderState();
+      await renderLocalSignInHostPage({
+        hostId: "local-disabled-selects-work",
+        getProvider: () => ({
+          ...base,
+          profiles: base.profiles.filter(
+            (entry) => entry.profileId !== "ambient",
+          ),
+          localSignIn: {
+            status: "disabled",
+            needsSignIn: false,
+            disabledProfile: disabledAmbientProfile(),
+          },
+        }),
+        handlers: {},
+        run: () => {
+          expect(
+            screen.getByRole("button", { name: "Codex profile: Work" }),
+          ).toBeDefined();
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected selected Work summary row");
+          }
+          expect(within(row).getByText("w•••@e…")).toBeDefined();
+
+          const menuItems = screen.getAllByRole("menuitem");
+          expect(menuItems[0]?.textContent).toContain(
+            "Local sign-in on dev-box",
+          );
+          expect(menuItems[1]?.textContent).toContain("Work");
+        },
+      });
+    });
+
+    it("shows Manage profile and omits Sign in to use everywhere when localSignIn is signed in with offersSignIns true", async () => {
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-in-host",
+        getProvider: signedInLocalSignInProviderState,
+        handlers: {},
+        run: () => {
+          const menuItems = screen.getAllByRole("menuitem");
+          expect(menuItems[0]?.textContent).toContain(
+            "Local sign-in on dev-box",
+          );
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected signed-in local row");
+          }
+          expect(
+            within(row).getByRole("button", { name: "Manage profile" }),
+          ).toBeDefined();
+          expect(
+            screen.queryByRole("button", {
+              name: "Sign in to use everywhere",
+            }),
+          ).toBeNull();
+          expect(
+            within(row).queryByRole("button", { name: "Sign in" }),
+          ).toBeNull();
+        },
+      });
+    });
+
+    it("switches an open Manage profile dialog on a signed-in localSignIn to Unavailable when providers.list turns signed out", async () => {
+      const signedIn = signedInLocalSignInProviderState();
+      let currentProvider: ProvidersListEnvelope["providers"][number] = {
+        ...signedIn,
+        profiles: signedIn.profiles.filter((entry) => entry.kind === "ambient"),
+      };
+      await renderLocalSignInHostPage({
+        hostId: "local-manage-turns-signed-out",
+        getProvider: () => currentProvider,
+        handlers: {},
+        run: async ({ refetchList }) => {
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected signed-in local row");
+          }
+          fireEvent.click(
+            within(row).getByRole("button", { name: "Manage profile" }),
+          );
+
+          const dialog = await screen.findByRole("dialog", {
+            name: "Edit profile",
+          });
+          expect(within(dialog).getByLabelText("Profile name")).toBeDefined();
+          expect(
+            within(dialog).getByRole("button", { name: "Save changes" }),
+          ).toBeDefined();
+          expect(
+            within(dialog).getAllByRole("button", { name: /^Use color / })
+              .length,
+          ).toBeGreaterThan(0);
+
+          currentProvider = {
+            ...signedIn,
+            auth: {
+              status: "unauthenticated",
+              badgeText: null,
+              label: null,
+              detail: null,
+            },
+            profiles: [],
+            localSignIn: { status: "signed-out", needsSignIn: true },
+          };
+          await refetchList();
+
+          const unavailableDialog = await screen.findByRole("dialog", {
+            name: "Local sign-in",
+          });
+          expect(
+            within(unavailableDialog).getByText("Unavailable"),
+          ).toBeDefined();
+          expect(
+            within(unavailableDialog).queryByLabelText("Profile name"),
+          ).toBeNull();
+          expect(
+            within(unavailableDialog).queryByRole("button", {
+              name: "Save changes",
+            }),
+          ).toBeNull();
+          expect(
+            within(unavailableDialog).queryByRole("button", {
+              name: /^Use color /,
+            }),
+          ).toBeNull();
+        },
+      });
+    });
   });
 
   it.each([
@@ -7478,9 +7935,7 @@ describe("<ProvidersSettingsPanel />", () => {
       await screen.findByRole("tab", { name: "Profiles & Limits" });
       fireEvent.click(railProviderRow(/^Codex/, false));
       openProfilesTab();
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Sign in on dev-box" }),
-      );
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
       const dialog = await screen.findByRole("dialog", {
         name: "Sign in on dev-box",
@@ -7801,9 +8256,7 @@ describe("<ProvidersSettingsPanel />", () => {
       await screen.findByRole("tab", { name: "Profiles & Limits" });
       fireEvent.click(railProviderRow(/^Codex/, false));
       openProfilesTab();
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Sign in on dev-box" }),
-      );
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
       await screen.findByRole("dialog", { name: "Sign in on dev-box" });
       await waitFor(() => {

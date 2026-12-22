@@ -22,6 +22,7 @@ import { useLayoutEffect, useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 
@@ -1849,6 +1850,18 @@ export async function resolvePendingCreate(
     });
     await create.promise;
   });
+}
+
+/** A bound message also takes the composer lock after the fixture clears storage. */
+export async function installLocksAndHydrateComposer(): Promise<() => void> {
+  const locks = installFakeWebLocks();
+  try {
+    await useComposerDraftStore.persist.rehydrate();
+    return locks.restore;
+  } catch (error) {
+    locks.restore();
+    throw error;
+  }
 }
 
 /**
