@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { canCarryDeferredTrigger } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   InterviewErroredEvent,
@@ -31,6 +32,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { openContentBlockSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { typedCommand } from "@traycer/protocol/host/agent/gui/shell-invocation";
 import {
   isTaskTodoToolName,
@@ -838,6 +840,50 @@ export function accumulateEvent(
   event: OpenRuntimeEvent,
 ): OpenContentBlock[];
 export function accumulateEvent(
+  blocks: OpenContentBlock[],
+  event: OpenRuntimeEvent,
+): OpenContentBlock[] {
+  const next = reduceEvent(blocks, event);
+  if (next === blocks) return blocks;
+  const held = new Set(blocks);
+  return next.map((block) => (held.has(block) ? block : inSchemaOrder(block)));
+}
+
+let schemaKeysByBlockType: ReadonlyMap<string, readonly string[]> | null = null;
+
+function schemaKeys(type: OpenContentBlock["type"]): readonly string[] {
+  // The resume divider is a pipe, not an object, and no event builds one.
+  schemaKeysByBlockType ??= new Map(
+    openContentBlockSchema.options.flatMap((option) =>
+      option instanceof z.ZodObject
+        ? [[option.shape.type.value, Object.keys(option.shape)] as const]
+        : [],
+    ),
+  );
+  return schemaKeysByBlockType.get(type) ?? [];
+}
+
+/**
+ * The same block with its keys in the order a schema parse writes them.
+ *
+ * A row's `bodyDigest` is taken over the block's JSON encoding, so a live block
+ * and its stored copy share a digest only while their keys agree in order.
+ * Otherwise storing an unchanged block announces its row as rewritten.
+ */
+function inSchemaOrder(block: OpenContentBlock): OpenContentBlock {
+  const present = schemaKeys(block.type).filter((key) =>
+    Object.hasOwn(block, key),
+  );
+  const keys = Object.keys(block);
+  if (present.every((key, index) => keys[index] === key)) return block;
+  // A spread keeps the position of a key it has already seen.
+  return {
+    ...Object.fromEntries(present.map((key) => [key, undefined])),
+    ...block,
+  };
+}
+
+function reduceEvent(
   blocks: OpenContentBlock[],
   event: OpenRuntimeEvent,
 ): OpenContentBlock[] {

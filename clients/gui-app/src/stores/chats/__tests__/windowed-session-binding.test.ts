@@ -44,6 +44,7 @@ import {
   sliceTranscriptRange,
   sliceTranscriptTail,
   TRANSCRIPT_TAIL_MAX_BYTES,
+  type TranscriptRangeSlice,
   type TranscriptRecordLookup,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import {
@@ -1874,7 +1875,7 @@ describe("index deltas", () => {
 });
 
 /**
- * The store-level half of {@link isActiveTurnStreamingEcho}: an `indexChanged`
+ * The store-level half of {@link classifyRewrittenRows}: an `indexChanged`
  * naming only the active turn's own row must not treat an in-flight hydration
  * request as stale, or a chat dominated by one long-running turn starves every
  * scrollback fetch for as long as the turn streams.
@@ -1958,6 +1959,383 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       }),
     );
   }
+
+  describe("a message that joined the running turn", () => {
+    const joinedId = (ordinal: number): string => `joined-${ordinal}`;
+    const EDITED_CONTENT: JsonContent = { type: "doc", content: [] };
+
+    interface SteeredChat {
+      readonly rows: readonly TranscriptRowDescriptor[];
+      readonly entries: readonly RowSkeletonEntry[];
+      readonly lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>;
+    }
+
+    /**
+     * An earlier turn (rows 0 and 1), the prompt (row 2), then turn t-9 with
+     * its slices on the odd rows and the messages that joined it on the even
+     * ones, projected the way the host does it. `editedId` names a joined
+     * message whose stored body has since been rewritten.
+     */
+    function steeredChat(
+      rowCount: number,
+      editedId: string | null,
+    ): SteeredChat {
+      const blocks: AssistantBlocks = [];
+      const joined: OpenMessage[] = [];
+      for (let ordinal = 3; ordinal < rowCount; ordinal += 1) {
+        if (ordinal % 2 === 1) {
+          blocks.push(textBlock(`text-${ordinal}`, "Carrying on"));
+          continue;
+        }
+        const message = userMessage(joinedId(ordinal), 100 + ordinal);
+        joined.push(
+          message.role === "user" && message.messageId === editedId
+            ? {
+                ...message,
+                message: { ...message.message, content: EDITED_CONTENT },
+              }
+            : message,
+        );
+        blocks.push({
+          type: "steer",
+          blockId: `steer-${ordinal}`,
+          queueItemId: `queue-${ordinal}`,
+          messageId: joinedId(ordinal),
+          content: CONTENT,
+          mode: "safe_point",
+          status: "completed",
+          timestamp: 100 + ordinal,
+          sender: null,
+        });
+      }
+      const messages = [
+        userMessage("earlier-prompt", 10),
+        assistantWithBlocks("earlier-reply", 11, "t-8", [
+          textBlock("earlier-text", "Earlier"),
+        ]),
+        userMessage("prompt", 90),
+        assistantWithBlocks("reply", 95, "t-9", blocks),
+        ...joined,
+      ];
+      const input = {
+        chatId: CHAT_ID,
+        activeTurnId: "t-9",
+        messages,
+        events: [],
+      };
+      return {
+        rows: projectTranscriptRows(input),
+        entries: buildRowSkeleton(input, () => "", null),
+        lookup: buildTranscriptRecordLookup(messages, []),
+      };
+    }
+
+    function served(
+      chat: SteeredChat,
+      fromOrdinal: number,
+      toOrdinal: number,
+    ): TranscriptRangeSlice<OpenMessage, OpenChatEvent> {
+      return sliceTranscriptRange(
+        chat.rows,
+        chat.lookup,
+        { fromOrdinal, toOrdinal, maxBytes: 1024 * 1024 },
+        null,
+      );
+    }
+
+    /** The windowed snapshot of `chat`, with its rows from `tailFrom` inline. */
+    function chatSnapshot(
+      chat: SteeredChat,
+      tailFrom: number,
+      indexRevision: number,
+    ): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
+      const rowCount = chat.rows.length;
+      const tail =
+        tailFrom === rowCount ? null : served(chat, tailFrom, rowCount - 1);
+      const frame = windowedSnapshot({
+        epoch: 1,
+        rowCount,
+        tailFromOrdinal: tailFrom,
+        tailMessages: tail?.messages ?? [],
+        accumulatedFileChangeCount: 0,
+        indexRevision,
+      });
+      return {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+          tail: { ...frame.snapshot.tail, rowIds: [...(tail?.rowIds ?? [])] },
+        },
+      };
+    }
+
+    /** Turn t-9 running over 40 indexed rows, those from `tailFrom` inline. */
+    function openSteeredTurn(tailFrom: number): {
+      readonly chat: SteeredChat;
+      readonly harness: WindowedHarness;
+    } {
+      const chat = steeredChat(40, null);
+      const harness = createWindowedHarness();
+      harness.callbacks().onWindowedSnapshot(chatSnapshot(chat, tailFrom, 0));
+      harness.callbacks().onSkeletonChunk({
+        kind: "skeletonChunk",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chunk: {
+          epoch: 1,
+          fromOrdinal: 0,
+          entries: [...chat.entries],
+          isFinal: true,
+        },
+      });
+      return { chat, harness };
+    }
+
+    /** Put the reader on these rows and return the request that sends. */
+    function readRows(
+      harness: WindowedHarness,
+      fromOrdinal: number,
+      toOrdinal: number,
+    ): ChatLoadRangeRequest {
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal, toOrdinal });
+      const request = harness.rangeRequests.at(-1);
+      if (request === undefined) throw new Error("Expected a range request");
+      expect([request.fromOrdinal, request.toOrdinal]).toEqual([
+        fromOrdinal,
+        toOrdinal - 1,
+      ]);
+      return request;
+    }
+
+    /** The host's answer to `request`, read from `chat` as it then stood. */
+    function answer(
+      harness: WindowedHarness,
+      chat: SteeredChat,
+      request: ChatLoadRangeRequest,
+    ): void {
+      const range = served(chat, request.fromOrdinal, request.toOrdinal);
+      const frame = rangeFrame({
+        requestId: request.requestId,
+        epoch: 1,
+        fromOrdinal: range.fromOrdinal,
+        rowIds: range.rowIds,
+        messages: range.messages,
+      });
+      harness.callbacks().onRange({
+        ...frame,
+        range: { ...frame.range, rowContext: range.rowContext },
+      });
+    }
+
+    /** An index frame rewriting these rows, after appending any new ones. */
+    function rewrittenFrame(
+      chat: SteeredChat,
+      ordinals: readonly number[],
+      appended: readonly RowSkeletonEntry[],
+    ): IndexChangedFrame {
+      return indexChangedFrame({
+        epoch: 1,
+        rowCount: chat.rows.length,
+        indexRevision: 1,
+        changes: [
+          ...(appended.length === 0
+            ? []
+            : [{ type: "appended" as const, entries: [...appended] }]),
+          {
+            type: "updated",
+            entries: ordinals.map((ordinal) => ({
+              ordinal,
+              entry: { ...chat.entries[ordinal], bodyDigest: "rewritten" },
+            })),
+          },
+        ],
+      });
+    }
+
+    /** Rows holding a current body. */
+    function seatedRowIds(harness: WindowedHarness): readonly string[] {
+      return harness.handle.store
+        .getState()
+        .transcriptWindow.spans.flatMap((span) => span.rowIds);
+    }
+
+    /** Rows with a body on screen, current or awaiting its refetch. */
+    function drawnRowIds(harness: WindowedHarness): readonly string[] {
+      const { spans, staleSpans } =
+        harness.handle.store.getState().transcriptWindow;
+      return [...spans, ...staleSpans].flatMap((span) => span.rowIds);
+    }
+
+    function publishedMessage(
+      harness: WindowedHarness,
+      messageId: string,
+    ): OpenMessage | undefined {
+      return harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === messageId);
+    }
+
+    function rowIdsBetween(
+      chat: SteeredChat,
+      fromOrdinal: number,
+      toOrdinal: number,
+    ): string[] {
+      return chat.entries
+        .slice(fromOrdinal, toOrdinal + 1)
+        .map((entry) => entry.rowId);
+    }
+
+    function discardedRanges(
+      calls: ReadonlyArray<ReadonlyArray<unknown>>,
+    ): ReadonlyArray<ReadonlyArray<unknown>> {
+      return calls.filter((call) =>
+        String(call[0]).includes("discarded a range"),
+      );
+    }
+
+    it("seats an answer in flight when a joined row outside it is rewritten", () => {
+      const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+      const { chat, harness } = openSteeredTurn(36);
+      try {
+        const request = readRows(harness, 10, 14);
+        harness.callbacks().onIndexChanged(rewrittenFrame(chat, [38], []));
+        answer(harness, chat, request);
+
+        expect(seatedRowIds(harness)).toEqual(
+          expect.arrayContaining(rowIdsBetween(chat, 10, 13)),
+        );
+        expect(discardedRanges(warn.mock.calls)).toEqual([]);
+      } finally {
+        harness.handle.dispose();
+        warn.mockRestore();
+      }
+    });
+
+    it("seats that answer when the append snapshot precedes the delta", () => {
+      const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+      const { chat, harness } = openSteeredTurn(36);
+      try {
+        const request = readRows(harness, 10, 14);
+        // A message joins: the snapshot counts its row before the skeleton
+        // has it, and the delta that names it follows.
+        const grown = steeredChat(41, null);
+        harness.callbacks().onWindowedSnapshot(chatSnapshot(grown, 37, 0));
+        harness
+          .callbacks()
+          .onIndexChanged(rewrittenFrame(grown, [38], [grown.entries[40]]));
+        answer(harness, chat, request);
+
+        expect(seatedRowIds(harness)).toEqual(
+          expect.arrayContaining(rowIdsBetween(chat, 10, 13)),
+        );
+        expect(discardedRanges(warn.mock.calls)).toEqual([]);
+      } finally {
+        harness.handle.dispose();
+        warn.mockRestore();
+      }
+    });
+
+    it("draws the whole answer and asks again for only the joined row inside it", () => {
+      const { chat, harness } = openSteeredTurn(36);
+      try {
+        const request = readRows(harness, 10, 14);
+        harness.callbacks().onIndexChanged(rewrittenFrame(chat, [12], []));
+        answer(harness, chat, request);
+
+        expect(drawnRowIds(harness)).toEqual(
+          expect.arrayContaining(rowIdsBetween(chat, 10, 13)),
+        );
+        expect(publishedMessage(harness, joinedId(12))).toBeDefined();
+        expect(harness.rangeRequests).toHaveLength(2);
+        const again = harness.rangeRequests[1];
+        expect([again.fromOrdinal, again.toOrdinal]).toEqual([12, 12]);
+
+        answer(harness, steeredChat(40, joinedId(12)), again);
+
+        expect(seatedRowIds(harness)).toEqual(
+          expect.arrayContaining(rowIdsBetween(chat, 10, 13)),
+        );
+        expect(publishedMessage(harness, joinedId(12))).toMatchObject({
+          message: { content: EDITED_CONTENT },
+        });
+        expect(harness.rangeRequests).toHaveLength(2);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("keeps a newer body of the joined row that landed before the answer", () => {
+      const { chat, harness } = openSteeredTurn(36);
+      try {
+        const request = readRows(harness, 10, 14);
+        harness.callbacks().onIndexChanged(rewrittenFrame(chat, [12], []));
+        // A tail read after the edit: every slice of the turn carries the
+        // turn's joined messages, so it brings the newer body with it.
+        const edited = steeredChat(40, joinedId(12));
+        harness.callbacks().onWindowedSnapshot(chatSnapshot(edited, 36, 1));
+        answer(harness, chat, request);
+
+        expect(drawnRowIds(harness)).toEqual(
+          expect.arrayContaining(rowIdsBetween(chat, 10, 13)),
+        );
+        expect(publishedMessage(harness, joinedId(12))).toMatchObject({
+          message: { content: EDITED_CONTENT },
+        });
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("still catches up a slice whose write was dropped in the same frame", () => {
+      // No inline tail: nothing holds the turn, so the echoed write to row 11
+      // has nowhere to land.
+      const { chat, harness } = openSteeredTurn(40);
+      try {
+        // With nothing inline, the first request is for the tail rows.
+        const request = harness.rangeRequests[0];
+        expect([request.fromOrdinal, request.toOrdinal]).toEqual([20, 39]);
+
+        harness.callbacks().onIndexChanged(rewrittenFrame(chat, [21, 10], []));
+        answer(harness, chat, request);
+
+        // Drawn at once, and asked for again because the answer may predate
+        // the write that had nowhere to land.
+        expect(drawnRowIds(harness)).toEqual(
+          expect.arrayContaining(rowIdsBetween(chat, 20, 39)),
+        );
+        expect(harness.rangeRequests).toHaveLength(2);
+        const again = harness.rangeRequests[1];
+        expect(again.fromOrdinal).toBeLessThanOrEqual(21);
+        expect(again.toOrdinal).toBeGreaterThanOrEqual(21);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it("discards an answer covering a rewritten row of an earlier turn", () => {
+      const { chat, harness } = openSteeredTurn(36);
+      try {
+        const request = readRows(harness, 1, 3);
+
+        harness.callbacks().onIndexChanged(rewrittenFrame(chat, [1, 37], []));
+        answer(harness, chat, request);
+
+        expect(drawnRowIds(harness)).not.toContain(chat.entries[1].rowId);
+        expect(publishedMessage(harness, "earlier-reply")).toBeUndefined();
+        expect(harness.rangeRequests).toHaveLength(2);
+        const again = harness.rangeRequests[1];
+        expect(again.fromOrdinal).toBeLessThanOrEqual(1);
+        expect(again.toOrdinal).toBeGreaterThanOrEqual(1);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+  });
 
   it("a streaming echo does not supersede in-flight hydration", () => {
     const harness = createWindowedHarness();

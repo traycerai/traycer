@@ -31,11 +31,11 @@ import {
   applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
+  classifyRewrittenRows,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   holdsEveryRecordFrom,
   hydratedRecords,
-  isActiveTurnStreamingEcho,
   mapWindowMessages,
   rangeRecordsInstalled,
   planTranscriptHydration,
@@ -50,6 +50,7 @@ import {
   unhydratedRowCount,
   updateWindowMessage,
   TRANSCRIPT_WINDOW_MAX_BYTES,
+  type RewrittenRows,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -1148,61 +1149,96 @@ describe("the carried skeleton", () => {
   });
 });
 
-describe("isActiveTurnStreamingEcho", () => {
-  const turnId = "T";
-  const rowId = assistantRowId(turnId);
+describe("classifyRewrittenRows", () => {
+  // An earlier turn and its message, then the running turn split around a
+  // message that joined it, then a message past a row that has not arrived.
+  const rows = [
+    { rowId: "earlier-message", createdAt: 10, role: "user" },
+    { rowId: assistantRowId("earlier"), createdAt: 10, role: "assistant" },
+    {
+      rowId: `${assistantRowId("T")}:part:0`,
+      createdAt: 100,
+      role: "assistant",
+    },
+    { rowId: "joined-message", createdAt: 100, role: "user" },
+    {
+      rowId: `${assistantRowId("T")}:part:1`,
+      createdAt: 100,
+      role: "assistant",
+    },
+    undefined,
+    { rowId: "stranded-message", createdAt: 100, role: "user" },
+  ] as const;
 
-  it("is false when the frame carries a reindexed change", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry(rowId, 0) }],
-          },
-          { type: "reindexed" },
-        ],
-        turnId,
-      ),
-    ).toBe(false);
+  const window = rows.reduce<TranscriptWindow>(
+    (seeded, row, ordinal) =>
+      row === undefined
+        ? seeded
+        : applySkeletonChunk(seeded, {
+            epoch: 1,
+            fromOrdinal: ordinal,
+            entries: [{ ...skeletonEntry(row.rowId, ordinal), ...row }],
+            isFinal: false,
+          }),
+    applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 1,
+        rowCount: rows.length,
+        indexRevision: null,
+        tail: { fromOrdinal: rows.length, messages: [], events: [] },
+      },
+      null,
+      null,
+    ),
+  );
+
+  function classify(
+    ordinals: readonly number[],
+    activeTurnId: string | null,
+  ): RewrittenRows {
+    const entries = ordinals.map((ordinal) => {
+      const entry = window.skeleton[ordinal];
+      if (entry === undefined) throw new Error("expected an indexed row");
+      return { ordinal, entry };
+    });
+    return classifyRewrittenRows(
+      window,
+      [{ type: "updated", entries }],
+      activeTurnId,
+    );
+  }
+
+  it("tells a streamed slice, a joined message and any other row apart in one frame", () => {
+    expect(classify([1, 2, 3, 4], "T")).toEqual({
+      echoed: [2, 4],
+      joined: [3],
+      other: [1],
+    });
   });
 
-  it("is false when an updated entry names a row outside the active turn", () => {
-    // An event row id, not an assistant row of any turn.
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry("event-row-1", 0) }],
-          },
-        ],
-        turnId,
-      ),
-    ).toBe(false);
+  it("counts every row as other while no turn is active", () => {
+    expect(classify([2, 3, 4], null)).toEqual({
+      echoed: [],
+      joined: [],
+      other: [2, 3, 4],
+    });
   });
 
-  it("is false when the frame carries no updated change at all", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [{ type: "appended", entries: skeletonEntries(0, 1) }],
-        turnId,
-      ),
-    ).toBe(false);
+  it("does not join a message to the turn across a hole in the skeleton", () => {
+    expect(classify([6], "T")).toEqual({
+      echoed: [],
+      joined: [],
+      other: [6],
+    });
   });
 
-  it("is false when there is no active turn", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry(rowId, 0) }],
-          },
-        ],
-        null,
-      ),
-    ).toBe(false);
+  it("does not join another turn's message to the active turn", () => {
+    expect(classify([0], "T")).toEqual({
+      echoed: [],
+      joined: [],
+      other: [0],
+    });
   });
 });
 
@@ -1557,6 +1593,43 @@ describe("range response for a projected oversized split turn", () => {
     ).toEqual([
       { fromOrdinal: turnFrom + 2, toOrdinal: turnFrom + turnIds.length },
     ]);
+  });
+
+  it("stales only a rewritten joined message and keeps it drawn", () => {
+    const { window, slice, turnIds, turnFrom } = fixture();
+    const held = applyRangeResponse(window, slice, null, null);
+    expect(held.spans.flatMap((span) => span.rowIds)).toEqual(turnIds);
+    const steered = held.skeleton[turnFrom + 1];
+    if (steered === undefined) throw new Error("expected the steered row");
+
+    const updated = applyIndexChange(held, {
+      activeTurnId: "turn-1",
+      epoch: 1,
+      rowCount: window.rowCount,
+      indexRevision: 1,
+      changes: [
+        {
+          type: "updated",
+          entries: [
+            {
+              ordinal: turnFrom + 1,
+              entry: { ...steered, bodyDigest: "rewritten" },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(updated.spans.flatMap((span) => span.rowIds)).toEqual([
+      turnIds[0],
+      turnIds[2],
+    ]);
+    expect(updated.staleSpans.flatMap((span) => span.rowIds)).toEqual([
+      turnIds[1],
+    ]);
+    expect(
+      hydratedRecords(updated).messages.map((message) => message.messageId),
+    ).toContain("steered");
   });
 });
 
