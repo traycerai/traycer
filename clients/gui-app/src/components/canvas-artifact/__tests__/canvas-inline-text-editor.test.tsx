@@ -73,6 +73,8 @@ function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
         target={target}
         readText={readText}
         onClose={onClose}
+        detached={false}
+        onKeep={() => undefined}
         onSend={() => undefined}
         onSaved={onSaved}
       />

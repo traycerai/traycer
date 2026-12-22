@@ -614,7 +614,7 @@ describe("the editing stack over a real canvas document", () => {
     });
   });
 
-  describe("a text that was sent", () => {
+  describe("a text the person typed", () => {
     const NEXT = "b".repeat(64);
     const OTHER = "c".repeat(64);
     const savedAs = (sha256After: string): EpicEditArtboardResponse => ({
@@ -779,6 +779,88 @@ describe("the editing stack over a real canvas document", () => {
       await view.replaceBoard(NEXT);
       expect(texts()).toEqual(["Hello there"]);
       expect(screen.getByText(REFUSAL)).toBeDefined();
+    });
+
+    describe("typed, and not sent yet when the board is replaced", () => {
+      const typedAndReplaced = async (element: CanvasElement) => {
+        const view = mountEditing();
+        await loadPage(view.bridge);
+        const field = await openField(element);
+        fireEvent.change(field, { target: { value: "Typed text" } });
+        await view.replaceBoard(OTHER);
+        return { view, field };
+      };
+
+      it("stays with its text, and a field nobody typed in goes", async () => {
+        const { field } = await typedAndReplaced(headline());
+        expect(texts()).toEqual(["Typed text"]);
+        expect(field.isConnected).toBe(true);
+        expect(document.activeElement).toBe(field);
+        cleanup();
+
+        const { view } = await opened();
+        await view.replaceBoard(OTHER);
+        expect(texts()).toEqual([]);
+      });
+
+      it.each(["Enter", "click elsewhere"] as const)(
+        "is saved after %s, and stays until the board shows it",
+        async (how) => {
+          const { view, field } = await typedAndReplaced(headline());
+          await sends(field, "Typed text, and more", how);
+          expect(pendingSaves[0].variables.selection.element.tid).toBe(
+            "headline",
+          );
+
+          await settleSave(0, savedAs(NEXT));
+          expect(texts()).toEqual(["Typed text, and more"]);
+          await view.replaceBoard(NEXT);
+          expect(texts()).toEqual([]);
+        },
+      );
+
+      it.each([
+        ["an element without an id", paragraph, REFUSAL],
+        ["an element that is gone", headline, "This element is gone."],
+      ])("keeps the text and shows why %s cannot be saved", async (...row) => {
+        const [, element, detail] = row;
+        const view = mountEditing();
+        await loadPage(view.bridge);
+        const field = await openField(element());
+        const typed = `${field.value}!`;
+        fireEvent.change(field, { target: { value: typed } });
+        await view.replaceBoard(OTHER);
+        await sends(field, typed, "Enter");
+        await settleSave(0, { ok: false, reason: "refused", detail });
+
+        expect(screen.getByText(detail)).toBeDefined();
+        expect(texts()).toEqual([typed]);
+        expect(field.readOnly).toBe(false);
+      });
+
+      it("stays while an earlier text's board arrives", async () => {
+        const { view, field } = await opened();
+        await sends(field, "Hello there", "click elsewhere");
+        const second = await openField(paragraph());
+        fireEvent.change(second, { target: { value: "Plain MIXED text" } });
+        await settleSave(0, savedAs(NEXT));
+        await view.replaceBoard(NEXT);
+        expect(texts()).toEqual(["Plain MIXED text"]);
+        expect(document.activeElement).toBe(second);
+      });
+
+      it("goes on Escape, and without a save when the text is back as it was", async () => {
+        const { field } = await typedAndReplaced(headline());
+        fireEvent.keyDown(field, { code: "Escape" });
+        expect(texts()).toEqual([]);
+        cleanup();
+
+        const again = await typedAndReplaced(headline());
+        fireEvent.change(again.field, { target: { value: "Welcome home" } });
+        act(() => again.field.blur());
+        expect(texts()).toEqual([]);
+        expect(pendingSaves).toHaveLength(0);
+      });
     });
 
     it("gives the keyboard to the canvas when it goes with the keyboard in it", async () => {

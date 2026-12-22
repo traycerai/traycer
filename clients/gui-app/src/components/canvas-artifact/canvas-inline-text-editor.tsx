@@ -32,7 +32,11 @@ export function CanvasInlineTextEditor(props: {
   readonly target: CanvasRetypeTarget;
   readonly readText: () => Promise<string | null>;
   readonly onClose: () => void;
-  /** The text is being sent: the field now stays until the owner is told more. */
+  /** The field was opened on a selection or a board that is not there now. */
+  readonly detached: boolean;
+  /** The field holds a text the person would lose, so the owner keeps it. */
+  readonly onKeep: () => void;
+  /** The text is being sent. */
   readonly onSend: () => void;
   /** The text is in the file, whose revision is now `sha256After`. */
   readonly onSaved: (sha256After: string) => void;
@@ -41,7 +45,6 @@ export function CanvasInlineTextEditor(props: {
   const action = useCanvasEditAction(props.selection.artifactId);
   const input = useRef<HTMLTextAreaElement>(null);
   const [saved, setSaved] = useState(false);
-  const sent = useRef(false);
   const committing = useRef(false);
   const cancelled = useRef(false);
   const active = useRef(true);
@@ -64,9 +67,8 @@ export function CanvasInlineTextEditor(props: {
   }, []);
   const commit = async (): Promise<void> => {
     if (!isActive() || committing.current) return;
-    // A text sent before keeps its own element: the person may have picked
-    // another one since.
-    if (!sent.current && !canvasSelectionIsCurrent(props.selection)) {
+    // A kept text still belongs to the element it was typed for.
+    if (!props.detached && !canvasSelectionIsCurrent(props.selection)) {
       props.onClose();
       return;
     }
@@ -75,7 +77,6 @@ export function CanvasInlineTextEditor(props: {
       props.onClose();
       return;
     }
-    sent.current = true;
     props.onSend();
     committing.current = true;
     action.setMessage(null);
@@ -121,7 +122,10 @@ export function CanvasInlineTextEditor(props: {
       value={draft.value}
       readOnly={waiting}
       inputRef={input}
-      onChange={draft.change}
+      onChange={(value) => {
+        draft.change(value);
+        props.onKeep();
+      }}
       onBlur={() => {
         void commit();
       }}
