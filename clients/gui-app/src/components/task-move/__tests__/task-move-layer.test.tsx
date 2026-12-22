@@ -1,70 +1,59 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
-import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
-import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   baseMove,
   MOVE_ID,
   surroundingsOf,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
-import { warmChatSession } from "@/hooks/task-move/__tests__/warm-chat-session";
 
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
-  surroundings: null as TaskMoveSurroundings | null,
   toast: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
-  stopAgent: vi.fn(),
 }));
-
 vi.mock("sonner", () => ({
   toast: Object.assign(harness.toast, { error: vi.fn() }),
 }));
-
 vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/task-move/use-task-move-progress")
   >()),
   useTaskMove: () => harness.move,
-  useTaskMoveSurroundings: () => harness.surroundings,
+  useTaskMoveSurroundings: () => surroundingsOf({}),
 }));
-
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
 }));
-
 vi.mock("@/hooks/home-focus/use-focus-stop-agent-mutation", () => ({
-  useFocusStopAgent: () => ({ mutate: harness.stopAgent, isPending: false }),
-}));
-
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/chats/use-cloud-chat-queries")
-  >()),
-  useCloudChatViewerId: () => "user-me",
+  useFocusStopAgent: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 const { TaskMoveHiddenBar, TaskMoveLayer } =
   await import("../task-move-moving");
-const { routeNotificationForHost } =
-  await import("@/lib/notifications/payload");
 
+function tree(queryClient: QueryClient): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <div data-epic-shell-root="true" />
+      <TaskMoveHiddenBar epicId="task-1" />
+      <TaskMoveLayer epicId="task-1" />
+    </QueryClientProvider>
+  );
+}
 function moveIn(
   state: TaskMove["state"],
-  overrides: Partial<TaskMove>,
+  endReason: TaskMove["endReason"],
 ): TaskMove {
   return baseMove({
     state,
-    endReason: state === "cancelled" ? "cancelled" : null,
+    endReason,
     chats: [
       {
         chatId: "chat-1",
@@ -72,54 +61,23 @@ function moveIn(
         sourceHostId: "host-laptop",
       },
     ],
-    ...overrides,
   });
 }
-
-function tree(queryClient: QueryClient): ReactNode {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <div>
-        <div data-epic-shell-root="true" />
-        <TaskMoveHiddenBar epicId="task-1" />
-        <TaskMoveLayer epicId="task-1" />
-      </div>
-    </QueryClientProvider>
-  );
-}
-
-let queryClient: QueryClient;
-
-function mount(): () => void {
-  const view = render(tree(queryClient));
-  return () => view.rerender(tree(queryClient));
-}
-
 function startedHere(): void {
-  useTaskMoveDialogStore.getState().showStarted({
-    taskId: "task-1",
-    moveId: MOVE_ID,
-    teamName: "Acme",
-  });
-}
-
-function writesSent(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
-  return harness.taskMove.mock.calls
-    .map(([call]) => call)
-    .filter((call) => call.op === op);
+  useTaskMoveDialogStore
+    .getState()
+    .showStarted({ taskId: "task-1", moveId: MOVE_ID, teamName: "Acme" });
 }
 
 beforeEach(() => {
-  queryClient = new QueryClient();
+  vi.useRealTimers();
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
     true,
   );
   startedHere();
-  harness.surroundings = surroundingsOf({});
   harness.move = null;
-  harness.toast.mockClear();
-  harness.stopAgent.mockReset();
+  harness.toast.mockReset();
   harness.taskMove.mockReset();
   harness.taskMove.mockResolvedValue({
     kind: "move",
@@ -127,593 +85,48 @@ beforeEach(() => {
     startsAllowed: true,
   });
 });
-
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
 });
 
-describe("TaskMoveLayer", () => {
-  it("shows 'Moved to' once: a return to the task after Done shows nothing again", () => {
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
-
-    harness.move = moveIn("done", {});
-    rerender();
-    screen.getByRole("button", { name: "Done" }).click();
-    cleanup();
-
-    // The person comes back to the task: the layer mounts again.
-    mount();
+describe("task move progress layer", () => {
+  it("debounces the moving dialog, so a fast completed move never flashes it", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    const client = new QueryClient();
+    const view = render(tree(client));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(harness.toast).not.toHaveBeenCalled();
-  });
-
-  it("tells a cancel once, not again when the task is opened again", () => {
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    harness.move = moveIn("cancelled", {});
-    rerender();
+    harness.move = moveIn("done", "moved");
+    view.rerender(tree(client));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.toast).toHaveBeenCalledTimes(1);
-    cleanup();
-
-    mount();
-    expect(harness.toast).toHaveBeenCalledTimes(1);
-  });
-
-  it("blocks the task while a move runs, and shows a move found under way after the app reopened", () => {
-    useTaskMoveDialogStore.setState({ started: null });
-    harness.move = moveIn("preparing", {});
-    mount();
-    expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
-    const shell = document.querySelector("[data-epic-shell-root]");
-    expect(shell?.hasAttribute("inert")).toBe(true);
-  });
-
-  it.each(["done", "cancelled"] as const)(
-    "shows nothing and tells nothing for a move first read as %s",
-    (state) => {
-      useTaskMoveDialogStore.setState({ started: null });
-      harness.move = moveIn(state, {});
-      mount();
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(harness.toast).not.toHaveBeenCalled();
-    },
-  );
-
-  it("reads the moved task's lists again once when it is watched finishing, and nothing for another task", async () => {
-    const own = [
-      "host",
-      "host-a",
-      "epic.listChatRecords",
-      { epicId: "task-1" },
-    ];
-    const other = [
-      "host",
-      "host-a",
-      "epic.listChatRecords",
-      { epicId: "task-2" },
-    ];
-    queryClient.setQueryData(own, {});
-    queryClient.setQueryData(other, {});
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    harness.move = moveIn("done", {});
-    rerender();
-    await waitFor(() =>
-      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
-    );
-    expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
-    cleanup();
-
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-    // The remount's effects ran inside render: nothing was swapped or read.
-    mount();
-    expect(invalidate).not.toHaveBeenCalled();
-  });
-
-  it("toasts 'Moved to' instead of the final view when the move was hidden", () => {
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    useTaskMoveDialogStore.getState().setMoveHidden(MOVE_ID, true);
-    harness.move = moveIn("done", {});
-    rerender();
     expect(harness.toast).toHaveBeenCalledWith("Moved to Acme");
+  });
+
+  it("shows the moving dialog after the debounce for a slow move", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    render(tree(new QueryClient()));
+    await act(() => vi.advanceTimersByTimeAsync(249));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(
+      screen.getByRole("dialog", { name: "Moving to Acme…" }),
+    ).toBeTruthy();
   });
 
-  it.each([
-    ["cancelled", "Move cancelled. Everything is back as it was."],
-    [
-      "auto-cancelled",
-      "The move stopped because it could not finish. Everything is back as it was.",
-    ],
-    ["declined", "Acme declined the move. Nothing changed."],
-    ["expired", "The move request expired. Nothing changed."],
-  ] as const)("tells a move that ended as %s with one line", (reason, line) => {
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    harness.move = moveIn("cancelled", { endReason: reason });
-    rerender();
-    expect(harness.toast).toHaveBeenCalledWith(line);
-  });
-
-  it("hides the dialog into a bar that names the progress, and Show brings it back", async () => {
-    const user = userEvent.setup();
-    harness.move = moveIn("preparing", {});
-    mount();
-    await user.click(screen.getByRole("button", { name: "Hide" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(useTaskMoveDialogStore.getState().hiddenMoveIds.has(MOVE_ID)).toBe(
-      true,
-    );
-    expect(screen.getByTestId("task-move-hidden-bar").textContent).toContain(
-      "Moving to Acme · 0 of 1 agents",
-    );
-    await user.click(screen.getByRole("button", { name: "Show" }));
-    expect(screen.getByRole("dialog", { name: "Moving to Acme" })).toBeTruthy();
-  });
-
-  it("cancels with the move id and tells a refusal's sentence", async () => {
-    const user = userEvent.setup();
-    harness.taskMove.mockResolvedValue({
-      kind: "refused",
-      code: "CANCEL_NOT_ALLOWED",
-    });
-    harness.move = moveIn("preparing", {});
-    mount();
-    await user.click(screen.getByTestId("task-move-cancel"));
-    await waitFor(() =>
-      expect(harness.toast).toHaveBeenCalledWith(
-        "This move can't be cancelled now.",
-      ),
-    );
-    expect(writesSent("cancel")[0]).toEqual({
-      op: "cancel",
-      body: { taskId: "task-1", moveId: MOVE_ID },
-    });
-  });
-
-  it("offers Cancel only to those who may cancel, and never after the owner changed", () => {
-    harness.move = moveIn("preparing", {});
-    harness.surroundings = surroundingsOf({
-      viewer: { userId: "user-other", adminOfEnvironmentIds: new Set() },
-    });
-    mount();
-    expect(screen.queryByTestId("task-move-cancel")).toBeNull();
-    cleanup();
-
-    harness.surroundings = surroundingsOf({});
-    harness.move = moveIn("committed", {});
-    mount();
-    expect(screen.queryByTestId("task-move-cancel")).toBeNull();
-    expect(screen.getByText("Finishing the move")).toBeTruthy();
-  });
-
-  it("stops only an agent in a turn, on its own computer", async () => {
-    const user = userEvent.setup();
-    harness.surroundings = surroundingsOf({
-      busyChatIds: new Set(["chat-1"]),
-    });
-    harness.move = moveIn("preparing", {
-      chats: [
-        { chatId: "chat-1", state: "pending", sourceHostId: null },
-        { chatId: "chat-2", state: "pending", sourceHostId: null },
-      ],
-    });
-    mount();
-    const stops = screen.getAllByRole("button", { name: "Stop now" });
-    expect(stops).toHaveLength(1);
-    await user.click(stops[0]);
-    expect(harness.stopAgent).toHaveBeenCalledWith({
-      hostId: "host-laptop",
-      epicId: "task-1",
-      agentId: "chat-1",
-      cascade: false,
-    });
-  });
-
-  it.each([
-    ["Move it without code", "without-code"],
-    ["Try again", "retry"],
-  ] as const)(
-    "sends the folder problem answer '%s' with the folder's computer and path",
-    async (button, answer) => {
-      const user = userEvent.setup();
-      harness.move = moveIn("preparing", {
-        folders: [
-          {
-            sourceHostId: "host-laptop",
-            folderPath: "/code/checkout-api",
-            workspacePath: "/code/checkout-api",
-            repo: null,
-            branch: null,
-            bring: false,
-            state: "failed",
-          },
-        ],
-      });
-      mount();
-      await user.click(screen.getByRole("button", { name: button }));
-      await waitFor(() => expect(writesSent("problem")).toHaveLength(1));
-      expect(writesSent("problem")[0]).toEqual({
-        op: "problem",
-        body: {
-          taskId: "task-1",
-          moveId: MOVE_ID,
-          sourceHostId: "host-laptop",
-          folderPath: "/code/checkout-api",
-          answer,
-        },
-      });
-    },
-  );
-});
-
-describe("a move step that is taking long", () => {
-  afterEach(() => {
+  it("shows the hidden bar only after Hide and removes it while the modal is open", async () => {
     vi.useRealTimers();
-  });
-
-  it("names the agents still being saved after two minutes, and drops the line once they advance", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    harness.surroundings = surroundingsOf({
-      hostLabels: new Map([
-        ["host-box", "build-box-01"],
-        ["host-laptop", "MacBook Pro"],
-      ]),
-    });
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    expect(screen.queryByTestId("task-move-slow")).toBeNull();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
-    });
-    expect(screen.getByTestId("task-move-slow").textContent).toBe(
-      "Still saving “Find the p99 regression” from MacBook Pro. If that computer is off or offline, turn it on, or cancel.",
-    );
-
-    harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "copying", sourceHostId: null }],
-    });
-    rerender();
-    await waitFor(() =>
-      expect(screen.queryByTestId("task-move-slow")).toBeNull(),
-    );
-  });
-
-  it("says a long undo is taking longer than usual", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    harness.move = moveIn("rolling_back", {});
-    mount();
-    expect(screen.queryByTestId("task-move-slow")).toBeNull();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
-    });
-    expect(screen.getByTestId("task-move-slow").textContent).toBe(
-      "This is taking longer than usual. You can use your other tasks; this one opens again when it is done.",
-    );
-  });
-
-  it("says finishing is taking long once every agent is saved and the move is not done after two minutes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
-    });
-    mount();
-    expect(screen.queryByTestId("task-move-slow")).toBeNull();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
-    });
-    expect(screen.getByTestId("task-move-slow").textContent).toBe(
-      "Finishing is taking longer than usual. You can wait, or cancel the move.",
-    );
-  });
-
-  it("counts a slow finish from the last folder settling, and says nothing while a folder is being brought or waits for the person", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const folder = {
-      sourceHostId: "host-laptop",
-      folderPath: "/code/checkout-api",
-      workspacePath: "/code/checkout-api",
-      repo: null,
-      branch: null,
-      bring: false,
-    };
-    harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
-      folders: [{ ...folder, state: "packed" }],
-    });
-    const rerender = mount();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
-    });
-    expect(screen.queryByTestId("task-move-slow")).toBeNull();
-
-    harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
-      folders: [{ ...folder, state: "failed" }],
-    });
-    rerender();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
-    });
-    expect(screen.queryByTestId("task-move-slow")).toBeNull();
-
-    harness.move = moveIn("preparing", {
-      chats: [{ chatId: "chat-1", state: "copied", sourceHostId: null }],
-      folders: [{ ...folder, state: "skipped" }],
-    });
-    rerender();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(90 * 1000);
-    });
-    expect(screen.queryByTestId("task-move-slow")).toBeNull();
-
-    // The minute clock may show it up to a minute late.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(90 * 1000);
-    });
-    expect(screen.getByTestId("task-move-slow").textContent).toBe(
-      "Finishing is taking longer than usual. You can wait, or cancel the move.",
-    );
-  });
-
-  it("offers no cancel on a long finish once the move is committed", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    harness.move = moveIn("committed", {
-      chats: [{ chatId: "chat-1", state: "rekeyed", sourceHostId: null }],
-    });
-    mount();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
-    });
-    expect(screen.getByTestId("task-move-slow").textContent).toBe(
-      "Finishing is taking longer than usual.",
-    );
-  });
-});
-
-describe("connector threads a move paused", () => {
-  function finish(
-    to: TaskMove["to"],
-    pausedThreads: TaskMove["pausedThreads"],
-    viewerId: string,
-  ): void {
-    harness.surroundings = surroundingsOf({
-      agentTitles: new Map([
-        ["chat-1", "Find the p99 regression"],
-        ["chat-2", "Bisect deploys"],
-        ["chat-3", "Write the summary"],
-      ]),
-      viewer: { userId: viewerId, adminOfEnvironmentIds: new Set() },
-    });
-    harness.move = moveIn("preparing", { to });
-    const rerender = mount();
-    harness.move = moveIn("done", { to, pausedThreads });
-    rerender();
-  }
-
-  it("names each paused thread by its agent, joins agents of one service, and skips an agent the viewer cannot see", () => {
-    finish(
-      { kind: "team", environmentId: "env-acme" },
-      [
-        { chatId: "chat-1", provider: "slack" },
-        { chatId: "chat-2", provider: "slack" },
-        { chatId: "chat-hidden", provider: "slack" },
-        { chatId: "chat-3", provider: "jira" },
-        { chatId: "chat-2", provider: "unknown" },
-      ],
-      "user-me",
-    );
-    expect(
-      [...screen.getByTestId("task-move-paused").querySelectorAll("p")].map(
-        (line) => line.textContent,
-      ),
-    ).toEqual([
-      "The Slack threads for “Find the p99 regression” and “Bisect deploys” are paused. Acme has not connected that Slack workspace, or not that channel.",
-      "The Jira issue for “Write the summary” is paused. A Jira site connects to one owner at a time.",
-      "A connected thread for “Bisect deploys” is paused.",
-    ]);
-  });
-
-  it("tells the person who took the task that they have not connected the workspace", () => {
-    finish(
-      { kind: "personal", userId: "user-dana" },
-      [{ chatId: "chat-1", provider: "slack" }],
-      "user-dana",
-    );
-    expect(screen.getByTestId("task-move-paused").textContent).toBe(
-      "The Slack thread for “Find the p99 regression” is paused. You have not connected that Slack workspace, or not that channel.",
-    );
-  });
-
-  it("says nothing when the server names no paused thread", () => {
-    finish({ kind: "team", environmentId: "env-acme" }, [], "user-me");
-    expect(screen.getByRole("dialog", { name: "Moved to Acme" })).toBeTruthy();
-    expect(screen.queryByTestId("task-move-paused")).toBeNull();
-  });
-});
-
-describe("a request waiting on the task", () => {
-  const request = (): TaskMove =>
-    moveIn("requested", {
-      from: { kind: "team", environmentId: "env-acme" },
-      to: { kind: "personal", userId: "user-dana" },
-      targetHostId: null,
-      chats: [],
-      requestedByUserId: "user-me",
-      expiresAt: Date.UTC(2031, 2, 14, 9, 30),
-    });
-
-  it("shows its line without freezing, and a source Admin cancels it by its move id", async () => {
-    harness.move = request();
-    harness.surroundings = surroundingsOf({
-      toName: "Dana Whitfield",
-      names: new Map([
-        ["env-acme", "Acme Platform"],
-        ["user-dana", "Dana Whitfield"],
-      ]),
-      viewer: {
-        userId: "user-me",
-        adminOfEnvironmentIds: new Set(["env-acme"]),
-      },
-    });
+    harness.move = moveIn("preparing", null);
+    render(tree(new QueryClient()));
     const user = userEvent.setup();
-    mount();
-    expect(
-      (await screen.findByTestId("task-move-request-bar")).textContent,
-    ).toContain("Waiting for Dana Whitfield to accept. Expires ");
-    expect(screen.queryByTestId("task-move-layer")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Cancel request" }));
-    await waitFor(() =>
-      expect(writesSent("cancel").at(0)?.body).toEqual({
-        taskId: "task-1",
-        moveId: MOVE_ID,
-      }),
-    );
-  });
-
-  it("opens the request for the member asked", async () => {
-    harness.move = request();
-    harness.surroundings = surroundingsOf({
-      names: new Map([["env-acme", "Acme Platform"]]),
-      viewer: { userId: "user-dana", adminOfEnvironmentIds: new Set() },
-    });
-    const user = userEvent.setup();
-    mount();
-    await user.click(
-      await screen.findByRole("button", { name: "Open request" }),
-    );
-    expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual({
-      taskId: "task-1",
-      moveId: MOVE_ID,
-      taskTitle: null,
-      atOverview: false,
-    });
-  });
-});
-
-describe("a move first read after it ended", () => {
-  const own = ["host", "host-a", "epic.listChatRecords", { epicId: "task-1" }];
-
-  afterEach(() => {
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  });
-
-  it("reads the lists of a move first read as done by a window that did not watch it", async () => {
-    useTaskMoveDialogStore.setState({ started: null });
-    queryClient.setQueryData(own, {});
-    harness.move = moveIn("done", {});
-    mount();
-    await waitFor(() =>
-      expect(queryClient.getQueryState(own)?.isInvalidated).toBe(true),
-    );
+    await user.click(await screen.findByRole("button", { name: "Hide" }));
+    expect(screen.getByTestId("task-move-hidden-bar")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(harness.toast).not.toHaveBeenCalled();
-  });
-});
-
-describe("a moved agent opened later on its old computer", () => {
-  afterEach(() => {
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  });
-
-  it("moves a tab a notification from before the move reopened on the old computer, and ends its session there", () => {
-    const canvas = useEpicCanvasStore.getState();
-    const tabId = canvas.openEpicTab("task-1", "Task");
-    const oldTile = makeOpenableNodeRef({
-      id: "chat-1",
-      instanceId: "inst-old",
-      type: "chat",
-      name: "Find the p99 regression",
-      hostId: "host-laptop",
-    });
-    canvas.openTileInTab(tabId, oldTile);
-    const pane = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
-    if (pane?.kind !== "pane") throw new Error("expected one pane");
-    canvas.closeCanvasTab(tabId, pane.id, oldTile.instanceId);
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    harness.move = moveIn("done", {});
-    harness.surroundings = surroundingsOf({
-      agentHosts: new Map([["chat-1", "host-box"]]),
-    });
-    rerender();
-    warmChatSession("chat-1", "host-laptop");
-
-    act(() => {
-      routeNotificationForHost(
-        vi.fn(),
-        { kind: "chat", epicId: "task-1", chatId: "chat-1" },
-        1_000,
-        { originHostId: "host-laptop", effectiveHostId: "host-laptop" },
-      );
-    });
-
-    const state = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    if (state === undefined) throw new Error("expected the task's canvas");
-    expect(
-      collectPanes(state.root).flatMap((each) =>
-        each.tabInstanceIds.map((instanceId) => {
-          const tile = state.tilesByInstanceId[instanceId];
-          return `${tile?.id}@${tile?.hostId}`;
-        }),
-      ),
-    ).toEqual(["chat-1@host-box"]);
-    expect(
-      __getChatSessionRegistryForTests().peek(
-        "task-1",
-        "chat-1",
-        "host-laptop",
-      ),
-    ).toBeNull();
-  });
-
-  function chatTilesOf(tabId: string): ReadonlyArray<string> {
-    const state = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    if (state === undefined) throw new Error("expected the task's canvas");
-    return collectPanes(state.root).flatMap((each) =>
-      each.tabInstanceIds.map((instanceId) => {
-        const tile = state.tilesByInstanceId[instanceId];
-        return `${tile?.id}@${tile?.hostId}`;
-      }),
-    );
-  }
-
-  function openOn(tabId: string, hostId: string, instanceId: string): void {
-    useEpicCanvasStore.getState().openTileInTab(
-      tabId,
-      makeOpenableNodeRef({
-        id: "chat-1",
-        instanceId,
-        type: "chat",
-        name: "Find the p99 regression",
-        hostId,
-      }),
-    );
-  }
-
-  it("swaps a tile opened on a third computer after the move, also when the task's records change", () => {
-    const tabId = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
-    harness.move = moveIn("preparing", {});
-    const rerender = mount();
-    harness.move = moveIn("done", {});
-    harness.surroundings = surroundingsOf({
-      agentHosts: new Map([["chat-1", "host-box"]]),
-    });
-    rerender();
-    openOn(tabId, "host-mini", "inst-mini");
-    // Any record or title change rebuilds the task's surroundings.
-    harness.surroundings = surroundingsOf({
-      agentTitles: new Map([["chat-1", "Renamed"]]),
-      agentHosts: new Map([["chat-1", "host-box"]]),
-    });
-    rerender();
-    expect(chatTilesOf(tabId)).toEqual(["chat-1@host-box"]);
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });

@@ -6,7 +6,6 @@ import {
   taskMoveGetRequestSchema,
   taskMovePreviewRequestSchema,
   taskMovePreviewResponseSchema,
-  taskMoveProblemRequestSchema,
   taskMoveRefRequestSchema,
   taskMoveRefusalCodeSchema,
   taskMoveRequestRequestSchema,
@@ -38,10 +37,6 @@ export const taskMoveCallSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("request"),
     body: taskMoveRequestRequestSchema,
-  }),
-  z.strictObject({
-    op: z.literal("problem"),
-    body: taskMoveProblemRequestSchema,
   }),
 ]);
 

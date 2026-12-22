@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import type { TeamRole } from "@/components/settings/members/types";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,25 +14,44 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
-import { taskMoveRefusalSentence } from "@/lib/task-move/task-move-overview";
-import type { TaskMoveAcceptModel } from "@/lib/task-move/task-move-progress";
+import {
+  displayPersonName,
+  taskMoveRefusalSentence,
+} from "@/lib/task-move/task-move-overview";
 import {
   useTaskMoveDialogStore,
   type TaskMoveDialogTarget,
 } from "@/stores/task-move/task-move-dialog-store";
-import { LabelledControl, OverviewRow, Sub } from "./task-move-views";
+import { LabelledControl } from "./task-move-views";
 
-/**
- * A team's task moving to one of its members: the Admin picks the member and
- * asks; the member answers the request, then chooses their computer and
- * folders in the overview. Nothing freezes until the member accepts.
- */
-
-/** One member an Admin may ask, as the picker lists them. */
-interface TaskMoveMemberOption {
+/** One member an Admin may ask (display name and role only — never email). */
+export interface TaskMoveMemberOption {
   readonly userId: string;
   readonly label: string;
   readonly sub: string | null;
+  readonly isSelf: boolean;
+}
+
+function roleLabel(role: TeamRole): string {
+  switch (role) {
+    case "admin":
+      return "Admin";
+    case "editor":
+      return "Editor";
+    case "viewer":
+      return "Viewer";
+  }
+}
+
+function requestFooterNote(pickedMember: TaskMoveMemberOption | null): string {
+  if (pickedMember === null) return "Task stays editable until they accept.";
+  if (pickedMember.isSelf) return "Moves straight to your Personal review.";
+  return `Task stays editable until ${pickedMember.label} accepts.`;
+}
+
+function memberDisplayLabel(isSelf: boolean, safeName: string | null): string {
+  if (isSelf) return safeName !== null ? `You (${safeName})` : "You";
+  return safeName ?? "Team member";
 }
 
 export function TaskMoveRequestPickerView(props: {
@@ -47,13 +67,17 @@ export function TaskMoveRequestPickerView(props: {
   readonly onCancel: () => void;
   readonly onSend: () => void;
 }): ReactNode {
+  const pickedMember =
+    props.members?.find((member) => member.userId === props.picked) ?? null;
+  const footerNote = requestFooterNote(pickedMember);
+
   return (
     <>
       <DialogHeader>
         <DialogTitle>Move “{props.taskTitle}” to a person</DialogTitle>
         <DialogDescription>
-          Pick a member of {props.teamName}. They have 7 days to accept, then
-          choose their computer. Nothing changes until they accept.
+          They have 7 days to accept and pick their computer. {props.teamName}{" "}
+          loses access once moved.
         </DialogDescription>
       </DialogHeader>
       <div
@@ -100,17 +124,21 @@ export function TaskMoveRequestPickerView(props: {
                   label={member.label}
                   sub={member.sub}
                   testId="task-move-member"
-                  control={{ kind: "radio", value: member.userId }}
+                  control={{
+                    kind: "radio",
+                    value: member.userId,
+                    disabled: false,
+                  }}
                 />
               ))}
             </RadioGroup>
           </div>
         )}
-        <Sub>
-          Once it moves, {props.teamName} and everyone in it lose access.
-        </Sub>
       </div>
-      <DialogFooter>
+      <DialogFooter className="items-center">
+        <span className="flex-1 text-ui-xs text-muted-foreground">
+          {footerNote}
+        </span>
         <Button type="button" variant="ghost" onClick={props.onCancel}>
           Cancel
         </Button>
@@ -135,9 +163,8 @@ export function TaskMoveRequestPickerView(props: {
 }
 
 /**
- * "A person…": the Admin picks a member of the team that owns the task (or
- * themself) and sends the request. Asking themself opens the request for
- * them to accept straight away.
+ * "A person…": the Admin picks a member of the owning team (or themself) and
+ * sends the request. Asking themself skips directly to the merged Personal review.
  */
 export function TaskMoveRequestDialog(props: {
   readonly target: TaskMoveDialogTarget;
@@ -150,8 +177,6 @@ export function TaskMoveRequestDialog(props: {
   const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
   const list = useEnvironmentMembersList(target.environmentId, true);
   const [picked, setPicked] = useState<string | null>(null);
-  // A send to one person retried is one request, so it keeps its id; a send
-  // to another person is a new request and takes a new one.
   const lastSend = useRef<{
     readonly moveId: string;
     readonly recipient: string;
@@ -161,30 +186,30 @@ export function TaskMoveRequestDialog(props: {
       ? null
       : list.members
           .filter((member) => member.inviteState !== "pending")
-          .map((member): TaskMoveMemberOption => ({
-            userId: member.userId,
-            label:
-              member.userId === viewerId
-                ? "You"
-                : (member.displayName ?? member.email ?? "A member"),
-            sub: member.userId === viewerId ? null : member.email,
-          }))
-          .sort(
-            (a, b) =>
-              Number(b.userId === viewerId) - Number(a.userId === viewerId),
-          );
+          .map((member): TaskMoveMemberOption => {
+            const isSelf = member.userId === viewerId;
+            const safeName = displayPersonName(member.displayName);
+            const role = roleLabel(member.effectiveRole);
+            return {
+              userId: member.userId,
+              isSelf,
+              label: memberDisplayLabel(isSelf, safeName),
+              sub: isSelf
+                ? `${role} · Moves straight to your Personal review`
+                : role,
+            };
+          })
+          .sort((a, b) => Number(b.isSelf) - Number(a.isSelf));
+
   const send = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "request") return;
     if (answer.kind === "refused") {
       toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
       return;
     }
-    // A late answer closes only the opening it was sent from, not a picker
-    // opened since (each opening holds its own target object).
     if (useTaskMoveDialogStore.getState().requestTarget === target) {
       onClose();
     }
-    // The request the server holds names its recipient: say that one.
     const held = answer.move;
     const recipient =
       held?.to.kind === "personal" ? held.to.userId : call.body.recipientUserId;
@@ -201,6 +226,7 @@ export function TaskMoveRequestDialog(props: {
     }
     toast(`Asked ${name} to take over “${taskTitle}”.`);
   });
+
   return (
     <TaskMoveRequestPickerView
       taskTitle={taskTitle}
@@ -228,91 +254,48 @@ export function TaskMoveRequestDialog(props: {
   );
 }
 
-/**
- * The request as its member opens it: who asks, what accepting means, and
- * Accept (choose a computer) or Decline. `closedLine`: the
- * request is no longer open (declined, expired, cancelled, already
- * answered), said in one line with Close.
- */
-export function TaskMoveAcceptView(props: {
-  readonly model: TaskMoveAcceptModel | null;
+/** Checking or closed state for a `Team -> Person` request dialog. */
+export function TaskMoveRequestClosedView(props: {
   readonly closedLine: string | null;
-  readonly declining: boolean;
-  readonly onDecline: () => void;
-  readonly onChoose: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { model } = props;
-  if (props.closedLine !== null || model === null) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle>Move request</DialogTitle>
-          <DialogDescription data-testid="task-move-request-closed">
-            {props.closedLine ?? "Checking the request"}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button type="button" onClick={props.onClose}>
-            Close
-          </Button>
-        </DialogFooter>
-      </>
-    );
-  }
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{model.title}</DialogTitle>
-        <DialogDescription>{model.description}</DialogDescription>
+        <DialogTitle>Move request</DialogTitle>
+        <DialogDescription data-testid="task-move-request-closed">
+          {props.closedLine === null ? (
+            <span className="inline-flex items-center gap-2">
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+                tone="muted"
+              />
+              Checking the request
+            </span>
+          ) : (
+            props.closedLine
+          )}
+        </DialogDescription>
       </DialogHeader>
-      <div
-        className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
-        data-testid="task-move-accept"
-      >
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] rounded-md border">
-          {model.rows.map((row) => (
-            <OverviewRow key={row.label} label={row.label} action={null}>
-              <p>{row.value}</p>
-            </OverviewRow>
-          ))}
-        </div>
-        <Sub>{model.askedLine}</Sub>
-      </div>
       <DialogFooter>
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={props.declining}
-          onClick={props.onDecline}
-          data-testid="task-move-decline"
-        >
-          {props.declining ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-              tone="muted"
-            />
-          ) : null}
-          Decline
-        </Button>
-        <Button
-          type="button"
-          onClick={props.onChoose}
-          data-testid="task-move-choose"
-        >
-          Choose a computer
+        <Button type="button" onClick={props.onClose}>
+          Close
         </Button>
       </DialogFooter>
     </>
   );
 }
 
-/** The quiet line a waiting request shows above the task's tabs. */
+/** The `38.5px` line a waiting request shows above the task's tabs. */
 export function TaskMoveRequestBarView(props: {
   readonly line: string;
-  readonly action: { readonly label: string; readonly run: () => void } | null;
+  readonly action: {
+    readonly label: string;
+    readonly primary: boolean;
+    readonly run: () => void;
+  } | null;
   readonly pending: boolean;
 }): ReactNode {
   return (
@@ -327,8 +310,8 @@ export function TaskMoveRequestBarView(props: {
       {props.action === null ? null : (
         <Button
           type="button"
-          variant="ghost"
-          size="sm"
+          variant={props.action.primary ? "default" : "ghost"}
+          size={props.action.primary ? "xs" : "sm"}
           disabled={props.pending}
           onClick={props.action.run}
         >

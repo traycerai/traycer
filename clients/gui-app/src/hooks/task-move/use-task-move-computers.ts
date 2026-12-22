@@ -1,14 +1,10 @@
-import {
-  queryOptions,
-  useQueries,
-  type UseQueryResult,
-} from "@tanstack/react-query";
+import { queryOptions, useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
 import type { EpicMoveSourceFactsResponse } from "@traycer/protocol/host/epic/task-move";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
@@ -22,8 +18,7 @@ import type {
 } from "@/lib/task-move/task-move-overview";
 
 /**
- * A computer that has not answered by then is treated as switched off (a
- * source) or as holding none of the repos (a target).
+ * A computer that has not answered by then is treated as unreachable (`off`).
  */
 const ANSWER_TIMEOUT_MS = 10_000;
 
@@ -43,10 +38,6 @@ function withinTimeout<T>(work: Promise<T>): Promise<T | null> {
   });
 }
 
-/**
- * One ask of a computer: `off` when it does not answer in time, is out of
- * reach or answers with an error.
- */
 async function askSourceFacts(
   client: HostClient<HostRpcRegistry>,
   taskId: string,
@@ -67,16 +58,16 @@ async function askSourceFacts(
 }
 
 /**
- * What each of the person's computers that run the task's chats says about
- * them (`epic.move.sourceFacts`). A computer without the method is
- * `outdated`; one that does not answer twice is `off`; one that answers
- * twice with an error is `off` too: the person gets the same choices as for
- * a switched-off one. Read once per open dialog.
+ * Read-only local Git warnings and per-chat dependency facts (`epic.move.sourceFacts`)
+ * from each reachable source computer.
  */
 export function useTaskMoveSourceComputers(
   taskId: string,
   hostIds: ReadonlyArray<string>,
-): ReadonlyArray<SourceComputer> {
+): {
+  readonly sources: ReadonlyArray<SourceComputer>;
+  readonly isRefetching: boolean;
+} {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
   const labels = useHostLabels();
@@ -95,14 +86,16 @@ export function useTaskMoveSourceComputers(
           }
           const client = resolveNamedHostClient(binding, hostId);
           if (client === null) return { state: "off" };
-          // A computer that is on can miss one ask: it is asked twice.
           const first = await askSourceFacts(client, taskId);
           return first.state === "off" ? askSourceFacts(client, taskId) : first;
         },
       }),
     ),
   });
-  return hostIds.map((hostId, index): SourceComputer => {
+  const isRefetching = answers.some(
+    (answer) => answer.isFetching && answer.data !== undefined,
+  );
+  const sources = hostIds.map((hostId, index): SourceComputer => {
     const label = labels.get(hostId) ?? "your other computer";
     const answer = answers[index]?.data;
     if (answer === undefined) return { hostId, label, state: "checking" };
@@ -111,61 +104,18 @@ export function useTaskMoveSourceComputers(
     }
     return { hostId, label, state: answer.state };
   });
+  return { sources, isRefetching };
 }
 
 /**
- * The target team's computers, each physical one that is on with the repos
- * it already holds (`workspace.resolvePathsByRepoIdentifiers`). A sandbox
- * clones what it needs, and a computer that is off cannot be asked: neither
- * is.
+ * Destination computers and sandboxes. Never queries target clones and never
+ * contacts unreachable computers or suspended/stopped sandboxes.
  */
 export function useTaskMoveTargetComputers(
-  hosts: ReadonlyArray<EnvironmentHostRecordV11>,
-  repos: ReadonlyArray<string>,
+  hosts: ReadonlyArray<EnvironmentHostRecordV13>,
 ): ReadonlyArray<TargetComputer> {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();
-  const repoList = [...repos].sort().join("\n");
-  const answers = useQueries({
-    queries: hosts.map((host) =>
-      // `binding` is the session of the viewer the key already names.
-      // eslint-disable-next-line @tanstack/query/exhaustive-deps
-      queryOptions({
-        queryKey: taskMoveQueryKeys.targetClones(
-          viewerId,
-          host.hostId,
-          repoList,
-        ),
-        enabled:
-          host.reachable && host.kind !== "sandbox" && repoList.length > 0,
-        retry: false,
-        staleTime: 0,
-        queryFn: async (): Promise<ReadonlyMap<string, string>> => {
-          const client = resolveNamedHostClient(binding, host.hostId);
-          if (client === null) return new Map();
-          const answer = await withinTimeout(
-            client.request("workspace.resolvePathsByRepoIdentifiers", {
-              repoIdentifiers: repoList.split("\n").map((key) => {
-                const [owner = "", repo = ""] = key.split("/");
-                return { owner, repo };
-              }),
-            }),
-          );
-          // A computer that does not answer in time holds nothing as far as
-          // the overview knows: its folders ask instead of waiting.
-          if (answer === null) return new Map();
-          return new Map(
-            answer.mappings.map((mapping) => [
-              `${mapping.repoIdentifier.owner}/${mapping.repoIdentifier.repo}`,
-              mapping.workspacePath,
-            ]),
-          );
-        },
-      }),
-    ),
-  });
-  // Which providers each holds an account for: an agent whose provider has
-  // none there asks for a model on its next message.
   const accounts = useQueries({
     queries: hosts.map((host) =>
       // `binding` is the session of the viewer the key already names.
@@ -195,31 +145,17 @@ export function useTaskMoveTargetComputers(
     const sandbox = host.kind === "sandbox";
     return {
       hostId: host.hostId,
-      label: host.hostLabel ?? (sandbox ? "Team sandbox" : "Team computer"),
+      label: host.hostLabel ?? (sandbox ? "Sandbox" : "Computer"),
       sandbox,
       off: !host.reachable,
-      clonePaths: clonePathsOf(
-        sandbox || !host.reachable || repoList.length === 0,
-        answers[index],
-      ),
+      sandboxState: sandbox
+        ? (host.sandboxState ?? (host.reachable ? "awake" : "suspended"))
+        : null,
       providerIds: accounts[index]?.data ?? null,
     };
   });
 }
 
-/**
- * `null` while the read is out. A computer that could not say holds nothing
- * as far as the overview knows: its folders ask for a choice.
- */
-function clonePathsOf(
-  notAsked: boolean,
-  answer: UseQueryResult<ReadonlyMap<string, string>>,
-): ReadonlyMap<string, string> | null {
-  if (notAsked || answer.isError) return new Map();
-  return answer.data ?? null;
-}
-
-/** Each known computer's name, by host id. */
 function useHostLabels(): ReadonlyMap<string, string> {
   const entries = useHostDirectoryList().data;
   return useMemo(

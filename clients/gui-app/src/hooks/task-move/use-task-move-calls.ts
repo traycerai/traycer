@@ -169,7 +169,7 @@ export function useTaskMovePreviewQuery(
   );
 }
 
-/** Every call that changes a move: start, cancel, request, decline, problem. */
+/** Every call that changes a move: start, cancel, request, decline. */
 export type TaskMoveWriteCall = Exclude<
   TaskMoveCall,
   { readonly op: "get" | "preview" }
@@ -202,7 +202,6 @@ const WRITE_FAILURE_LINES: Readonly<Record<TaskMoveWriteCall["op"], string>> = {
   cancel: "Couldn't cancel. Try again.",
   request: "Couldn't send the request. Try again.",
   decline: "Couldn't decline. Try again.",
-  problem: "Couldn't send your answer. Try again.",
 };
 
 /**
@@ -224,8 +223,6 @@ export function useTaskMoveSendMutation(
       throw new Error(UNAVAILABLE);
     },
     onSuccess: (answer, call) => {
-      // The answer is the move as it stands: a read that fails after it
-      // leaves this, not nothing, for the moving view to show and poll from.
       if (answer.kind === "move") {
         queryClient.setQueryData(
           taskMoveQueryKeys.move(session.viewerId, call.body.taskId),

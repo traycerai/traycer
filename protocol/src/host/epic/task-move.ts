@@ -6,15 +6,19 @@ import { taskRepoIdentifierSchema } from "@traycer/protocol/host/epic/unary-sche
 /**
  * # The task move's host methods
  *
- * What the move overview asks each computer that holds the task's chats. It
- * is OPTIONAL (`degrade: unsupported`): the overview names a computer without
- * it, and its agents move from the copy the cloud last received.
+ * What the move review asks each reachable computer that holds the task's
+ * chats. It is OPTIONAL (`degrade: unsupported`): the review names an offline
+ * computer without it, and its agents move from the copy the cloud last
+ * received.
  *
- * Only what no other read answers rides here. A chat's tree link, kind,
- * visibility and owner come from the chat records; whether a target holds a
- * clone of a repo from `workspace.resolvePathsByRepoIdentifiers`; whether it
- * is a sandbox from the host inventory; its provider accounts from
- * `providers.list`.
+ * Answers strictly local, read-only diagnostics:
+ * - which local folders moving chats use on this computer, and whether any git
+ *   folder has uncommitted files or unpushed local commits (`--no-optional-locks`,
+ *   never touching the index or fetching remotes);
+ * - proven per-chat secret names (settled `provided` `request_secret` blocks)
+ *   and MCP tool servers observed on those chats, so the review can compare
+ *   them against the destination environment without dumping unreferenced
+ *   source secrets.
  */
 
 const idSchema = lazySchema(() => z.string().min(1).max(255));
@@ -30,61 +34,62 @@ export type EpicMoveSourceFactsRequest = z.infer<
 >;
 
 /**
- * One chat of the task this computer runs. `folderPaths`: the folders it works
- * in, each a `folderPath` of `folders`; empty when it uses none.
+ * An MCP server observed on a chat (via MCP tool calls or connector proposal
+ * blocks). `catalogueId` is set when matched to a built-in catalogue entry;
+ * `url` is set when observed for a custom HTTP MCP server (without query or
+ * credentials).
  */
-const epicMoveSourceChatSchema = lazySchema(() =>
+export const epicMoveSourceMcpServerSchema = lazySchema(() =>
+  z.object({
+    name: z.string().min(1).max(255),
+    catalogueId: z.string().min(1).max(128).nullable(),
+    url: z.string().min(1).max(2_048).nullable(),
+  }),
+);
+export type EpicMoveSourceMcpServer = z.infer<
+  typeof epicMoveSourceMcpServerSchema
+>;
+
+/**
+ * One chat of the task this computer runs.
+ * - `folderPaths`: the local directories it works in, each a `folderPath` of
+ *   `folders`; empty when folderless.
+ * - `requestedSecrets`: secret keys settled as `provided` on `request_secret`
+ *   cards in this chat (names only, never values).
+ * - `mcpServers`: MCP tool servers observed in this chat's history.
+ */
+export const epicMoveSourceChatSchema = lazySchema(() =>
   z.object({
     chatId: idSchema,
     folderPaths: z.array(pathSchema).max(64),
+    requestedSecrets: z.array(z.string().min(1).max(255)).max(128).default([]),
+    mcpServers: z.array(epicMoveSourceMcpServerSchema).max(128).default([]),
   }),
 );
+export type EpicMoveSourceChat = z.infer<typeof epicMoveSourceChatSchema>;
 
 /**
- * What a folder holds that its code package cannot carry, each named in the
- * overview. Packing refuses a folder with `unresolved-conflicts` or
- * `operation-in-progress` (a merge, rebase, cherry-pick or revert) until it
- * is finished; the rest stay behind: Git LFS files of unpushed commits,
- * changes inside submodules, stashes, and a sparse checkout's settings.
- * `not-checked`: counting its unpushed work failed or timed out, so its three
- * counts say nothing; it never reads as "nothing unpushed".
- */
-const epicMoveFolderLimitSchema = lazySchema(() =>
-  z.enum([
-    "lfs",
-    "submodules",
-    "stashes",
-    "sparse-checkout",
-    "operation-in-progress",
-    "unresolved-conflicts",
-    "not-checked",
-  ]),
-);
-export type EpicMoveFolderLimit = z.infer<typeof epicMoveFolderLimitSchema>;
-
-/**
- * One folder those chats use. `folderPath` is the directory an agent works
- * in on this computer (its worktree, or the workspace itself), the key the
- * move plan names it by; two worktrees of one workspace are two folders.
- * `workspacePath`: the workspace the task registered that it belongs to,
- * equal to `folderPath` when the agent works in the workspace itself. `repo`: the repo its remote names, `null`
- * when it has no remote (the person copies it or leaves it). `branch`: the
- * checked-out branch, `null` when detached.
+ * Read-only local Git warning facts for one directory a task chat works in on
+ * this computer (`folderPath`: its worktree or the workspace itself;
+ * `workspacePath`: the task workspace it belongs to).
  *
- * The three counts are the work no remote holds, which travels with the move
- * when the person ticks it: commits, edited files, new files (ignored files
- * never count).
+ * `isGitRepo`: false for a plain non-Git directory. `uncommittedFiles`: staged,
+ * unstaged, untracked and unmerged paths (ignored files excluded).
+ * `unpushedCommits`: local commits not reachable from any remote tracking ref
+ * (or ahead of upstream), capped for bounded runtime. `checkFailed`: true when
+ * the local probe failed or timed out, so the review never mistakes an
+ * unchecked folder for a clean one.
  */
-const epicMoveSourceFolderSchema = lazySchema(() =>
+export const epicMoveSourceFolderSchema = lazySchema(() =>
   z.object({
     folderPath: pathSchema,
     workspacePath: pathSchema,
     repo: taskRepoIdentifierSchema.nullable(),
     branch: z.string().min(1).max(255).nullable(),
+    isGitRepo: z.boolean(),
+    uncommittedFiles: countSchema,
     unpushedCommits: countSchema,
-    editedFiles: countSchema,
-    newFiles: countSchema,
-    limits: z.array(epicMoveFolderLimitSchema).max(7),
+    checkFailed: z.boolean(),
   }),
 );
 export type EpicMoveSourceFolder = z.infer<typeof epicMoveSourceFolderSchema>;

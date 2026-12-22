@@ -1,0 +1,189 @@
+import { useCallback, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { listConfigurationMcpServers } from "@traycer-clients/shared/environment/configuration-settings";
+import {
+  configurationRoleOf,
+  mayChangeConfiguration,
+  personalReadOnlyOnTeamComputer,
+} from "@/components/settings/environment/configuration-source";
+import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useConnectorServices } from "@/hooks/environment/use-connector-services";
+import {
+  environmentCloudQuery,
+  useEnvironmentCloudOwnRead,
+} from "@/hooks/environment/use-environment-cloud";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
+import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import type {
+  DestinationConnectorsRead,
+  DestinationSecretsRead,
+} from "@/lib/task-move/task-move-dependencies";
+import type { MoveDestinationAccess } from "@/lib/task-move/task-move-overview";
+
+export interface TaskMoveDestinationSetup {
+  readonly access: MoveDestinationAccess;
+  readonly secrets: DestinationSecretsRead;
+  readonly connectors: DestinationConnectorsRead;
+  readonly refresh: () => void;
+}
+
+/**
+ * Reads live destination secret names, connectors, and MCP servers for an
+ * authorized destination environment using the same cache keys as Settings, so
+ * changes made in Settings automatically reflect and clear setup items.
+ */
+export function useTaskMoveDestinationSetup(input: {
+  readonly environmentId: string | null;
+  readonly destinationKind: "team" | "personal";
+  readonly enabled: boolean;
+}): TaskMoveDestinationSetup {
+  const { environmentId, destinationKind, enabled } = input;
+  const queryClient = useQueryClient();
+  const viewerId = useCloudChatViewerId();
+  const envList = useEnvironmentListQuery(enabled);
+  const windowOwnership = useWindowHostOwnership();
+  const descriptor = envList.data?.environments.find((entry) =>
+    destinationKind === "personal"
+      ? entry.ownerKind === "user" &&
+        (environmentId === null || entry.environmentId === environmentId)
+      : entry.environmentId === environmentId &&
+        entry.ownerKind === "organization",
+  );
+  const resolvedEnvironmentId = descriptor?.environmentId ?? null;
+  const authorized = descriptor !== undefined;
+  const canRead = enabled && authorized && resolvedEnvironmentId !== null;
+  const transportReadOnly = personalReadOnlyOnTeamComputer(
+    destinationKind,
+    windowOwnership !== "not-team",
+  );
+  const role =
+    descriptor === undefined || envList.isError
+      ? null
+      : configurationRoleOf(descriptor);
+  const canEdit =
+    authorized &&
+    !envList.isError &&
+    mayChangeConfiguration(role) &&
+    !transportReadOnly;
+
+  const secretsQuery = useSecretsRead({
+    method: "environment.secrets.list",
+    params: { environmentId: resolvedEnvironmentId },
+    enabled: canRead,
+    poll: false,
+  });
+
+  const connectorServices = useConnectorServices(
+    canRead ? resolvedEnvironmentId : null,
+  );
+
+  const mcpServersQuery = useEnvironmentCloudOwnRead({
+    method: "environment.configuration.mcpServers.list",
+    params: { environmentId: resolvedEnvironmentId ?? "" },
+    read: async (cloud) =>
+      (await listConfigurationMcpServers(cloud, resolvedEnvironmentId ?? ""))
+        .servers,
+    enabled: canRead,
+    poll: false,
+  });
+
+  const secrets = useMemo<DestinationSecretsRead>(() => {
+    if (!enabled) return { status: "loading" };
+    if (envList.isPending) return { status: "loading" };
+    if (!authorized) return { status: "unauthorized" };
+    if (secretsQuery.data !== undefined) {
+      const names = new Set<string>();
+      for (const secret of secretsQuery.data.secrets) {
+        if (
+          secret.revoked ||
+          secret.state === "removed" ||
+          !isListedSecret(secret)
+        ) {
+          continue;
+        }
+        names.add(secret.name);
+        for (const variableName of secret.variables) {
+          names.add(variableName);
+        }
+      }
+      return { status: "ok", names };
+    }
+    if (secretsQuery.isError) return { status: "unavailable" };
+    return { status: "loading" };
+  }, [
+    authorized,
+    enabled,
+    envList.isPending,
+    secretsQuery.data,
+    secretsQuery.isError,
+  ]);
+
+  const connectors = useMemo<DestinationConnectorsRead>(() => {
+    if (!enabled) return { status: "loading" };
+    if (envList.isPending) return { status: "loading" };
+    if (!authorized || connectorServices.accessRefused) {
+      return { status: "unauthorized" };
+    }
+    if (connectorServices.data !== undefined) {
+      if (mcpServersQuery.data !== undefined || mcpServersQuery.isError) {
+        return {
+          status: "ok",
+          services: connectorServices.data.connectors,
+          servers: mcpServersQuery.data ?? [],
+        };
+      }
+      return { status: "loading" };
+    }
+    if (connectorServices.isError) {
+      if (mcpServersQuery.data !== undefined) {
+        return {
+          status: "ok",
+          services: [],
+          servers: mcpServersQuery.data,
+        };
+      }
+      return { status: "unavailable" };
+    }
+    return { status: "loading" };
+  }, [
+    authorized,
+    connectorServices.accessRefused,
+    connectorServices.data,
+    connectorServices.isError,
+    enabled,
+    envList.isPending,
+    mcpServersQuery.data,
+    mcpServersQuery.isError,
+  ]);
+
+  const refetchServices = connectorServices.refetch;
+  const refresh = useCallback(() => {
+    if (resolvedEnvironmentId === null) return;
+    void queryClient.invalidateQueries({
+      queryKey: environmentCloudQuery(
+        "environment.secrets.list",
+        { environmentId: resolvedEnvironmentId },
+        viewerId,
+        [],
+      ).queryKey,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: environmentCloudQuery(
+        "environment.configuration.mcpServers.list",
+        { environmentId: resolvedEnvironmentId },
+        viewerId,
+        [],
+      ).queryKey,
+    });
+    void refetchServices();
+  }, [queryClient, refetchServices, resolvedEnvironmentId, viewerId]);
+
+  return {
+    access: { canEdit, transportReadOnly },
+    secrets,
+    connectors,
+    refresh,
+  };
+}

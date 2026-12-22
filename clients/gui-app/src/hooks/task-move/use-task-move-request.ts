@@ -1,15 +1,14 @@
-import {
-  useCloudChatList,
-  useCloudChatViewerId,
-} from "@/hooks/chats/use-cloud-chat-queries";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import {
   useTaskMoveQuery,
   type TaskMoveRead,
 } from "@/hooks/task-move/use-task-move-calls";
-import { useHostClient } from "@/lib/host";
-import { taskMoveRequestRefusalSentence } from "@/lib/task-move/task-move-overview";
+import {
+  displayPersonName,
+  taskMoveRequestRefusalSentence,
+} from "@/lib/task-move/task-move-overview";
 import {
   readGaveUp,
   taskMoveEndedLine,
@@ -18,61 +17,49 @@ import type { TaskMoveAcceptTarget } from "@/stores/task-move/task-move-dialog-s
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 
 /**
- * The request as the server holds it, and what its view names: the team
- * that asks (`null` until both the request and the team's name are read),
- * the person's own environment, the agents that change owner.
+ * Verifies an open `Team -> Person` request for its recipient.
+ * `open` turns true as soon as the server confirms the open request, allowing
+ * `Decline` to be enabled immediately while Personal computers and preview load.
  */
 export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly open: boolean;
-  /** The request's move already runs, or ran, to this viewer: they started it. */
+  readonly checking: boolean;
   readonly startedByViewer: boolean;
   readonly closedLine: string | null;
   readonly teamName: string | null;
   readonly personalEnvironmentId: string | null;
-  readonly agentCount: number | null;
-  /** The Admin who asked, by name; `null` until a name is known. */
   readonly askedBy: string | null;
-  /** When the request lapses; `null` once the move is not a request. */
   readonly expiresAt: number | null;
 } {
   const viewerId = useCloudChatViewerId();
   const read = useTaskMoveQuery(target.taskId, true);
   const environments = useEnvironmentListQuery(true).data?.environments ?? [];
-  const client = useHostClient();
-  const chats = useCloudChatList({
-    client,
-    taskId: target.taskId,
-    enabled: true,
-  }).data?.chats;
   const move = requestMoveOf(read.data, target.moveId);
   const fromId = move?.from.kind === "team" ? move.from.environmentId : null;
   const team = environments.find(
     (environment) => environment.environmentId === fromId,
   );
-  // The member asked sits in the team that asks, so its list names the Admin.
   const members = useEnvironmentMembersList(fromId, fromId !== null).members;
   const startedByViewer = startedBy(move, viewerId);
   const closedLine = acceptClosedLine(read.data, move, viewerId, {
-    // A poll that failed after a read keeps the last answer.
     failed: readGaveUp(read),
     teamName: team?.label ?? null,
   });
   const personal = environments.find(
     (environment) => environment.kind === "personal",
   );
+  const open = move?.state === "requested" && closedLine === null;
   return {
-    open: move?.state === "requested" && closedLine === null,
+    open,
+    checking: !open && closedLine === null && !startedByViewer,
     startedByViewer,
     closedLine,
     teamName: team?.label ?? null,
     personalEnvironmentId: personal?.environmentId ?? null,
-    // Its own chats are the person's already and stay where they run.
-    agentCount: chats?.filter((chat) => !chat.isOwnedByViewer).length ?? null,
     ...askedOf(move, members),
   };
 }
 
-/** Who asked, by display name only, and when the request lapses. */
 function askedOf(
   move: TaskMove | null,
   members: ReadonlyArray<{
@@ -84,14 +71,12 @@ function askedOf(
   const asker = members.find(
     (member) => member.userId === move.requestedByUserId,
   );
-  const name = asker?.displayName ?? "";
   return {
-    askedBy: name.length > 0 ? name : null,
+    askedBy: displayPersonName(asker?.displayName),
     expiresAt: move.expiresAt,
   };
 }
 
-/** The request's move as the task's newest move answers it, or `null`. */
 function requestMoveOf(
   read: TaskMoveRead | undefined,
   moveId: string,
@@ -100,7 +85,6 @@ function requestMoveOf(
   return read.move?.moveId === moveId ? read.move : null;
 }
 
-/** A move to `viewerId` that left `requested` by their own accept. */
 function startedBy(move: TaskMove | null, viewerId: string): boolean {
   return (
     move !== null &&
@@ -112,10 +96,6 @@ function startedBy(move: TaskMove | null, viewerId: string): boolean {
   );
 }
 
-/**
- * Why the request cannot be answered here, or `null` while it waits for this
- * viewer. A request read after it ended says how it ended.
- */
 function acceptClosedLine(
   read: TaskMoveRead | undefined,
   move: TaskMove | null,

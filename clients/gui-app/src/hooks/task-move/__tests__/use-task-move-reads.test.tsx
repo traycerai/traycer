@@ -69,6 +69,7 @@ vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
 
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   getOpenEpicRegistry: () => ({
+    subscribe: () => () => undefined,
     peek: () =>
       harness.projectedTitles === null
         ? undefined
@@ -192,18 +193,32 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", async () => {
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: harness.directory }),
 }));
+vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
+  useTaskMoveDestinationSetup: () => ({
+    access: { canEdit: true, transportReadOnly: false },
+    secrets: { status: "ok", names: new Set() },
+    connectors: { status: "ok", services: [], servers: [] },
+    refresh: vi.fn(),
+  }),
+}));
 vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
   useTaskMoveSourceComputers: (
     _taskId: string,
     hostIds: ReadonlyArray<string>,
-  ): ReadonlyArray<SourceComputer> => {
+  ): {
+    readonly sources: ReadonlyArray<SourceComputer>;
+    readonly isRefetching: boolean;
+  } => {
     harness.asked = hostIds;
-    return hostIds.map((hostId) => ({
-      hostId,
-      label: "build-box-01",
-      state: "ok",
-      facts: { chats: [], folders: [] },
-    }));
+    return {
+      sources: hostIds.map((hostId) => ({
+        hostId,
+        label: "build-box-01",
+        state: "ok",
+        facts: { chats: [], folders: [] },
+      })),
+      isRefetching: false,
+    };
   },
   useTaskMoveTargetComputers: () => [],
 }));

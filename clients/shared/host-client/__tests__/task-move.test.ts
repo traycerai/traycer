@@ -3,7 +3,11 @@ import type {
   EnvironmentTransport,
   EnvironmentTransportAnswer,
 } from "../../environment/environment-cloud";
-import { taskMoveViaHttp, type TaskMoveCall } from "../task-move";
+import {
+  taskMoveCallSchema,
+  taskMoveViaHttp,
+  type TaskMoveCall,
+} from "../task-move";
 
 const BASE = "https://server.example.test";
 const MOVE_ID = "6f1c2b4e-8a3d-4c55-9b7e-2d1f0a9c8e71";
@@ -30,7 +34,6 @@ describe("taskMoveViaHttp", () => {
             state: "teleporting",
             endReason: null,
             chats: [{ chatId: "chat-1", state: "beamed", sourceHostId: null }],
-            folders: [],
             requestedByUserId: null,
             expiresAt: null,
             pausedThreads: [],
@@ -86,7 +89,20 @@ describe("taskMoveViaHttp", () => {
     expect(offline).toEqual({ kind: "unavailable" });
   });
 
-  it("reads the blocking reasons a preview now names as themselves, and one it does not know as unknown", async () => {
+  it("reads preview blocking reasons and binding impacts, and rejects unknown ops before transport", async () => {
+    expect(
+      taskMoveCallSchema.safeParse({
+        op: "problem",
+        body: {
+          taskId: "task-1",
+          moveId: MOVE_ID,
+          sourceHostId: "host-1",
+          folderPath: "/code/web",
+          answer: "without-code",
+        },
+      }).success,
+    ).toBe(false);
+
     const preview = await taskMoveViaHttp(
       BASE,
       "jwt",
@@ -103,9 +119,15 @@ describe("taskMoveViaHttp", () => {
           ],
           stayingChats: 0,
           attachmentBytes: 0,
-          repos: [],
-          foldersNotBrought: [],
-          reposNeededOnTarget: [],
+          bindingImpacts: [
+            {
+              chatId: "chat-1",
+              provider: "slack",
+              scopeLabel: "#alerts",
+              outcome: "may_pause",
+              canConnectToPrevent: true,
+            },
+          ],
         }),
       }),
       {
@@ -118,8 +140,6 @@ describe("taskMoveViaHttp", () => {
             privateChatIds: [],
             leaveChatIds: [],
             cloudCopyChatIds: [],
-            folders: [],
-            bringUnpushedWork: true,
           },
         },
       },
@@ -131,6 +151,15 @@ describe("taskMoveViaHttp", () => {
           { chatId: "chat-1", reason: "transfer-open" },
           { chatId: "chat-2", reason: "no-synced-copy" },
           { chatId: "chat-3", reason: "unknown" },
+        ],
+        bindingImpacts: [
+          {
+            chatId: "chat-1",
+            provider: "slack",
+            scopeLabel: "#alerts",
+            outcome: "may_pause",
+            canConnectToPrevent: true,
+          },
         ],
       }),
     });

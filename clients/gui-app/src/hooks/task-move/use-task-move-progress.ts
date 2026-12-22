@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { replaceMovedChatTabs } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -14,12 +15,13 @@ import {
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
 import { displayTitle } from "@/lib/display-title";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { releaseMovedChatSessions } from "@/lib/registries/chat-session-registry";
 import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useHostClient } from "@/lib/host";
-import { namesOf } from "@/lib/task-move/task-move-overview";
+import { displayPersonName, namesOf } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import {
   useTaskMoveDialogStore,
@@ -35,7 +37,6 @@ const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
 
 /**
  * The task's newest move, read every 2 seconds while it freezes the task.
- * The task's own `get` answers it, so a reopened app finds a move under way.
  * An owner or editor reads it; a viewer only when a notice says the task's
  * team asks them to take it.
  */
@@ -56,8 +57,7 @@ export function useTaskMove(taskId: string): TaskMove | null {
 }
 
 /**
- * The move freezing the task now, as its moving layer published it, or
- * `null`. Reads no move itself, so any task surface can ask.
+ * The move freezing the task now, as its moving layer published it, or `null`.
  */
 export function useTaskMoveFreeze(taskId: string): FrozenTaskMove | null {
   return useTaskMoveDialogStore(
@@ -65,7 +65,6 @@ export function useTaskMoveFreeze(taskId: string): FrozenTaskMove | null {
   );
 }
 
-/** Where the move goes, by name; the started move's team before it reads. */
 function toNameOf(
   move: TaskMove | null,
   names: ReadonlyMap<string, string>,
@@ -73,20 +72,16 @@ function toNameOf(
   viewerId: string,
 ): string {
   const to = move?.to ?? null;
-  if (to === null || to.kind === "unknown")
+  if (to === null || to.kind === "unknown") {
     return startedTeamName ?? "the team";
+  }
   if (to.kind === "personal") {
     if (to.userId === viewerId) return "Personal";
-    return names.get(to.userId) ?? "a teammate";
+    return displayPersonName(names.get(to.userId)) ?? "a teammate";
   }
   return names.get(to.environmentId) ?? startedTeamName ?? "the team";
 }
 
-/**
- * What the moving dialog names: the open task's agents and where they ran,
- * which of them is in a turn, computer, team and people names, and what the
- * viewer may do. Read inside the open task.
- */
 export function useTaskMoveSurroundings(
   taskId: string,
   move: TaskMove | null,
@@ -110,14 +105,22 @@ export function useTaskMoveSurroundings(
   return useMemo(() => {
     const names = namesOf(collaborators, environments ?? []);
     const chats = records.filter((record) => record.type === "chat");
+    const projected =
+      getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId ?? null;
+    const agentAppearances = new Map<string, ChatAppearance | null>();
+    for (const record of chats) {
+      agentAppearances.set(
+        record.id,
+        projected?.[record.id]?.appearance ?? null,
+      );
+    }
     return {
       toName: toNameOf(move, names, started?.teamName ?? null, viewerId),
-      // Named as the task's sidebar names them.
       agentTitles: new Map(
         chats.map((record) => [record.id, displayTitle(record.name, "chat")]),
       ),
+      agentAppearances,
       agentHosts: new Map(chats.map((record) => [record.id, record.hostId])),
-      // A turn holds the move; background work does not.
       busyChatIds: new Set(
         [...tiers].flatMap(([chatId, tier]) =>
           tier === "turn" ? [chatId] : [],
@@ -143,28 +146,17 @@ export function useTaskMoveSurroundings(
     move,
     records,
     started,
+    taskId,
     tiers,
     viewerId,
   ]);
 }
 
-/** Where a re-owned chat's open tabs belong: every tab elsewhere is swapped. */
 interface MovedChatPlace {
   readonly ownerHostId: string;
-  /** The record has not caught up: its sessions are not ended yet. */
   readonly behind: boolean;
 }
 
-/**
- * The chat's record (`records`: each chat's computer) names its computer, but
- * it may still name the source for a while after the move ends (until the
- * computers have told the cloud where the chat runs), or name nothing yet. A
- * record host equal to the chat's `sourceHostId` (the move's own answer), or
- * none, is therefore not caught up: the chat is on the move's target. A record
- * host that differs from the source is a later move and is followed. A
- * re-owned chat lives on exactly one computer, so a tab on any other computer
- * is swapped to it.
- */
 function movedChatPlaces(
   move: TaskMove,
   records: ReadonlyMap<string, string>,
@@ -185,13 +177,6 @@ function movedChatPlaces(
   return places;
 }
 
-/**
- * Whether an open tab of a chat `move` re-owned, in `epicId`'s task tabs,
- * still names another computer than its owner: one opened after the swap, from a
- * notification sent before the move, a reopened closed tab or a restored
- * layout. A boolean, so a selector over it changes only when such a tab
- * appears or goes.
- */
 export function movedChatTileOffTarget(
   state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
   epicId: string,
@@ -208,21 +193,15 @@ export function movedChatTileOffTarget(
         const tile = canvas.tilesByInstanceId[instanceId];
         if (tile?.type !== "chat") continue;
         const place = places.get(tile.id);
-        if (place !== undefined && tile.hostId !== place.ownerHostId)
+        if (place !== undefined && tile.hostId !== place.ownerHostId) {
           return true;
+        }
       }
     }
   }
   return false;
 }
 
-/**
- * Swaps the open tabs of every chat `move` re-owned, on whatever computer
- * they sit, onto the computer the chat's record names now, or the move's
- * target while the record has not caught up (not the target otherwise: the
- * chat may have continued elsewhere since), and ends their sessions on any
- * other computer once the record agrees. Answers whether any tab was swapped.
- */
 export function swapMovedTaskTabs(input: {
   readonly epicId: string;
   readonly move: TaskMove;

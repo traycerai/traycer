@@ -22,7 +22,6 @@ const MOVE = {
   state: "preparing",
   endReason: null,
   chats: [],
-  folders: [],
   requestedByUserId: null,
   expiresAt: null,
   pausedThreads: [],
@@ -34,9 +33,7 @@ const PREVIEW = {
   blockingChats: [],
   stayingChats: 0,
   attachmentBytes: 0,
-  repos: [],
-  foldersNotBrought: [],
-  reposNeededOnTarget: [],
+  bindingImpacts: [],
 };
 
 function answer(move: object) {
@@ -52,26 +49,63 @@ describe("task move host methods", () => {
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("epic.move.sourceFacts");
   });
 
-  it("carries a worktree folder with the workspace it belongs to, and one whose unpushed work could not be counted", () => {
+  it("carries per-chat proven dependencies and local read-only Git diagnostics", () => {
     const facts = epicMoveSourceFactsResponseSchema.parse({
-      chats: [],
+      chats: [
+        {
+          chatId: "chat-1",
+          folderPaths: ["/worktrees/web/fix-login"],
+          requestedSecrets: ["STRIPE_SECRET_KEY"],
+          mcpServers: [
+            { name: "Figma", catalogueId: "figma", url: null },
+            {
+              name: "Internal Docs",
+              catalogueId: null,
+              url: "https://mcp.acme.example/sse",
+            },
+          ],
+        },
+      ],
       folders: [
         {
           folderPath: "/worktrees/web/fix-login",
           workspacePath: "/code/web",
           repo: { owner: "acme", repo: "web" },
-          branch: "main",
+          branch: "fix-login",
+          isGitRepo: true,
+          uncommittedFiles: 3,
+          unpushedCommits: 1,
+          checkFailed: false,
+        },
+        {
+          folderPath: "/code/notes",
+          workspacePath: "/code/notes",
+          repo: null,
+          branch: null,
+          isGitRepo: false,
+          uncommittedFiles: 0,
           unpushedCommits: 0,
-          editedFiles: 0,
-          newFiles: 0,
-          limits: ["not-checked"],
+          checkFailed: true,
         },
       ],
     });
-    expect(facts.folders[0]).toMatchObject({
-      folderPath: "/worktrees/web/fix-login",
-      workspacePath: "/code/web",
-      limits: ["not-checked"],
+    expect(facts.chats[0]).toEqual({
+      chatId: "chat-1",
+      folderPaths: ["/worktrees/web/fix-login"],
+      requestedSecrets: ["STRIPE_SECRET_KEY"],
+      mcpServers: [
+        { name: "Figma", catalogueId: "figma", url: null },
+        {
+          name: "Internal Docs",
+          catalogueId: null,
+          url: "https://mcp.acme.example/sse",
+        },
+      ],
+    });
+    expect(facts.folders[1]).toMatchObject({
+      folderPath: "/code/notes",
+      isGitRepo: false,
+      checkFailed: true,
     });
   });
 });
@@ -86,23 +120,6 @@ describe("task move cloud routes", () => {
         privateChatIds: [],
         leaveChatIds: [],
         cloudCopyChatIds: [],
-        folders: [
-          {
-            sourceHostId: "host-1",
-            folderPath: "/worktrees/web/fix-login",
-            workspacePath: "/code/web",
-            repo: { owner: "acme", repo: "web" },
-            bring: true,
-          },
-          {
-            sourceHostId: "host-1",
-            folderPath: "/code/notes",
-            workspacePath: "/code/notes",
-            repo: null,
-            bring: false,
-          },
-        ],
-        bringUnpushedWork: true,
       },
     };
     expect(
@@ -113,24 +130,6 @@ describe("task move cloud routes", () => {
       taskMoveStartRequestSchema.safeParse({ ...start, moveId: "move-1" })
         .success,
     ).toBe(false);
-    // A folder must name the task's workspace it belongs to.
-    expect(
-      taskMoveStartRequestSchema.safeParse({
-        ...start,
-        moveId: MOVE_ID,
-        plan: {
-          ...start.plan,
-          folders: [
-            {
-              sourceHostId: "host-1",
-              folderPath: "/code/web",
-              repo: null,
-              bring: true,
-            },
-          ],
-        },
-      }).success,
-    ).toBe(false);
   });
 
   it("refuses a move request aimed at a team instead of a person", () => {
@@ -140,36 +139,6 @@ describe("task move cloud routes", () => {
         moveId: MOVE_ID,
         to: { kind: "team", environmentId: "env-2" },
       }).success,
-    ).toBe(false);
-  });
-
-  it("names each folder of a move by its workspace, repo and branch, and refuses one without them", () => {
-    const folder = {
-      sourceHostId: "host-1",
-      folderPath: "/worktrees/web/fix-login",
-      workspacePath: "/code/web",
-      repo: { owner: "acme", repo: "web" },
-      branch: null,
-      bring: false,
-      state: "pending",
-    };
-    expect(
-      taskMoveResponseSchema.parse(answer({ ...MOVE, folders: [folder] })).move
-        ?.folders,
-    ).toEqual([folder]);
-    expect(
-      taskMoveResponseSchema.safeParse(
-        answer({
-          ...MOVE,
-          folders: [
-            {
-              sourceHostId: "host-1",
-              folderPath: "/code/web",
-              state: "pending",
-            },
-          ],
-        }),
-      ).success,
     ).toBe(false);
   });
 
@@ -217,50 +186,79 @@ describe("task move cloud routes", () => {
     ).toBe(false);
   });
 
-  it("reads the folders a move does not bring and the repos a person's computer needs", () => {
+  it("reads binding impacts on preview leniently and defaults absent impacts to empty", () => {
+    const { bindingImpacts: _omitted, ...withoutImpacts } = PREVIEW;
+    expect(
+      taskMovePreviewResponseSchema.parse(withoutImpacts).bindingImpacts,
+    ).toEqual([]);
+
     const preview = taskMovePreviewResponseSchema.parse({
       ...PREVIEW,
-      foldersNotBrought: [
+      bindingImpacts: [
         {
-          sourceHostId: "host-1",
-          folderPath: "/code/notes",
-          reason: "no-remote-to-person",
+          chatId: "chat-1",
+          provider: "slack",
+          scopeLabel: "#checkout-alerts",
+          outcome: "may_pause",
+          canConnectToPrevent: true,
         },
         {
-          sourceHostId: "host-3",
-          folderPath: "/code/api",
-          reason: "no-common-owner",
+          chatId: "chat-2",
+          provider: "linear",
+          scopeLabel: "ENG",
+          outcome: "will_pause",
+          canConnectToPrevent: false,
         },
-        { sourceHostId: "host-2", folderPath: "/code/web", reason: "later" },
+        {
+          chatId: "chat-3",
+          provider: "future-chat",
+          scopeLabel: null,
+          outcome: "deferred",
+          canConnectToPrevent: false,
+        },
       ],
-      reposNeededOnTarget: [{ owner: "acme", repo: "web" }],
     });
-    expect(preview.foldersNotBrought.map((folder) => folder.reason)).toEqual([
-      "no-remote-to-person",
-      "no-common-owner",
-      "unknown",
-    ]);
-    expect(preview.reposNeededOnTarget).toEqual([
-      { owner: "acme", repo: "web" },
+    expect(preview.bindingImpacts).toEqual([
+      {
+        chatId: "chat-1",
+        provider: "slack",
+        scopeLabel: "#checkout-alerts",
+        outcome: "may_pause",
+        canConnectToPrevent: true,
+      },
+      {
+        chatId: "chat-2",
+        provider: "linear",
+        scopeLabel: "ENG",
+        outcome: "will_pause",
+        canConnectToPrevent: false,
+      },
+      {
+        chatId: "chat-3",
+        provider: "unknown",
+        scopeLabel: null,
+        outcome: "unknown",
+        canConnectToPrevent: false,
+      },
     ]);
   });
 
-  it("names the agents whose connector thread a move paused", () => {
+  it("names the agents whose connector binding or thread a move paused", () => {
     const read = taskMoveResponseSchema.parse(
       answer({
         ...MOVE,
         state: "done",
         endReason: "moved",
         pausedThreads: [
-          { chatId: "chat-1", provider: "slack" },
-          { chatId: "chat-2", provider: "jira" },
-          { chatId: "chat-3", provider: "linear" },
+          { chatId: "chat-1", provider: "slack", scopeLabel: "#alerts" },
+          { chatId: "chat-2", provider: "linear" },
+          { chatId: "chat-3", provider: "future-service" },
         ],
       }),
     );
     expect(read.move?.pausedThreads).toEqual([
-      { chatId: "chat-1", provider: "slack" },
-      { chatId: "chat-2", provider: "jira" },
+      { chatId: "chat-1", provider: "slack", scopeLabel: "#alerts" },
+      { chatId: "chat-2", provider: "linear" },
       { chatId: "chat-3", provider: "unknown" },
     ]);
   });

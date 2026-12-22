@@ -1,16 +1,16 @@
 ---
 title: "Move a Task"
-description: "Give a Task to a team, or from a team to one of its members: the new owner pays for it and its agents carry on on their computer."
-keywords: ['move', 'move a task', 'move to team', 'transfer', 'transfer ownership', 'change owner', 'take over', 'teams', 'personal', 'unpushed work']
+description: "Give a Task to a team, or from a team to one of its members: the new owner pays for it and its bots carry on on their computer."
+keywords: ['move', 'move a task', 'move to team', 'transfer', 'transfer ownership', 'change owner', 'take over', 'teams', 'personal', 'setup']
 ---
 
-Moving a Task changes who owns it. The Task keeps its agents, their history, its artifacts and its comments, and its agents carry on from where they are on a computer of the new owner.
+Moving a Task changes who owns it. The Task keeps its bots, their conversation history, its artifacts, and its comments. Local folders stay untouched on the original computer—moving never packages code or wakes a suspended or stopped sandbox.
 
 Moving is not the same as [sharing](/panels/sharing). Sharing a Task with a team lets the team work in it while you keep owning it. Moving it makes the team the owner:
 
 - The team pays for the Task from the moment the move completes.
-- Everyone in the team can read it.
-- People who are not in the team, such as people you invited directly or other teams, lose access when the move completes. The overview lists them before you move.
+- Everyone in the team can read moved chats.
+- People outside the team—such as people you invited directly or other teams—lose access when the move completes, and any share link stops working. The review lists who loses access before you move.
 - A move cannot be undone. Only an Admin of the team can move the Task out again.
 
 ## Who Can Move What
@@ -26,7 +26,7 @@ A move is refused while:
 - A co-owner of the Task is not in the team. Add them to the team or remove them as owner first.
 - The team has no paid plan. See [Pricing](/account/pricing).
 - The Task is still saving to Traycer cloud. Try again in a moment.
-- The Task has more than 1,000 agents. A Task this large can't be moved yet.
+- The Task has more than 1,000 chats. A Task this large can't be moved yet.
 
 ## Start a Move
 
@@ -36,102 +36,60 @@ Start from any of these:
 - **Task menu.** On the home page, right-click the Task under **Current tasks** or in **History** (on a phone, tap its **⋯** in History), choose **Move to…**, then the team.
 - **A Task that runs on a team's computers.** If you own a Task that already runs on a team's computers, its team row in the Sharing panel reads "You still own this task." Click **Make it _team_'s task**.
 
-Traycer checks the Task first, then opens the overview.
+Traycer checks the Task and opens the review.
 
-## The Overview
+## The Review
 
-The overview shows what the move does before anything changes:
+Everything you need to decide fits on one review screen before anything changes:
 
-- **Goes to**: the team, and the computer the agents will run on. Click **Change** to pick another of the team's computers. A computer that is off can be picked when no folder comes along; its agents arrive when it is next on.
-- **Comes along**: the agents and their folders. Click **Change** to see where each folder goes.
-- **Bring my unpushed work**: see [Unpushed Work](#unpushed-work).
-- **Stays with you**: your private agents, and any agent you chose to leave behind. A left-behind agent stays yours and private: the team never sees it.
-- **Loses access**: the people and teams that lose access when the move completes.
-- **Stays behind**: unpushed work that can't come along, such as stashes or Git LFS files.
+- **Computer**: pick which computer or sandbox in the destination receives the moved bots. You can choose an offline computer or a suspended or stopped sandbox freely—moving does not wake it. Bots arrive on a computer when it is next online and wake a sandbox only when you send a message.
+- **Access**: who loses access, whether a share link will stop working, who can read moved chats, and who can move the Task out later.
+- **Local Git**: shown when a moving bot's local folder has uncommitted files or unpushed commits, or when a source computer could not be checked. Local folders never travel with a move; commit and push first if you want that code available elsewhere, then click **Check again**, or move anyway.
+- **Bots**: how many bots and worker chats move. If a Personal bot is on an offline computer, choose **Move last synced copy** or **Leave with me** (kept private on that computer). When moving out of a team, bots on offline computers move from their last synced copy automatically.
+- **Private**: your private bots stay with you unless you click **Share some** and tick the ones you want to move. A private sub-bot under a shared bot moves with its parent and becomes visible to the destination team; the review warns you before you move. Other people's private bots stay with them.
+- **Setup**: a read-only check comparing the secrets, MCP connectors, and external channel or trigger bindings your moving bots use against the destination environment. Click **Details** to inspect each item without leaving the review.
 
-All agents that move go to one computer of the team. A sandbox uses team credits while it is awake.
+### Integrations & Secrets Check
 
-Moving between two teams brings the agents and their history, but not their code.
+The **Integrations & secrets** view is read-only so cancelling a move never leaves unexpected changes behind:
 
-If a folder could not be checked for unpushed work, the overview says so. Check again before you move.
-
-Some agents may not have an account for their provider on the team's computer. The overview names them: they ask for a model on their next message.
-
-### Your Choice
-
-A **Your choice** row is a question only you can answer. The footer counts the questions left, and the move button stays off until you answer them all.
-
-- **An agent on a computer that is off.** Choose **Move its last synced copy**, or **Leave it with me** to keep it on that computer as your own agent, private to you. Work the agent did after its last sync stays on that computer. An agent that moves from its last synced copy comes without its folder.
-- **A folder that is not on GitHub.** Choose **Copy it to _team computer_**, where everyone in the team can read it, or **Leave it on _your computer_**. If you leave it, its agents move without the folder. A copied folder lands as a new folder on that computer. Ignored files, nested repositories, empty folders and files your computer can't read stay behind.
-- **A repository the team's computer does not have.** Choose the team's sandbox, which clones the repository and uses team credits while awake, or **Move its agents without code**. You can also add the repository to that computer and check again.
-- **A folder with a merge, rebase or conflict that is not finished.** Choose **Move its agents without code**, or finish it on your computer and check again.
-
-A repository the team's GitHub connection does not include is not a question: its agents move without its code, and the overview says so.
-
-### Private Agents
-
-Your private agents stay with you unless you pick them. Click **Share some** next to **Stays with you** and tick the agents that should move. A ticked agent moves, and everyone in the team can read it.
-
-An agent moves together with all its sub-agents. A private sub-agent of a shared agent comes along too, and the team can read it.
-
-Other people's private agents stay with them.
+- **Secrets** are matched by name only—values are never copied between environments. On a sandbox target, missing secrets can be added in the destination's **Settings › Secrets** after moving. On a physical computer target, verify credentials directly on that computer.
+- **MCP connectors** show which tools are already connected in the destination and which to connect after moving.
+- **External triggers and channels**:
+  - A **Slack** channel binding can stay active if the destination already connects the same Slack workspace and channel. When connecting Slack beforehand would prevent a pause and you can edit the destination's settings, **Open Connectors ↗** takes you straight to the destination's Connectors page and returns you to the review with your choices kept.
+  - Triggers for other services (such as Linear or Jira) pause when a Task changes owner and can be recreated in **Bot Settings** after the move.
 
 ### When a Move Can't Start
 
-The overview tells you what to fix:
+The review tells you what to fix before moving:
 
-- **An agent's history is too large to move.** Delete the agent or make it private, then move.
-- **None of the team's computers is on.** Turn one on, or pick one that is off when no folder comes along.
-- **An agent has never been synced.** Turn its computer on, or leave the agent with you.
-- **An agent hasn't finished syncing from its computer.** Keep that computer on, then try again.
-- **The team already has one of these agents.** The move can't start.
-- **An agent already runs on the computer you picked.** Pick another computer.
+- **A bot's history is too large to move.** Delete it or make it private, then move.
+- **The destination has no computers or sandboxes yet.** Add a computer or sandbox to the destination environment, then move.
+- **A bot has never been synced.** Turn its computer on, or leave it with you.
+- **A bot hasn't finished syncing from its computer.** Keep that computer on, then try again.
+- **The destination already has one of these bots.** The move can't start.
+- **A bot already runs on the computer you picked.** Pick another computer.
 - **The Task already has a move or a request in progress.** Cancel it first, or wait for it to end.
-
-## Unpushed Work
-
-Only repositories on GitHub travel as repositories. Any other folder moves without its code, unless you copy it to a team computer (see [Your Choice](#your-choice)).
-
-**Bring my unpushed work** is on by default. It brings, for each folder that comes along:
-
-- commits you have not pushed
-- edited and new files
-- local branches
-
-Files your repository ignores are not brought.
-
-Each agent goes back on the branch it was on. If the team's computer already uses that branch name for other work, the branch gets a new name.
-
-Turn it off to leave your unpushed work on your computer. A folder you copy comes whole, with all its history, whatever this setting. What does not come along is listed in [What Does Not Move](#what-does-not-move).
 
 ## While the Task Moves
 
-The Task is read-only until the move is done. You can use your other Tasks.
+The Task is read-only until the move is done. You can keep working in your other Tasks.
 
-The move dialog shows each agent:
+- A bot that is mid-turn finishes its turn first, or you can click **Stop now** to stop it.
+- Click **Hide** to work elsewhere in the app. A slim bar above the Task's tabs shows progress; click **Show** to bring the dialog back.
+- Until ownership changes, **Cancel move** puts everything back as it was. Once the dialog reads **Finishing the move**, it can no longer be cancelled.
 
-- **Waiting**
-- **Finishing its turn**: an agent that is working finishes its turn first. Click **Stop now** to stop it.
-- **Moving**
-- **Ready**: saved in Traycer cloud, waiting for the rest.
-- **Moved**
+## After the Move
 
-Click **Hide** to work in the rest of the app. A bar above the Task's tabs keeps showing the progress; click **Show** to open the dialog again.
+When the move finishes, Traycer swaps your open tabs to the destination computer and shows a **Moved to _destination_** confirmation.
 
-Until the last step, **Cancel move** puts everything back as it was. Nothing is put into your repositories before the move is done. The person who started the move or an Admin of the team that owns the Task can cancel. Once the dialog reads **Finishing the move**, the move can no longer be cancelled.
-
-## When It Is Done
-
-The dialog reads **Moved to _team_**.
-
-- The team owns the Task and pays for it from now on.
-- Open tabs of moved agents switch to the team's computer.
-- The Task appears for everyone in the team.
-- The move is done once everything is safely in Traycer cloud. The agents then arrive on the team's computer, at once if it is on and when it is next on if not. Each agent opens as soon as it has arrived. Until then you can read it, but it can't take a message.
-- Each folder is set up in its repository on that computer after the move. An agent whose folder is not set up yet works without it, and gets it as soon as it is. If a folder can't be set up, the computer keeps trying.
-- Your computer removes its old copies of the moved agents after 7 days, or sooner if an agent moves back to it. A computer that was off during the move does the same once it is on again. There is nothing for you to do.
-- You can move a Task back to a computer it came from at any time.
-- A Slack thread linked to a moved agent carries on if the new owner has connected the same Slack workspace and channel. Otherwise it is paused. A Jira issue is always paused, because a Jira site connects to one owner at a time. The dialog names the agents whose thread or issue is paused.
+- **Local folders**: moved bots start without local folders on the destination computer. Pick a folder or repository from the bot's header when you are ready.
+- **Post-move setup strip**: if moving bots still need destination secrets, MCP connectors, or paused triggers re-enabled, a dismissible strip appears at the top of the Task—even if you hid the move or reopen the Task later. Click **Review setup** to jump directly to:
+  - **Open Secrets ↗** for missing sandbox secrets (or ask a team Admin or Editor if you have a Viewer seat).
+  - **Open bot** to verify local environment credentials on a physical computer.
+  - **Open Connectors ↗** for missing MCP tool connections.
+  - **Open bot settings** to reconnect or recreate paused triggers and channels.
+- Items clear automatically from the strip as you configure them, or you can dismiss the strip at any time.
 
 ## Move a Task Out of a Team
 
@@ -139,47 +97,35 @@ An Admin of the team that owns a Task can give it to one of the team's members, 
 
 <Steps>
   <Step title="Send a request">
-    Open the Task's menu, choose **Move to…**, then **A person…**. Pick the member and click **Send request**.
+    Open the Task's menu, choose **Move to…**, then **A person…**. Pick the member and click **Send request**. Requesting yourself opens your Personal review right away.
   </Step>
-  <Step title="The member answers">
-    The member gets a notification asking them to take over the Task. They have 7 days to accept. Nothing changes until they accept.
+  <Step title="The member reviews and decides">
+    The member receives a notification and sees a bar at the top of the Task while the request is open. The Task stays editable until accepted, and the request expires after 7 days.
   </Step>
-  <Step title="The member picks a computer">
-    To accept, the member clicks **Choose a computer**, picks one of their own computers and answers the overview. From then on it is a move like any other.
+  <Step title="Accept or decline">
+    Opening the request shows one **Take over** screen where the member can **Decline** immediately, or pick their Personal computer, review any setup items, and click **Accept and move**.
   </Step>
 </Steps>
 
-While the request waits, the Task shows "Waiting for _name_ to accept the move". An Admin of the team can click **Cancel request**. The member can **Decline**. Cancel the request before you ask someone else.
-
-When the move completes, the member owns the Task and pays for it. The team and everyone in it lose access.
+While the request waits, an Admin of the team can click **Cancel request** before asking someone else. When the move completes, the member owns the Task and pays for it, and the team loses access.
 
 ## What Does Not Move
 
-- **The provider's own session.** An agent starts a new session with its provider on its next message.
+- **Local folders and uncommitted Git changes.** Folders stay on the original computer.
+- **Environment secrets, OAuth grants, and connector credentials.** Re-add or connect them in the destination's Settings.
+- **The provider's own session.** A bot starts a new session with its provider on its next message.
 - **File-edit undo history.** Turns made before the move can't be undone after it. See [Undo a turn](/panels/agents/undo-a-turn).
-- **Git LFS files of unpushed commits.**
-- **Unpushed work inside submodules.**
-- **Stashes and tags.**
-- **A merge or rebase that is not finished.**
-- **Sparse checkout settings.**
-- **Empty folders.**
-- **An agent whose history is too large to move.** A shared one blocks the move; a private one can't be ticked.
-
-In a repository, line endings follow the team computer's settings. A copied folder keeps its files exactly.
+- **A bot whose history is too large to move.** A shared one blocks the move; a private one can't be ticked.
 
 ## If Something Goes Wrong
 
 <AccordionGroup>
-  <Accordion title="A folder could not be brought">
-    The move dialog says the folder could not be brought to the team's computer. Click **Try again**, or **Move it without code** to move its agents without the folder. If the team's computer does not have the commit an agent was on, you are asked to move without the code or cancel the move.
-  </Accordion>
-
-  <Accordion title="An agent has not arrived yet">
-    The move is done, but the agent still shows that it is catching up on the team's computer. Turn that computer on and keep Traycer open. The agent opens as soon as it has arrived.
+  <Accordion title="A bot has not arrived yet">
+    The move is done, but the bot is still catching up on the destination computer. Turn that computer on and keep Traycer open, or send a message if the destination is a suspended sandbox.
   </Accordion>
 
   <Accordion title="The move cancelled itself">
-    A move that makes no progress for 24 hours stops and puts everything back as it was. The move dialog says "The move stopped because it could not finish. Everything is back as it was." Start the move again when the computers involved are on.
+    A move that makes no progress for 24 hours stops and puts everything back as it was. Start the move again when the computers involved are available.
   </Accordion>
 </AccordionGroup>
 

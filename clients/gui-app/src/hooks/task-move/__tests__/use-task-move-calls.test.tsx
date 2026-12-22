@@ -216,8 +216,6 @@ describe("useTaskMoveSendMutation", () => {
             privateChatIds: [],
             leaveChatIds: [],
             cloudCopyChatIds: [],
-            folders: [],
-            bringUnpushedWork: false,
           },
         },
       });

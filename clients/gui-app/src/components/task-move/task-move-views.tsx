@@ -1,16 +1,18 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-  type Ref,
-} from "react";
-import { ChevronRight } from "lucide-react";
+  ChevronDown,
+  ChevronRight,
+  GitBranch,
+  Laptop,
+  LockKeyhole,
+  Plug,
+  Server,
+} from "lucide-react";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   DialogContent,
   DialogDescription,
@@ -26,31 +28,36 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  formatRelativeTimestamp,
+  useSampledNowWhen,
+} from "@/lib/relative-time";
+import {
+  formatBotAttribution,
+  type PreMoveBindingRow,
+  type PreMoveSecretRow,
+  type SetupBotRef,
+  type TaskMoveSetupModel,
+} from "@/lib/task-move/task-move-dependencies";
 import type {
-  MoveChoiceRow,
   MoveOverview,
+  OfflineChoiceItem,
+  TargetOption,
 } from "@/lib/task-move/task-move-overview";
+import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
+import { cn } from "@/lib/utils";
 
 /**
- * The move dialog's two screens, drawn from a {@link MoveOverview} alone so
- * the same model renders in the app and in the browser fixture. The overview
- * opens with a short "Checking" state, asks only what it cannot pick itself
- * ("Your choice" rows) and counts what is left; "Change" is a detail of it
- * whose title leads back.
- */
-
-/**
- * The dialog itself takes focus on open, as a sheet does: no control shows a
- * focus ring at rest, and Tab reaches the first one.
+ * The move dialog takes focus itself on open so no control shows a ring at
+ * rest while Tab reaches the first interactive control.
  */
 function focusDialogItself(event: Event): void {
   event.preventDefault();
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
 }
 
-/** The move dialog's box: 40rem wide like the move sheet, body between bands. */
+/** Banded move dialog box: fluid up to 40rem (600px at 15px root). */
 export function TaskMoveDialogContent(props: {
-  /** A start is on its way: the dialog cannot be closed until it answers. */
   readonly closeDisabled: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -66,47 +73,53 @@ export function TaskMoveDialogContent(props: {
   );
 }
 
-interface TaskMoveOverviewActions {
-  readonly onChange: () => void;
-  readonly onOfflineAnswer: (chatId: string, answer: "sync" | "leave") => void;
-  readonly onFolderAnswer: (
-    folderKey: string,
-    answer: "bring" | "leave",
-  ) => void;
+export type TaskMoveReviewMode =
+  | {
+      readonly kind: "direct";
+      readonly teamName: string;
+      readonly teamSource: boolean;
+    }
+  | {
+      readonly kind: "accept";
+      readonly fromTeamName: string | null;
+      readonly askedBy: string | null;
+      readonly expiresAt: number | null;
+      readonly declining: boolean;
+      readonly onDecline: () => void;
+    };
+
+export interface TaskMoveOverviewActions {
   readonly onPickTarget: (hostId: string) => void;
+  readonly onOfflineAnswer: (chatId: string, answer: "sync" | "leave") => void;
   readonly onTogglePrivate: (chatId: string) => void;
-  readonly onToggleUnpushed: () => void;
   readonly onCheckAgain: () => void;
+  readonly onOpenDetails: () => void;
   readonly onCancel: () => void;
   readonly onStart: () => void;
 }
 
 export function TaskMoveOverviewView(props: {
   readonly taskTitle: string;
-  /** Where it goes: a team's name, or "Personal" with `toPerson`. */
-  readonly teamName: string;
-  /** The person taking a team's task, onto their own computer. */
-  readonly toPerson: boolean;
-  /** `null` while the overview is still checking. */
+  readonly mode: TaskMoveReviewMode;
+  /** `null` while initial computers/facts/preview are loading. */
   readonly overview: MoveOverview | null;
-  readonly bringUnpushedWork: boolean;
+  readonly rechecking: boolean;
   readonly starting: boolean;
-  /** Back from Change: focus returns to its control. */
-  readonly focusChange: boolean;
+  /** Back from `Integrations & secrets`: returns focus to `Details`. */
+  readonly focusDetails: boolean;
   readonly actions: TaskMoveOverviewActions;
 }): ReactNode {
-  const { overview, actions, teamName } = props;
+  const { overview, actions, mode } = props;
+  const now = useSampledNowWhen(
+    mode.kind === "accept" && mode.expiresAt !== null,
+  );
+  const header = reviewHeaderOf(props.taskTitle, mode, now);
+
   return (
     <>
       <DialogHeader>
-        <DialogTitle>
-          Move “{props.taskTitle}” to {teamName}
-        </DialogTitle>
-        <DialogDescription>
-          {props.toPerson
-            ? "You will own this task. Its agents move to your computer and carry on from where they are."
-            : `${teamName} will own this task. Its agents move to a team computer and carry on from where they are.`}
-        </DialogDescription>
+        <DialogTitle>{header.title}</DialogTitle>
+        <DialogDescription>{header.description}</DialogDescription>
       </DialogHeader>
       <div
         className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
@@ -123,25 +136,57 @@ export function TaskMoveOverviewView(props: {
               variant={undefined}
               tone="muted"
             />
-            Checking agents, folders and unpushed work
+            {mode.kind === "accept"
+              ? "Checking your computers and setup"
+              : "Checking bots and setup"}
           </p>
         ) : (
           <OverviewBody
             overview={overview}
-            bringUnpushedWork={props.bringUnpushedWork}
-            focusChange={props.focusChange}
+            mode={mode}
+            rechecking={props.rechecking}
+            focusDetails={props.focusDetails}
             actions={actions}
           />
         )}
       </div>
       <DialogFooter className="items-center">
-        <span
-          className="flex-1 text-ui-xs text-muted-foreground"
-          aria-live="polite"
-          data-testid="task-move-choices-left"
-        >
-          {choicesLeftWords(overview)}
-        </span>
+        {mode.kind === "accept" ? (
+          <>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={mode.declining || props.starting}
+              onClick={mode.onDecline}
+              data-testid="task-move-decline"
+            >
+              {mode.declining ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant={undefined}
+                  tone="muted"
+                />
+              ) : null}
+              Decline
+            </Button>
+            <span
+              className="flex-1 text-ui-xs text-muted-foreground"
+              aria-live="polite"
+              data-testid="task-move-choices-left"
+            >
+              {choicesLeftWords(overview)}
+            </span>
+          </>
+        ) : (
+          <span
+            className="flex-1 text-ui-xs text-muted-foreground"
+            aria-live="polite"
+            data-testid="task-move-choices-left"
+          >
+            {directFooterNote(overview)}
+          </span>
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -150,43 +195,310 @@ export function TaskMoveOverviewView(props: {
         >
           Cancel
         </Button>
-        {overview === null ? null : (
-          <Button
-            type="button"
-            disabled={overview.plan === null || props.starting}
-            aria-busy={props.starting}
-            onClick={actions.onStart}
-            data-testid="task-move-start"
-          >
-            {props.starting ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            ) : null}
-            {overview.moveLabel}
-          </Button>
-        )}
+        <Button
+          type="button"
+          disabled={
+            overview === null ||
+            overview.plan === null ||
+            props.starting ||
+            (mode.kind === "accept" && mode.declining)
+          }
+          aria-busy={props.starting}
+          onClick={actions.onStart}
+          data-testid="task-move-start"
+        >
+          {props.starting ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          {mode.kind === "accept"
+            ? "Accept and move"
+            : (overview?.moveLabel ?? `Move to ${mode.teamName}`)}
+        </Button>
       </DialogFooter>
     </>
   );
 }
 
+function reviewHeaderOf(
+  taskTitle: string,
+  mode: TaskMoveReviewMode,
+  now: number,
+): { readonly title: string; readonly description: string } {
+  if (mode.kind === "accept") {
+    const team = mode.fromTeamName ?? "the team";
+    const meta = [
+      mode.askedBy === null ? null : `Asked by ${mode.askedBy}`,
+      requestTimeLeftLabel(mode.expiresAt, now),
+    ]
+      .filter((part): part is string => part !== null)
+      .join(" · ");
+    const ownership = `You’ll own and pay for this task; ${team} loses access.`;
+    return {
+      title: `Take over “${taskTitle}”?`,
+      description: meta.length > 0 ? `${meta}. ${ownership}` : ownership,
+    };
+  }
+  const folderWhere = mode.teamSource ? "their computers" : "your computer";
+  return {
+    title: `Move “${taskTitle}” to ${mode.teamName}?`,
+    description: `${mode.teamName} will own and pay for this task. Local folders stay on ${folderWhere}.`,
+  };
+}
+
+function choicesLeftWords(overview: MoveOverview | null): string | null {
+  if (overview === null || overview.choicesLeft === 0) return null;
+  return overview.choicesLeft === 1
+    ? "1 choice left"
+    : `${String(overview.choicesLeft)} choices left`;
+}
+
+function directFooterNote(overview: MoveOverview | null): string | null {
+  if (overview === null) return null;
+  const choices = choicesLeftWords(overview);
+  if (choices !== null) return choices;
+  if (overview.setup.hasGaps) {
+    return "Configure missing items anytime after moving.";
+  }
+  return null;
+}
+
+function ComputerSelectRow(props: {
+  readonly overview: MoveOverview;
+  readonly onPickTarget: (hostId: string) => void;
+}): ReactNode {
+  const { overview } = props;
+  const selectedOption =
+    overview.target === null
+      ? null
+      : (overview.targetOptions.find(
+          (option) => option.hostId === overview.target?.hostId,
+        ) ?? null);
+  return (
+    <OverviewRow label="Computer" action={null}>
+      <Select
+        value={overview.target?.hostId ?? ""}
+        onValueChange={props.onPickTarget}
+      >
+        <SelectTrigger
+          className="w-full"
+          aria-label="Computer"
+          data-testid="task-move-computer-select"
+        >
+          {selectedOption === null ? (
+            <SelectValue placeholder={overview.noTargetLabel} />
+          ) : (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <HostStatusDot kind={selectedOption.dotKind} />
+              <HostKindIcon sandbox={selectedOption.sandbox} />
+              <span className="truncate">{selectedOption.label}</span>
+              <span className="shrink-0 text-ui-xs text-muted-foreground">
+                · {selectedOption.statusLabel}
+              </span>
+            </span>
+          )}
+        </SelectTrigger>
+        <SelectContent>
+          {overview.targetOptions.map((option) => (
+            <SelectItem key={option.hostId} value={option.hostId}>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <HostStatusDot kind={option.dotKind} />
+                <HostKindIcon sandbox={option.sandbox} />
+                <span className="truncate">{option.label}</span>
+                <span className="shrink-0 text-ui-xs text-muted-foreground">
+                  · {option.statusLabel}
+                </span>
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {overview.computerSub === null ? null : (
+        <Sub className="mt-1">{overview.computerSub}</Sub>
+      )}
+    </OverviewRow>
+  );
+}
+
+function LocalGitRow(props: {
+  readonly localGit: NonNullable<MoveOverview["localGit"]>;
+  readonly rechecking: boolean;
+  readonly onCheckAgain: () => void;
+}): ReactNode {
+  return (
+    <OverviewRow
+      label="Local Git"
+      action={
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-busy={props.rechecking}
+          onClick={props.onCheckAgain}
+          data-testid="task-move-check-again"
+        >
+          {props.rechecking ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
+          Check again
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-1" data-testid="task-move-git">
+        {props.localGit.dirtyWorkspaces.map((workspace) => (
+          <p key={workspace.key} className="flex items-center gap-1.5">
+            <GitBranch
+              className="size-3.5 shrink-0 text-warning-foreground"
+              aria-hidden
+            />
+            <span className="min-w-0 truncate">
+              <span className="font-medium">{workspace.name}</span> ·{" "}
+              {workspace.detailLine}
+            </span>
+          </p>
+        ))}
+        <Sub>{props.localGit.subLine}</Sub>
+      </div>
+    </OverviewRow>
+  );
+}
+
+function PrivateSectionRows(props: {
+  readonly section: NonNullable<MoveOverview["privateSection"]>;
+  readonly onTogglePrivate: (chatId: string) => void;
+}): ReactNode {
+  const { section } = props;
+  const [privateOpen, setPrivateOpen] = useState(false);
+  return (
+    <>
+      <OverviewRow
+        label="Private"
+        action={
+          section.privateBots.length === 0 ? null : (
+            <Button
+              type="button"
+              variant="muted"
+              size="xs"
+              aria-expanded={privateOpen}
+              onClick={() => setPrivateOpen((open) => !open)}
+              data-testid="task-move-share-private"
+            >
+              {privateOpen ? "Hide" : "Share some"}
+            </Button>
+          )
+        }
+      >
+        <p>{section.summaryLine}</p>
+        {section.privateUnderSharedWarning === null ? null : (
+          <span
+            className="mt-1 block text-ui-xs text-warning-foreground"
+            data-testid="task-move-private-under-shared"
+          >
+            {section.privateUnderSharedWarning}
+          </span>
+        )}
+      </OverviewRow>
+      {privateOpen ? (
+        <SubRow>
+          <div className="flex flex-col gap-2">
+            {section.privateBots.map((bot, index) => (
+              <LabelledControl
+                key={bot.chatId}
+                label={bot.title}
+                sub={bot.refusal ?? (index === 0 ? section.tickSub : null)}
+                testId="task-move-private-agent"
+                control={{
+                  kind: "checkbox",
+                  checked: bot.ticked,
+                  disabled: bot.refusal !== null,
+                  onToggle: () => props.onTogglePrivate(bot.chatId),
+                }}
+              />
+            ))}
+          </div>
+        </SubRow>
+      ) : null}
+    </>
+  );
+}
+
+function SetupSummaryRow(props: {
+  readonly setup: TaskMoveSetupModel;
+  readonly focusDetails: boolean;
+  readonly onOpenDetails: () => void;
+}): ReactNode {
+  const { setup, focusDetails } = props;
+  const detailsRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focusDetails) detailsRef.current?.focus();
+  }, [focusDetails]);
+  return (
+    <OverviewRow
+      label="Setup"
+      action={
+        setup.hasGaps ? (
+          <Button
+            ref={detailsRef}
+            type="button"
+            variant="muted"
+            size="xs"
+            onClick={props.onOpenDetails}
+            data-testid="task-move-setup-details-btn"
+          >
+            Details
+          </Button>
+        ) : null
+      }
+    >
+      <div className="flex flex-col gap-0.5" data-testid="task-move-setup">
+        {setup.summaryLine !== null ? <p>{setup.summaryLine}</p> : null}
+        {setup.summaryLine === null && setup.slackWarningLine !== null ? (
+          <p
+            className="text-warning-foreground"
+            data-testid="task-move-slack-warning"
+          >
+            {setup.slackWarningLine}
+          </p>
+        ) : null}
+        {setup.summaryLine !== null && setup.slackWarningLine !== null ? (
+          <span
+            className="block text-ui-xs text-warning-foreground"
+            data-testid="task-move-slack-warning"
+          >
+            {setup.slackWarningLine}
+          </span>
+        ) : null}
+        {setup.slackWarningLine === null &&
+        setup.alreadyConfiguredSummary !== null ? (
+          <Sub>{setup.alreadyConfiguredSummary}</Sub>
+        ) : null}
+      </div>
+    </OverviewRow>
+  );
+}
+
 function OverviewBody(props: {
   readonly overview: MoveOverview;
-  readonly bringUnpushedWork: boolean;
-  readonly focusChange: boolean;
+  readonly mode: TaskMoveReviewMode;
+  readonly rechecking: boolean;
+  readonly focusDetails: boolean;
   readonly actions: TaskMoveOverviewActions;
 }): ReactNode {
-  const { overview, actions } = props;
-  const [privateOpen, setPrivateOpen] = useState(false);
-  const changeRef = useRef<HTMLButtonElement>(null);
-  const { focusChange } = props;
-  useEffect(() => {
-    if (focusChange) changeRef.current?.focus();
-  }, [focusChange]);
-  const stays = overview.staysWithYou;
+  const { overview, mode, actions, focusDetails } = props;
+
+  const showSetupRow =
+    overview.setup.hasGaps ||
+    (mode.kind === "accept" &&
+      overview.setup.alreadyConfiguredSummary !== null);
+
   return (
     <>
       {overview.blockers.map((blocker) => (
@@ -199,300 +511,522 @@ function OverviewBody(props: {
         </p>
       ))}
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] rounded-md border">
-        <OverviewRow
-          label="Goes to"
-          action={
-            <ChangeButton
-              ref={changeRef}
-              label="Change computer"
-              onClick={actions.onChange}
-            />
-          }
-        >
-          <p>{overview.goesTo}</p>
-          <Sub>{overview.runsOn}</Sub>
-          {overview.reposNeeded === null ? null : (
-            <Sub>{overview.reposNeeded}</Sub>
-          )}
-        </OverviewRow>
-        <OverviewRow
-          label="Comes along"
-          action={
-            <ChangeButton
-              ref={undefined}
-              label="Change what comes along"
-              onClick={actions.onChange}
-            />
-          }
-        >
-          <p>{overview.comesAlong}</p>
-          {overview.comesAlongSub.length > 0 ? (
-            <Sub>{overview.comesAlongSub}</Sub>
-          ) : null}
-        </OverviewRow>
-        {overview.unpushed === null ? null : (
-          <SubRow>
-            <LabelledControl
-              label={overview.unpushed.label}
-              sub={overview.unpushed.sub}
-              testId="task-move-unpushed"
-              control={{
-                kind: "checkbox",
-                checked: props.bringUnpushedWork,
-                disabled: false,
-                onToggle: actions.onToggleUnpushed,
-              }}
-            />
-          </SubRow>
-        )}
-        {overview.choices.map((row) => (
-          <ChoiceRow key={choiceKey(row)} row={row} actions={actions} />
-        ))}
-        {stays === null ? null : (
-          <>
-            <OverviewRow
-              label="Stays with you"
-              action={
-                stays.privateAgents.length === 0 ? null : (
-                  <Button
-                    type="button"
-                    variant="muted"
-                    size="xs"
-                    aria-expanded={privateOpen}
-                    onClick={() => setPrivateOpen((open) => !open)}
-                  >
-                    {privateOpen ? "Hide" : "Share some"}
-                  </Button>
-                )
-              }
-            >
-              <p>{stays.value}</p>
-            </OverviewRow>
-            {privateOpen ? (
-              <SubRow>
-                <div className="flex flex-col gap-2">
-                  {stays.privateAgents.map((agent, index) => (
-                    <LabelledControl
-                      key={agent.chatId}
-                      label={agent.title}
-                      sub={
-                        agent.refusal ?? (index === 0 ? stays.tickSub : null)
-                      }
-                      testId="task-move-private-agent"
-                      control={{
-                        kind: "checkbox",
-                        checked: agent.ticked,
-                        disabled: agent.refusal !== null,
-                        onToggle: () => actions.onTogglePrivate(agent.chatId),
-                      }}
-                    />
-                  ))}
-                </div>
-              </SubRow>
-            ) : null}
-          </>
-        )}
-        {overview.losesAccess === null ? null : (
-          <OverviewRow label="Loses access" action={null}>
-            <p>{overview.losesAccess}</p>
+        <ComputerSelectRow
+          overview={overview}
+          onPickTarget={actions.onPickTarget}
+        />
+
+        {mode.kind === "direct" ? (
+          <OverviewRow label="Access" action={null}>
+            {overview.access.lossLine !== null ? (
+              <>
+                <p>{overview.access.lossLine}</p>
+                <Sub>
+                  {overview.access.readersLine} {overview.access.governanceLine}
+                </Sub>
+              </>
+            ) : (
+              <>
+                <p>{overview.access.readersLine}</p>
+                <Sub>{overview.access.governanceLine}</Sub>
+              </>
+            )}
           </OverviewRow>
+        ) : null}
+
+        {overview.localGit === null ? null : (
+          <LocalGitRow
+            localGit={overview.localGit}
+            rechecking={props.rechecking}
+            onCheckAgain={actions.onCheckAgain}
+          />
         )}
-        {overview.staysBehind.length === 0 ? null : (
-          <OverviewRow label="Stays behind" action={null}>
-            {overview.staysBehind.map((line) => (
-              <p key={line}>{line}</p>
+
+        <OverviewRow label="Bots" action={null}>
+          <div className="flex flex-col gap-1.5" data-testid="task-move-bots">
+            <p>{overview.bots.countLine}</p>
+            {overview.bots.offlineChoices.map((choice) => (
+              <OfflineChoiceBlock
+                key={choice.chatId}
+                choice={choice}
+                onAnswer={(answer) =>
+                  actions.onOfflineAnswer(choice.chatId, answer)
+                }
+              />
             ))}
-          </OverviewRow>
+            {overview.bots.offlineNotes.map((note) => (
+              <Sub key={note}>{note}</Sub>
+            ))}
+            {overview.bots.freezeStopNote === null ? null : (
+              <Sub>{overview.bots.freezeStopNote}</Sub>
+            )}
+            {overview.bots.extraNotes.map((note) => (
+              <Sub key={note}>{note}</Sub>
+            ))}
+          </div>
+        </OverviewRow>
+
+        {overview.privateSection === null ? null : (
+          <PrivateSectionRows
+            section={overview.privateSection}
+            onTogglePrivate={actions.onTogglePrivate}
+          />
         )}
+
+        {showSetupRow ? (
+          <SetupSummaryRow
+            setup={overview.setup}
+            focusDetails={focusDetails}
+            onOpenDetails={actions.onOpenDetails}
+          />
+        ) : null}
       </div>
-      {overview.notes.map((note) => (
-        <Sub key={note}>{note}</Sub>
-      ))}
-      <Sub>{overview.undoLine}</Sub>
     </>
   );
 }
 
-function choicesLeftWords(overview: MoveOverview | null): string | null {
-  if (overview === null || overview.choicesLeft === 0) return null;
-  return overview.choicesLeft === 1
-    ? "1 choice left"
-    : `${String(overview.choicesLeft)} choices left`;
-}
-
-function choiceKey(row: MoveChoiceRow): string {
-  return row.kind === "offline-agent"
-    ? `chat:${row.chatId}`
-    : `${row.kind}:${row.folderKey}`;
-}
-
-function ChoiceGroup(props: {
-  readonly question: string;
-  readonly value: string | null;
-  readonly onValueChange: (value: string) => void;
-  /** The line under the options that asks to check again. */
-  readonly footer: ReactNode;
-  readonly children: ReactNode;
+function OfflineChoiceBlock(props: {
+  readonly choice: OfflineChoiceItem;
+  readonly onAnswer: (answer: "sync" | "leave") => void;
 }): ReactNode {
-  const questionId = useId();
+  const { choice } = props;
+  const labelId = useId();
+  const now = useSampledNowWhen(choice.publishedAt !== null);
+  const syncSub =
+    choice.syncDisabledReason ??
+    (choice.publishedAt !== null
+      ? `Synced ${formatRelativeTimestamp(choice.publishedAt, now)}`
+      : `Newer work on ${choice.computerLabel} stays there.`);
+
   return (
-    <OverviewRow label="Your choice" action={null}>
-      <p id={questionId}>{props.question}</p>
+    <div
+      className="flex flex-col gap-1.5 pt-1"
+      data-testid="task-move-offline-choice"
+    >
+      <p id={labelId} className="text-ui-xs text-muted-foreground">
+        {choice.title} is on {choice.computerLabel} (offline)
+      </p>
       <RadioGroup
-        aria-labelledby={questionId}
-        value={props.value ?? ""}
-        onValueChange={props.onValueChange}
-        className="mt-2"
+        aria-labelledby={labelId}
+        value={choice.answer ?? ""}
+        onValueChange={(value) => {
+          if (value === "sync" || value === "leave") props.onAnswer(value);
+        }}
       >
-        {props.children}
+        <LabelledControl
+          label="Move last synced copy"
+          sub={syncSub}
+          testId={undefined}
+          control={{
+            kind: "radio",
+            value: "sync",
+            disabled: choice.syncDisabledReason !== null,
+          }}
+        />
+        <LabelledControl
+          label="Leave with me"
+          sub={`Stays private on ${choice.computerLabel}`}
+          testId={undefined}
+          control={{
+            kind: "radio",
+            value: "leave",
+            disabled: false,
+          }}
+        />
       </RadioGroup>
-      {props.footer}
-    </OverviewRow>
+    </div>
   );
 }
 
-function ChoiceRow(props: {
-  readonly row: MoveChoiceRow;
-  readonly actions: TaskMoveOverviewActions;
-}): ReactNode {
-  const { row, actions } = props;
-  switch (row.kind) {
-    case "offline-agent":
-      return (
-        <ChoiceGroup
-          question={row.question}
-          value={row.answer}
-          onValueChange={(value) => {
-            if (value === "sync" || value === "leave") {
-              actions.onOfflineAnswer(row.chatId, value);
-            }
-          }}
-          footer={null}
-        >
-          <RadioOption
-            value="sync"
-            label="Move its last synced copy"
-            sub={`Newer work on ${row.computerLabel} stays there.`}
-          />
-          <RadioOption
-            value="leave"
-            label="Leave it with me"
-            sub={row.leaveSub}
-          />
-        </ChoiceGroup>
-      );
-    case "no-remote":
-      return (
-        <ChoiceGroup
-          question={row.question}
-          value={row.answer}
-          onValueChange={(value) => {
-            if (value === "bring" || value === "leave") {
-              actions.onFolderAnswer(row.folderKey, value);
-            }
-          }}
-          footer={null}
-        >
-          <RadioOption value="bring" label={row.copyLabel} sub={row.copySub} />
-          <RadioOption
-            value="leave"
-            label={row.leaveLabel}
-            sub={row.leaveSub}
-          />
-        </ChoiceGroup>
-      );
-    case "repo-missing":
-      return (
-        <ChoiceGroup
-          question={row.question}
-          value={row.answer}
-          onValueChange={(value) => {
-            if (value === "leave") actions.onFolderAnswer(row.folderKey, value);
-            else if (row.sandbox !== null) {
-              actions.onPickTarget(row.sandbox.hostId);
-            }
-          }}
-          footer={
-            <CheckAgainLine
-              text={row.addFirst}
-              onClick={actions.onCheckAgain}
-            />
-          }
-        >
-          {row.sandbox === null ? null : (
-            <RadioOption
-              value="sandbox"
-              label={`Use ${row.sandbox.label}`}
-              sub={row.sandbox.sub}
-            />
-          )}
-          <RadioOption
-            value="leave"
-            label="Move its agents without code"
-            sub={row.withoutCodeSub}
-          />
-        </ChoiceGroup>
-      );
-    case "folder-busy":
-      return (
-        <ChoiceGroup
-          question={row.question}
-          value={row.answer}
-          onValueChange={(value) => {
-            if (value === "leave") actions.onFolderAnswer(row.folderKey, value);
-          }}
-          footer={
-            <CheckAgainLine
-              text={row.finishFirst}
-              onClick={actions.onCheckAgain}
-            />
-          }
-        >
-          <RadioOption
-            value="leave"
-            label="Move its agents without code"
-            sub="Its unpushed work stays where it is."
-          />
-        </ChoiceGroup>
-      );
-  }
-}
-
-function CheckAgainLine(props: {
-  readonly text: string;
-  readonly onClick: () => void;
+function HostStatusDot(props: {
+  readonly kind: TargetOption["dotKind"];
 }): ReactNode {
   return (
-    <p className="mt-2 flex flex-wrap items-center gap-2 text-ui-xs text-muted-foreground">
-      {props.text}
-      <Button
-        type="button"
-        variant="plain-link"
-        size="inline"
-        onClick={props.onClick}
-      >
-        Check again
-      </Button>
-    </p>
-  );
-}
-
-function RadioOption(props: {
-  readonly value: string;
-  readonly label: string;
-  readonly sub: string;
-}): ReactNode {
-  return (
-    <LabelledControl
-      label={props.label}
-      sub={props.sub}
-      testId={undefined}
-      control={{ kind: "radio", value: props.value }}
+    <span
+      aria-hidden
+      className={cn(
+        "size-1.75 shrink-0 rounded-full",
+        props.kind === "online" && "bg-success",
+        props.kind === "asleep" && "bg-warning",
+        props.kind === "offline" && "border border-muted-foreground/60",
+      )}
     />
   );
 }
 
-/** A tick or a radio with its name and one grey line under it. */
+function HostKindIcon(props: { readonly sandbox: boolean }): ReactNode {
+  return props.sandbox ? (
+    <Server className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+  ) : (
+    <Laptop className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+  );
+}
+
+function slackImpactSuffix(row: PreMoveBindingRow): string {
+  if (row.canConnectToPrevent) {
+    return "May pause unless connected before move";
+  }
+  if (row.outcome === "may_pause") {
+    return "Re-links on move unless a thread conflicts";
+  }
+  return "Recreate in Bot Settings after move";
+}
+
+function secretRowStatusLabel(row: PreMoveSecretRow): string {
+  if (row.status === "check-on-host") {
+    return `Check on ${row.targetHostLabel ?? "computer"}`;
+  }
+  if (row.status === "missing") return "Needs secret";
+  return "Couldn’t check";
+}
+
+/**
+ * Breadcrumb `Integrations & secrets` read-only sub-view.
+ * Zero inline secret editors or OAuth modals; renders `Open Connectors ↗`
+ * strictly on eligible Slack bindings (`canConnectToPrevent && canEdit`).
+ */
+export function TaskMoveSetupDetailsView(props: {
+  readonly breadcrumbLabel: string;
+  readonly destinationLabel: string;
+  readonly setup: TaskMoveSetupModel;
+  readonly rechecking: boolean;
+  readonly focusCrumb: boolean;
+  readonly onBack: () => void;
+  readonly onCheckAgain: () => void;
+  readonly onOpenConnectors: () => void;
+}): ReactNode {
+  const { setup, focusCrumb } = props;
+  const crumbRef = useRef<HTMLButtonElement>(null);
+  const [configuredOpen, setConfiguredOpen] = useState(false);
+
+  useEffect(() => {
+    if (focusCrumb) crumbRef.current?.focus();
+  }, [focusCrumb]);
+
+  const hasRows =
+    setup.slackImpacts.length > 0 ||
+    setup.secrets.length > 0 ||
+    setup.mcpServers.length > 0 ||
+    setup.otherBindings.length > 0;
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-1.5">
+          <Button
+            ref={crumbRef}
+            type="button"
+            variant="plain-link"
+            size="inline"
+            onClick={props.onBack}
+            data-testid="task-move-crumb"
+          >
+            {props.breadcrumbLabel}
+          </Button>
+          <ChevronRight
+            className="size-3.5 text-muted-foreground"
+            aria-hidden
+          />
+          <span>Integrations &amp; secrets</span>
+        </DialogTitle>
+        <DialogDescription>
+          Read-only check of what moving bots use against{" "}
+          {props.destinationLabel}. Add missing items in Settings after moving.
+        </DialogDescription>
+      </DialogHeader>
+      <div
+        className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4"
+        data-testid="task-move-setup-details"
+      >
+        {hasRows ? (
+          <ul className="divide-y rounded-md border">
+            {setup.slackImpacts.map((row) => (
+              <li
+                key={row.id}
+                className="flex items-center justify-between gap-3 px-3 py-2.5"
+                data-testid="task-move-setup-row"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <SetupMarkBox
+                    catalogueId={row.catalogueId}
+                    fallbackName={row.providerLabel}
+                    kind="connector"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">
+                      {row.scopeLabel === null
+                        ? row.providerLabel
+                        : `${row.providerLabel} · ${row.scopeLabel}`}
+                    </p>
+                    <BotAttributionLine
+                      bots={[row.bot]}
+                      suffix={slackImpactSuffix(row)}
+                    />
+                  </div>
+                </div>
+                <div className="shrink-0">
+                  {row.showOpenConnectors ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={props.onOpenConnectors}
+                      data-testid="task-move-open-connectors"
+                    >
+                      Open Connectors ↗
+                    </Button>
+                  ) : (
+                    <span className="text-ui-xs text-muted-foreground">
+                      {row.outcome === "may_pause" ? "May pause" : "Will pause"}
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+
+            {setup.secrets.map((row) => (
+              <li
+                key={row.id}
+                className="flex items-center justify-between gap-3 px-3 py-2.5"
+                data-testid="task-move-setup-row"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <SetupMarkBox
+                    catalogueId={null}
+                    fallbackName={row.key}
+                    kind="secret"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-ui-sm font-medium">
+                      {row.key}
+                    </p>
+                    <BotAttributionLine bots={row.bots} suffix={null} />
+                  </div>
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 text-ui-xs",
+                    row.status === "unchecked"
+                      ? "text-muted-foreground"
+                      : "text-warning-foreground",
+                  )}
+                >
+                  {secretRowStatusLabel(row)}
+                </span>
+              </li>
+            ))}
+
+            {setup.mcpServers.map((row) => (
+              <li
+                key={row.id}
+                className="flex items-center justify-between gap-3 px-3 py-2.5"
+                data-testid="task-move-setup-row"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <SetupMarkBox
+                    catalogueId={row.catalogueId}
+                    fallbackName={row.name}
+                    kind="connector"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{row.name}</p>
+                    <BotAttributionLine bots={row.bots} suffix="MCP tools" />
+                  </div>
+                </div>
+                <span
+                  className={cn(
+                    "shrink-0 text-ui-xs",
+                    row.status === "unchecked"
+                      ? "text-muted-foreground"
+                      : "text-warning-foreground",
+                  )}
+                >
+                  {row.status === "missing"
+                    ? "Not connected"
+                    : "Couldn’t check"}
+                </span>
+              </li>
+            ))}
+
+            {setup.otherBindings.map((row) => (
+              <li
+                key={row.id}
+                className="flex items-center justify-between gap-3 px-3 py-2.5"
+                data-testid="task-move-setup-row"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <SetupMarkBox
+                    catalogueId={row.catalogueId}
+                    fallbackName={row.providerLabel}
+                    kind="connector"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">
+                      {row.scopeLabel === null
+                        ? row.providerLabel
+                        : `${row.providerLabel} · ${row.scopeLabel}`}
+                    </p>
+                    <BotAttributionLine
+                      bots={[row.bot]}
+                      suffix={
+                        row.outcome === "may_pause"
+                          ? "Re-links if site matches; otherwise pauses"
+                          : "Recreate in Bot Settings after move"
+                      }
+                    />
+                  </div>
+                </div>
+                <span className="shrink-0 text-ui-xs text-muted-foreground">
+                  {row.outcome === "may_pause" ? "May pause" : "Will pause"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-muted-foreground">
+            Everything moving bots use is configured in {props.destinationLabel}
+            .
+          </p>
+        )}
+
+        <div className="flex flex-col gap-1.5 px-0.5">
+          <div className="flex items-center justify-between gap-2 text-ui-xs text-muted-foreground">
+            {setup.alreadyConfiguredFolded !== null ? (
+              <Button
+                type="button"
+                variant="plain-link"
+                size="inline-xs"
+                aria-expanded={configuredOpen}
+                onClick={() => setConfiguredOpen((open) => !open)}
+                data-testid="task-move-already-configured-toggle"
+              >
+                {configuredOpen ? (
+                  <ChevronDown className="size-3 shrink-0" aria-hidden />
+                ) : (
+                  <ChevronRight className="size-3 shrink-0" aria-hidden />
+                )}
+                <span className="truncate">
+                  {setup.alreadyConfiguredFolded}
+                </span>
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button
+              type="button"
+              variant="plain-link"
+              size="inline-xs"
+              aria-busy={props.rechecking}
+              onClick={props.onCheckAgain}
+              data-testid="task-move-details-check-again"
+            >
+              Check again
+            </Button>
+          </div>
+          {configuredOpen && setup.alreadyConfigured.length > 0 ? (
+            <ul className="divide-y rounded-md border">
+              {setup.alreadyConfigured.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 px-3 py-2 text-ui-xs"
+                >
+                  <span
+                    className={cn(
+                      "truncate",
+                      item.kind === "secret" && "font-mono",
+                    )}
+                  >
+                    {item.label}
+                  </span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {formatBotAttribution(item.bots)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      </div>
+      <DialogFooter>
+        <Button type="button" onClick={props.onBack}>
+          Done
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+export function SetupMarkBox(props: {
+  readonly catalogueId: string | null;
+  readonly fallbackName: string;
+  readonly kind: "secret" | "connector";
+}): ReactNode {
+  if (props.kind === "secret") {
+    return (
+      <span
+        aria-hidden
+        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/6 text-muted-foreground"
+      >
+        <LockKeyhole className="size-4" />
+      </span>
+    );
+  }
+  const initial = props.fallbackName.trim().slice(0, 1).toUpperCase();
+  const fallback =
+    initial.length > 0 ? (
+      <span className="text-ui-xs font-semibold text-muted-foreground">
+        {initial}
+      </span>
+    ) : (
+      <Plug className="size-4 text-muted-foreground" />
+    );
+  return (
+    <span
+      aria-hidden
+      className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/6"
+    >
+      {props.catalogueId === null ? (
+        fallback
+      ) : (
+        <ConnectorMarkImage
+          id={props.catalogueId}
+          className="size-4"
+          fallback={fallback}
+        />
+      )}
+    </span>
+  );
+}
+
+export function BotAttributionLine(props: {
+  readonly bots: ReadonlyArray<SetupBotRef>;
+  readonly suffix: string | null;
+}): ReactNode {
+  const attribution = formatBotAttribution(props.bots);
+  const shown = props.bots.slice(0, 2);
+  let text = attribution;
+  if (props.suffix !== null) {
+    text =
+      attribution.length > 0
+        ? `${attribution} · ${props.suffix}`
+        : props.suffix;
+  }
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+      {shown.map((bot) => (
+        <BotMascot
+          key={bot.chatId}
+          chatId={bot.chatId}
+          appearance={bot.appearance}
+          size="xs"
+        />
+      ))}
+      <span className="truncate">{text}</span>
+    </div>
+  );
+}
+
+/** A checkbox or radio with its name and optional muted subline. */
 export function LabelledControl(props: {
   readonly label: string;
   readonly sub: string | null;
@@ -504,7 +1038,11 @@ export function LabelledControl(props: {
         readonly disabled: boolean;
         readonly onToggle: () => void;
       }
-    | { readonly kind: "radio"; readonly value: string };
+    | {
+        readonly kind: "radio";
+        readonly value: string;
+        readonly disabled: boolean;
+      };
 }): ReactNode {
   const id = useId();
   const { control } = props;
@@ -519,9 +1057,14 @@ export function LabelledControl(props: {
           className="mt-0.5"
         />
       ) : (
-        <RadioGroupItem id={id} value={control.value} className="mt-0.5" />
+        <RadioGroupItem
+          id={id}
+          value={control.value}
+          disabled={control.disabled}
+          className="mt-0.5"
+        />
       )}
-      <label htmlFor={id}>
+      <label htmlFor={id} className={cn(control.disabled && "opacity-60")}>
         <span className="block font-medium">{props.label}</span>
         {props.sub === null ? null : <Sub>{props.sub}</Sub>}
       </label>
@@ -529,31 +1072,7 @@ export function LabelledControl(props: {
   );
 }
 
-function ChangeButton({
-  ref,
-  label,
-  onClick,
-}: {
-  readonly ref: Ref<HTMLButtonElement> | undefined;
-  /** What it changes, for the buttons' list a screen reader reads. */
-  readonly label: string;
-  readonly onClick: () => void;
-}): ReactNode {
-  return (
-    <Button
-      ref={ref}
-      type="button"
-      variant="muted"
-      size="xs"
-      aria-label={label}
-      onClick={onClick}
-    >
-      Change
-    </Button>
-  );
-}
-
-/** One line of the overview: grey label, what it says, an action. */
+/** One banded row of the review: muted label, body column, right action. */
 export function OverviewRow(props: {
   readonly label: string;
   readonly action: ReactNode;
@@ -573,7 +1092,6 @@ export function OverviewRow(props: {
   );
 }
 
-/** A row that belongs to the one above it, under its text column. */
 function SubRow(props: { readonly children: ReactNode }): ReactNode {
   return (
     <div className="col-span-3 grid grid-cols-subgrid gap-x-3 border-t px-3 pt-2.5 pb-3">
@@ -582,183 +1100,15 @@ function SubRow(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-export function Sub(props: { readonly children: ReactNode }): ReactNode {
+export function Sub(props: {
+  readonly children: ReactNode;
+  readonly className?: string;
+}): ReactNode {
   return (
-    <span className="block text-ui-xs text-muted-foreground">
+    <span
+      className={cn("block text-ui-xs text-muted-foreground", props.className)}
+    >
       {props.children}
     </span>
-  );
-}
-
-export function TaskMoveChangeView(props: {
-  readonly overview: MoveOverview;
-  readonly onBack: () => void;
-  readonly onPickTarget: (hostId: string) => void;
-  readonly onFolderAnswer: (
-    folderKey: string,
-    answer: "bring" | "leave",
-  ) => void;
-  readonly onReset: () => void;
-  /** Reached from the overview: focus starts on the way back. */
-  readonly focusCrumb: boolean;
-}): ReactNode {
-  const { overview, focusCrumb } = props;
-  const crumbRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (focusCrumb) crumbRef.current?.focus();
-  }, [focusCrumb]);
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-1.5">
-          <Button
-            ref={crumbRef}
-            type="button"
-            variant="plain-link"
-            size="inline"
-            onClick={props.onBack}
-            data-testid="task-move-crumb"
-          >
-            {overview.moveLabel}
-          </Button>
-          <ChevronRight
-            className="size-3.5 text-muted-foreground"
-            aria-hidden
-          />
-          <span>Where it runs</span>
-        </DialogTitle>
-        <DialogDescription>
-          Only if you want something different from what we picked.
-        </DialogDescription>
-      </DialogHeader>
-      <div
-        className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
-        data-testid="task-move-change"
-      >
-        <section className="flex flex-col gap-2">
-          <Overline>Computer</Overline>
-          <Select
-            value={overview.target?.hostId ?? ""}
-            onValueChange={props.onPickTarget}
-          >
-            <SelectTrigger className="w-full" aria-label="Computer">
-              <SelectValue placeholder={overview.noTargetLabel} />
-            </SelectTrigger>
-            <SelectContent>
-              {overview.targetOptions.map((option) => (
-                <SelectItem
-                  key={option.hostId}
-                  value={option.hostId}
-                  disabled={!option.pickable}
-                >
-                  {option.label}
-                  {option.note.length > 0 ? (
-                    <span className="text-muted-foreground">
-                      · {option.note}
-                    </span>
-                  ) : null}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </section>
-        {overview.folders.length === 0 ? null : (
-          <section className="flex flex-col gap-2">
-            <Overline>{overview.foldersLabel}</Overline>
-            <ul className="flex flex-col rounded-md border">
-              {overview.folders.map((folder) => (
-                <li
-                  key={folder.folderKey}
-                  className="flex items-center gap-3 border-t px-3 py-2.5 first:border-t-0"
-                  data-testid="task-move-folder"
-                >
-                  <span className="min-w-0 flex-1">
-                    {/* A long repository name shrinks; the copy's branch,
-                        which tells two copies apart, never does. */}
-                    <TooltipWrapper
-                      label={folder.name}
-                      side="top"
-                      sideOffset={undefined}
-                      align="start"
-                    >
-                      <span className="flex min-w-0 font-medium">
-                        <span className="truncate">
-                          {folder.repositoryName}
-                        </span>
-                        {folder.copyName === null ? null : (
-                          <span
-                            className="shrink-0 whitespace-pre"
-                            data-testid="task-move-folder-copy"
-                          >
-                            {` · ${folder.copyName}`}
-                          </span>
-                        )}
-                      </span>
-                    </TooltipWrapper>
-                    <Sub>{folder.sub}</Sub>
-                  </span>
-                  <span className="flex w-full max-w-60 justify-end">
-                    {folder.options.length === 0 ? (
-                      <span
-                        className={
-                          folder.isPath
-                            ? "truncate font-mono text-ui-xs"
-                            : "truncate"
-                        }
-                      >
-                        {folder.value}
-                      </span>
-                    ) : (
-                      <Select
-                        value={folder.answer ?? ""}
-                        onValueChange={(value) => {
-                          if (value === "bring" || value === "leave") {
-                            props.onFolderAnswer(folder.answerKey, value);
-                          }
-                        }}
-                      >
-                        <SelectTrigger
-                          className="w-full"
-                          aria-label={folder.name}
-                        >
-                          <SelectValue placeholder="Not chosen yet" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {folder.options.map((option) => (
-                            <SelectItem
-                              key={option.answer}
-                              value={option.answer}
-                            >
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <Sub>Each agent goes back on the branch it was on.</Sub>
-          </section>
-        )}
-      </div>
-      <DialogFooter>
-        <Button type="button" variant="ghost" onClick={props.onReset}>
-          Reset to our picks
-        </Button>
-        <Button type="button" onClick={props.onBack}>
-          Done
-        </Button>
-      </DialogFooter>
-    </>
-  );
-}
-
-function Overline(props: { readonly children: ReactNode }): ReactNode {
-  return (
-    <p className="text-overline font-medium tracking-wide text-muted-foreground uppercase">
-      {props.children}
-    </p>
   );
 }

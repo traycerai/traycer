@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { CONNECTOR_PROVIDER_IDS } from "@traycer/protocol/environment/connector-bindings";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { taskRepoIdentifierSchema } from "@traycer/protocol/host/epic/unary-schemas";
 
 /**
  * # The task move's cloud routes, as the app calls them
@@ -17,7 +17,6 @@ import { taskRepoIdentifierSchema } from "@traycer/protocol/host/epic/unary-sche
  */
 
 const idSchema = lazySchema(() => z.string().min(1).max(255));
-const pathSchema = lazySchema(() => z.string().min(1).max(2_048));
 /** The most agents a task can have and still move: every answer list holds this many. */
 export const TASK_MOVE_MAX_ITEMS = 1_000;
 const MAX_ITEMS = TASK_MOVE_MAX_ITEMS;
@@ -85,8 +84,7 @@ const TASK_MOVE_END_REASONS = [
 ] as const;
 /**
  * Why a move ended. `auto-cancelled`: the move ended itself, for no progress
- * in 24 hours, a code package that expired before it was applied, or a
- * precondition lost on the way (a seat, the team's plan).
+ * in 24 hours or a precondition lost on the way (a seat, the team's plan).
  */
 export const taskMoveEndReasonSchema = lazySchema(() =>
   z.enum(TASK_MOVE_END_REASONS),
@@ -100,20 +98,6 @@ const TASK_MOVE_CHAT_STATES = [
   "copying",
   "copied",
   "rekeyed",
-] as const;
-
-/**
- * Where one moving folder is. `ready`: staged and checked on the receiving
- * computer, before the owner switch. `placed`: put in the repository, after
- * it. `skipped`: its agents move without its code.
- */
-const TASK_MOVE_FOLDER_STATES = [
-  "pending",
-  "packed",
-  "ready",
-  "failed",
-  "skipped",
-  "placed",
 ] as const;
 
 /**
@@ -203,8 +187,8 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
 );
 
 /**
- * What the person chose in the overview. The server derives the chats and
- * folders that move from the task and these answers, never from the app:
+ * What the person chose in the review. The server derives the chats that move
+ * from the task and these answers, never from the app:
  * - `to`: a team, or `personal`: the caller's own tasks (a team's task moves
  *   to the member who accepts its request).
  * - `targetHostId`: the one computer every agent that changes owner lands on.
@@ -212,13 +196,6 @@ const taskMoveBlockingChatSchema = lazySchema(() =>
  * - `leaveChatIds`: chats on a switched-off computer left with the person.
  * - `cloudCopyChatIds`: chats that move from their last synced copy, because
  *   their computer is off or cannot take part in a move.
- * - `folders`: one answer per source folder, by its computer and its path
- *   there (`folderPath`: the directory its agents work in, a worktree or the
- *   workspace itself); `workspacePath`: the task's workspace it belongs to,
- *   as the computer reported it, which proves the folder is the task's;
- *   `repo`: the repo its remote names, `null` when it has none;
- *   `bring: false` moves its agents without its code.
- * - `bringUnpushedWork`: commits, edits and new files no remote holds travel.
  */
 export const taskMovePlanSchema = lazySchema(() =>
   z.object({
@@ -230,18 +207,6 @@ export const taskMovePlanSchema = lazySchema(() =>
     privateChatIds: z.array(idSchema).max(MAX_ITEMS),
     leaveChatIds: z.array(idSchema).max(MAX_ITEMS),
     cloudCopyChatIds: z.array(idSchema).max(MAX_ITEMS),
-    folders: z
-      .array(
-        z.object({
-          sourceHostId: idSchema,
-          folderPath: pathSchema,
-          workspacePath: pathSchema,
-          repo: taskRepoIdentifierSchema.nullable(),
-          bring: z.boolean(),
-        }),
-      )
-      .max(MAX_ITEMS),
-    bringUnpushedWork: z.boolean(),
   }),
 );
 export type TaskMovePlan = z.infer<typeof taskMovePlanSchema>;
@@ -265,40 +230,41 @@ const taskMoveAccessLossSchema = lazySchema(() =>
   ]),
 );
 
+const taskMoveProviderSchema = lazySchema(() =>
+  lenient(CONNECTOR_PROVIDER_IDS, "unknown"),
+);
+
 /**
- * A folder the move does not bring, and why; a reason this build does not
- * know reads as `unknown`.
- * - `other-members-computer`: it is on a member's own computer, not the
- *   computer of the person moving the task or one of the team's.
- * - `no-remote-to-person`: a move to a person brings only repositories with a
- *   remote; this folder has none.
- * - `no-common-owner`: its computer and the target computer share no owner
- *   and no team seat between them, so no code package can be sealed from one
- *   to the other. Its unpushed work stays; its pushed code still comes by
- *   the target's own clone. A folder with no remote stays whole.
+ * One active external channel or trigger binding on a moving chat whose
+ * install is outside the destination environment:
+ * - `may_pause`: Slack or Jira when a matching workspace/site install could
+ *   re-link at commit, or when connecting Slack before moving could allow it
+ *   (still provisional because shared-install grants and conversation hash
+ *   collisions settle at commit).
+ * - `will_pause`: a provider that never auto-relinks across environments, or
+ *   an install whose workspace/site does not match.
+ * - `canConnectToPrevent`: `true` when connecting or granting the provider in
+ *   the destination environment before starting the move could prevent a pause
+ *   (Slack without a granted matching destination install).
  */
-const taskMoveFolderNotBroughtSchema = lazySchema(() =>
+export const taskMoveBindingImpactSchema = lazySchema(() =>
   z.object({
-    sourceHostId: idSchema,
-    folderPath: pathSchema,
-    reason: lenient(
-      ["other-members-computer", "no-remote-to-person", "no-common-owner"],
-      "unknown",
-    ),
+    chatId: idSchema,
+    provider: taskMoveProviderSchema,
+    scopeLabel: z.string().min(1).max(255).nullable(),
+    outcome: lenient(["may_pause", "will_pause"], "unknown"),
+    canConnectToPrevent: z.boolean(),
   }),
 );
+export type TaskMoveBindingImpact = z.infer<typeof taskMoveBindingImpactSchema>;
+
 /**
  * `refusals`: empty when the task can move. `blockingChats`: chats that
  * cannot change owner now, and why. `stayingChats`: how many chats stay with
  * their owner (unticked private ones, ones left with the person).
- * `attachmentBytes`: the moving chats' images and files, in total. `repos`:
- * per repo of a brought folder, whether the target team's GitHub connection
- * covers it; an uncovered repo's folders move without code.
- * `foldersNotBrought`: folders the plan offered that the move does not bring
- * (their agents move without the code), or, for `no-common-owner`, whose
- * unpushed work it does not bring. `reposNeededOnTarget` (a move to a
- * person only): repos the person's computer must already have; a folder of
- * one it does not have moves without its code. Both are empty when none.
+ * `attachmentBytes`: the moving chats' images and files, in total.
+ * `bindingImpacts`: moving chats' active external channel and trigger bindings
+ * off the destination environment that may or will pause at commit.
  */
 export const taskMovePreviewResponseSchema = lazySchema(() =>
   z.object({
@@ -307,11 +273,10 @@ export const taskMovePreviewResponseSchema = lazySchema(() =>
     blockingChats: z.array(taskMoveBlockingChatSchema).max(MAX_ITEMS),
     stayingChats: z.number().int().nonnegative(),
     attachmentBytes: z.number().int().nonnegative(),
-    repos: z
-      .array(z.object({ repo: taskRepoIdentifierSchema, covered: z.boolean() }))
-      .max(MAX_ITEMS),
-    foldersNotBrought: z.array(taskMoveFolderNotBroughtSchema).max(MAX_ITEMS),
-    reposNeededOnTarget: z.array(taskRepoIdentifierSchema).max(MAX_ITEMS),
+    bindingImpacts: z
+      .array(taskMoveBindingImpactSchema)
+      .max(MAX_ITEMS)
+      .default([]),
   }),
 );
 export type TaskMovePreviewResponse = z.infer<
@@ -358,24 +323,7 @@ export const taskMoveGetRequestSchema = lazySchema(() =>
   z.object({ taskId: idSchema }),
 );
 
-/**
- * `POST /api/tasks/move/problem`: the person's answer to a folder that failed
- * to move: try it again, or move its agents without its code.
- */
-export const taskMoveProblemRequestSchema = lazySchema(() =>
-  z.object({
-    taskId: idSchema,
-    moveId: taskMoveIdSchema,
-    sourceHostId: idSchema,
-    folderPath: pathSchema,
-    answer: z.enum(["retry", "without-code"]),
-  }),
-);
-export type TaskMoveProblemRequest = z.infer<
-  typeof taskMoveProblemRequestSchema
->;
-
-/** One move with its chats and folders, as every route above answers it. */
+/** One move with its chats, as every route above answers it. */
 export const taskMoveSchema = lazySchema(() =>
   z.object({
     moveId: taskMoveIdSchema,
@@ -398,24 +346,6 @@ export const taskMoveSchema = lazySchema(() =>
         }),
       )
       .max(MAX_ITEMS),
-    folders: z
-      .array(
-        z.object({
-          sourceHostId: idSchema,
-          folderPath: pathSchema,
-          // The task's workspace the folder belongs to, the repo its remote
-          // names (`null` for none) and the branch its source had checked
-          // out when it packed it (`null` before, or detached): the names
-          // the folder is shown by.
-          workspacePath: pathSchema,
-          repo: taskRepoIdentifierSchema.nullable(),
-          branch: z.string().min(1).max(255).nullable(),
-          // Whether its unpushed work travels in a package.
-          bring: z.boolean(),
-          state: lenient(TASK_MOVE_FOLDER_STATES, "unknown"),
-        }),
-      )
-      .max(MAX_ITEMS),
     /**
      * The Admin who asked a member to take a team's task; `null` for any
      * other move, and for any reader other than the person who asked and the
@@ -428,17 +358,16 @@ export const taskMoveSchema = lazySchema(() =>
      */
     expiresAt: z.number().int().nonnegative().nullable(),
     /**
-     * Once the move is done, the agents whose connector thread the
-     * move paused, because the new owner has not connected that workspace
-     * (Slack) or because a site connects to one owner at a time (Jira). A
-     * service this build does not know reads as `unknown`. Carries no thread
-     * title or link. Empty before the move is done.
+     * Once the move is done, the agents whose connector binding or thread the
+     * move paused off the destination environment. A service this build does
+     * not know reads as `unknown`. Empty before the move is done.
      */
     pausedThreads: z
       .array(
         z.object({
           chatId: idSchema,
-          provider: lenient(["slack", "jira"], "unknown"),
+          provider: taskMoveProviderSchema,
+          scopeLabel: z.string().min(1).max(255).nullable().optional(),
         }),
       )
       .max(MAX_ITEMS),

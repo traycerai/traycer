@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import {
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import {
   movedChatTileOffTarget,
@@ -31,31 +33,29 @@ import {
   useTaskMoveFreeze,
   useTaskMoveSurroundings,
 } from "@/hooks/task-move/use-task-move-progress";
-import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
 import { useSampledNowWhen } from "@/lib/relative-time";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
 } from "@/lib/task-move/task-move-overview";
 import {
-  buildTaskMoveFinalModel,
   buildTaskMoveMovingModel,
   taskMoveEndedLine,
   taskMoveFreezes,
   taskMoveHiddenLine,
   taskMoveRequestLine,
-  type TaskMoveFinalModel,
-  type TaskMoveFolderProblem,
-  type TaskMoveMovingModel,
-  type TaskMoveSurroundings,
   taskMoveSlowLines,
+  type TaskMoveMovingModel,
   type TaskMoveSlowSteps,
+  type TaskMoveSurroundings,
 } from "@/lib/task-move/task-move-progress";
+import { cn } from "@/lib/utils";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   useTaskMoveDialogStore,
   type WaitingTaskMoveRequest,
 } from "@/stores/task-move/task-move-dialog-store";
+import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 import { TaskMoveRequestBarView } from "./task-move-request";
 
 /** Every read a moved chat's old owner or computer shows. */
@@ -66,33 +66,13 @@ const MOVED_TASK_READS = [
   "epic.listChatRecords",
 ];
 
+/** Delay before showing the task-scoped progress modal so fast cloud moves don't flash. */
+const SURFACE_DEBOUNCE_MS = 250;
+
 interface TaskMoveMovingActions {
   readonly onCancel: () => void;
   readonly onHide: () => void;
   readonly onStop: (chatId: string) => void;
-  readonly onProblem: (
-    problem: TaskMoveFolderProblem,
-    answer: "retry" | "without-code",
-  ) => void;
-}
-
-/** One line of the card: a name, its grey sub line, a status on the right. */
-function MovingRow(props: {
-  readonly title: string;
-  readonly children: ReactNode;
-  readonly status: ReactNode;
-}): ReactNode {
-  return (
-    <li className="flex items-center gap-3 border-t px-3 py-2 first:border-t-0">
-      <div className="min-w-0 flex-1">
-        <p className="truncate">{props.title}</p>
-        {props.children}
-      </div>
-      <span className="flex shrink-0 items-center gap-2 text-ui-xs text-muted-foreground">
-        {props.status}
-      </span>
-    </li>
-  );
 }
 
 function WorkingDots(): ReactNode {
@@ -106,13 +86,11 @@ function WorkingDots(): ReactNode {
   );
 }
 
-/** The moving dialog's bands, drawn from its model alone. */
+/** Lean task-scoped progress modal (~24 words, genuine BotMascot per row). */
 export function TaskMoveMovingView(props: {
   readonly model: TaskMoveMovingModel;
-  /** Muted lines for a step that is taking long; empty otherwise. */
   readonly slowLines: ReadonlyArray<string>;
   readonly cancelling: boolean;
-  /** The agent whose Stop now is out; every Stop now waits for it. */
   readonly stoppingChatId: string | null;
   readonly actions: TaskMoveMovingActions;
 }): ReactNode {
@@ -135,10 +113,10 @@ export function TaskMoveMovingView(props: {
         className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
         data-testid="task-move-moving"
       >
-        <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-1.5">
           <div
             aria-hidden
-            className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/8"
+            className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/8"
           >
             <div
               className="h-full rounded-full bg-primary transition-[width] duration-500 ease-out motion-reduce:transition-none"
@@ -150,89 +128,51 @@ export function TaskMoveMovingView(props: {
             aria-live="polite"
             data-testid="task-move-moved-count"
           >
-            {model.moved} of {model.total} agents
+            {model.moved} of {model.total} chats ready
           </p>
         </div>
-        <ul className="rounded-md border">
-          {model.prep === null ? null : (
-            <MovingRow
-              title={model.prep.title}
-              status={
-                <>
-                  {model.prep.working ? <WorkingDots /> : null}
-                  {model.prep.status}
-                </>
-              }
-            >
-              <p className="text-ui-xs text-muted-foreground">
-                {model.prep.sub}
-              </p>
-            </MovingRow>
-          )}
-          {model.problems.map((problem) => (
-            <MovingRow
-              key={`${problem.sourceHostId}\n${problem.folderPath}`}
-              title={problem.title}
-              status={null}
-            >
-              <p
-                className="text-ui-xs text-foreground"
-                data-testid="task-move-problem"
-              >
-                {problem.line}
-              </p>
-              <span className="mt-2 flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => actions.onProblem(problem, "without-code")}
-                >
-                  Move it without code
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => actions.onProblem(problem, "retry")}
-                >
-                  Try again
-                </Button>
-              </span>
-            </MovingRow>
-          ))}
+        <ul className="divide-y rounded-md border">
           {model.rows.map((row) => (
-            <MovingRow
-              key={row.chatId}
-              title={row.title}
-              status={
-                <>
-                  {row.working ? <WorkingDots /> : null}
-                  <span data-testid="task-move-agent-status">{row.status}</span>
-                  {row.canStop ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={props.stoppingChatId !== null}
-                      onClick={() => actions.onStop(row.chatId)}
-                    >
-                      {props.stoppingChatId === row.chatId ? (
-                        <AgentSpinningDots
-                          className={undefined}
-                          testId={undefined}
-                          variant={undefined}
-                          tone="muted"
-                        />
-                      ) : null}
-                      Stop now
-                    </Button>
-                  ) : null}
-                </>
-              }
-            >
-              {null}
-            </MovingRow>
+            <li key={row.chatId} className="flex items-center gap-3 px-3 py-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <BotMascot
+                  chatId={row.chatId}
+                  appearance={row.appearance}
+                  size="xs"
+                />
+                <p className="truncate font-medium">{row.title}</p>
+              </div>
+              <span
+                className={cn(
+                  "flex shrink-0 items-center gap-2 text-ui-xs",
+                  row.statusTone === "success"
+                    ? "text-success-foreground"
+                    : "text-muted-foreground",
+                )}
+              >
+                {row.working ? <WorkingDots /> : null}
+                <span data-testid="task-move-agent-status">{row.status}</span>
+                {row.canStop ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={props.stoppingChatId !== null}
+                    onClick={() => actions.onStop(row.chatId)}
+                  >
+                    {props.stoppingChatId === row.chatId ? (
+                      <AgentSpinningDots
+                        className={undefined}
+                        testId={undefined}
+                        variant={undefined}
+                        tone="muted"
+                      />
+                    ) : null}
+                    Stop now
+                  </Button>
+                ) : null}
+              </span>
+            </li>
           ))}
         </ul>
         {props.slowLines.map((line) => (
@@ -250,6 +190,7 @@ export function TaskMoveMovingView(props: {
           <Button
             type="button"
             variant="muted"
+            size="sm"
             disabled={model.undoing || props.cancelling}
             onClick={actions.onCancel}
             data-testid="task-move-cancel"
@@ -272,6 +213,7 @@ export function TaskMoveMovingView(props: {
         <Button
           type="button"
           variant="outline"
+          size="sm"
           disabled={model.undoing}
           onClick={actions.onHide}
         >
@@ -282,53 +224,15 @@ export function TaskMoveMovingView(props: {
   );
 }
 
-/** "Moved to <team>": who owns the task now and where its agents run. */
-export function TaskMoveFinalView(props: {
-  readonly model: TaskMoveFinalModel;
-  readonly onDone: () => void;
-}): ReactNode {
-  const { model } = props;
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{model.title}</DialogTitle>
-        <DialogDescription>
-          {model.before}
-          <span className="whitespace-nowrap">{model.where}</span>
-          {model.after}
-        </DialogDescription>
-      </DialogHeader>
-      {model.paused.length === 0 ? null : (
-        <div
-          className="flex flex-col gap-2 px-5 pb-4 text-ui-sm text-muted-foreground"
-          data-testid="task-move-paused"
-        >
-          {model.paused.map((line) => (
-            <p key={line}>{line}</p>
-          ))}
-        </div>
-      )}
-      <DialogFooter>
-        <Button type="button" onClick={props.onDone}>
-          Done
-        </Button>
-      </DialogFooter>
-    </>
-  );
-}
-
 /**
  * The blocking box over the task's surface only: the rest of the app stays
- * usable, as the schema migration's modal leaves it, and the task's shell
- * beside it is inert while it shows.
+ * usable, and the task's shell beside it is inert while it shows.
  */
 export function TaskMoveSurfaceLayer(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const layerRef = useRef<HTMLDivElement | null>(null);
   useInertEpicShell(layerRef, true);
-  // Raised with `modal={false}`, so no app-wide barrier says a surface the
-  // person must answer is up; this does, as the schema migration's modal.
   useBlockingLayerClaim(true);
   return (
     <DialogPrimitive.Root open modal={false}>
@@ -349,7 +253,6 @@ export function TaskMoveSurfaceLayer(props: {
           data-layout="banded"
           data-close-button="false"
           onOpenAutoFocus={(event) => {
-            // The box takes focus itself: no control shows a ring at rest.
             event.preventDefault();
             if (event.currentTarget instanceof HTMLElement) {
               event.currentTarget.focus();
@@ -368,11 +271,29 @@ export function TaskMoveSurfaceLayer(props: {
 }
 
 /**
- * The task's move over its surface: the blocking moving dialog while the move
- * freezes the task (unless hidden), then "Moved to <team>" for a move this
- * window watched. Driven by the task's own `get`, so a reopened app finds a
- * move under way. On `done` every open tab of a moved chat is swapped to its
- * new computer.
+ * Debounces showing the progress modal (~250ms) so fast cloud-only moves land
+ * directly with their toast and setup strip without flashing an overlay.
+ */
+function useDebouncedSurfaceVisible(
+  moveId: string | null,
+  active: boolean,
+): boolean {
+  const [visibleForId, setVisibleForId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!active || moveId === null) return;
+    const timer = window.setTimeout(() => {
+      setVisibleForId(moveId);
+    }, SURFACE_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [active, moveId]);
+  return active && moveId !== null && visibleForId === moveId;
+}
+
+/**
+ * The task's move over its surface: debounced task-scoped progress modal while
+ * moving (unless hidden). On `done`: swaps moved chat tabs, refreshes lists,
+ * fires one `Moved to {Destination}` toast, and publishes completion for the
+ * persistent `TaskMoveSetupStrip` — never blocking with a Done modal.
  */
 export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
@@ -391,7 +312,8 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       : null;
   usePublishedFreeze(epicId, move, movingModel, surroundings.toName);
   usePublishedRequest(epicId, move, surroundings);
-  const final = useWatchedMoveEnd(epicId, move, hidden, surroundings.toName);
+  usePublishedCompletedMove(epicId, move, surroundings);
+  useWatchedMoveEnd(epicId, move, surroundings.toName);
   useMovedTabSwap({
     epicId,
     move,
@@ -400,36 +322,26 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   });
   const moving = useMovingActions(epicId, move, surroundings);
   const slow = useSlowMoveSteps(move);
-  const setMoveEnd = useTaskMoveDialogStore((state) => state.setMoveEnd);
-  const showFinal = move?.state === "done" && final;
-  const blocking = (movingModel !== null && !hidden) || showFinal;
-  if (move === null || !blocking) return null;
+  const showSurface = useDebouncedSurfaceVisible(
+    move?.moveId ?? null,
+    movingModel !== null && !hidden,
+  );
+  if (move === null || movingModel === null || !showSurface) return null;
   return (
     <TaskMoveSurfaceLayer>
-      {movingModel === null ? (
-        <TaskMoveFinalView
-          model={buildTaskMoveFinalModel(move, surroundings)}
-          onDone={() => setMoveEnd(move.moveId, "told")}
-        />
-      ) : (
-        <TaskMoveMovingView
-          model={movingModel}
-          slowLines={taskMoveSlowLines(move, surroundings, slow)}
-          cancelling={moving.cancelling}
-          stoppingChatId={moving.stoppingChatId}
-          actions={moving.actions}
-        />
-      )}
+      <TaskMoveMovingView
+        model={movingModel}
+        slowLines={taskMoveSlowLines(move, surroundings, slow)}
+        cancelling={moving.cancelling}
+        stoppingChatId={moving.stoppingChatId}
+        actions={moving.actions}
+      />
     </TaskMoveSurfaceLayer>
   );
 }
 
 const SLOW_STEP_MS = 2 * 60 * 1000;
 
-/**
- * When each agent was first seen waiting at its first step, and when the undo
- * was first seen, read against the app's minute clock: no timer of its own.
- */
 function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
   const waitingKey =
     move === null
@@ -439,32 +351,16 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
           .map((chat) => chat.chatId)
           .join("\n");
   const undoKey = move?.state === "rolling_back" ? `undo\n${move.moveId}` : "";
-  // Every agent is saved and every folder is settled (ready or left behind), so
-  // only the owner change is left. A failed folder waits for the person and a
-  // folder still being brought has its own row, so neither counts; the step is
-  // new when the last of them settles, and the clock starts there. The owner
-  // change waits up to a minute for the server's next pass, so two minutes is
-  // past what is normal.
   const finishKey =
     move !== null &&
     move.state !== "rolling_back" &&
     move.chats.length > 0 &&
     move.chats.every(
       (chat) => chat.state === "copied" || chat.state === "rekeyed",
-    ) &&
-    move.folders.every(
-      (folder) =>
-        folder.state === "ready" ||
-        folder.state === "placed" ||
-        folder.state === "skipped",
     )
       ? `finish\n${move.moveId}`
       : "";
   const key = `${waitingKey}\n\n${undoKey}\n\n${finishKey}`;
-  // When each step was first seen, kept across renders and advanced during
-  // render when the steps change (the derived-state idiom). The minute clock
-  // below only ever lags the time taken here, so a line can come late, never
-  // early.
   const [tracked, setTracked] = useState<{
     readonly key: string;
     readonly since: ReadonlyMap<string, number>;
@@ -495,7 +391,6 @@ function useSlowMoveSteps(move: TaskMove | null): TaskMoveSlowSteps {
   };
 }
 
-/** Cancel, Hide, Stop now and a folder problem's answers, for the dialog. */
 function useMovingActions(
   epicId: string,
   move: TaskMove | null,
@@ -527,19 +422,6 @@ function useMovingActions(
       if (hostId === undefined || stop.isPending) return;
       stop.mutate({ hostId, epicId, agentId: chatId, cascade: false });
     },
-    onProblem: (problem, answer) => {
-      if (moveId === null) return;
-      send.mutate({
-        op: "problem",
-        body: {
-          taskId: epicId,
-          moveId,
-          sourceHostId: problem.sourceHostId,
-          folderPath: problem.folderPath,
-          answer,
-        },
-      });
-    },
   };
   return {
     actions,
@@ -549,9 +431,9 @@ function useMovingActions(
 }
 
 /**
- * The quiet line above the task's tabs: the way back to a hidden moving
- * dialog ("Moving to Acme · 2 of 6 agents" and Show), or a request waiting
- * for its member's answer. Reads what the task's moving layer published.
+ * The `38.5px` line above the task's tabs: shown ONLY when Hide was clicked
+ * during a move (`TaskMoveHiddenBarView`), or while a transfer request waits
+ * for its member (`TaskMoveRequestBar`). Never renders behind an open dialog.
  */
 export function TaskMoveHiddenBar(props: {
   readonly epicId: string;
@@ -581,7 +463,6 @@ export function TaskMoveHiddenBarView(props: {
   readonly onShow: () => void;
 }): ReactNode {
   const showRef = useRef<HTMLButtonElement>(null);
-  // Hide drops focus with the dialog: it lands here, on the way back.
   useEffect(() => {
     const active = document.activeElement;
     if (active === null || active === document.body) showRef.current?.focus();
@@ -608,7 +489,6 @@ export function TaskMoveHiddenBarView(props: {
   );
 }
 
-/** A waiting request's line, with Open for its member and Cancel request for an Admin. */
 function TaskMoveRequestBar(props: {
   readonly epicId: string;
   readonly request: WaitingTaskMoveRequest;
@@ -619,11 +499,15 @@ function TaskMoveRequestBar(props: {
     if (answer.kind !== "refused") return;
     toast(taskMoveRequestRefusalSentence(answer.code, request.teamName));
   });
-  let action: { readonly label: string; readonly run: () => void } | null =
-    null;
+  let action: {
+    readonly label: string;
+    readonly primary: boolean;
+    readonly run: () => void;
+  } | null = null;
   if (request.action === "open") {
     action = {
       label: "Open request",
+      primary: true,
       run: () =>
         openAccept({
           taskId: epicId,
@@ -635,6 +519,7 @@ function TaskMoveRequestBar(props: {
   } else if (request.action === "cancel") {
     action = {
       label: "Cancel request",
+      primary: false,
       run: () =>
         send.mutate({
           op: "cancel",
@@ -651,7 +536,6 @@ function TaskMoveRequestBar(props: {
   );
 }
 
-/** Publishes a request waiting on the task for its quiet line, and withdraws it. */
 function usePublishedRequest(
   epicId: string,
   move: TaskMove | null,
@@ -660,8 +544,9 @@ function usePublishedRequest(
   const setTaskRequest = useTaskMoveDialogStore(
     (state) => state.setTaskRequest,
   );
+  const now = useSampledNowWhen(move?.state === "requested");
   const waiting =
-    move === null ? null : taskMoveRequestLine(move, surroundings);
+    move === null ? null : taskMoveRequestLine(move, surroundings, now);
   const moveId = move?.moveId ?? null;
   const line = waiting?.line ?? null;
   const action = waiting?.action ?? null;
@@ -677,11 +562,6 @@ function usePublishedRequest(
   useEffect(() => () => setTaskRequest(epicId, null), [epicId, setTaskRequest]);
 }
 
-/**
- * Publishes the freeze for the task's read-only surfaces (chat composer,
- * artifacts, comments, sharing, the hidden bar), and withdraws it when the
- * move ends or the layer leaves.
- */
 function usePublishedFreeze(
   epicId: string,
   move: TaskMove | null,
@@ -700,18 +580,80 @@ function usePublishedFreeze(
   useEffect(() => () => setFrozenTask(epicId, null), [epicId, setFrozenTask]);
 }
 
+function usePublishedCompletedMove(
+  epicId: string,
+  move: TaskMove | null,
+  surroundings: TaskMoveSurroundings,
+): void {
+  const viewerId = useCloudChatViewerId();
+  const setCompletedMove = useTaskMoveDialogStore(
+    (state) => state.setCompletedMove,
+  );
+  const markLanded = useTaskMoveSetupStore((state) => state.markLanded);
+  const discardPending = useTaskMoveSetupStore((state) => state.discardPending);
+  const targetHostLabel =
+    move?.targetHostId !== null && move?.targetHostId !== undefined
+      ? (surroundings.hostLabels.get(move.targetHostId) ?? "your computer")
+      : "your computer";
+  useEffect(() => {
+    if (move === null || move.state !== "done") {
+      setCompletedMove(epicId, null);
+      return;
+    }
+    if (move.endReason !== "moved") {
+      setCompletedMove(epicId, null);
+      if (viewerId.length > 0) {
+        discardPending(viewerId, epicId, move.moveId);
+      }
+      return;
+    }
+    if (viewerId.length > 0) {
+      markLanded({
+        userId: viewerId,
+        taskId: epicId,
+        moveId: move.moveId,
+        pausedThreads: move.pausedThreads,
+      });
+    }
+    setCompletedMove(epicId, {
+      moveId: move.moveId,
+      to: move.to,
+      toName: surroundings.toName,
+      targetHostId: move.targetHostId,
+      targetHostLabel,
+      pausedThreads: move.pausedThreads,
+      agentTitles: surroundings.agentTitles,
+      agentAppearances: surroundings.agentAppearances,
+      endReason: move.endReason,
+    });
+  }, [
+    discardPending,
+    epicId,
+    markLanded,
+    move,
+    setCompletedMove,
+    surroundings.agentAppearances,
+    surroundings.agentTitles,
+    surroundings.toName,
+    targetHostLabel,
+    viewerId,
+  ]);
+  useEffect(
+    () => () => setCompletedMove(epicId, null),
+    [epicId, setCompletedMove],
+  );
+}
+
 /**
- * The move this window watched end: `done` stands the final view (a hidden
- * dialog gets a toast instead), a cancel gets its one line. Answers whether
- * the final view stands. A move read only after it ended (a reopened app)
- * shows nothing, but the task's lists are read again.
+ * Watches a move this window started or saw freeze. On `done`: refreshes task
+ * lists and fires a single non-blocking `Moved to {Destination}` toast (no
+ * blocking Done modal). On cancel: fires its one-time notice toast.
  */
 function useWatchedMoveEnd(
   epicId: string,
   move: TaskMove | null,
-  hidden: boolean,
   toName: string,
-): boolean {
+): void {
   const queryClient = useQueryClient();
   const userId = useCloudChatViewerId();
   const started = useTaskMoveDialogStore((state) => state.started);
@@ -729,44 +671,24 @@ function useWatchedMoveEnd(
       if (end === undefined) setMoveEnd(move.moveId, "watched");
       return;
     }
-    // Held in the store, so a return to the task tells nothing twice.
-    if (end === "final" || end === "told") return;
+    if (end === "told") return;
     if (end !== "watched" && !ownStart) {
-      // A move first read after it ended (a window that was hidden, a second
-      // window, a reopened app): nothing to show, but the lists are stale.
       if (move.state === "done" || move.state === "cancelled") {
         setMoveEnd(move.moveId, "told");
         rereadMovedTask(queryClient, epicId, userId);
       }
       return;
     }
+    setMoveEnd(move.moveId, "told");
     if (move.state === "done") {
-      setMoveEnd(move.moveId, hidden ? "told" : "final");
       rereadMovedTask(queryClient, epicId, userId);
-      if (hidden) toast(`Moved to ${toName}`);
-    } else {
-      setMoveEnd(move.moveId, "told");
-      if (move.state === "cancelled") toast(taskMoveEndedLine(move, toName));
+      toast(`Moved to ${toName}`);
+    } else if (move.state === "cancelled") {
+      toast(taskMoveEndedLine(move, toName));
     }
-  }, [
-    move,
-    hidden,
-    toName,
-    end,
-    ownStart,
-    epicId,
-    userId,
-    queryClient,
-    setMoveEnd,
-  ]);
-  return end === "final";
+  }, [move, toName, end, ownStart, epicId, userId, queryClient, setMoveEnd]);
 }
 
-/**
- * Reads the moved task again everywhere it shows: the task lists (it is
- * filed under its new owner), its chat records, its chats' hosts and who has
- * access.
- */
 function rereadMovedTask(
   queryClient: QueryClient,
   epicId: string,
@@ -780,15 +702,6 @@ function rereadMovedTask(
   invalidateTaskLists(queryClient, epicId, MOVED_TASK_READS);
 }
 
-/**
- * On `done`, every open tab of a moved chat that sits on another computer than
- * the one its record names (the move's target while the record still names
- * the source or nothing) is swapped for one on that computer, whichever
- * computer the tab was on, and the task's lists are read again so nothing
- * shows the old owner. It runs when the move ends, when a moved chat's record
- * host changes and when such a tab opens later (a notification sent before
- * the move, a reopened closed tab, a restored layout), in any window.
- */
 function useMovedTabSwap(input: {
   readonly epicId: string;
   readonly move: TaskMove | null;
@@ -803,7 +716,6 @@ function useMovedTabSwap(input: {
     (state) =>
       done !== null && movedChatTileOffTarget(state, epicId, done, agentHosts),
   );
-  // Where each moved chat's record names it: a change is a chat that moved on.
   const placed =
     done === null
       ? ""
@@ -822,6 +734,5 @@ function useMovedTabSwap(input: {
   const doneId = done?.moveId ?? "";
   useEffect(() => {
     swap();
-    // `offTarget` is read only to run this again when such a tab opens.
   }, [doneId, placed, offTarget]);
 }

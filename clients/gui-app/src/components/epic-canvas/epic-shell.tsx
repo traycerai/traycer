@@ -40,6 +40,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { Button } from "@/components/ui/button";
 import { TaskMoveHiddenBar } from "@/components/task-move/task-move-moving";
+import { TaskMoveSetupStrip } from "@/components/task-move/task-move-setup-strip";
 import {
   POOL_HOST_ID,
   POOL_HOST_LABEL,
@@ -250,6 +251,7 @@ function EpicShellSessionBody(
           props.sessionReady ? (
             <>
               <TaskMoveHiddenBar epicId={props.epicId} />
+              <TaskMoveSetupStrip epicId={props.epicId} />
               <ChatMigrationRow />
             </>
           ) : null

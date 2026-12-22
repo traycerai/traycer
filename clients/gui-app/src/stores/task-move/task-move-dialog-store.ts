@@ -1,6 +1,9 @@
 import { create } from "zustand";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import type { MoveChoices } from "@/lib/task-move/task-move-overview";
 
-type MoveEnd = "watched" | "final" | "told";
+type MoveEnd = "watched" | "told";
 
 /** The task and the team the overview dialog moves it to. */
 export interface TaskMoveDialogTarget {
@@ -19,8 +22,8 @@ export interface TaskMoveAcceptTarget {
   /** `null`: the dialog reads the open task's title itself. */
   readonly taskTitle: string | null;
   /**
-   * Opens straight at the overview: an Admin who asked themself has nothing
-   * to read before choosing a computer.
+   * Opens straight at the merged recipient review; kept on the target shape
+   * so existing entry points (notifications, self-request) continue working.
    */
   readonly atOverview: boolean;
 }
@@ -31,11 +34,9 @@ export interface TaskMoveAcceptTarget {
  */
 export interface WaitingTaskMoveRequest {
   readonly moveId: string;
-  /** "Waiting for Dana Whitfield. Expires 14 Mar 09:30." */
   readonly line: string;
   /** `open`: the viewer is asked; `cancel`: they may cancel it. */
   readonly action: "open" | "cancel" | null;
-  /** The team that asked, by name. */
   readonly teamName: string;
 }
 
@@ -52,46 +53,69 @@ export interface StartedTaskMove {
  */
 export interface FrozenTaskMove {
   readonly moveId: string;
-  /** Where the task goes, by name. */
   readonly toName: string;
-  /** The hidden dialog's line: "Moving to Acme · 2 of 6 agents". */
   readonly line: string;
 }
 
+/**
+ * Latest completed move published by the task's moving layer so the top setup
+ * strip can render post-move items without duplicating the task-move query.
+ */
+export interface CompletedTaskMove {
+  readonly moveId: string;
+  readonly to: TaskMove["to"];
+  readonly toName: string;
+  readonly targetHostId: string | null;
+  readonly targetHostLabel: string;
+  readonly pausedThreads: TaskMove["pausedThreads"];
+  readonly agentTitles: ReadonlyMap<string, string>;
+  readonly agentAppearances: ReadonlyMap<string, ChatAppearance | null>;
+  readonly endReason: TaskMove["endReason"];
+}
+
+/** A dialog temporarily suspended while the user connects Slack in Settings. */
+export type SuspendedMoveForConnectors =
+  | {
+      readonly kind: "overview";
+      readonly target: TaskMoveDialogTarget;
+    }
+  | {
+      readonly kind: "accept";
+      readonly target: TaskMoveAcceptTarget;
+    };
+
+export function moveDraftKey(taskId: string, environmentId: string): string {
+  return `${taskId}\n${environmentId}`;
+}
+
 interface TaskMoveDialogState {
-  /** The overview dialog's subject; `null` is closed. */
   readonly target: TaskMoveDialogTarget | null;
-  /**
-   * The team task whose Admin picks a member to ask (`environmentId` and
-   * `teamName` are the team that owns it); `null` is closed.
-   */
   readonly requestTarget: TaskMoveDialogTarget | null;
-  /** The request its recipient answers; `null` is closed. */
   readonly acceptTarget: TaskMoveAcceptTarget | null;
-  /** Requests waiting on a task, by task id. */
+  /** Preserved review choices keyed by `moveDraftKey`, surviving Settings link-out. */
+  readonly draftsByKey: ReadonlyMap<string, MoveChoices>;
+  /** Suspended dialog resumed automatically on return from Settings › Connectors. */
+  readonly suspendedForConnectors: SuspendedMoveForConnectors | null;
+  /** Opens the restored dialog directly on the `Integrations & secrets` breadcrumb sub-view. */
+  readonly resumeOnDetails: boolean;
   readonly requests: ReadonlyMap<string, WaitingTaskMoveRequest>;
-  /**
-   * The move the overview started. The moving dialog over the task reads the
-   * move from the server; this only names the team before the first answer
-   * and says whether unpushed work comes along.
-   */
   readonly started: StartedTaskMove | null;
-  /** Moves whose dialog the person hid, by move id: the task shows a bar. */
   readonly hiddenMoveIds: ReadonlySet<string>;
-  /**
-   * Where this window is with each move's end, by move id. `watched`: it saw
-   * the move freeze its task, so its end is told. `final`: told, and the
-   * "Moved to" view stands until Done. `told`: never told again.
-   */
   readonly moveEnds: ReadonlyMap<string, MoveEnd>;
-  /** Tasks a move freezes now, by task id. */
   readonly frozenTasks: ReadonlyMap<string, FrozenTaskMove>;
+  readonly completedMoves: ReadonlyMap<string, CompletedTaskMove>;
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
   readonly closeOverview: () => void;
   readonly openRequest: (target: TaskMoveDialogTarget) => void;
   readonly closeRequest: () => void;
   readonly openAccept: (target: TaskMoveAcceptTarget) => void;
   readonly closeAccept: () => void;
+  readonly setDraftChoices: (key: string, choices: MoveChoices) => void;
+  readonly suspendForConnectors: (
+    suspended: SuspendedMoveForConnectors,
+  ) => void;
+  readonly resumeFromConnectors: () => void;
+  readonly clearResumeOnDetails: () => void;
   readonly setTaskRequest: (
     taskId: string,
     request: WaitingTaskMoveRequest | null,
@@ -103,27 +127,129 @@ interface TaskMoveDialogState {
     taskId: string,
     frozen: FrozenTaskMove | null,
   ) => void;
+  readonly setCompletedMove: (
+    taskId: string,
+    completed: CompletedTaskMove | null,
+  ) => void;
+}
+
+function samePausedThreads(
+  left: TaskMove["pausedThreads"],
+  right: TaskMove["pausedThreads"],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (
+      left[index].chatId !== right[index].chatId ||
+      left[index].provider !== right[index].provider ||
+      (left[index].scopeLabel ?? null) !== (right[index].scopeLabel ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function samePlace(left: TaskMove["to"], right: TaskMove["to"]): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "personal" && right.kind === "personal") {
+    return left.userId === right.userId;
+  }
+  if (left.kind === "team" && right.kind === "team") {
+    return left.environmentId === right.environmentId;
+  }
+  return true;
 }
 
 /**
- * The overview opens from the Sharing panel ("Move here"), the task menu
- * ("Move to…") and the line on a lent task, and is mounted once, app-wide.
+ * The move dialogs open from the Sharing panel ("Move here"), the task menu
+ * ("Move to…") and notifications, and are mounted once app-wide.
  */
 export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
   target: null,
   requestTarget: null,
   acceptTarget: null,
+  draftsByKey: new Map(),
+  suspendedForConnectors: null,
+  resumeOnDetails: false,
   requests: new Map(),
   started: null,
   hiddenMoveIds: new Set(),
   moveEnds: new Map(),
   frozenTasks: new Map(),
-  openOverview: (target) => set({ target }),
-  closeOverview: () => set({ target: null }),
+  completedMoves: new Map(),
+  openOverview: (target) =>
+    set({
+      target,
+      suspendedForConnectors: null,
+      resumeOnDetails: false,
+    }),
+  closeOverview: () =>
+    set((state) => {
+      if (state.target === null) return state;
+      const key = moveDraftKey(state.target.taskId, state.target.environmentId);
+      const nextDrafts = new Map(state.draftsByKey);
+      nextDrafts.delete(key);
+      return {
+        target: null,
+        draftsByKey: nextDrafts,
+        resumeOnDetails: false,
+      };
+    }),
   openRequest: (requestTarget) => set({ requestTarget }),
   closeRequest: () => set({ requestTarget: null }),
-  openAccept: (acceptTarget) => set({ acceptTarget }),
-  closeAccept: () => set({ acceptTarget: null }),
+  openAccept: (acceptTarget) =>
+    set({
+      acceptTarget,
+      suspendedForConnectors: null,
+      resumeOnDetails: false,
+    }),
+  closeAccept: () =>
+    set((state) => {
+      if (state.acceptTarget === null) return state;
+      const nextDrafts = new Map(state.draftsByKey);
+      for (const key of nextDrafts.keys()) {
+        if (key.startsWith(`${state.acceptTarget.taskId}\n`)) {
+          nextDrafts.delete(key);
+        }
+      }
+      return {
+        acceptTarget: null,
+        draftsByKey: nextDrafts,
+        resumeOnDetails: false,
+      };
+    }),
+  setDraftChoices: (key, choices) =>
+    set((state) => ({
+      draftsByKey: new Map(state.draftsByKey).set(key, choices),
+    })),
+  suspendForConnectors: (suspended) =>
+    set({
+      target: null,
+      acceptTarget: null,
+      suspendedForConnectors: suspended,
+      resumeOnDetails: false,
+    }),
+  resumeFromConnectors: () =>
+    set((state) => {
+      const suspended = state.suspendedForConnectors;
+      if (suspended === null) return state;
+      return suspended.kind === "overview"
+        ? {
+            target: suspended.target,
+            suspendedForConnectors: null,
+            resumeOnDetails: true,
+          }
+        : {
+            acceptTarget: suspended.target,
+            suspendedForConnectors: null,
+            resumeOnDetails: true,
+          };
+    }),
+  clearResumeOnDetails: () =>
+    set((state) =>
+      state.resumeOnDetails ? { resumeOnDetails: false } : state,
+    ),
   setTaskRequest: (taskId, request) =>
     set((state) => {
       const current = state.requests.get(taskId) ?? null;
@@ -140,7 +266,21 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       else next.set(taskId, request);
       return { requests: next };
     }),
-  showStarted: (started) => set({ target: null, acceptTarget: null, started }),
+  showStarted: (started) =>
+    set((state) => {
+      const nextDrafts = new Map(state.draftsByKey);
+      for (const key of nextDrafts.keys()) {
+        if (key.startsWith(`${started.taskId}\n`)) nextDrafts.delete(key);
+      }
+      return {
+        target: null,
+        acceptTarget: null,
+        suspendedForConnectors: null,
+        resumeOnDetails: false,
+        draftsByKey: nextDrafts,
+        started,
+      };
+    }),
   setMoveHidden: (moveId, hidden) =>
     set((state) => {
       const next = new Set(state.hiddenMoveIds);
@@ -168,5 +308,30 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       if (frozen === null) next.delete(taskId);
       else next.set(taskId, frozen);
       return { frozenTasks: next };
+    }),
+  setCompletedMove: (taskId, completed) =>
+    set((state) => {
+      const current = state.completedMoves.get(taskId) ?? null;
+      if (current === null && completed === null) {
+        return state;
+      }
+      if (
+        current !== null &&
+        completed !== null &&
+        current.moveId === completed.moveId &&
+        samePlace(current.to, completed.to) &&
+        current.toName === completed.toName &&
+        current.targetHostId === completed.targetHostId &&
+        current.targetHostLabel === completed.targetHostLabel &&
+        current.endReason === completed.endReason &&
+        current.agentTitles.size === completed.agentTitles.size &&
+        samePausedThreads(current.pausedThreads, completed.pausedThreads)
+      ) {
+        return state;
+      }
+      const next = new Map(state.completedMoves);
+      if (completed === null) next.delete(taskId);
+      else next.set(taskId, completed);
+      return { completedMoves: next };
     }),
 }));

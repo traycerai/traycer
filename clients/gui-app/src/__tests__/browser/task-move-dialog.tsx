@@ -1,16 +1,36 @@
 import { useEffect, useState, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
-  TaskMoveFinalView,
   TaskMoveHiddenBarView,
   TaskMoveMovingView,
   TaskMoveSurfaceLayer,
 } from "@/components/task-move/task-move-moving";
-import { Toaster } from "@/components/ui/sonner";
 import {
-  buildTaskMoveAcceptModel,
-  buildTaskMoveFinalModel,
+  TaskMoveRequestBarView,
+  TaskMoveRequestClosedView,
+  TaskMoveRequestPickerView,
+  type TaskMoveMemberOption,
+} from "@/components/task-move/task-move-request";
+import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
+import {
+  TaskMoveDialogContent,
+  TaskMoveOverviewView,
+  TaskMoveSetupDetailsView,
+} from "@/components/task-move/task-move-views";
+import { Dialog } from "@/components/ui/dialog";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { buildPostMoveSetup } from "@/lib/task-move/task-move-dependencies";
+import {
+  buildMoveOverview,
+  INITIAL_MOVE_CHOICES,
+  taskMoveRequestRefusalSentence,
+  type MoveChoices,
+  type MoveInputs,
+} from "@/lib/task-move/task-move-overview";
+import {
   buildTaskMoveMovingModel,
   taskMoveEndedLine,
   taskMoveHiddenLine,
@@ -18,27 +38,6 @@ import {
   taskMoveSlowLines,
   type TaskMoveSurroundings,
 } from "@/lib/task-move/task-move-progress";
-import { createRoot } from "react-dom/client";
-import { Dialog } from "@/components/ui/dialog";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  TaskMoveChangeView,
-  TaskMoveDialogContent,
-  TaskMoveOverviewView,
-} from "@/components/task-move/task-move-views";
-import {
-  TaskMoveAcceptView,
-  TaskMoveRequestBarView,
-  TaskMoveRequestPickerView,
-} from "@/components/task-move/task-move-request";
-import {
-  buildMoveOverview,
-  folderKeyOf,
-  INITIAL_MOVE_CHOICES,
-  taskMoveRequestRefusalSentence,
-  type MoveChoices,
-  type MoveInputs,
-} from "@/lib/task-move/task-move-overview";
 import {
   baseMove,
   LAPTOP,
@@ -49,27 +48,11 @@ import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * THE TASK MOVE DIALOG, ONE STATE PER PAGE, from sample facts run through
- * the real `buildMoveOverview`. `?state=` is `checking`, `choices` (two
- * left), `clean`, `blocker`, `copied` (a folder with no remote copied),
- * `change`,
- * `outdated` or `limits` (unpushed work the package cannot carry all of); after the start, over a sample task,
- * `moving`, `stop` (a busy agent), `problem` (a folder that failed),
- * `undoing`, `undo-long` (the undo is taking long), `stuck` (agents still
- * being saved after two minutes), `finish-long` (every agent arrived, the
- * move not finished after two minutes), `hidden`, `finishing` (after the owner changed), `done`, `done-paused` (Slack
- * threads and a Jira issue it paused), `cancelled`, and `walk` (overview,
- * Move, the move running, done). A team's
- * task: `person` (an Admin picks a member), `waiting` (the request's line on
- * the task), `accept` (the member opens it), `request-ended` (it ended while
- * open), `to-person` (their overview)
- * `team-source` (to another team, a member's computer out of reach) and
- * `sub-agents` (a shared agent's private sub-agent comes along),
- * `not-brought` (a folder on a member's own computer stays) and
- * `person-repos` (the member's computer must already have the repos).
- * The two notices are in `task-move-notices`. `?theme=dark`
- * draws it dark. `browser-tests/task-move-dialog.spec.ts` checks Move against the
- * answers left and keeps a picture of each state.
+ * Browser visual fixture for the v2 Task Move screens:
+ * `?state=` is `clean`, `choices`, `details`, `checking`, `blocker`, `outdated`,
+ * `team-source`, `sub-agents`, `person`, `waiting`, `accept`, `request-ended`,
+ * `person-local`, `moving`, `stop`, `undoing`, `undo-long`, `stuck`,
+ * `finish-long`, `hidden`, `finishing`, `landed`, `cancelled`, or `walk`.
  */
 const params = new URLSearchParams(window.location.search);
 const THEME = params.get("theme");
@@ -78,13 +61,14 @@ if (THEME === "dark" || THEME === "light") {
 }
 const STATE = params.get("state") ?? "choices";
 
-const NOTES_KEY = folderKeyOf(LAPTOP, "/Users/anurag/code/latency-notes");
-
 const BLOCKING_CHATS: Partial<
   Record<string, NonNullable<MoveInputs["preview"]>["blockingChats"]>
 > = {
   blocker: [{ chatId: "a2", reason: "too-large", historyBytes: 214_000_000 }],
 };
+
+const NOW = Date.now();
+const REQUEST_EXPIRES_AT = NOW + 6 * 24 * 60 * 60 * 1000;
 
 const INPUTS: MoveInputs = {
   direction: "personal-to-team",
@@ -93,12 +77,15 @@ const INPUTS: MoveInputs = {
   chats: [
     {
       chatId: "a1",
-      title: "Find the p99 regression",
+      title: "Checkout Architect",
       hostId: LAPTOP,
       ownerUserId: "user-me",
       isPrivate: false,
       providerId: "claude-code",
       parentChatId: null,
+      chatKind: "bot",
+      appearance: null,
+      publishedAt: NOW - 10 * 60_000,
     },
     {
       chatId: "a2",
@@ -107,218 +94,240 @@ const INPUTS: MoveInputs = {
       ownerUserId: "user-me",
       isPrivate: false,
       providerId: "claude-code",
-      parentChatId: null,
+      parentChatId: "a1",
+      chatKind: "agent",
+      appearance: null,
+      publishedAt: NOW - 10 * 60_000,
     },
     {
       chatId: "a3",
-      title: "Add tracing to the cart call",
-      hostId: LAPTOP,
-      ownerUserId: "user-me",
-      isPrivate: false,
-      providerId: "claude-code",
-      parentChatId: null,
-    },
-    {
-      chatId: "a4",
-      title: "Write the incident summary",
-      hostId: LAPTOP,
-      ownerUserId: "user-me",
-      isPrivate: false,
-      providerId: "codex",
-      parentChatId: null,
-    },
-    {
-      chatId: "a5",
-      title: "Compare pool sizes",
+      title: "Stripe Webhook Debugger",
       hostId: MINI,
       ownerUserId: "user-me",
       isPrivate: false,
       providerId: "claude-code",
       parentChatId: null,
+      chatKind: "bot",
+      appearance: null,
+      publishedAt: NOW - 14 * 60_000,
     },
     {
-      chatId: "a7",
+      chatId: "a4",
       title: "Flame graph scratch",
       hostId: LAPTOP,
       ownerUserId: "user-me",
       isPrivate: true,
       providerId: "claude-code",
       parentChatId: null,
-    },
-    {
-      chatId: "a8",
-      title: "Draft reply to Priya",
-      hostId: LAPTOP,
-      ownerUserId: "user-me",
-      isPrivate: true,
-      providerId: "claude-code",
-      parentChatId: null,
+      chatKind: "bot",
+      appearance: null,
+      publishedAt: NOW - 20 * 60_000,
     },
   ],
   sources: [
     {
       hostId: LAPTOP,
-      label: "Anurag’s MacBook Pro",
+      label: "Work MacBook Pro",
       state: "ok",
       facts: {
         chats: [
           {
             chatId: "a1",
-            folderPaths: ["/Users/anurag/code/checkout-api"],
+            folderPaths: ["/Users/anurag/code/web-storefront"],
+            requestedSecrets: ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"],
+            mcpServers: [
+              { name: "Figma", catalogueId: "figma", url: null },
+              { name: "GitHub", catalogueId: "github", url: null },
+            ],
           },
           {
             chatId: "a2",
-            folderPaths: ["/Users/anurag/code/checkout-api"],
+            folderPaths: ["/Users/anurag/code/web-storefront"],
+            requestedSecrets: [],
+            mcpServers: [],
           },
-          { chatId: "a3", folderPaths: ["/Users/anurag/code/web"] },
           {
             chatId: "a4",
-            folderPaths: ["/Users/anurag/code/latency-notes"],
+            folderPaths: [],
+            requestedSecrets: [],
+            mcpServers: [],
           },
-          {
-            chatId: "a7",
-            folderPaths: ["/Users/anurag/code/checkout-api"],
-          },
-          { chatId: "a8", folderPaths: [] },
         ],
         folders: [
           {
-            folderPath: "/Users/anurag/code/checkout-api",
-            workspacePath: "/Users/anurag/code/checkout-api",
-            repo: { owner: "acme", repo: "checkout-api" },
+            folderPath: "/Users/anurag/code/web-storefront",
+            workspacePath: "/Users/anurag/code/web-storefront",
+            repo: { owner: "acme", repo: "web-storefront" },
             branch: "fix/p99-latency",
-            unpushedCommits: 3,
-            editedFiles: 4,
-            newFiles: 2,
-            limits: STATE === "limits" ? ["stashes", "lfs"] : [],
-          },
-          {
-            folderPath: "/Users/anurag/code/web",
-            workspacePath: "/Users/anurag/code/web",
-            repo: { owner: "acme", repo: "web" },
-            branch: "main",
-            unpushedCommits: 0,
-            editedFiles: 0,
-            newFiles: 0,
-            limits: [],
-          },
-          {
-            folderPath: "/Users/anurag/code/latency-notes",
-            workspacePath: "/Users/anurag/code/latency-notes",
-            repo: null,
-            branch: null,
-            unpushedCommits: 0,
-            editedFiles: 0,
-            newFiles: 0,
-            limits: [],
+            isGitRepo: true,
+            uncommittedFiles: 3,
+            unpushedCommits: 1,
+            checkFailed: false,
           },
         ],
       },
     },
     STATE === "outdated"
-      ? { hostId: MINI, label: "Anurag’s Mac mini", state: "outdated" }
-      : { hostId: MINI, label: "Anurag’s Mac mini", state: "off" },
+      ? { hostId: MINI, label: "Home Linux", state: "outdated" }
+      : { hostId: MINI, label: "Home Linux", state: "off" },
   ],
   targets: [
     {
-      hostId: "host-box",
-      label: "build-box-01",
-      sandbox: false,
-      clonePaths: new Map([
-        ["acme/checkout-api", "/srv/code/checkout-api"],
-        ["acme/web", "/srv/code/web"],
-      ]),
-      providerIds: new Set(["claude-code"]),
-      off: false,
-    },
-    {
-      hostId: "host-ci",
-      label: "ci-runner-east",
-      sandbox: false,
-      clonePaths: new Map(),
-      providerIds: null,
-      off: false,
-    },
-    {
       hostId: "host-sandbox",
-      label: "acme-sandbox-1",
+      label: "api-dev-sandbox",
       sandbox: true,
-      clonePaths: new Map(),
+      off: true,
+      sandboxState: "suspended",
       providerIds: null,
+    },
+    {
+      hostId: "host-box",
+      label: "eng-build-01",
+      sandbox: false,
       off: false,
+      sandboxState: null,
+      providerIds: new Set(["claude-code"]),
     },
   ],
-  viewerUserId: "user-viewer",
+  viewerUserId: "user-me",
   preview: {
     refusals: [],
-    losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],
+    losesAccess: [{ kind: "person", userId: "user-maya" }, { kind: "link" }],
     blockingChats: BLOCKING_CHATS[STATE] ?? [],
-    stayingChats: 2,
+    stayingChats: 1,
     attachmentBytes: 12_400_000,
-    repos: [
-      { repo: { owner: "acme", repo: "checkout-api" }, covered: true },
-      { repo: { owner: "acme", repo: "web" }, covered: true },
+    bindingImpacts: [
+      {
+        chatId: "a3",
+        provider: "slack",
+        scopeLabel: "#checkout-alerts",
+        outcome: "may_pause",
+        canConnectToPrevent: true,
+      },
+      {
+        chatId: "a3",
+        provider: "linear",
+        scopeLabel: "ENG-412 trigger",
+        outcome: "will_pause",
+        canConnectToPrevent: false,
+      },
     ],
-    foldersNotBrought: [],
-    reposNeededOnTarget: [],
   },
-  names: new Map([["user-priya", "priya@contoso.com"]]),
+  names: new Map([["user-maya", "Maya Chen"]]),
   notInPersonal: [],
+  activeTurnChatIds: new Set(),
+  runningShellChatIds: new Set(),
+  destinationAccess: { canEdit: true, transportReadOnly: false },
+  destinationSecrets: {
+    status: "ok",
+    names: new Set(["STRIPE_WEBHOOK_SECRET"]),
+  },
+  destinationConnectors: {
+    status: "ok",
+    services: [
+      {
+        catalogueId: "github",
+        tools: {
+          status: "connected",
+          serverId: "00000000-0000-4000-8000-000000000001",
+        },
+        events: null,
+        actionSnapshot: { tools: null, install: null },
+      },
+    ],
+    servers: [],
+  },
 };
 
-/** A team's task moving to the member who accepted: their own computers. */
+const CLEAN_INPUTS: MoveInputs = {
+  ...INPUTS,
+  chats: INPUTS.chats.filter(
+    (chat) => chat.hostId === LAPTOP && !chat.isPrivate,
+  ),
+  sources: [
+    {
+      hostId: LAPTOP,
+      label: "Work MacBook Pro",
+      state: "ok",
+      facts: {
+        chats: [
+          {
+            chatId: "a1",
+            folderPaths: [],
+            requestedSecrets: [],
+            mcpServers: [],
+          },
+          {
+            chatId: "a2",
+            folderPaths: [],
+            requestedSecrets: [],
+            mcpServers: [],
+          },
+        ],
+        folders: [],
+      },
+    },
+  ],
+  preview: {
+    refusals: [],
+    losesAccess: [],
+    blockingChats: [],
+    stayingChats: 0,
+    attachmentBytes: 0,
+    bindingImpacts: [],
+  },
+};
+
 const PERSON_INPUTS: MoveInputs = {
   ...INPUTS,
   direction: "team-to-person",
   teamName: "Personal",
   environmentId: "env-me",
   chats: INPUTS.chats.filter((chat) => !chat.isPrivate),
-  sources: INPUTS.sources.map((source) => ({
-    ...source,
-    label: source.hostId === LAPTOP ? "build-box-01" : "Dana Whitfield",
-  })),
   targets: [
     {
       hostId: "host-me",
-      label: "Anurag’s MacBook Pro",
+      label: "Personal MacBook Pro",
       sandbox: false,
-      clonePaths: new Map([
-        ["acme/checkout-api", "/Users/anurag/code/checkout-api"],
-        ["acme/web", "/Users/anurag/code/web"],
-      ]),
-      providerIds: new Set(["claude-code", "codex"]),
       off: false,
-    },
-    {
-      hostId: "host-me-sandbox",
-      label: "anurag-sandbox",
-      sandbox: true,
-      clonePaths: new Map(),
-      providerIds: null,
-      off: false,
+      sandboxState: null,
+      providerIds: new Set(["claude-code"]),
     },
   ],
-  viewerUserId: "user-viewer",
   preview: {
     refusals: [],
     losesAccess: [{ kind: "team", environmentId: "env-acme" }],
     blockingChats: [],
-    stayingChats: 1,
-    attachmentBytes: 12_400_000,
-    repos: [],
-    foldersNotBrought: [
+    stayingChats: 0,
+    attachmentBytes: 0,
+    bindingImpacts: [
       {
-        sourceHostId: LAPTOP,
-        folderPath: "/Users/anurag/code/latency-notes",
-        reason: "no-remote-to-person",
+        chatId: "a3",
+        provider: "slack",
+        scopeLabel: "#checkout-alerts",
+        outcome: "will_pause",
+        canConnectToPrevent: false,
       },
     ],
-    reposNeededOnTarget: [],
   },
   names: new Map([["env-acme", "Acme Platform"]]),
+  destinationConnectors: {
+    status: "ok",
+    services: [
+      {
+        catalogueId: "figma",
+        tools: {
+          status: "connected",
+          serverId: "00000000-0000-4000-8000-000000000002",
+        },
+        events: null,
+        actionSnapshot: { tools: null, install: null },
+      },
+    ],
+    servers: [],
+  },
 };
 
-/** A team's task moving to another team; one member's computer is out of reach. */
 const TEAM_INPUTS: MoveInputs = {
   ...INPUTS,
   direction: "team-to-team",
@@ -334,14 +343,9 @@ const TEAM_INPUTS: MoveInputs = {
       { kind: "person", userId: "user-priya" },
     ],
     blockingChats: [],
-    stayingChats: 2,
-    attachmentBytes: 12_400_000,
-    repos: [
-      { repo: { owner: "acme", repo: "checkout-api" }, covered: true },
-      { repo: { owner: "acme", repo: "web" }, covered: false },
-    ],
-    foldersNotBrought: [],
-    reposNeededOnTarget: [],
+    stayingChats: 1,
+    attachmentBytes: 0,
+    bindingImpacts: [],
   },
   names: new Map([
     ["user-dana", "Dana Whitfield"],
@@ -349,7 +353,6 @@ const TEAM_INPUTS: MoveInputs = {
   ]),
 };
 
-/** A shared agent with a private sub-agent: it comes along, and the team sees it. */
 const SUB_AGENT_INPUTS: MoveInputs = {
   ...TEAM_INPUTS,
   chats: [
@@ -362,170 +365,33 @@ const SUB_AGENT_INPUTS: MoveInputs = {
       isPrivate: true,
       providerId: "claude-code",
       parentChatId: "a1",
+      chatKind: "agent",
+      appearance: null,
+      publishedAt: NOW - 5 * 60_000,
     },
   ],
 };
 
-/** A team's task whose agent works in a folder on a member's own computer. */
-const NOT_BROUGHT_INPUTS: MoveInputs = {
-  ...TEAM_INPUTS,
-  sources: TEAM_INPUTS.sources.map((source) =>
-    source.hostId === MINI
-      ? { ...source, label: "Dana’s MacBook Air" }
-      : source,
-  ),
-  preview:
-    TEAM_INPUTS.preview === null
-      ? null
-      : {
-          ...TEAM_INPUTS.preview,
-          foldersNotBrought: [
-            {
-              sourceHostId: MINI,
-              folderPath: "/Users/dana/code/pool-bench",
-              reason: "other-members-computer",
-            },
-          ],
-        },
-};
-
-const COPY_FIX =
-  "/Users/anurag/.traycer/worktrees/checkout-api/fix-p99-latency";
-const COPY_BISECT =
-  "/Users/anurag/.traycer/worktrees/checkout-api/bisect-deploys";
-
-/**
- * Two agents each in its own copy of checkout-api (one per branch): one
- * repository to the person, told apart by branch in Change.
- */
-const COPIES_INPUTS: MoveInputs = {
-  ...INPUTS,
-  sources: INPUTS.sources.map((source) =>
-    source.state !== "ok"
-      ? source
-      : {
-          ...source,
-          facts: {
-            chats: source.facts.chats.map((chat) => {
-              if (chat.chatId === "a1")
-                return { ...chat, folderPaths: [COPY_FIX] };
-              if (chat.chatId === "a2") {
-                return { ...chat, folderPaths: [COPY_BISECT] };
-              }
-              return chat;
-            }),
-            folders: source.facts.folders.flatMap((folder) =>
-              folder.folderPath !== "/Users/anurag/code/checkout-api"
-                ? [folder]
-                : [
-                    { ...folder, folderPath: COPY_FIX },
-                    {
-                      ...folder,
-                      folderPath: COPY_BISECT,
-                      branch: "bisect-deploys",
-                      editedFiles: 1,
-                      newFiles: 0,
-                    },
-                  ],
-            ),
-          },
-        },
-  ),
-};
-
-/** The same two copies of a repository with a 62-character name. */
-const LONG_COPIES_INPUTS: MoveInputs = {
-  ...COPIES_INPUTS,
-  sources: COPIES_INPUTS.sources.map((source) =>
-    source.state !== "ok"
-      ? source
-      : {
-          ...source,
-          facts: {
-            ...source.facts,
-            folders: source.facts.folders.map((folder) =>
-              folder.folderPath === COPY_FIX ||
-              folder.folderPath === COPY_BISECT
-                ? {
-                    ...folder,
-                    workspacePath:
-                      "/Users/anurag/code/checkout-api-service-for-the-payments-team-in-the-eu-region-01",
-                  }
-                : folder,
-            ),
-          },
-        },
-  ),
-};
-
-/**
- * A folder whose computer cannot send code to the target: a repository's
- * unpushed work stays, a folder with no remote stays whole.
- */
-const NO_COMMON_OWNER_INPUTS: MoveInputs = {
-  ...INPUTS,
-  preview:
-    INPUTS.preview === null
-      ? null
-      : {
-          ...INPUTS.preview,
-          foldersNotBrought: [
-            {
-              sourceHostId: LAPTOP,
-              folderPath: "/Users/anurag/code/checkout-api",
-              reason: "no-common-owner",
-            },
-            {
-              sourceHostId: LAPTOP,
-              folderPath: "/Users/anurag/code/latency-notes",
-              reason: "no-common-owner",
-            },
-          ],
-        },
-};
-
-/** A move to Personal while the person's one computer that is on is not in Personal. */
 const PERSON_LOCAL_INPUTS: MoveInputs = {
   ...PERSON_INPUTS,
   targets: [],
-  notInPersonal: ["Anurag’s MacBook Pro"],
+  notInPersonal: ["Personal MacBook Pro"],
 };
 
-/** The member's overview when their computer's repositories are not read yet. */
-const PERSON_REPOS_INPUTS: MoveInputs = {
-  ...PERSON_INPUTS,
-  targets: PERSON_INPUTS.targets
-    .filter((target) => !target.sandbox)
-    .map((target) => ({ ...target, clonePaths: null })),
-  preview:
-    PERSON_INPUTS.preview === null
-      ? null
-      : {
-          ...PERSON_INPUTS.preview,
-          foldersNotBrought: [
-            {
-              sourceHostId: LAPTOP,
-              folderPath: "/Users/anurag/code/latency-notes",
-              reason: "no-remote-to-person",
-            },
-          ],
-          reposNeededOnTarget: [
-            { owner: "acme", repo: "checkout-api" },
-            { owner: "acme", repo: "web" },
-          ],
-        },
-};
-
-const MEMBERS = [
-  { userId: "user-me", label: "You", sub: null },
-  { userId: "user-dana", label: "Dana Whitfield", sub: "dana@acme.com" },
-  { userId: "user-lee", label: "Lee Park", sub: "lee@acme.com" },
+const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
+  {
+    userId: "user-me",
+    label: "You (Jordan Lee)",
+    sub: "Admin · Moves straight to your Personal review",
+    isSelf: true,
+  },
+  { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
+  { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
 ];
 
 const ANSWERED: MoveChoices = {
   ...INITIAL_MOVE_CHOICES,
-  offline: { a5: "sync" },
-  folders: { [NOTES_KEY]: STATE === "copied" ? "bring" : "leave" },
+  offline: { a3: "sync" },
 };
 
 const NO_OP = () => undefined;
@@ -543,7 +409,6 @@ const END_REASONS: ReadonlyMap<TaskMove["state"], TaskMove["endReason"]> =
 function sampleMove(
   state: TaskMove["state"],
   chatStates: ReadonlyArray<ChatState>,
-  folders: TaskMove["folders"],
 ): TaskMove {
   return baseMove({
     state,
@@ -553,142 +418,51 @@ function sampleMove(
       state: chatStates[index] ?? "pending",
       sourceHostId: null,
     })),
-    folders,
   });
 }
-
-/** The web checkout in the given folder state. */
-function webFolder(state: TaskMove["folders"][number]["state"]) {
-  return {
-    sourceHostId: LAPTOP,
-    folderPath: "/Users/anurag/code/web",
-    workspacePath: "/Users/anurag/code/web",
-    repo: { owner: "acme", repo: "web" },
-    branch: "main",
-    bring: false,
-    state,
-  };
-}
-
-const FOLDERS_READY: TaskMove["folders"] = [
-  {
-    sourceHostId: LAPTOP,
-    folderPath: COPY_FIX,
-    workspacePath: "/Users/anurag/code/checkout-api",
-    repo: { owner: "acme", repo: "checkout-api" },
-    branch: "fix/p99-latency",
-    bring: true,
-    state: "ready",
-  },
-  webFolder("ready"),
-];
 
 const SURROUNDINGS: TaskMoveSurroundings = {
   toName: "Acme Platform",
   agentTitles: new Map(AGENTS.map((chat) => [chat.chatId, chat.title])),
+  agentAppearances: new Map(AGENTS.map((chat) => [chat.chatId, null])),
   agentHosts: new Map(AGENTS.map((chat) => [chat.chatId, chat.hostId])),
-  busyChatIds: new Set(["a3"]),
+  busyChatIds: new Set(["a2"]),
   hostLabels: new Map([
-    [LAPTOP, "Anurag’s MacBook Pro"],
-    [MINI, "Anurag’s Mac mini"],
-    ["host-box", "build-box-01"],
+    [LAPTOP, "Work MacBook Pro"],
+    [MINI, "Home Linux"],
+    ["host-box", "eng-build-01"],
   ]),
   names: new Map(),
   viewer: { userId: "user-me", adminOfEnvironmentIds: new Set() },
 };
 
-const WEB_PACKED: TaskMove["folders"] = [FOLDERS_READY[0], webFolder("packed")];
-
-/**
- * Each state as the server can answer it: before the owner changes, agents
- * reach `copied` at most; `rekeyed` comes only after (`committed`, `done`).
- */
-const MOVE_DONE_BASE = sampleMove(
-  "done",
-  ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
-  [{ ...FOLDERS_READY[0], state: "placed" }, webFolder("skipped")],
-);
-
 const MOVES: ReadonlyMap<string, TaskMove> = new Map(
   Object.entries({
-    moving: sampleMove(
-      "preparing",
-      ["copied", "copied", "pending", "copying", "pending"],
-      WEB_PACKED,
-    ),
-    stop: sampleMove(
-      "preparing",
-      ["copied", "copied", "pending", "pending", "pending"],
-      FOLDERS_READY,
-    ),
-    problem: sampleMove(
-      "preparing",
-      ["copied", "copied", "pending", "published", "pending"],
-      [FOLDERS_READY[0], webFolder("failed")],
-    ),
-    undoing: sampleMove(
-      "rolling_back",
-      ["copied", "copied", "pending", "pending", "pending"],
-      FOLDERS_READY,
-    ),
-    "undo-long": sampleMove(
-      "rolling_back",
-      ["copied", "copied", "pending", "pending", "pending"],
-      FOLDERS_READY,
-    ),
-    "finish-long": sampleMove(
-      "preparing",
-      ["copied", "copied", "copied", "copied", "copied"],
-      FOLDERS_READY,
-    ),
-    stuck: sampleMove(
-      "preparing",
-      ["pending", "pending", "pending", "pending", "pending"],
-      FOLDERS_READY,
-    ),
-    hidden: sampleMove(
-      "preparing",
-      ["copied", "copied", "pending", "copying", "pending"],
-      WEB_PACKED,
-    ),
-    finishing: sampleMove(
-      "committed",
-      ["rekeyed", "rekeyed", "copied", "copied", "copied"],
-      FOLDERS_READY,
-    ),
-    done: MOVE_DONE_BASE,
-    "done-paused": {
-      ...MOVE_DONE_BASE,
+    moving: sampleMove("preparing", ["copied", "pending", "copying"]),
+    stop: sampleMove("preparing", ["copied", "pending", "pending"]),
+    undoing: sampleMove("rolling_back", ["copied", "pending", "pending"]),
+    "undo-long": sampleMove("rolling_back", ["copied", "pending", "pending"]),
+    "finish-long": sampleMove("preparing", ["copied", "copied", "copied"]),
+    stuck: sampleMove("preparing", ["pending", "pending", "pending"]),
+    hidden: sampleMove("preparing", ["copied", "pending", "copying"]),
+    finishing: sampleMove("committed", ["rekeyed", "copied", "copied"]),
+    landed: {
+      ...sampleMove("done", ["rekeyed", "rekeyed", "rekeyed"]),
       pausedThreads: [
-        { chatId: "a1", provider: "slack" },
-        { chatId: "a2", provider: "slack" },
-        { chatId: "a4", provider: "jira" },
+        { chatId: "a3", provider: "linear", scopeLabel: "ENG-412" },
       ],
     },
-    cancelled: sampleMove(
-      "cancelled",
-      ["pending", "pending", "pending", "pending", "pending"],
-      FOLDERS_READY,
-    ),
+    cancelled: sampleMove("cancelled", ["pending", "pending", "pending"]),
   }),
 );
 
-const ACTIONS = {
-  onCancel: NO_OP,
-  onHide: NO_OP,
-  onStop: NO_OP,
-  onProblem: NO_OP,
-};
-
 const MOVING_COMPOSER =
-  "This task is moving to Acme Platform. You can message its agents when it is done.";
+  "This task is moving to Acme Platform. You can message its bots when it is done.";
 const OPEN_COMPOSER =
   "Ask anything, @tag files/folder, or use / to show available commands";
 
-/** A sample task under the dialog: what the layer covers. */
 function SampleTask(props: {
   readonly top: ReactElement | null;
-  /** What the message box says: closed while moving, open otherwise. */
   readonly composer: string;
   readonly children: ReactElement | null;
 }): ReactElement {
@@ -697,23 +471,18 @@ function SampleTask(props: {
       <aside className="w-1/4 max-w-60 shrink-0 border-r p-3 text-ui-sm text-muted-foreground">
         <p className="mb-2 text-ui-xs uppercase">Personal</p>
         <p className="rounded-md bg-foreground/8 px-2 py-1.5 text-foreground">
-          Checkout latency regression
+          Checkout Flow Redesign
         </p>
-        <p className="px-2 py-1.5">Flaky e2e on Safari</p>
+        <p className="px-2 py-1.5">Billing Export Fix</p>
       </aside>
       <div className="relative flex min-w-0 flex-1 flex-col">
         {props.top}
         <div className="flex h-10 shrink-0 items-center border-b px-3 text-ui-sm">
-          Find the p99 regression
+          Checkout Architect
         </div>
         <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-end gap-4 p-6">
-          <p className="self-end rounded-lg border bg-muted/45 px-4 py-3">
-            p99 on POST /checkout went from 180 ms to 420 ms after Tuesday’s
-            deploy. Find what changed.
-          </p>
-          <p>
-            The regression comes from the new stock check in reserveStock. It
-            runs one query per cart line.
+          <p className="self-end rounded-lg border bg-foreground/5 px-4 py-3">
+            Verifying PaymentIntent idempotency headers against webhook retries.
           </p>
           <p
             className="rounded-lg border px-4 py-3 text-muted-foreground"
@@ -733,6 +502,8 @@ function MovingFixture(): ReactElement {
   useEffect(() => {
     if (STATE === "cancelled" && move !== undefined) {
       toast(taskMoveEndedLine(move, SURROUNDINGS.toName));
+    } else if (STATE === "landed") {
+      toast("Moved to Acme Platform");
     }
   }, [move]);
   if (move === undefined) throw new Error(`unknown state ${STATE}`);
@@ -759,15 +530,55 @@ function MovingFixture(): ReactElement {
       </SampleTask>
     );
   }
-  if (STATE === "done" || STATE === "done-paused") {
+  if (STATE === "landed") {
+    const postMove = buildPostMoveSetup({
+      snapshot: {
+        movingBots: AGENTS.map((bot) => ({
+          chatId: bot.chatId,
+          title: bot.title,
+        })),
+        secrets: [{ key: "STRIPE_SECRET_KEY", botIds: ["a1"] }],
+        mcpServers: [
+          { name: "Figma", catalogueId: "figma", url: null, botIds: ["a1"] },
+        ],
+      },
+      pausedThreads: move.pausedThreads,
+      botLookup: new Map(
+        AGENTS.map((bot) => [
+          bot.chatId,
+          { chatId: bot.chatId, title: bot.title, appearance: null },
+        ]),
+      ),
+      destination: {
+        label: "Acme Platform",
+        kind: "team",
+        canEdit: true,
+        transportReadOnly: false,
+        targetHostLabel: "api-dev-sandbox",
+        targetIsSandbox: true,
+      },
+      destinationSecrets: { status: "ok", names: new Set() },
+      destinationConnectors: { status: "ok", services: [], servers: [] },
+    });
     return (
-      <SampleTask top={null} composer={OPEN_COMPOSER}>
-        <TaskMoveSurfaceLayer>
-          <TaskMoveFinalView
-            model={buildTaskMoveFinalModel(move, SURROUNDINGS)}
-            onDone={NO_OP}
+      <SampleTask
+        composer={OPEN_COMPOSER}
+        top={
+          <TaskMoveSetupStripView
+            destinationLabel="Acme Platform"
+            model={postMove}
+            defaultOpen
+            actions={{
+              onOpenSecrets: NO_OP,
+              onOpenConnectors: NO_OP,
+              onOpenBot: NO_OP,
+              onOpenBotSettings: NO_OP,
+              onDismiss: NO_OP,
+            }}
           />
-        </TaskMoveSurfaceLayer>
+        }
+      >
+        <Toaster />
       </SampleTask>
     );
   }
@@ -777,7 +588,6 @@ function MovingFixture(): ReactElement {
         <TaskMoveMovingView
           model={model}
           slowLines={taskMoveSlowLines(move, SURROUNDINGS, {
-            // Every agent and the undo have shown for over two minutes.
             waitingChatIds:
               STATE === "stuck"
                 ? new Set(AGENTS.map((chat) => chat.chatId))
@@ -787,62 +597,35 @@ function MovingFixture(): ReactElement {
           })}
           cancelling={false}
           stoppingChatId={null}
-          actions={ACTIONS}
+          actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
         />
       </TaskMoveSurfaceLayer>
     </SampleTask>
   );
 }
 
-/**
- * The walk as the server answers it: agents published and copied
- * before the owner changes (Cancel still offered), then re-owned after it
- * (finishing, no Cancel), then done.
- */
 const WALK_STEPS: ReadonlyArray<{
   readonly state: TaskMove["state"];
   readonly chats: ReadonlyArray<ChatState>;
 }> = [
-  {
-    state: "preparing",
-    chats: ["pending", "pending", "pending", "pending", "pending"],
-  },
-  {
-    state: "preparing",
-    chats: ["copying", "published", "pending", "pending", "pending"],
-  },
-  {
-    state: "preparing",
-    chats: ["copied", "copying", "copying", "published", "pending"],
-  },
-  {
-    state: "preparing",
-    chats: ["copied", "copied", "copied", "copying", "copying"],
-  },
-  {
-    state: "preparing",
-    chats: ["copied", "copied", "copied", "copied", "copied"],
-  },
-  {
-    state: "committed",
-    chats: ["rekeyed", "rekeyed", "copied", "copied", "copied"],
-  },
-  {
-    state: "committed",
-    chats: ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "copied"],
-  },
-  {
-    state: "done",
-    chats: ["rekeyed", "rekeyed", "rekeyed", "rekeyed", "rekeyed"],
-  },
+  { state: "preparing", chats: ["pending", "pending", "pending"] },
+  { state: "preparing", chats: ["copied", "copying", "pending"] },
+  { state: "preparing", chats: ["copied", "copied", "copied"] },
+  { state: "committed", chats: ["rekeyed", "copied", "copied"] },
+  { state: "done", chats: ["rekeyed", "rekeyed", "rekeyed"] },
 ];
 
 function WalkFixture(): ReactElement {
   const [step, setStep] = useState<number | null>(null);
   useEffect(() => {
     if (step === null || step >= WALK_STEPS.length - 1) return;
-    const timer = setTimeout(() => setStep(step + 1), 1100);
+    const timer = setTimeout(() => setStep(step + 1), 1_100);
     return () => clearTimeout(timer);
+  }, [step]);
+  useEffect(() => {
+    if (step !== null && WALK_STEPS[step]?.state === "done") {
+      toast("Moved to Acme Platform");
+    }
   }, [step]);
   if (step === null) {
     return (
@@ -850,21 +633,22 @@ function WalkFixture(): ReactElement {
         <Dialog open>
           <TaskMoveDialogContent closeDisabled={false}>
             <TaskMoveOverviewView
-              taskTitle="Checkout latency regression"
-              teamName={INPUTS.teamName}
-              toPerson={false}
-              overview={buildMoveOverview(INPUTS, ANSWERED)}
-              bringUnpushedWork
+              taskTitle="Checkout Flow Redesign"
+              mode={{
+                kind: "direct",
+                teamName: CLEAN_INPUTS.teamName,
+                teamSource: false,
+              }}
+              overview={buildMoveOverview(CLEAN_INPUTS, INITIAL_MOVE_CHOICES)}
+              rechecking={false}
               starting={false}
-              focusChange={false}
+              focusDetails={false}
               actions={{
-                onChange: NO_OP,
-                onOfflineAnswer: NO_OP,
-                onFolderAnswer: NO_OP,
                 onPickTarget: NO_OP,
+                onOfflineAnswer: NO_OP,
                 onTogglePrivate: NO_OP,
-                onToggleUnpushed: NO_OP,
                 onCheckAgain: NO_OP,
+                onOpenDetails: NO_OP,
                 onCancel: NO_OP,
                 onStart: () => setStep(0),
               }}
@@ -875,70 +659,64 @@ function WalkFixture(): ReactElement {
     );
   }
   const at = WALK_STEPS[step] ?? WALK_STEPS[0];
-  const move = sampleMove(
-    at.state,
-    at.chats,
-    step === 0
-      ? FOLDERS_READY.map((folder) => ({
-          ...folder,
-          state: "pending" as const,
-        }))
-      : FOLDERS_READY,
-  );
+  const move = sampleMove(at.state, at.chats);
   const surroundings = { ...SURROUNDINGS, busyChatIds: new Set<string>() };
   const done = at.state === "done";
   return (
     <SampleTask top={null} composer={done ? OPEN_COMPOSER : MOVING_COMPOSER}>
-      <TaskMoveSurfaceLayer>
-        {done ? (
-          <TaskMoveFinalView
-            model={buildTaskMoveFinalModel(move, surroundings)}
-            onDone={NO_OP}
-          />
-        ) : (
+      {done ? (
+        <Toaster />
+      ) : (
+        <TaskMoveSurfaceLayer>
           <TaskMoveMovingView
             model={buildTaskMoveMovingModel(move, surroundings)}
             slowLines={[]}
             cancelling={false}
             stoppingChatId={null}
-            actions={ACTIONS}
+            actions={{ onCancel: NO_OP, onHide: NO_OP, onStop: NO_OP }}
           />
-        )}
-      </TaskMoveSurfaceLayer>
+        </TaskMoveSurfaceLayer>
+      )}
     </SampleTask>
   );
 }
 
-/** A request to Dana that lapses in six days, as the server answers it. */
-const REQUEST_EXPIRES_AT = Date.now() + 6 * 24 * 60 * 60 * 1000;
 const REQUEST_MOVE: TaskMove = {
-  ...sampleMove("requested", [], []),
+  ...sampleMove("requested", []),
   from: { kind: "team", environmentId: "env-acme" },
-  to: { kind: "personal", userId: "user-dana" },
+  to: { kind: "personal", userId: "user-alex" },
   targetHostId: null,
-  requestedByUserId: "user-lee",
+  requestedByUserId: "user-jordan",
   expiresAt: REQUEST_EXPIRES_AT,
 };
 
 function RequestFixture(): ReactElement {
-  const [picked, setPicked] = useState<string | null>("user-dana");
+  const [picked, setPicked] = useState<string | null>("user-alex");
   if (STATE === "waiting") {
-    const waiting = taskMoveRequestLine(REQUEST_MOVE, {
-      ...SURROUNDINGS,
-      toName: "Dana Whitfield",
-      names: new Map([["user-dana", "Dana Whitfield"]]),
-      viewer: {
-        userId: "user-lee",
-        adminOfEnvironmentIds: new Set(["env-acme"]),
+    const waiting = taskMoveRequestLine(
+      REQUEST_MOVE,
+      {
+        ...SURROUNDINGS,
+        toName: "Alex Rivera",
+        names: new Map([
+          ["user-alex", "Alex Rivera"],
+          ["user-jordan", "Jordan Lee"],
+          ["env-acme", "Acme Platform"],
+        ]),
+        viewer: {
+          userId: "user-alex",
+          adminOfEnvironmentIds: new Set(),
+        },
       },
-    });
+      NOW,
+    );
     return (
       <SampleTask
         composer={OPEN_COMPOSER}
         top={
           <TaskMoveRequestBarView
             line={waiting?.line ?? ""}
-            action={{ label: "Cancel request", run: NO_OP }}
+            action={{ label: "Open request", primary: true, run: NO_OP }}
             pending={false}
           />
         }
@@ -947,48 +725,151 @@ function RequestFixture(): ReactElement {
       </SampleTask>
     );
   }
+  let dialogContent: ReactElement;
+  if (STATE === "person") {
+    dialogContent = (
+      <TaskMoveRequestPickerView
+        taskTitle="Checkout Flow Redesign"
+        teamName="Acme Platform"
+        members={MEMBERS}
+        onRetryMembers={null}
+        picked={picked}
+        sending={false}
+        onPick={setPicked}
+        onCancel={NO_OP}
+        onSend={NO_OP}
+      />
+    );
+  } else if (STATE === "request-ended") {
+    dialogContent = (
+      <TaskMoveRequestClosedView
+        closedLine={taskMoveRequestRefusalSentence(
+          "MOVE_ENDED",
+          "Acme Platform",
+        )}
+        onClose={NO_OP}
+      />
+    );
+  } else {
+    dialogContent = (
+      <TaskMoveOverviewView
+        taskTitle="Checkout Flow Redesign"
+        mode={{
+          kind: "accept",
+          fromTeamName: "Acme Platform",
+          askedBy: "Jordan Lee",
+          expiresAt: REQUEST_EXPIRES_AT,
+          declining: false,
+          onDecline: NO_OP,
+        }}
+        overview={buildMoveOverview(PERSON_INPUTS, INITIAL_MOVE_CHOICES)}
+        rechecking={false}
+        starting={false}
+        focusDetails={false}
+        actions={{
+          onPickTarget: NO_OP,
+          onOfflineAnswer: NO_OP,
+          onTogglePrivate: NO_OP,
+          onCheckAgain: NO_OP,
+          onOpenDetails: NO_OP,
+          onCancel: NO_OP,
+          onStart: NO_OP,
+        }}
+      />
+    );
+  }
   return (
     <SampleTask top={null} composer={OPEN_COMPOSER}>
       <Dialog open>
         <TaskMoveDialogContent closeDisabled={false}>
-          {STATE === "person" ? (
-            <TaskMoveRequestPickerView
-              taskTitle="Checkout latency regression"
-              teamName="Acme Platform"
-              members={MEMBERS}
-              onRetryMembers={null}
-              picked={picked}
-              sending={false}
-              onPick={setPicked}
-              onCancel={NO_OP}
-              onSend={NO_OP}
+          {dialogContent}
+        </TaskMoveDialogContent>
+      </Dialog>
+    </SampleTask>
+  );
+}
+
+const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
+  ["clean", CLEAN_INPUTS],
+  ["team-source", TEAM_INPUTS],
+  ["sub-agents", SUB_AGENT_INPUTS],
+  ["person-local", PERSON_LOCAL_INPUTS],
+]);
+
+function OverviewFixture(): ReactElement {
+  const [choices, setChoices] = useState<MoveChoices>(
+    STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
+  );
+  const [screen, setScreen] = useState<"overview" | "details">(
+    STATE === "details" ? "details" : "overview",
+  );
+  const inputs = OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
+  const overview = buildMoveOverview(inputs, choices);
+  return (
+    <TooltipProvider>
+      <Dialog open>
+        <TaskMoveDialogContent closeDisabled={false}>
+          {screen === "details" ? (
+            <TaskMoveSetupDetailsView
+              breadcrumbLabel={`Move to ${inputs.teamName}`}
+              destinationLabel={inputs.teamName}
+              setup={overview.setup}
+              rechecking={false}
+              focusCrumb={false}
+              onBack={() => setScreen("overview")}
+              onCheckAgain={NO_OP}
+              onOpenConnectors={NO_OP}
             />
           ) : (
-            <TaskMoveAcceptView
-              model={buildTaskMoveAcceptModel({
-                taskTitle: "Checkout latency regression",
-                teamName: "Acme Platform",
-                agentCount: 5,
-                askedBy: "Lee Park",
-                expiresAt: REQUEST_EXPIRES_AT,
-              })}
-              closedLine={
-                STATE === "request-ended"
-                  ? taskMoveRequestRefusalSentence(
-                      "MOVE_ENDED",
-                      "Acme Platform",
-                    )
-                  : null
+            <TaskMoveOverviewView
+              taskTitle="Checkout Flow Redesign"
+              mode={
+                inputs.direction === "team-to-person"
+                  ? {
+                      kind: "accept",
+                      fromTeamName: "Acme Platform",
+                      askedBy: "Jordan Lee",
+                      expiresAt: REQUEST_EXPIRES_AT,
+                      declining: false,
+                      onDecline: NO_OP,
+                    }
+                  : {
+                      kind: "direct",
+                      teamName: inputs.teamName,
+                      teamSource: inputs.direction === "team-to-team",
+                    }
               }
-              declining={false}
-              onDecline={NO_OP}
-              onChoose={NO_OP}
-              onClose={NO_OP}
+              overview={STATE === "checking" ? null : overview}
+              rechecking={false}
+              starting={false}
+              focusDetails={false}
+              actions={{
+                onPickTarget: (hostId) =>
+                  setChoices((current) => ({
+                    ...current,
+                    targetHostId: hostId,
+                  })),
+                onOfflineAnswer: (chatId, answer) =>
+                  setChoices((current) => ({
+                    ...current,
+                    offline: { ...current.offline, [chatId]: answer },
+                  })),
+                onTogglePrivate: (chatId) =>
+                  setChoices((current) => {
+                    const ticked = new Set(current.privateTicked);
+                    if (!ticked.delete(chatId)) ticked.add(chatId);
+                    return { ...current, privateTicked: ticked };
+                  }),
+                onCheckAgain: NO_OP,
+                onOpenDetails: () => setScreen("details"),
+                onCancel: NO_OP,
+                onStart: NO_OP,
+              }}
             />
           )}
         </TaskMoveDialogContent>
       </Dialog>
-    </SampleTask>
+    </TooltipProvider>
   );
 }
 
@@ -1020,90 +901,6 @@ export function Fixture(): ReactElement {
     );
   }
   return <OverviewFixture />;
-}
-
-/** The overview states whose facts differ from `INPUTS`. */
-const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
-  ["to-person", PERSON_INPUTS],
-  ["team-source", TEAM_INPUTS],
-  ["sub-agents", SUB_AGENT_INPUTS],
-  ["not-brought", NOT_BROUGHT_INPUTS],
-  ["person-repos", PERSON_REPOS_INPUTS],
-  ["no-common-owner", NO_COMMON_OWNER_INPUTS],
-  ["copies", COPIES_INPUTS],
-  ["copies-change", COPIES_INPUTS],
-  ["copies-long-change", LONG_COPIES_INPUTS],
-  ["person-local", PERSON_LOCAL_INPUTS],
-  ["person-local-change", PERSON_LOCAL_INPUTS],
-]);
-
-function OverviewFixture(): ReactElement {
-  const [choices, setChoices] = useState<MoveChoices>(
-    STATE === "choices" ? INITIAL_MOVE_CHOICES : ANSWERED,
-  );
-  const inputs = OVERVIEW_INPUTS.get(STATE) ?? INPUTS;
-  const overview = buildMoveOverview(inputs, choices);
-  return (
-    <TooltipProvider>
-      <Dialog open>
-        <TaskMoveDialogContent closeDisabled={false}>
-          {STATE === "change" ||
-          STATE === "person-local-change" ||
-          STATE === "copies-change" ||
-          STATE === "copies-long-change" ? (
-            <TaskMoveChangeView
-              overview={overview}
-              onBack={NO_OP}
-              onPickTarget={(hostId) =>
-                setChoices((current) => ({ ...current, targetHostId: hostId }))
-              }
-              onFolderAnswer={(folderKey, answer) =>
-                setChoices((current) => ({
-                  ...current,
-                  folders: { ...current.folders, [folderKey]: answer },
-                }))
-              }
-              onReset={NO_OP}
-              focusCrumb={false}
-            />
-          ) : (
-            <TaskMoveOverviewView
-              taskTitle="Checkout latency regression"
-              teamName={inputs.teamName}
-              toPerson={inputs.direction === "team-to-person"}
-              overview={STATE === "checking" ? null : overview}
-              bringUnpushedWork={choices.bringUnpushedWork}
-              starting={false}
-              focusChange={false}
-              actions={{
-                onChange: NO_OP,
-                onOfflineAnswer: (chatId, answer) =>
-                  setChoices((current) => ({
-                    ...current,
-                    offline: { ...current.offline, [chatId]: answer },
-                  })),
-                onFolderAnswer: (folderKey, answer) =>
-                  setChoices((current) => ({
-                    ...current,
-                    folders: { ...current.folders, [folderKey]: answer },
-                  })),
-                onPickTarget: NO_OP,
-                onTogglePrivate: NO_OP,
-                onToggleUnpushed: () =>
-                  setChoices((current) => ({
-                    ...current,
-                    bringUnpushedWork: !current.bringUnpushedWork,
-                  })),
-                onCheckAgain: NO_OP,
-                onCancel: NO_OP,
-                onStart: NO_OP,
-              }}
-            />
-          )}
-        </TaskMoveDialogContent>
-      </Dialog>
-    </TooltipProvider>
-  );
 }
 
 const root = document.querySelector("#root");

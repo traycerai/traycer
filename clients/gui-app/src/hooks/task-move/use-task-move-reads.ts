@@ -1,6 +1,11 @@
-import { readGaveUp } from "@/lib/task-move/task-move-progress";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  EnvironmentHostRecordV13,
+  EnvironmentListResponseV11,
+} from "@traycer/protocol/host/environment/contracts";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   useCloudChatList,
   useCloudChatViewerId,
@@ -11,26 +16,23 @@ import {
   type EnvironmentHostLists,
 } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import {
   useEpicCollaboratorsQuery,
   type EpicCollaboratorsView,
 } from "@/hooks/epics/use-epic-collaborators-query";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type {
-  EnvironmentHostRecordV11,
-  EnvironmentListResponseV11,
-} from "@traycer/protocol/host/environment/contracts";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
-import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   useTaskMoveSourceComputers,
   useTaskMoveTargetComputers,
 } from "@/hooks/task-move/use-task-move-computers";
-import { useHostClient } from "@/lib/host";
+import { useTaskMoveDestinationSetup } from "@/hooks/task-move/use-task-move-destination-setup";
 import { chatDisplayTitle } from "@/lib/display-title";
+import { useRegisteredEpicAgentActivityTiers } from "@/lib/epic-selectors";
+import { useHostClient } from "@/lib/host";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   namesOf,
@@ -38,8 +40,8 @@ import {
   type MoveDirection,
   type MoveInputs,
   type SourceComputer,
-  type TargetComputer,
 } from "@/lib/task-move/task-move-overview";
+import { readGaveUp } from "@/lib/task-move/task-move-progress";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -51,17 +53,59 @@ const NO_CHATS: never[] = [];
 const NO_LABELS: ReadonlyMap<string, string> = new Map();
 const NO_ENVIRONMENTS: never[] = [];
 
+function reachableHostIdsOf(
+  directory: ReadonlyArray<{ readonly hostId: string }>,
+  sourceTeamHosts: ReadonlyArray<{
+    readonly hostId: string;
+    readonly reachable: boolean;
+  }>,
+): ReadonlySet<string> {
+  return new Set([
+    ...directory.map((entry) => entry.hostId),
+    ...sourceTeamHosts
+      .filter((host) => host.reachable)
+      .map((host) => host.hostId),
+  ]);
+}
+
+function activeTurnIdsOf(
+  tiers: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const [chatId, tier] of tiers) {
+    if (tier === "turn") ids.add(chatId);
+  }
+  return ids;
+}
+
+function computeSourceLabels(input: {
+  readonly known: boolean;
+  readonly teamHosts: ReadonlyArray<{ readonly hostId: string }> | null;
+  readonly chats: ReadonlyArray<CloudChatSummary>;
+  readonly direction: MoveInputs["direction"];
+  readonly viewerUserId: string;
+  readonly environmentId: string;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV13>;
+  readonly names: ReadonlyMap<string, string>;
+}): ReadonlyMap<string, string> | null {
+  if (input.teamHosts === null || !input.known) return null;
+  return sourceLabelsOf({
+    chats: input.chats,
+    direction: input.direction,
+    destinationOwnerId:
+      input.direction === "team-to-person"
+        ? input.viewerUserId
+        : input.environmentId,
+    sourceTeamHosts: input.sourceTeamHosts,
+    names: input.names,
+  });
+}
+
 /**
- * Everything the overview reads before the preview: the task's chats, what
- * the computers that run them say, the target's computers and the names of
- * who loses access. `loading` until the first answers are in. The move
- * dialog is app-wide, so these account-wide cloud reads go through the
- * app's own client.
- *
- * `toPerson`: `target` is the person's own environment, taking a team's
- * task. Who owns the task now is read from its collaborators: a team's task
- * moves the chats of every computer that runs one, and a computer this app
- * cannot reach (a member's own) is not asked.
+ * Everything the single-screen move review reads before preview: task chats,
+ * source computer facts (local Git warnings & proven per-chat secrets/MCPs),
+ * destination computers, destination secrets/connectors, active turns/shells,
+ * and collaborator display names.
  */
 export function useTaskMoveReads(
   target: TaskMoveDialogTarget,
@@ -69,10 +113,10 @@ export function useTaskMoveReads(
 ): {
   readonly inputs: MoveInputs;
   readonly loading: boolean;
-  /** Who owns the task could not be read: nothing can be planned. */
+  readonly recheckingSources: boolean;
   readonly failed: boolean;
-  /** The team that owns the task is not one of the viewer's: they cannot move it from here. */
   readonly outsideOwner: boolean;
+  readonly refreshDestinationSetup: () => void;
 } {
   const client = useHostClient();
   const chatList = useCloudChatList({
@@ -89,40 +133,44 @@ export function useTaskMoveReads(
     () => moveChatsOf(listedChats, target.taskId),
     [listedChats, target.taskId],
   );
-  // `null` until the target's computers and the owner are known.
-  const sourceLabels =
-    teamHosts === null || !owner.known
-      ? null
-      : sourceLabelsOf({
-          chats: listedChats,
-          direction,
-          destinationOwnerId:
-            direction === "team-to-person"
-              ? viewerUserId
-              : target.environmentId,
-          sourceTeamHosts,
-          names,
-        });
+  const sourceLabels = computeSourceLabels({
+    known: owner.known,
+    teamHosts,
+    chats: listedChats,
+    direction,
+    viewerUserId,
+    environmentId: target.environmentId,
+    sourceTeamHosts,
+    names,
+  });
   const askedHostIds = askedHostIdsOf(
     sourceLabels ?? NO_LABELS,
     direction,
-    new Set([
-      ...directory.map((entry) => entry.hostId),
-      ...sourceTeamHosts
-        .filter((host) => host.reachable)
-        .map((host) => host.hostId),
-    ]),
+    reachableHostIdsOf(directory, sourceTeamHosts),
   );
   const asked = useTaskMoveSourceComputers(target.taskId, askedHostIds);
-  const sources = withUnreached(asked, sourceLabels ?? NO_LABELS, askedHostIds);
-  const targets = useTaskMoveTargetComputers(
-    teamHosts ?? EMPTY_HOSTS,
-    reposOf(sources),
+  const sources = withUnreached(
+    asked.sources,
+    sourceLabels ?? NO_LABELS,
+    askedHostIds,
   );
+  const targets = useTaskMoveTargetComputers(teamHosts ?? EMPTY_HOSTS);
   const local = useComputersNotInPersonal(
-    direction === "team-to-person" && targets.every((target) => target.off),
+    direction === "team-to-person" && targets.length === 0,
     directory,
   );
+  const destinationSetup = useTaskMoveDestinationSetup({
+    environmentId: target.environmentId,
+    destinationKind: toPerson ? "personal" : "team",
+    enabled: true,
+  });
+  const activityTiers = useRegisteredEpicAgentActivityTiers(target.taskId);
+  const activeTurnChatIds = useMemo(
+    () => activeTurnIdsOf(activityTiers),
+    [activityTiers],
+  );
+  const runningShellChatIds = runningManagedShellChatIds(target.taskId);
+
   const inputs: MoveInputs = {
     direction,
     teamName: target.teamName,
@@ -134,27 +182,42 @@ export function useTaskMoveReads(
     preview: null,
     names,
     notInPersonal: local.labels,
+    activeTurnChatIds,
+    runningShellChatIds,
+    destinationAccess: destinationSetup.access,
+    destinationSecrets: destinationSetup.secrets,
+    destinationConnectors: destinationSetup.connectors,
   };
   const waiting =
     chatList.data === undefined || sourceLabels === null || !local.answered;
-  // A list that gave up (an older host cannot serve it) never loads.
   const failed = owner.failed || readGaveUp(chatList);
   return {
     inputs,
     failed,
     outsideOwner: owner.outsideOwner,
-    loading: (!failed && waiting) || stillAsking(sources, targets),
+    loading: (!failed && waiting) || stillAskingSources(sources),
+    recheckingSources: asked.isRefetching,
+    refreshDestinationSetup: destinationSetup.refresh,
   };
 }
 
-/**
- * A move to Personal that no Personal computer can take: the person's
- * computers that are on but not in Personal yet (they run their own
- * settings), by name. Only computers that are on are asked, since an off one
- * cannot be the answer; one that fails to answer is not named. `answered`
- * once each answered, so the overview never calls such a computer off while
- * its answer is still coming.
- */
+function runningManagedShellChatIds(taskId: string): ReadonlySet<string> {
+  const running = new Set<string>();
+  for (const handle of getChatSessionRegistry().listHandles()) {
+    if (handle.epicId !== taskId) continue;
+    const hasShell = handle.store
+      .getState()
+      .managedCommands.some(
+        (command) =>
+          command.status.state === "running" ||
+          command.starting === true ||
+          command.stopPending === true,
+      );
+    if (hasShell) running.add(handle.chatId);
+  }
+  return running;
+}
+
 function useComputersNotInPersonal(
   asked: boolean,
   directory: ReadonlyArray<HostDirectoryEntry>,
@@ -189,20 +252,14 @@ function useComputersNotInPersonal(
   };
 }
 
-/**
- * Who owns the task and which computers take part: the target's, and for a
- * team's task the team's own. `known` once both answered (nothing is planned
- * before: a team computer not yet known as one would read as out of reach
- * and move from a stale copy); `failed` when either cannot be read.
- */
 function useTaskMoveOwner(
   target: TaskMoveDialogTarget,
   toPerson: boolean,
 ): {
   readonly direction: MoveDirection;
   readonly names: ReadonlyMap<string, string>;
-  readonly teamHosts: ReadonlyArray<EnvironmentHostRecordV11> | null;
-  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV11>;
+  readonly teamHosts: ReadonlyArray<EnvironmentHostRecordV13> | null;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV13>;
   readonly known: boolean;
   readonly failed: boolean;
   readonly outsideOwner: boolean;
@@ -258,7 +315,6 @@ function useTaskMoveOwner(
   };
 }
 
-/** The target's computer list failed, on the read made since the dialog opened. */
 function targetListFailed(
   hostLists: EnvironmentHostLists,
   environmentId: string,
@@ -267,11 +323,6 @@ function targetListFailed(
   return readSinceOpen && hostLists.failedEnvironmentIds.has(environmentId);
 }
 
-/**
- * The environments whose machine list was read again since the dialog
- * opened. A list the app read in the last minute is not re-read on mount and
- * may say a computer is off that is on, so the overview waits for this read.
- */
 function useHostListsReadSinceOpen(
   environmentIds: ReadonlyArray<string>,
 ): ReadonlySet<string> {
@@ -285,7 +336,6 @@ function useHostListsReadSinceOpen(
       const askKey = `${viewerUserId}\n${environmentId}`;
       if (asked.current.has(askKey)) continue;
       asked.current.add(askKey);
-      // Resolves once the read settles, answered or failed.
       void queryClient
         .invalidateQueries({
           queryKey: environmentCloudQuery(
@@ -308,7 +358,6 @@ function useHostListsReadSinceOpen(
 
 type Environments = EnvironmentListResponseV11["environments"];
 
-/** Who owns the task now, and so which way it moves. */
 function ownerOf(
   collaborators: EpicCollaboratorsView | undefined,
   environmentList: Environments | undefined,
@@ -316,7 +365,6 @@ function ownerOf(
 ): {
   readonly direction: MoveDirection;
   readonly sourceEnvironmentId: string | null;
-  /** Both are read, and the owning team is not among the viewer's teams. */
   readonly outsideOwner: boolean;
 } {
   const environments = environmentList ?? NO_ENVIRONMENTS;
@@ -341,17 +389,11 @@ function ownerOf(
   };
 }
 
-/**
- * The computers that run chats which change owner, each with its name: the
- * team's computer by the team's name for it, a member's by the member
- * ("" keeps the directory's name). A person's own task moves only theirs.
- */
 function sourceLabelsOf(input: {
   readonly chats: ReadonlyArray<CloudChatSummary>;
   readonly direction: MoveDirection;
-  /** Who owns a chat the move leaves out: the one the target already owns. */
   readonly destinationOwnerId: string;
-  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV11>;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV13>;
   readonly names: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, string> {
   const { chats, direction, destinationOwnerId, sourceTeamHosts, names } =
@@ -366,7 +408,6 @@ function sourceLabelsOf(input: {
     const member = chat.isOwnedByViewer
       ? undefined
       : names.get(chat.identity.ownerUserId);
-    // A member's computer is named by its owner: "Dana Whitfield’s agent".
     labels.set(
       chat.ownerHostId,
       teamLabels.get(chat.ownerHostId) ?? member ?? "",
@@ -375,16 +416,12 @@ function sourceLabelsOf(input: {
   return labels;
 }
 
-/**
- * The owning team's computers, and whether their list answered: a team's
- * task plans nothing until it has.
- */
 function sourceHostsOf(
   hostLists: EnvironmentHostLists,
   sourceEnvironmentId: string | null,
   direction: MoveDirection,
 ): {
-  readonly hosts: ReadonlyArray<EnvironmentHostRecordV11>;
+  readonly hosts: ReadonlyArray<EnvironmentHostRecordV13>;
   readonly known: boolean;
   readonly failed: boolean;
 } {
@@ -402,10 +439,6 @@ function sourceHostsOf(
   };
 }
 
-/**
- * Only computers this app can reach are asked: the person's own, and the
- * team's that are on. The rest move from their last synced copy.
- */
 function askedHostIdsOf(
   sourceLabels: ReadonlyMap<string, string>,
   direction: MoveDirection,
@@ -416,7 +449,6 @@ function askedHostIdsOf(
   );
 }
 
-/** The asked computers' answers, named, and every one not asked as `off`. */
 function withUnreached(
   asked: ReadonlyArray<SourceComputer>,
   sourceLabels: ReadonlyMap<string, string>,
@@ -441,23 +473,22 @@ function withUnreached(
   return [...named, ...unreached];
 }
 
-/** The task's chats as the overview reads them. */
 function moveChatsOf(
   chats: ReadonlyArray<CloudChatSummary>,
   taskId: string,
 ): ReadonlyArray<MoveChat> {
-  // The agent's provider and name, from the open task's records; a task that
-  // is not open here names no provider, and its overview says nothing about
-  // accounts.
   const projected =
     getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId ?? null;
   return chats.map((chat) => {
     const row = projected?.[chat.identity.chatId];
     const harnessId = row?.listedHarnessId ?? null;
+    const rawKind = row?.chatKind;
+    const chatKind: MoveChat["chatKind"] =
+      rawKind === "bot" || rawKind === "thread" || rawKind === "agent"
+        ? rawKind
+        : null;
     return {
       chatId: chat.identity.chatId,
-      // The name the open task shows for it (its sidebar and tabs), else the
-      // one Traycer cloud holds; "Untitled agent" only when neither has one.
       title: chatDisplayTitle({
         title:
           row !== undefined && row.title.length > 0
@@ -471,36 +502,13 @@ function moveChatsOf(
       providerId:
         harnessId === null ? null : guiHarnessIdToProviderId(harnessId),
       parentChatId: chat.parentChatId,
+      chatKind,
+      appearance: row?.appearance ?? null,
+      publishedAt: chat.publishedAt,
     };
   });
 }
 
-/** Every repo, by `owner/repo`, of the folders the computers named. */
-function reposOf(
-  sources: ReadonlyArray<SourceComputer>,
-): ReadonlyArray<string> {
-  return [
-    ...new Set(
-      sources.flatMap((source) =>
-        source.state === "ok"
-          ? source.facts.folders.flatMap((folder) =>
-              folder.repo === null
-                ? []
-                : [`${folder.repo.owner}/${folder.repo.repo}`],
-            )
-          : [],
-      ),
-    ),
-  ];
-}
-
-/** A computer has not answered yet. */
-function stillAsking(
-  sources: ReadonlyArray<SourceComputer>,
-  targets: ReadonlyArray<TargetComputer>,
-): boolean {
-  return (
-    sources.some((source) => source.state === "checking") ||
-    targets.some((candidate) => candidate.clonePaths === null)
-  );
+function stillAskingSources(sources: ReadonlyArray<SourceComputer>): boolean {
+  return sources.some((source) => source.state === "checking");
 }

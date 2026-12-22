@@ -9,12 +9,11 @@ export const taskMoveQueryKeys = {
   previews: () => ["task-move", "preview"] as const,
   preview: (viewerId: string, taskId: string, plan: TaskMovePlan | null) =>
     ["task-move", "preview", viewerId, taskId, plan] as const,
+  sourceFactsAll: () => ["task-move", "source-facts"] as const,
   sourceFacts: (viewerId: string, hostId: string, taskId: string) =>
     ["task-move", "source-facts", viewerId, hostId, taskId] as const,
   targetAccounts: (viewerId: string, hostId: string) =>
     ["task-move", "target-accounts", viewerId, hostId] as const,
-  targetClones: (viewerId: string, hostId: string, repos: string) =>
-    ["task-move", "target-clones", viewerId, hostId, repos] as const,
 };
 
 export const taskMoveMutationKeys = {
