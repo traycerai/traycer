@@ -151,7 +151,7 @@ vi.mock("@/components/layout/tabs/tab-task-rights", async () => {
   };
 });
 
-// The Factory row is the real one. The task list and the computer it reads a
+// The Type menu is the real one. The task list and the computer it reads a
 // task's kind from are not stood up here (its own cases are in
 // use-epic-get-task-contexts-query.test.tsx): this file needs a task the
 // person may make a factory.
@@ -451,7 +451,7 @@ beforeEach(() => {
   state.supported = true;
   state.setTaskKind.mockReset();
   state.closeTab.mockReset();
-  // A refused write settles the Factory row at once, so no pressed state
+  // A refused write settles the Type menu at once, so no pressed state
   // outlives the case that pressed it.
   state.setTaskKind.mockImplementation(() =>
     Promise.reject(new Error("refused")),
