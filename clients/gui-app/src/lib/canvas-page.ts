@@ -49,6 +49,14 @@ export interface CanvasPage {
   readonly close: () => void;
 }
 
+/**
+ * Marks a non-modal layer of the app's page that closes on a touch anywhere
+ * outside it. While one is open, the app's page keeps every touch over a
+ * canvas drawn in a canvas page, as it does under a modal layer, so a touch on
+ * the canvas reaches the layer's outside-press handling instead of the canvas.
+ */
+export const KEEPS_CANVAS_TOUCHES_ATTRIBUTE = "data-keeps-canvas-touches";
+
 let opener: (() => CanvasPage | null) | null = null;
 
 /** Called once at start-up by a native shell that can draw the canvas page. */
