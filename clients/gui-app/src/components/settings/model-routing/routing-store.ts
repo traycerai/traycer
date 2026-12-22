@@ -50,7 +50,7 @@ export interface RoutingStore {
 const SAVE_FAILED = "Couldn't save this change.";
 
 /** An environment's `fallback_policy` item; `revision: null` shows and first saves the default tiers. */
-export function useEnvironmentRoutingStore(): RoutingStore {
+export function useEnvironmentRoutingPolicy(): RoutingStore {
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const canEdit = useCanEditConfiguration();
@@ -136,7 +136,7 @@ export function useEnvironmentRoutingStore(): RoutingStore {
 }
 
 /** The scoped computer's own policy, which it seeds with the default tiers itself. */
-export function useComputerRoutingStore(): RoutingStore {
+export function useComputerRoutingPolicy(): RoutingStore {
   const query = useFallbackPolicyQuery();
   const setPolicy = useFallbackPolicySetMutation().mutateAsync;
   const data = query.data;

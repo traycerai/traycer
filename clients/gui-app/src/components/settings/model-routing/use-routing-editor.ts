@@ -31,12 +31,12 @@ export interface RoutingEditor {
   readonly checkAgain: () => void;
 }
 
-/** Whether a read is news to the page rather than an echo of what it saved. */
+/** Whether a read says something other than what the page already holds. */
 function isNewer(incoming: RoutingSaved, saved: RoutingSaved): boolean {
   if (incoming.revision !== null && saved.revision !== null)
     return incoming.revision > saved.revision;
-  if (incoming.revision !== null) return true;
-  if (saved.revision !== null) return false;
+  // An item saved for the first time, or removed somewhere else.
+  if (incoming.revision !== saved.revision) return true;
   return !samePolicy(incoming.policy, saved.policy);
 }
 
@@ -115,9 +115,16 @@ export function useRoutingEditor(
   }, [reconcile, unknownSent]);
 
   const incoming = store.read.kind === "ready" ? store.read.saved : null;
+  // Each read is taken in once. The one on hand when a write's answer arrives
+  // was made before that write, and must not put the old values back.
+  const taken = useRef(incoming);
   useEffect(() => {
-    if (incoming === null || state.busy || !isNewer(incoming, state.saved))
-      return;
+    if (incoming === null || incoming === taken.current) return;
+    // A numbered read says how new it is, so it can wait for the writes to end.
+    // An unnumbered one made while writing is one of those writes coming back.
+    if (state.busy && incoming.revision !== null) return;
+    taken.current = incoming;
+    if (state.busy || !isNewer(incoming, state.saved)) return;
     queue.adopt(incoming, state.status);
     show(draftFromPolicy(incoming.policy, draftRef.current));
   }, [incoming, queue, show, state.busy, state.saved, state.status]);

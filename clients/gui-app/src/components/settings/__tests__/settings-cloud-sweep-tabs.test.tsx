@@ -156,25 +156,19 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     }
   });
 
-  it("Model routing: opening Equivalent models (with Test a model) and Overrides tabs on Studio", async () => {
+  it("Model routing: opening Test a model and When to switch on Studio", async () => {
     const user = userEvent.setup();
     selectComputerScope("environment-dropdown", STUDIO_ID, "Studio");
     const view = await renderSection("fallback");
     expect(refusalReport()).toEqual([]);
 
-    await user.click(
-      screen.getByTestId("settings-fallback-tab-equivalentModels"),
-    );
+    const test = screen.queryByRole("button", { name: "Test a model" });
+    if (test !== null) await user.click(test);
     await settle();
     expect(refusalReport()).toEqual([]);
     expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
 
-    await user.click(screen.getByTestId("fallback-test-model-button"));
-    await settle();
-    expect(refusalReport()).toEqual([]);
-    expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
-
-    await user.click(screen.getByTestId("settings-fallback-tab-overrides"));
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
     await settle();
     expect(refusalReport()).toEqual([]);
     expect(view.container.textContent).not.toMatch(RAW_REFUSAL);

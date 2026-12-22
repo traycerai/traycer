@@ -126,27 +126,20 @@ export function draftFromPolicy(
   };
 }
 
-/** Whether `tier` is saved by the next write, given the tiers before it. */
-function joinsSave(tier: RoutingTier, others: readonly RoutingTier[]): boolean {
-  if (tier.saved) return true;
-  const name = tier.name.trim();
+/** Whether `tier` is saved by the next write. Names are unique by `tierNameProblem`. */
+function joinsSave(tier: RoutingTier): boolean {
   return (
-    name.length > 0 &&
-    tier.candidates.length > 0 &&
-    !others.some((other) => other.saved && other.name === name)
+    tier.saved || (tier.name.trim().length > 0 && tier.candidates.length > 0)
   );
 }
 
 /** The draft with every tier now complete enough to save marked saved. */
 export function withSavableTiers(draft: RoutingDraft): RoutingDraft {
-  if (draft.tiers.every((tier) => tier.saved || !joinsSave(tier, draft.tiers)))
-    return draft;
+  if (draft.tiers.every((tier) => tier.saved || !joinsSave(tier))) return draft;
   return {
     ...draft,
     tiers: draft.tiers.map((tier) =>
-      joinsSave(tier, draft.tiers)
-        ? { ...tier, name: tier.name.trim(), saved: true }
-        : tier,
+      joinsSave(tier) ? { ...tier, saved: true } : tier,
     ),
   };
 }
@@ -175,18 +168,28 @@ export function samePolicy(a: FallbackPolicy, b: FallbackPolicy): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-export function addTier(draft: RoutingDraft): {
-  readonly draft: RoutingDraft;
-  readonly key: string;
-} {
-  const key = newTierKey();
-  return {
-    draft: {
-      ...draft,
-      tiers: [...draft.tiers, { key, name: "", candidates: [], saved: false }],
-    },
-    key,
-  };
+/** A tier just started: on the page, and saved once it has a name and a model. */
+export function newTier(): RoutingTier {
+  return { key: newTierKey(), name: "", candidates: [], saved: false };
+}
+
+export function addTier(draft: RoutingDraft, tier: RoutingTier): RoutingDraft {
+  return { ...draft, tiers: [...draft.tiers, tier] };
+}
+
+/** Drops new tiers with nothing written in them, other than `keepKey`. */
+export function discardBlankTiers(
+  draft: RoutingDraft,
+  keepKey: string | null,
+): RoutingDraft {
+  const tiers = draft.tiers.filter(
+    (tier) =>
+      tier.key === keepKey ||
+      tier.saved ||
+      tier.name !== "" ||
+      tier.candidates.length > 0,
+  );
+  return tiers.length === draft.tiers.length ? draft : { ...draft, tiers };
 }
 
 /** Why `name` cannot be `key`'s name, or `null` when it can. */
@@ -197,9 +200,25 @@ export function tierNameProblem(
 ): string | null {
   const trimmed = name.trim();
   if (trimmed.length === 0) return "Name this tier";
-  return draft.tiers.some((tier) => tier.key !== key && tier.name === trimmed)
+  return draft.tiers.some(
+    (tier) => tier.key !== key && tierDisplayName(tier.name) === trimmed,
+  )
     ? "Another tier has this name"
     : null;
+}
+
+const SEEDED_TIER_NAMES: Readonly<Record<string, string>> = {
+  frontier: "Frontier",
+  flagship: "Flagship",
+  standard: "Standard",
+};
+
+/**
+ * A tier's name as the page draws it: the default tiers' ids with a capital,
+ * anything a person typed exactly as typed. The stored id is unchanged.
+ */
+export function tierDisplayName(name: string): string {
+  return SEEDED_TIER_NAMES[name] ?? name;
 }
 
 /**
@@ -215,7 +234,7 @@ export function renameTier(
   if (tier === undefined || tierNameProblem(draft, key, name) !== null)
     return draft;
   const trimmed = name.trim();
-  if (trimmed === tier.name) return draft;
+  if (trimmed === tierDisplayName(tier.name)) return draft;
   return {
     ...draft,
     tiers: draft.tiers.map((candidate) =>
@@ -294,11 +313,16 @@ export function moveTier(
   return tiers === draft.tiers ? draft : { ...draft, tiers };
 }
 
-export function withTierCandidates(
+/** Changes `key`'s models; the same draft when the tier is gone or nothing moved. */
+export function editTierCandidates(
   draft: RoutingDraft,
   key: string,
-  candidates: readonly TierCandidate[],
+  change: (candidates: readonly TierCandidate[]) => readonly TierCandidate[],
 ): RoutingDraft {
+  const held = draft.tiers.find((tier) => tier.key === key);
+  if (held === undefined) return draft;
+  const candidates = change(held.candidates);
+  if (candidates === held.candidates) return draft;
   return {
     ...draft,
     tiers: draft.tiers.map((tier) =>
@@ -314,11 +338,9 @@ export function restoreCandidate(
   candidate: TierCandidate,
   index: number,
 ): RoutingDraft {
-  const tier = draft.tiers.find((candidateTier) => candidateTier.key === key);
-  if (tier === undefined) return draft;
-  const candidates = [...tier.candidates];
-  candidates.splice(Math.min(index, candidates.length), 0, candidate);
-  return withTierCandidates(draft, key, candidates);
+  return editTierCandidates(draft, key, (candidates) =>
+    candidates.toSpliced(Math.min(index, candidates.length), 0, candidate),
+  );
 }
 
 export function moveStep(

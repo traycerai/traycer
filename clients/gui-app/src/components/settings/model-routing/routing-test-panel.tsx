@@ -1,0 +1,383 @@
+import { useState, type ComponentProps, type ReactNode } from "react";
+import { ChevronDown, X } from "lucide-react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
+import type { HarnessId } from "@traycer/protocol/host/agent/shared";
+import type {
+  FallbackPolicy,
+  TierCandidate,
+} from "@traycer/protocol/host/fallback-policy";
+import {
+  buildFallbackProfileLabels,
+  resolveFallbackProfileLabel,
+} from "@/components/chat/fallback/fallback-identity";
+import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
+import { Button } from "@/components/ui/button";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import type { HostRpcRegistry } from "@/lib/host";
+import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import { cn } from "@/lib/utils";
+import { policyFromDraft, type RoutingDraft } from "./routing-draft";
+import { rowModels, useRoutingCatalogs } from "./routing-catalogs";
+import { RoutingModelPicker } from "./routing-model-picker";
+import { RoutingSelect } from "./routing-select";
+import {
+  problemSteps,
+  ROUTING_PROBLEMS,
+  routingProblem,
+  testAccounts,
+  testLead,
+  testRows,
+  testTiers,
+  type RoutingProblem,
+  type TestAccount,
+  type TestRow,
+  type TestSubject,
+  type TestWalk,
+} from "./routing-test-model";
+import { asGuiHarnessId } from "./use-routing-computer";
+
+/** The model the test starts on: the default tier's first, else the first tier's. */
+function defaultTestCandidate(draft: RoutingDraft): TierCandidate | null {
+  const tier =
+    draft.tiers.find(
+      (entry) => entry.saved && entry.name === draft.defaultTierGroupId,
+    ) ?? draft.tiers.find((entry) => entry.candidates.length > 0);
+  return tier?.candidates.at(0) ?? null;
+}
+
+const LOCAL_ACCOUNT = "local";
+const ACCOUNT_PREFIX = "account:";
+
+function accountValue(profileId: string | null): string {
+  return profileId === null ? LOCAL_ACCOUNT : `${ACCOUNT_PREFIX}${profileId}`;
+}
+
+/** The chip naming the model under test; the picker opens from it. */
+function TestModelTrigger({
+  candidate,
+  ...trigger
+}: ComponentProps<typeof Button> & {
+  readonly candidate: TierCandidate | null;
+}): ReactNode {
+  const { model } = useTestSubject(candidate);
+  return (
+    <Button {...trigger} type="button" variant="outline">
+      {candidate === null ? (
+        "Pick a model"
+      ) : (
+        <>
+          <HarnessIcon harnessId={candidate.harnessId} className={undefined} />
+          <span className="sr-only">{harnessLabel(candidate.harnessId)}</span>
+          {model?.label ?? candidate.modelFamily}
+        </>
+      )}
+      <ChevronDown aria-hidden />
+    </Button>
+  );
+}
+
+function TestRowLine(props: { readonly row: TestRow }): ReactNode {
+  const { row } = props;
+  return (
+    <li
+      className={cn(
+        "flex min-h-8 items-center gap-2.5 py-1 text-ui-sm",
+        row.number === null && "text-muted-foreground",
+      )}
+    >
+      <span className="w-4 shrink-0 text-muted-foreground tabular-nums">
+        {row.number}
+      </span>
+      {row.harnessId === null ? (
+        <span aria-hidden className="size-4 shrink-0" />
+      ) : (
+        <HarnessIcon harnessId={row.harnessId} className={undefined} />
+      )}
+      <span
+        className={cn(
+          "min-w-0 flex-1 wrap-anywhere",
+          row.number !== null && "font-medium",
+        )}
+      >
+        {row.name}
+      </span>
+      {row.note === null ? null : (
+        <span className="text-muted-foreground">{row.note}</span>
+      )}
+      {row.goesHere ? (
+        <span className="rounded-md border border-success/30 bg-success/10 px-1.5 text-success-foreground">
+          Goes here
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+type Providers = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.list"
+>["providers"];
+
+function profilesOf(
+  providers: Providers,
+  harnessId: HarnessId,
+): Providers[number]["profiles"] {
+  const guiId = asGuiHarnessId(harnessId);
+  const providerId = guiId === null ? null : providerCliIdForHarness(guiId);
+  return (
+    providers.find((entry) => entry.providerId === providerId)?.profiles ?? []
+  );
+}
+
+/** The model under test and the computer's own entry for it, once listed. */
+function useTestSubject(candidate: TierCandidate | null): {
+  readonly model: GuiAgentModelOption | null;
+  readonly subject: TestSubject | null;
+} {
+  const catalogs = useRoutingCatalogs();
+  const models =
+    candidate === null ? undefined : catalogs.get(candidate.harnessId);
+  if (candidate === null || models === undefined)
+    return { model: null, subject: null };
+  const model = rowModels(candidate, models).at(0);
+  if (model === undefined) return { model: null, subject: null };
+  return {
+    model,
+    subject: {
+      harnessId: candidate.harnessId,
+      model: model.slug,
+      label: model.label,
+    },
+  };
+}
+
+/** The computer's walk of the tier for a chat stopped on `subject`. */
+function useTierWalk(args: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly policy: FallbackPolicy;
+  readonly subject: TestSubject | null;
+  /** The tier step runs and a tier is used. */
+  readonly walks: boolean;
+  readonly accountId: string | null;
+  readonly problem: RoutingProblem;
+}): TestWalk {
+  const { client, policy, subject, accountId, problem } = args;
+  const source = useConfigurationSource();
+  const viewerId = useCloudChatViewerId();
+  const harnessId = subject === null ? null : asGuiHarnessId(subject.harnessId);
+  const asked =
+    args.walks && subject !== null && harnessId !== null
+      ? {
+          groups: [...policy.tierGroups],
+          defaultTierGroupId: policy.defaultTierGroupId,
+          blocked: {
+            harnessId,
+            model: subject.model,
+            profileId: accountId,
+            permissionMode: "full_access" as const,
+            agentMode: "regular" as const,
+            serviceTier: null,
+            kind:
+              problem === "rate_limit"
+                ? ("rate_limit" as const)
+                : ("other" as const),
+          },
+        }
+      : null;
+  const query = useHostQuery<
+    HostRpcRegistry,
+    "providers.fallbackPolicy.previewTierGroups"
+  >({
+    client,
+    cacheKeyIdentity:
+      source.kind === "pool" ? [viewerId, source.environmentId] : undefined,
+    method: "providers.fallbackPolicy.previewTierGroups",
+    params: asked ?? { groups: [], defaultTierGroupId: null },
+    options: { enabled: asked !== null, staleTime: 30 * 1000 },
+  });
+  if (query.isError) return { kind: "failed" };
+  return query.data === undefined
+    ? { kind: "pending" }
+    : { kind: "answered", preview: query.data.candidates };
+}
+
+/** The sentence above the rows, and the rows, for the model and problem picked. */
+function useTestAnswer(args: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly draft: RoutingDraft;
+  readonly candidate: TierCandidate | null;
+  readonly providers: Providers;
+  readonly accounts: readonly TestAccount[];
+  readonly accountId: string | null;
+  readonly problem: RoutingProblem;
+}): { readonly lead: string; readonly rows: readonly TestRow[] } {
+  const { client, draft, providers, accounts, accountId, problem } = args;
+  const catalogs = useRoutingCatalogs();
+  const { model, subject } = useTestSubject(args.candidate);
+  const policy = policyFromDraft(draft);
+  const steps = problemSteps(draft, problem);
+  const tiers =
+    subject === null
+      ? null
+      : testTiers(policy, subject, catalogs.get(subject.harnessId) ?? null);
+  const walk = useTierWalk({
+    client,
+    policy,
+    subject,
+    walks: steps.includes("tier") && tiers !== null && tiers.used !== null,
+    accountId,
+    problem,
+  });
+  if (subject === null || tiers === null) return { lead: "", rows: [] };
+  const labels = buildFallbackProfileLabels(providers);
+  return {
+    lead: testLead({
+      enabled: draft.enabled,
+      tierStep: steps.includes("tier"),
+      subject,
+      tiers,
+    }),
+    rows: testRows({
+      draft,
+      steps,
+      subject,
+      accounts,
+      accountId,
+      model,
+      tier: tiers.used,
+      walk,
+      modelName: (row, slug) =>
+        catalogs.get(row.harnessId)?.find((option) => option.slug === slug)
+          ?.label ?? slug,
+      accountName: (harnessId, profileId) => {
+        if (profilesOf(providers, harnessId).length === 0) return null;
+        return profileId === null
+          ? LOCAL_SIGN_IN_LABEL
+          : resolveFallbackProfileLabel(labels, profileId);
+      },
+    }),
+  };
+}
+
+const NO_PROVIDERS: Providers = [];
+
+/**
+ * "Test a model": says where a chat stopped on one model would go, from the
+ * tiers and steps on the page. It tests with full access, on the answering
+ * computer's accounts and models.
+ */
+export function RoutingTestPanel(props: {
+  readonly id: string;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly draft: RoutingDraft;
+  /** The model picked to test, or `null` for the one it starts on. */
+  readonly picked: TierCandidate | null;
+  readonly onPick: (candidate: TierCandidate) => void;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { id, client, draft } = props;
+  const providers =
+    useProvidersListForClient(client, { enabled: true, subscribed: true }).data
+      ?.providers ?? NO_PROVIDERS;
+  const [account, setAccount] = useState<string | null>(null);
+  const [problem, setProblem] = useState<RoutingProblem>("rate_limit");
+
+  const candidate = props.picked ?? defaultTestCandidate(draft);
+  const accounts =
+    candidate === null
+      ? []
+      : testAccounts(
+          profilesOf(providers, candidate.harnessId),
+          buildFallbackProfileLabels(providers),
+        );
+  const chosen =
+    accounts.find((entry) => accountValue(entry.profileId) === account) ??
+    accounts.at(0) ??
+    null;
+  const { lead, rows } = useTestAnswer({
+    client,
+    draft,
+    candidate,
+    providers,
+    accounts,
+    accountId: chosen?.profileId ?? null,
+    problem,
+  });
+  const goes = rows.find((row) => row.goesHere);
+
+  return (
+    <section
+      id={id}
+      aria-label="Test a model"
+      className="flex flex-col gap-3 border-b border-border bg-foreground/3 px-4 py-4"
+    >
+      <div className="flex flex-wrap items-center gap-2 text-ui-sm">
+        If
+        <RoutingModelPicker
+          client={client}
+          tabs="model-only"
+          value={candidate}
+          onCommit={(next) => {
+            props.onPick(next);
+            setAccount(null);
+          }}
+          trigger={<TestModelTrigger candidate={candidate} />}
+        />
+        {chosen === null ? null : (
+          <>
+            on
+            <RoutingSelect
+              label="Account"
+              value={accountValue(chosen.profileId)}
+              options={accounts.map((entry) => ({
+                value: accountValue(entry.profileId),
+                label: entry.name,
+              }))}
+              disabled={false}
+              onChange={setAccount}
+            />
+          </>
+        )}
+        has this problem:
+        <RoutingSelect
+          label="Problem"
+          value={problem}
+          options={ROUTING_PROBLEMS}
+          disabled={false}
+          onChange={(value) => setProblem(routingProblem(value))}
+        />
+        <span className="flex-1" />
+        <Button
+          type="button"
+          variant="muted"
+          size="icon-sm"
+          aria-label="Close Test a model"
+          onClick={props.onClose}
+        >
+          <X aria-hidden />
+        </Button>
+      </div>
+      {lead === "" ? null : (
+        <p className="text-ui-sm text-muted-foreground">{lead}</p>
+      )}
+      <p role="status" className="sr-only">
+        {goes === undefined ? null : `Goes here: ${goes.name}`}
+      </p>
+      <ol
+        aria-label="Order tried"
+        className="flex max-h-[40dvh] flex-col overflow-y-auto"
+      >
+        {rows.map((row) => (
+          <TestRowLine key={row.key} row={row} />
+        ))}
+      </ol>
+    </section>
+  );
+}
