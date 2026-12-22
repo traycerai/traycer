@@ -10235,13 +10235,8 @@ function evictTranscriptWindowWithRecordOverhead(
   // holds every fresh span's records) make progress at all.
   const { messageRefs, eventRefs } = freshRecordRefCounts(window.spans);
   const staleRefs = referencedRecordIds([window.staleSpans]);
-  // Record-only marginal saving: a span whose messages and events are all
-  // shared with another surviving fresh span must be judged through
-  // `aliasClosure` rather than dropped alone for its tiny `contextBytes`, or
-  // every real span carrying `rowContext` would punch holes in a protected
-  // shared turn while freeing zero record bytes.
-  const marginalRecordSaving = (span: HydratedSpan): number => {
-    let saving = 0;
+  const marginalSaving = (span: HydratedSpan): number => {
+    let saving = span.contextBytes;
     for (const id of span.messageIds) {
       if (messageRefs.get(id) !== 1) continue;
       const entry = window.records.messages.get(id);
@@ -10299,10 +10294,10 @@ function evictTranscriptWindowWithRecordOverhead(
     for (const span of candidates) {
       if (bytes <= maxBytes) break;
       if (dropped.has(span)) continue;
-      const recordSaving = marginalRecordSaving(span);
-      if (recordSaving > 0) {
+      const saving = marginalSaving(span);
+      if (saving > 0) {
         evictSpan(span);
-        bytes -= recordSaving + span.contextBytes;
+        bytes -= saving;
         madeProgress = true;
         continue;
       }
