@@ -32,6 +32,7 @@ import {
   selectionComplete,
   canPauseBinding,
   shownLabel,
+  triggerParameterLabel,
   withParameter,
   withTriggerToggled,
   type BotTriggerServiceAdvertisement,
@@ -661,7 +662,7 @@ function ParameterField(props: {
   readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
 }) {
   const parameterType = props.parameterType;
-  const label = shownLabel(props.parameterKey, props.parameterKey);
+  const label = triggerParameterLabel(props.parameterKey);
   const current = props.triggers.find((trigger) => trigger.kind === props.kind)
     ?.parameters[props.parameterKey];
   const setValue = (

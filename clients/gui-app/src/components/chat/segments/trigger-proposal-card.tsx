@@ -8,12 +8,8 @@ import type {
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { Button } from "@/components/ui/button";
+import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
 import { REQUEST_END_TARGET } from "./request-look";
-
-function filterName(key: string): string {
-  const words = key === "levels" ? "level" : key.replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
 
 function renderTriggerStatus(status: string | null, name: string) {
   if (status === null) return null;
@@ -78,7 +74,7 @@ export function TriggerProposalCard(props: {
         <span className="rounded bg-foreground/6 px-2 py-1">{eventLabel}</span>
         {Object.entries(proposal.filters).map(([key, value]) => (
           <span key={key} className="min-w-0 rounded bg-foreground/6 px-2 py-1">
-            {filterName(key)} ·{" "}
+            {triggerParameterLabel(key)} ·{" "}
             {Array.isArray(value) ? value.join(", ") : String(value)}
           </span>
         ))}
