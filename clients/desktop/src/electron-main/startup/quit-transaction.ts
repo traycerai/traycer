@@ -223,7 +223,6 @@ export interface QuitTransactionDeps {
 
 interface UserQuitEditsGate {
   readonly allowsCommit?: () => boolean;
-  readonly dispose?: () => void;
   readonly check: () => Promise<boolean>;
   readonly restorePresentation: () => void;
 }
@@ -417,8 +416,6 @@ class QuitTransaction {
       } else {
         this.stayOpen("failed");
       }
-    } finally {
-      this.editsGate.dispose?.();
     }
   }
 
