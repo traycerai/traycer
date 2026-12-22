@@ -50,6 +50,8 @@ const EPIC_ID = "epic-1";
 
 // The Epic projection the tile body, the bar's title and the list read.
 vi.mock("@/lib/epic-selectors", () => ({
+  useEpicArtifactRecords: () => [],
+  useEpicTreeIndex: () => ({ nodeById: {} }),
   useEpicArtifact: (id: string) => ({ id }),
   useEpicChatRecordListAuthoritative: () => true,
   useEpicNodeHostId: () => null,
