@@ -789,9 +789,27 @@ export function useScreencastSession(
     // A transport that replays its status synchronously from `subscribe`
     // reaches these callbacks while the client reference is still unset.
     const beforeOpen: BrowserScreencastClientFrame[] = [];
+    let openingClaim: BrowserScreencastClientFrame | null = null;
+    const sendOn = (
+      clientStream: BrowserScreencastStreamClient,
+      frame: BrowserScreencastClientFrame,
+    ): void => {
+      clientStream.sendClientFrame(frame);
+      if (
+        frame.kind === "arm" &&
+        frame === openingClaim &&
+        frame.resumeField === undefined &&
+        streamRef.current === clientStream
+      ) {
+        controller.noteOpeningArmSent(
+          frame.armEpoch,
+          () => streamRef.current === clientStream && openingClaim === frame,
+        );
+      }
+    };
     const send = (frame: BrowserScreencastClientFrame): void => {
       if (stream === null) beforeOpen.push(frame);
-      else stream.sendClientFrame(frame);
+      else sendOn(stream, frame);
     };
     const isCurrent = (): boolean =>
       stream !== null && streamRef.current === stream;
@@ -910,6 +928,7 @@ export function useScreencastSession(
       continuity: StreamContinuity,
     ): void => {
       if (stream !== null && !isCurrent()) return;
+      openingClaim = null;
       signalingOpenRef.current = status === "open";
       if (status !== "open") {
         captureVideo();
@@ -942,7 +961,9 @@ export function useScreencastSession(
         }
         // A focus the window only handed back (an unlock or app switch, with
         // the stream lost meanwhile) is not someone reaching for the tab.
-        const claim = controller.noteStreamOpened(hasPageFocus());
+        const focused = hasPageFocus();
+        const claim = controller.noteStreamOpened(focused);
+        openingClaim = focused ? claim : null;
         if (claim !== null) send(claim);
       }
       if (continuity === "continued") {
@@ -1183,7 +1204,7 @@ export function useScreencastSession(
     streamRef.current = stream;
     if (construction.opened) noteNegotiatedInput();
     const opened = stream;
-    for (const frame of beforeOpen) opened.sendClientFrame(frame);
+    for (const frame of beforeOpen) sendOn(opened, frame);
 
     // The mux can survive a network handoff that stopped the video path.
     // A parked viewer gets a fresh attachment on that edge, even when the

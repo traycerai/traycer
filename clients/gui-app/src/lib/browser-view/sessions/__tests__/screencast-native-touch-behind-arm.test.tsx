@@ -527,6 +527,245 @@ describe("single-finger native move history", () => {
 });
 
 describe("a native touch made before the arm is granted", () => {
+  function splitPinch(lift: boolean): MountedController {
+    const mounted = phone(true, false);
+    const { controller, overlay, sent } = mounted;
+    controller.noteStreamLost(false);
+    controller.retirePresentedFrame();
+    const claim = controller.noteStreamOpened(true);
+    if (!claim || claim.kind !== "arm") throw Error("missing arm");
+    sent.push(claim);
+    controller.noteOpeningArmSent(claim.armEpoch, () => true);
+    controller.noteNavState("https://example.test/a", false);
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    finger(overlay, "pointerDown", 300);
+    typeText(mounted, "held");
+    fingerWithId(overlay, "pointerDown", 290, 10);
+    if (lift) {
+      finger(overlay, "pointerUp", 300);
+      fingerWithId(overlay, "pointerUp", 290, 10);
+    }
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0"]);
+    return mounted;
+  }
+
+  it.each([false, true])(
+    "focused opening arm cancels only the sent finger on a URL change (both lifts queued: %s)",
+    (lift) => {
+      const { controller, overlay, sent, fieldConflicts } = splitPinch(lift);
+      controller.noteNavState("https://example.test/b", false);
+      const cancelled = ["arm 1", "touchStart 1/0", "touchCancel 1/1"];
+      expect(wire(sent)).toEqual(cancelled);
+      const [start, cancel] = pointerFrames(sent);
+      expect(start.touchId).toBeDefined();
+      expect(cancel.touchId).toBe(start.touchId);
+      expect(fieldConflicts).toContain(true);
+      controller.noteArmed(1);
+      if (!lift) {
+        finger(overlay, "pointerUp", 300);
+        fingerWithId(overlay, "pointerUp", 290, 10);
+      }
+      controller.noteArmed(1);
+      // Retired typing still takes control once, without naming a surface.
+      expect(wire(sent)).toEqual([...cancelled, "wheel 1/2"]);
+      expect(pointerFrames(sent).at(-1)).toMatchObject({
+        type: "wheel",
+        deltaX: 0,
+        deltaY: 0,
+        castSequence: null,
+        viewportEpoch: null,
+      });
+    },
+  );
+
+  it("focused opening arm refuses typing after a split cancel until a fresh press lands", () => {
+    const mounted = splitPinch(true);
+    const { controller, overlay, sent, fieldConflicts } = mounted;
+    controller.noteNavState("https://example.test/b", false);
+    controller.noteArmed(1);
+    const before = sent.length;
+    typeText(mounted, "uncertain");
+    expect(sent.slice(before)).toEqual([]);
+    expect(fieldConflicts.at(-1)).toBe(true);
+    const run = controller.noteFrameArrived(9, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 9, run });
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+    typeText(mounted, "fresh");
+    expect(wire(sent.slice(before))).toEqual([
+      "touchStart 1/3",
+      "touchEnd 1/4",
+      "insertText fresh",
+    ]);
+    expect(fieldConflicts.at(-1)).toBe(false);
+  });
+
+  it("focused opening arm keeps earlier typing ahead of the join on grant", () => {
+    const { controller, sent, fieldConflicts } = splitPinch(true);
+    controller.noteArmed(1);
+    expect(wire(sent)).toEqual([
+      "arm 1",
+      "touchStart 1/0",
+      "insertText held",
+      "touchStart 1/2",
+      "touchEnd 1/3",
+      "touchEnd 1/4",
+    ]);
+    expect(fieldConflicts).not.toContain(true);
+  });
+
+  it("focused opening arm carries a pinch and a second tap before grant without channel overtaking", () => {
+    const { controller, overlay, sent } = phone(true, true);
+    controller.noteStreamLost(false);
+    controller.retirePresentedFrame();
+    const claim = controller.noteStreamOpened(true);
+    if (!claim || claim.kind !== "arm") throw Error("missing arm");
+    sent.push(claim);
+    controller.noteOpeningArmSent(claim.armEpoch, () => true);
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    const transport = vi.fn<ScreencastInputTransport>(() => true);
+    controller.setInputTransport(transport);
+    finger(overlay, "pointerDown", 300);
+    fingerWithId(overlay, "pointerDown", 290, 10);
+    finger(overlay, "pointerMove", 270);
+    fingerWithId(overlay, "pointerUp", 290, 10);
+    finger(overlay, "pointerUp", 270);
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+    const expected = [
+      "arm 1",
+      "touchStart 1/0",
+      "touchStart 1/1",
+      "touchMove 1/2",
+      "touchEnd 1/3",
+      "touchEnd 1/4",
+      "touchStart 1/5",
+      "touchEnd 1/6",
+    ];
+    expect(wire(sent)).toEqual(expected);
+    controller.noteArmed(claim.armEpoch);
+    expect(wire(sent)).toEqual(expected);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each(["old-picture", "superseded", "not-sent", "earlier-text"] as const)(
+    "focused opening arm cannot bypass %s",
+    (reason) => {
+      const mounted = phone(true, false);
+      const { controller, overlay, sent } = mounted;
+      controller.noteStreamLost(false);
+      const claim = controller.noteStreamOpened(true);
+      if (!claim || claim.kind !== "arm") throw Error("missing arm");
+      if (reason !== "not-sent") {
+        sent.push(claim);
+        controller.noteOpeningArmSent(
+          claim.armEpoch,
+          () => reason !== "superseded",
+        );
+      }
+      if (reason !== "old-picture") {
+        controller.retirePresentedFrame();
+        const run = controller.noteFrameArrived(8, FRAME_METADATA);
+        controller.notePresentedFrame({ sequence: 8, run });
+      }
+      if (reason === "earlier-text") typeText(mounted, "held");
+      finger(overlay, "pointerDown", 300);
+      finger(overlay, "pointerUp", 300);
+      expect(pointerFrames(sent)).toEqual([]);
+      if (reason === "not-sent") return;
+      controller.noteArmed(claim.armEpoch);
+      expect(wire(sent)).toEqual(
+        reason === "earlier-text"
+          ? ["arm 1", "insertText held", "touchStart 1/1", "touchEnd 1/2"]
+          : ["arm 1", "touchStart 1/0", "touchEnd 1/1"],
+      );
+    },
+  );
+
+  it("focused opening arm retires the early contact and its dependent typing on revocation", () => {
+    const mounted = phone(true, false);
+    const { controller, overlay, sent } = mounted;
+    controller.noteStreamLost(false);
+    controller.retirePresentedFrame();
+    const claim = controller.noteStreamOpened(true);
+    if (!claim || claim.kind !== "arm") throw Error("missing arm");
+    sent.push(claim);
+    controller.noteOpeningArmSent(claim.armEpoch, () => true);
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    finger(overlay, "pointerDown", 300);
+    expect(wire(sent)).toEqual(["arm 1", "touchStart 1/0"]);
+    controller.noteArmDisplaced();
+    finger(overlay, "pointerUp", 300);
+    typeText(mounted, "stale");
+    controller.noteArmed(2);
+    expect(pointerFrames(sent)).toHaveLength(1);
+    expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+  });
+
+  it("focused opening arm releases both taps before a focus answer or grant", () => {
+    const original = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...original(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const { controller, overlay, sent } = phone(true, true);
+    controller.noteStreamLost(false);
+    controller.retirePresentedFrame();
+    const claim = controller.noteStreamOpened(true);
+    if (!claim || claim.kind !== "arm") throw Error("missing arm");
+    sent.push(claim);
+    controller.noteOpeningArmSent(claim.armEpoch, () => true);
+    controller.noteTextFocusReady(true);
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+    expect(pointerFrames(sent)).toMatchObject([
+      { type: "touchStart", seq: 0 },
+      { type: "touchEnd", seq: 1, focusTapId: 1 },
+    ]);
+    finger(overlay, "pointerDown", 300);
+    expect(pointerFrames(sent).at(-1)).toMatchObject({
+      type: "touchStart",
+      seq: 2,
+    });
+    finger(overlay, "pointerUp", 300);
+    expect(pointerFrames(sent).at(-1)).toMatchObject({
+      type: "touchEnd",
+      seq: 3,
+      focusTapId: 2,
+    });
+    controller.noteArmed(claim.armEpoch);
+    expect(pointerFrames(sent)).toHaveLength(4);
+  });
+
+  it("focused opening arm never overtakes a queued page reload", () => {
+    const { controller, overlay, sent } = phone(true, false);
+    controller.noteStreamLost(false);
+    controller.retirePresentedFrame();
+    const claim = controller.noteStreamOpened(true);
+    if (!claim || claim.kind !== "arm") throw Error("missing arm");
+    sent.push(claim);
+    controller.noteOpeningArmSent(claim.armEpoch, () => true);
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    controller.requestNav({ kind: "reload" });
+    finger(overlay, "pointerDown", 300);
+    finger(overlay, "pointerUp", 300);
+    expect(pointerFrames(sent)).toEqual([]);
+    controller.noteArmed(claim.armEpoch);
+    expect(
+      sent.filter((f) => f.kind === "reload" || f.kind === "pointer"),
+    ).toMatchObject([
+      { kind: "reload", seq: 0 },
+      { type: "touchStart", seq: 1 },
+      { type: "touchEnd", seq: 2 },
+    ]);
+  });
+
   it("goes out behind its arm request at once, under the requested epoch", () => {
     const { overlay, sent } = phone(true, false);
 

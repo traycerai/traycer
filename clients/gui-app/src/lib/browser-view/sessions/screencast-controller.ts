@@ -625,6 +625,11 @@ export interface ScreencastController {
    * since a stream can open before anything else can be sent on it.
    */
   readonly noteStreamOpened: (focused: boolean) => ScreencastArmRequest | null;
+  /** The focused stream's plain claim has actually left on the ordered mux. */
+  readonly noteOpeningArmSent: (
+    epoch: number,
+    stillOpen: () => boolean,
+  ) => void;
   /**
    * The stream is not open and its host holds nothing of it: lost, replaced,
    * or a dial that failed. Input waiting for a stream that never opened is
@@ -1455,13 +1460,19 @@ export function createScreencastController(options: {
    * contact only if it granted that arm. A refused arm refuses its input
    * before the page.
    */
-  let armRequestOnWire: number | null = null;
+  let armRequestOnWire: {
+    readonly epoch: number;
+    readonly mayStart: (() => boolean) | null;
+  } | null = null;
   /**
    * The contacts whose start went behind `armRequestOnWire`. If that arm is
    * lost unanswered, one that is still a press (`nativeContactIsPress`) is a
    * lost press, as a start held for the arm would be.
    */
   const contactsBehindArmRequest = new Set<NativeContact>();
+  // A local lift removes its pointer immediately. We still owe the host
+  // a release if that lift is queued behind another finger and then dropped.
+  const sentTouches = new Map<number, NativeTouchInput>();
   /**
    * Deliberate control, as opposed to the bare host-side claim a hover
    * pre-arm holds. A pre-armed tile owns the epoch (so the click that follows
@@ -1780,6 +1791,15 @@ export function createScreencastController(options: {
     }
   };
 
+  const trackSentTouch = (input: NativeTouchInput): void => {
+    const { type, touchId } = input.frame;
+    if (type === "touchCancel") sentTouches.clear();
+    else if (touchId !== undefined) {
+      if (type === "touchStart") sentTouches.set(touchId, input);
+      else if (type === "touchEnd") sentTouches.delete(touchId);
+    }
+  };
+
   const trackSentKey = (input: ControllerInput): void => {
     if (input.kind !== "key") return;
     const { frame, identity } = input;
@@ -1841,7 +1861,7 @@ export function createScreencastController(options: {
       return activeArmEpoch;
     if (armRequestOnWire !== null && input.frame.type === "touchStart")
       contactsBehindArmRequest.add(input.contact);
-    return armRequestOnWire;
+    return armRequestOnWire?.epoch ?? null;
   };
 
   /**
@@ -1870,6 +1890,7 @@ export function createScreencastController(options: {
       return;
     }
     trackSentKey(input);
+    if (input.kind === "touch") trackSentTouch(input);
     const frame = wireFrame(input);
     notePressLeaving(input);
     if (frame.kind === "insertText") engageControl();
@@ -4110,6 +4131,7 @@ export function createScreencastController(options: {
       : [];
     desiredArmEpoch = null;
     activeArmEpoch = null;
+    sentTouches.clear();
     lastMuxInputSeq = null;
     unconsumedReliableSeq = null;
     gestureArmed = false;
@@ -4142,6 +4164,7 @@ export function createScreencastController(options: {
   const newArmRequest = (kind: "arm" | "preArm"): ScreencastArmRequest => {
     armEpochCounter += 1;
     desiredArmEpoch = armEpochCounter;
+    sentTouches.clear();
     // The host starts each claimed epoch's sequence afresh, before any of its
     // input, so this epoch starts with an empty mux.
     inputSequence = 0;
@@ -4209,7 +4232,10 @@ export function createScreencastController(options: {
   const sendArmRequest = (kind: "arm" | "preArm"): void => {
     const request = newArmRequest(kind);
     sendFrame(request);
-    armRequestOnWire = kind === "arm" && streamOpen ? request.armEpoch : null;
+    armRequestOnWire =
+      kind === "arm" && streamOpen
+        ? { epoch: request.armEpoch, mayStart: null }
+        : null;
   };
 
   /**
@@ -4548,6 +4574,28 @@ export function createScreencastController(options: {
     pendingInput.push({ kind: "claim" });
   };
 
+  // A join can wait behind typing after the first finger has left on
+  // the mux. Cancel only the sent part, outside the queue being retired.
+  // The host treats that cancel as a lost press until the next press.
+  const cancelSplitTouch = (entry: PendingInput): boolean => {
+    if (entry.kind !== "touch" || entry.frame.type !== "touchStart")
+      return false;
+    for (const sent of sentTouches.values()) {
+      if (sent.contact !== entry.contact) continue;
+      sent.contact.cancelled = true;
+      sendInput({
+        ...sent,
+        frame: {
+          ...sent.frame,
+          type: "touchCancel",
+          clientTimeMs: performance.now(),
+        },
+      });
+      return true;
+    }
+    return false;
+  };
+
   const retireHeldNativeTouch = (held: readonly PendingInput[]): void => {
     for (const [id, touch] of nativeTouches) {
       if (
@@ -4620,7 +4668,8 @@ export function createScreencastController(options: {
         continue;
       }
       left.push(entry);
-      if (startsPress(entry)) kept.push({ kind: "lostPress" });
+      if (cancelSplitTouch(entry) || startsPress(entry))
+        kept.push({ kind: "lostPress" });
     }
     retireHeldNativeTouch(left);
     if (
@@ -6323,6 +6372,13 @@ export function createScreencastController(options: {
     if (armRequestOnWire === null) return false;
     if (frame.type !== "touchStart")
       return contactsBehindArmRequest.has(contact);
+    // A join or release stays with the finger already on this path.
+    if (
+      !contactsBehindArmRequest.has(contact) &&
+      armRequestOnWire.mayStart !== null &&
+      !armRequestOnWire.mayStart()
+    )
+      return false;
     return pendingInput.length === 0 && !(isMirroring() && !mirrorReadyToSend);
   };
 
@@ -7680,6 +7736,32 @@ export function createScreencastController(options: {
       }
       receivedView = metadata;
       return receivedRun;
+    },
+    noteOpeningArmSent: (epoch, stillOpen) => {
+      if (
+        !streamOpen ||
+        activeArmEpoch !== null ||
+        desiredArmEpoch !== epoch ||
+        pendingArmIsPreArm ||
+        pendingInput.length !== 0 ||
+        fieldQueueHolds() ||
+        isMirroring() ||
+        nativeTouches.size !== 0
+      )
+        return;
+      // Require a JPEG received and painted after this subscription's claim.
+      // A cover left by the previous stream cannot authorize a contact.
+      const priorRun = receivedRun;
+      armRequestOnWire = {
+        epoch,
+        mayStart: () =>
+          stillOpen() &&
+          captureMode === "jpeg" &&
+          presentedFrame !== null &&
+          presentedFrame.run > priorRun &&
+          presentedFrame.run === receivedRun &&
+          !isMirroring(),
+      };
     },
     noteStreamOpened: (focused) => {
       if (streamOpen) {
