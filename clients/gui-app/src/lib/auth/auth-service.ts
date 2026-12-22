@@ -1378,8 +1378,19 @@ export class AuthService
     readonly provisionalUserId: string;
     readonly startGeneration: number;
     readonly credentialGeneration: number;
+    readonly postRotate: boolean;
   } | null = null;
-  private provisionalStoredCredentials: StoredCredentials | null = null;
+  private provisionalStoredCredentials: {
+    readonly stored: StoredCredentials;
+    readonly postRotate: boolean;
+  } | null = null;
+  private inFlightPostRotateValidation: {
+    readonly runId: number;
+    readonly credentials: OpenFrameBearerSource;
+    readonly token: string;
+    readonly credentialGeneration: number;
+    readonly promise: Promise<ValidationOutcome | null>;
+  } | null = null;
   private deferredPostRotateRejection: {
     readonly token: string;
     readonly generation: number;
@@ -2265,7 +2276,7 @@ export class AuthService
       cleanContinuation: null,
     });
     if (this.currentProfile?.displayCachedAvatar === true) {
-      this.provisionalStoredCredentials = stored;
+      this.provisionalStoredCredentials = { stored, postRotate: false };
     }
     return snapshot;
   }
@@ -2298,6 +2309,7 @@ export class AuthService
       provisionalUserId,
       startGeneration,
       credentialGeneration,
+      postRotate: false,
     };
     if (this.isInteractiveAttemptInFlight()) {
       if (this.isProvisionalRetryStillRelevant(pending)) {
@@ -2451,6 +2463,7 @@ export class AuthService
       readonly provisionalUserId: string;
       readonly startGeneration: number;
       readonly credentialGeneration: number;
+      readonly postRotate: boolean;
     },
   ): void {
     if (this.currentProfile?.displayCachedAvatar !== true) {
@@ -2997,6 +3010,7 @@ export class AuthService
     readonly provisionalUserId: string;
     readonly startGeneration: number;
     readonly credentialGeneration: number;
+    readonly postRotate: boolean;
   }): void {
     if (this.disposed || this.provisionalValidationTimer !== null) {
       return;
@@ -3022,12 +3036,20 @@ export class AuthService
         this.deferProvisionalValidation(current);
         return;
       }
-      void this.settleProvisionalSession(
-        current.stored,
-        current.provisionalUserId,
-        current.startGeneration,
-        false,
-      ).catch((error: unknown) => {
+      const run = current.postRotate
+        ? this.validateRotatedLiveBearer(
+            current.stored,
+            current.provisionalUserId,
+            current.startGeneration,
+            true,
+          )
+        : this.settleProvisionalSession(
+            current.stored,
+            current.provisionalUserId,
+            current.startGeneration,
+            false,
+          );
+      void run.catch((error: unknown) => {
         appLogger.warn("[auth] provisional session validation retry threw", {
           error: describeLogError(error),
         });
@@ -3040,6 +3062,7 @@ export class AuthService
     readonly provisionalUserId: string;
     readonly startGeneration: number;
     readonly credentialGeneration: number;
+    readonly postRotate: boolean;
   }): void {
     if (this.disposed) {
       return;
@@ -3057,6 +3080,7 @@ export class AuthService
     readonly provisionalUserId: string;
     readonly startGeneration: number;
     readonly credentialGeneration: number;
+    readonly postRotate: boolean;
   }): void {
     if (this.disposed) {
       return;
@@ -3083,12 +3107,20 @@ export class AuthService
     if (pending === null || !this.isProvisionalRetryStillRelevant(pending)) {
       return;
     }
-    void this.settleProvisionalSession(
-      pending.stored,
-      pending.provisionalUserId,
-      pending.startGeneration,
-      false,
-    ).catch((error: unknown) => {
+    const run = pending.postRotate
+      ? this.validateRotatedLiveBearer(
+          pending.stored,
+          pending.provisionalUserId,
+          pending.startGeneration,
+          true,
+        )
+      : this.settleProvisionalSession(
+          pending.stored,
+          pending.provisionalUserId,
+          pending.startGeneration,
+          false,
+        );
+    void run.catch((error: unknown) => {
       appLogger.warn("[auth] deferred provisional session validation threw", {
         error: describeLogError(error),
       });
@@ -3101,16 +3133,17 @@ export class AuthService
       this.currentProfile?.displayCachedAvatar !== true ||
       this.currentBearer === null ||
       this.provisionalStoredCredentials === null ||
-      this.provisionalStoredCredentials.token !== this.currentBearer ||
+      this.provisionalStoredCredentials.stored.token !== this.currentBearer ||
       !this.isIdentityCurrent(generation)
     ) {
       return;
     }
     const pending = {
-      stored: this.provisionalStoredCredentials,
+      stored: this.provisionalStoredCredentials.stored,
       provisionalUserId: this.currentProfile.userId,
       startGeneration: generation,
       credentialGeneration: this.getCredentialGeneration(),
+      postRotate: this.provisionalStoredCredentials.postRotate,
     };
     if (this.isInteractiveAttemptInFlight()) {
       this.deferProvisionalValidation(pending);
@@ -3154,6 +3187,7 @@ export class AuthService
   private clearProvisionalValidationRetry(): void {
     this.provisionalValidationRunId += 1;
     this.provisionalValidationInFlightRunId = null;
+    this.inFlightPostRotateValidation = null;
     if (this.provisionalValidationTimer !== null) {
       AuthService.cancelTimeout(this.provisionalValidationTimer);
       this.provisionalValidationTimer = null;
@@ -4268,7 +4302,11 @@ export class AuthService
     const queued = this.pendingInvalidationRevalidation;
     if (queued?.expected === expected && queued.generation === generation)
       return queued.promise;
-    const running = this.currentRevalidation;
+    const running =
+      this.currentRevalidation ??
+      (this.inFlightPostRotateValidation?.credentials === expected
+        ? this.inFlightPostRotateValidation.promise
+        : null);
     if (running === null) return this.revalidateCurrentContext();
 
     // A failed earlier call still leaves this signal needing a fresh read.
@@ -5760,6 +5798,14 @@ export class AuthService
     const currentUserId = ctx.identity.userId;
     const currentToken = this.currentBearer;
     const credentialGeneration = this.getCredentialGeneration();
+    const joinedPostRotate = this.findInFlightPostRotateValidation(
+      expected,
+      currentToken,
+      credentialGeneration,
+    );
+    if (joinedPostRotate !== null) {
+      return joinedPostRotate;
+    }
     // Access-only: validate the live bearer without spending. A stale bearer
     // comes back `rejected`, and the spend routes through the locked `rotate`.
     const outcome = await this.validateToken(currentToken);
@@ -5789,6 +5835,7 @@ export class AuthService
 
     if (outcome.kind === "valid") {
       this.clearProvisionalValidationRetry();
+      this.provisionalStoredCredentials = null;
       // Subscription entitlement can change without a bearer rotation (for
       // example after a purchase or restore). Project every successful
       // validation so entitlement-gated surfaces react without an app restart.
@@ -5827,13 +5874,47 @@ export class AuthService
       return outcome;
     }
     if (outcome.kind === "rejected") {
-      // The access token is stale/expired: run the locked rotate (the spend).
-      appLogger.warn("[auth] current session access token stale; rotating", {});
-      return this.rotateLiveSession(currentUserId, currentToken, generation);
+      return this.handleRejectedLiveRevalidation(
+        currentUserId,
+        currentToken,
+        generation,
+      );
     }
     // Only `network-error` remains — the valid/rejected arms returned above.
     appLogger.warn("[auth] current session revalidation hit network error", {});
     return outcome;
+  }
+
+  private findInFlightPostRotateValidation(
+    expected: OpenFrameBearerSource,
+    token: string,
+    credentialGeneration: number,
+  ): Promise<ValidationOutcome | null> | null {
+    const inFlight = this.inFlightPostRotateValidation;
+    return inFlight !== null &&
+      inFlight.credentials === expected &&
+      inFlight.token === token &&
+      inFlight.credentialGeneration === credentialGeneration
+      ? inFlight.promise
+      : null;
+  }
+
+  private handleRejectedLiveRevalidation(
+    currentUserId: string,
+    currentToken: string,
+    generation: number,
+  ): Promise<ValidationOutcome | null> {
+    if (
+      this.provisionalStoredCredentials?.postRotate === true &&
+      this.provisionalStoredCredentials.stored.token === currentToken
+    ) {
+      this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
+      this.demoteLiveSessionOnTerminalVerdict(currentToken, "session-rejected");
+      return Promise.resolve({ kind: "rejected" });
+    }
+    // The access token is stale/expired: run the locked rotate (the spend).
+    appLogger.warn("[auth] current session access token stale; rotating", {});
+    return this.rotateLiveSession(currentUserId, currentToken, generation);
   }
 
   /**
@@ -5893,7 +5974,7 @@ export class AuthService
       : { kind: "network-error" };
   }
 
-  private async validateRotatedLiveBearer(
+  private validateRotatedLiveBearer(
     pair: StoredCredentials,
     userId: string,
     generation: number,
@@ -5906,66 +5987,79 @@ export class AuthService
     if (runId !== null) {
       this.provisionalValidationInFlightRunId = runId;
     }
-    try {
-      const revalidated = await this.validateToken(pair.token);
-      if (runId !== null && this.provisionalValidationRunId !== runId) {
-        return null;
-      }
-      if (
-        !this.isIdentityCurrent(generation) ||
-        !this.currentBearerIs(pair.token) ||
-        this.getCredentialGeneration() !== postRotateCredentialGeneration
-      ) {
-        return null;
-      }
-      if (this.isInteractiveAttemptInFlight()) {
-        if (revalidated.kind === "rejected") {
-          this.clearProvisionalValidationRetry();
-          this.deferredPostRotateRejection = {
-            token: pair.token,
-            generation,
-            credentialGeneration: postRotateCredentialGeneration,
-          };
-        } else if (this.currentProfile?.displayCachedAvatar === true) {
-          this.deferProvisionalValidation({
-            stored: pair,
-            provisionalUserId: userId,
-            startGeneration: generation,
-            credentialGeneration: postRotateCredentialGeneration,
-          });
+    const credentials = this.contextProvider.current()?.credentials ?? null;
+    const promise = (async (): Promise<ValidationOutcome | null> => {
+      try {
+        const revalidated = await this.validateToken(pair.token);
+        if (runId !== null && this.provisionalValidationRunId !== runId) {
+          return null;
         }
-        return null;
-      }
-      if (
-        revalidated.kind === "valid" ||
-        revalidated.kind === "network-error"
-      ) {
-        this.applyProvisionalPostRotateOutcome(revalidated, {
+        if (
+          !this.isIdentityCurrent(generation) ||
+          !this.currentBearerIs(pair.token) ||
+          this.getCredentialGeneration() !== postRotateCredentialGeneration
+        ) {
+          return null;
+        }
+        const pending = {
           stored: pair,
           provisionalUserId: userId,
           startGeneration: generation,
           credentialGeneration: postRotateCredentialGeneration,
-        });
-        return revalidated;
+          postRotate: true,
+        };
+        if (this.isInteractiveAttemptInFlight()) {
+          if (revalidated.kind === "rejected") {
+            this.clearProvisionalValidationRetry();
+            this.deferredPostRotateRejection = {
+              token: pair.token,
+              generation,
+              credentialGeneration: postRotateCredentialGeneration,
+            };
+          } else if (this.currentProfile?.displayCachedAvatar === true) {
+            this.deferProvisionalValidation(pending);
+          }
+          return null;
+        }
+        if (
+          revalidated.kind === "valid" ||
+          revalidated.kind === "network-error"
+        ) {
+          this.applyProvisionalPostRotateOutcome(revalidated, pending);
+          return revalidated;
+        }
+        // The FRESHLY-ROTATED token is itself rejected. Nothing here changed
+        // session state before this fix, so the store stayed `signed-in` on a
+        // bearer authn had just refused: `cloudBearer()` kept handing it out,
+        // attach-grant mints stayed enabled, and the scheduler stayed armed.
+        //
+        // Startup has always handled the same post-rotate verdict correctly (see
+        // `rotateStoredSession`'s tail). This is the live path reaching the same
+        // state and doing nothing about it - the third intake path that failed to
+        // hold the plane, and the reason all of them were enumerated rather than
+        // fixed one at a time.
+        this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
+        this.demoteLiveSessionOnTerminalVerdict(pair.token, "session-rejected");
+        return { kind: "rejected" };
+      } finally {
+        if (runId !== null) {
+          if (this.inFlightPostRotateValidation?.runId === runId) {
+            this.inFlightPostRotateValidation = null;
+          }
+          this.finishProvisionalValidationRun(runId);
+        }
       }
-      // The FRESHLY-ROTATED token is itself rejected. Nothing here changed
-      // session state before this fix, so the store stayed `signed-in` on a
-      // bearer authn had just refused: `cloudBearer()` kept handing it out,
-      // attach-grant mints stayed enabled, and the scheduler stayed armed.
-      //
-      // Startup has always handled the same post-rotate verdict correctly (see
-      // `rotateStoredSession`'s tail). This is the live path reaching the same
-      // state and doing nothing about it - the third intake path that failed to
-      // hold the plane, and the reason all of them were enumerated rather than
-      // fixed one at a time.
-      this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
-      this.demoteLiveSessionOnTerminalVerdict(pair.token, "session-rejected");
-      return { kind: "rejected" };
-    } finally {
-      if (runId !== null) {
-        this.finishProvisionalValidationRun(runId);
-      }
+    })();
+    if (runId !== null && credentials !== null) {
+      this.inFlightPostRotateValidation = {
+        runId,
+        credentials,
+        token: pair.token,
+        credentialGeneration: postRotateCredentialGeneration,
+        promise,
+      };
     }
+    return promise;
   }
 
   // Rotate the live credential lease in place onto `bearerToken` - observably
@@ -6023,7 +6117,7 @@ export class AuthService
       // now superseded. On proactive refresh (no caller validation), validate
       // the replacement right away; on reactive rotation, `rotateLiveSession`
       // validates the replacement once and handles all outcomes.
-      this.provisionalStoredCredentials = pair;
+      this.provisionalStoredCredentials = { stored: pair, postRotate: true };
       this.clearProvisionalValidationRetry();
       if (validateProvisionalReplacement) {
         void this.validateRotatedLiveBearer(
@@ -6486,6 +6580,7 @@ export class AuthService
           this.currentBearer === stored.token
         ) {
           this.clearProvisionalValidationRetry();
+          this.provisionalStoredCredentials = null;
           this.commitSubscriptionStatus(
             outcome.user.userSubscription.subscriptionStatus,
           );

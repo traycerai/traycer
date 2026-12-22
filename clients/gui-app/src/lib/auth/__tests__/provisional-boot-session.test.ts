@@ -1071,6 +1071,209 @@ describe("AuthService provisional boot session", () => {
       expect(retainedContext?.cloudAuthorized).toBe(false);
     });
 
+    it("C13c3: proactive replacement hitting transient errors then 401 on retry still demotes in place without a second rotate", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const { service, host } = makeService();
+      const nearExpiryPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 120,
+          iat: Math.floor(Date.now() / 1_000) - 60,
+        }),
+      ).toString("base64url");
+      const nearExpiryToken = `hdr.${nearExpiryPayload}.sig`;
+      const rotatedPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 3_600,
+          iat: Math.floor(Date.now() / 1_000),
+        }),
+      ).toString("base64url");
+      const rotatedToken = `hdr.${rotatedPayload}.sig`;
+
+      await signInStoredCredentials(host, "user-1", nearExpiryToken);
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      let rejectRotated = false;
+      const validatedBearers: string[] = [];
+      restoreFetch();
+      restoreFetch = installFetch((_input, init) => {
+        const authHeader = init?.headers?.Authorization ?? "";
+        const bearer = authHeader.startsWith("Bearer ")
+          ? authHeader.slice("Bearer ".length)
+          : authHeader;
+        validatedBearers.push(bearer);
+        if (bearer === rotatedToken && rejectRotated) {
+          return status(401);
+        }
+        return status(500);
+      });
+
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
+          outcome: "applied" as const,
+          diskPressure: null,
+          pair: {
+            token: rotatedToken,
+            refreshToken: "rotated-refresh",
+            user: {
+              id: "user-1",
+              email: "user-1@example.com",
+              name: "Test User",
+            },
+            savedAt: "2026-01-01T00:00:00.000Z",
+          },
+          rejection: null,
+        });
+      };
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      const retainedContext = service.getRequestContextProvider().current();
+      expect(retainedContext).not.toBeNull();
+
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Wake triggers proactive refresh; initial validation of rotatedToken
+      // exhausts transient 500s and schedules the provisional retry.
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(250);
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rotateCalls).toBe(1);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+
+      // Next scheduled retry returns 401: must keep post-rotation rejection
+      // semantics (demote in place, preserve local context, no second rotate).
+      rejectRotated = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(rotateCalls).toBe(1);
+      expect(validatedBearers).toContain(rotatedToken);
+      expect(useAuthStore.getState().status).toBe("unverified");
+      expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
+      expect(service.getRequestContextProvider().current()).toBe(
+        retainedContext,
+      );
+      expect(retainedContext?.credentials.isReleased).toBe(false);
+      expect(retainedContext?.cloudAuthorized).toBe(false);
+    });
+
+    it("C13c4: concurrent fetchAuthenticatedUser joins in-flight proactive post-rotate validation without sending a second check or second rotate on 401", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const { service, host } = makeService();
+      const nearExpiryPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 120,
+          iat: Math.floor(Date.now() / 1_000) - 60,
+        }),
+      ).toString("base64url");
+      const nearExpiryToken = `hdr.${nearExpiryPayload}.sig`;
+      const rotatedPayload = Buffer.from(
+        JSON.stringify({
+          exp: Math.floor(Date.now() / 1_000) + 3_600,
+          iat: Math.floor(Date.now() / 1_000),
+        }),
+      ).toString("base64url");
+      const rotatedToken = `hdr.${rotatedPayload}.sig`;
+
+      await signInStoredCredentials(host, "user-1", nearExpiryToken);
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      const rotatedValidation = createDeferredResponse();
+      let rotatedValidationCalls = 0;
+      restoreFetch();
+      restoreFetch = installFetch((_input, init) => {
+        const authHeader = init?.headers?.Authorization ?? "";
+        const bearer = authHeader.startsWith("Bearer ")
+          ? authHeader.slice("Bearer ".length)
+          : authHeader;
+        if (bearer === rotatedToken) {
+          rotatedValidationCalls += 1;
+          return rotatedValidation.promise;
+        }
+        return status(500);
+      });
+
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
+          outcome: "applied" as const,
+          diskPressure: null,
+          pair: {
+            token: rotatedToken,
+            refreshToken: "rotated-refresh",
+            user: {
+              id: "user-1",
+              email: "user-1@example.com",
+              name: "Test User",
+            },
+            savedAt: "2026-01-01T00:00:00.000Z",
+          },
+          rejection: null,
+        });
+      };
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      const retainedContext = service.getRequestContextProvider().current();
+      expect(retainedContext).not.toBeNull();
+
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Wake triggers proactive refresh; forceRefresh finishes while B's
+      // post-rotation validation stays pending.
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(250);
+      expect(rotateCalls).toBe(1);
+      expect(rotatedValidationCalls).toBe(1);
+
+      // Concurrent subscription query calls fetchAuthenticatedUser() on the
+      // same credential: must join the in-flight validation rather than sending
+      // a second /user request or rotating B on 401.
+      const userCheck = service.fetchAuthenticatedUser();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rotatedValidationCalls).toBe(1);
+
+      rotatedValidation.resolve(await status(401));
+      await expect(userCheck).resolves.toBeNull();
+
+      expect(rotatedValidationCalls).toBe(1);
+      expect(rotateCalls).toBe(1);
+      expect(useAuthStore.getState().status).toBe("unverified");
+      expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
+      expect(service.getRequestContextProvider().current()).toBe(
+        retainedContext,
+      );
+      expect(retainedContext?.credentials.isReleased).toBe(false);
+      expect(retainedContext?.cloudAuthorized).toBe(false);
+    });
+
     it("C13d: reactive rotation while provisional validates the replacement once and retains the local plane without a second rotate on rejection", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
