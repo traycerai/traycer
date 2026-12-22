@@ -51,6 +51,7 @@ import type {
   OpenFrameBearerSource,
 } from "@traycer-clients/shared/auth/bearer-source";
 import {
+  heldHostTokenBearerFor,
   hostTokenBearer,
   hostTokenStreamAuth,
   trackHostTokenMints,
@@ -486,6 +487,7 @@ export function buildHostStreamClient(
     localDoorHostTokens(params.hostTokens),
     processReleasedHosts,
   );
+  const heldBearer = heldHostTokenBearerFor(localTokens);
   const hostBearer = hostTokenBearer(
     localTokens,
     params.bearer,
@@ -536,6 +538,14 @@ export function buildHostStreamClient(
       hostId,
       endpoint: params.endpoint,
       bearer: hostBearer,
+      ...(params.watchHostTokens && params.target.kind === "local"
+        ? {
+            probeToken: {
+              heldRefused: () => localTokens.heldRefused(params.userId, hostId),
+              ready: (signIn) => heldBearer(hostId, signIn) !== null,
+            },
+          }
+        : {}),
       releasedSignOn: released,
       // The user every owner builds this client for: the tile cache key, the
       // app-wide stream's effect dependency, the transport key at open.
