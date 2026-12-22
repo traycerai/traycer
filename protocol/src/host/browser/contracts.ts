@@ -2521,7 +2521,22 @@ export const browserSessionsClientFrameV28Schema = lazySchema(() =>
 );
 
 // The 2.8 arms stay frozen; 2.9 replaces only the arms whose shapes grew.
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+const browserSessionsElectronViewportRequestV210Schema = z
+  .object({
+    kind: z.literal("electronViewportRequest"),
+    ...requestFrameFields,
+    sessionId: z.string(),
+    tabId: z.string(),
+    registrationId: z.string(),
+    revision: z.number().int().nonnegative(),
+    intent: browserViewportIntentSchema,
+    geometry: browserViewportGeometrySchema,
+    touch: z.boolean(),
+    remoteHolder: z.boolean(),
+  })
+  .strict();
+
+export const browserSessionsServerFrameV210Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserSessionsSnapshotFrameSchema.extend({
       sessions: z.array(browserSessionInfoSchema),
@@ -2545,20 +2560,21 @@ export const browserSessionsServerFrameSchema = lazySchema(() =>
       kind: z.literal("viewportState"),
       ...textFrameFields,
     }),
-    z
-      .object({
-        kind: z.literal("electronViewportRequest"),
-        ...requestFrameFields,
-        sessionId: z.string(),
-        tabId: z.string(),
-        registrationId: z.string(),
-        revision: z.number().int().nonnegative(),
-        intent: browserViewportIntentSchema,
-        geometry: browserViewportGeometrySchema,
-        touch: z.boolean(),
-        remoteHolder: z.boolean(),
-      })
-      .strict(),
+    browserSessionsElectronViewportRequestV210Schema,
+  ]),
+);
+export type BrowserSessionsServerFrameV210 = z.infer<
+  typeof browserSessionsServerFrameV210Schema
+>;
+
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserSessionsElectronViewportRequestV210Schema.extend({
+      phoneDensity: z.boolean(),
+    }),
+    ...withoutArms(browserSessionsServerFrameV210Schema.options, [
+      browserSessionsElectronViewportRequestV210Schema,
+    ]),
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -2707,8 +2723,16 @@ export type BrowserSessionsClientFrameV28 = z.infer<
   typeof browserSessionsClientFrameV28Schema
 >;
 
-export function projectBrowserSessionsServerFrameToV28(
+export function projectBrowserSessionsServerFrameToV210(
   frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV210 {
+  if (frame.kind !== "electronViewportRequest") return frame;
+  const { phoneDensity: _phoneDensity, ...rest } = frame;
+  return rest;
+}
+
+export function projectBrowserSessionsServerFrameToV28(
+  frame: BrowserSessionsServerFrame | BrowserSessionsServerFrameV210,
 ): BrowserSessionsServerFrameV28 | null {
   switch (frame.kind) {
     case "snapshot":
@@ -2721,8 +2745,28 @@ export function projectBrowserSessionsServerFrameToV28(
       return rest;
     }
     case "electronViewportRequest": {
-      const { touch: _touch, remoteHolder: _remoteHolder, ...rest } = frame;
-      return rest;
+      const {
+        kind,
+        hasBinaryPayload,
+        requestId,
+        sessionId,
+        tabId,
+        registrationId,
+        revision,
+        intent,
+        geometry,
+      } = frame;
+      return {
+        kind,
+        hasBinaryPayload,
+        requestId,
+        sessionId,
+        tabId,
+        registrationId,
+        revision,
+        intent,
+        geometry,
+      };
     }
     case "cdpRequest":
       return frame.command.kind === "cdpDispatchTouchEvent" ||
@@ -3324,7 +3368,7 @@ export const browserSessionsV29 = defineStreamRpcContract({
     minor: BROWSER_SESSIONS_NATIVE_INPUT_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV210Schema,
   clientFrameSchema: browserSessionsClientFrameSchema,
 });
 
@@ -3340,6 +3384,23 @@ export const browserSessionsV210 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV210Schema,
+  clientFrameSchema: browserSessionsClientFrameSchema,
+});
+
+/**
+ * 2.11: `electronViewportRequest` carries `phoneDensity`, marking an active
+ * remote phone holder eligible for guest-local surface density scaling as
+ * distinct from a retained shape or a desktop viewer.
+ */
+export const BROWSER_SESSIONS_PHONE_DENSITY_MINOR = 11;
+export const browserSessionsV211 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_PHONE_DENSITY_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,

@@ -471,9 +471,13 @@ export class BrowserViewManager {
               userInput: "",
             },
       devicePixelRatio: (entry) =>
-        options.displayScaleFactor(
-          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
-        ) * entry.webContents.getZoomFactor(),
+        this.viewport.effectiveDevicePixelRatio(
+          entry,
+          options.displayScaleFactor(
+            entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+          ),
+        ),
+      pageZoom: (entry) => this.viewport.effectiveSurfaceScale(entry),
       now: Date.now,
     });
     this.agentFocus = new BrowserViewAgentFocus({
@@ -497,6 +501,10 @@ export class BrowserViewManager {
       options.isWindowHeldDrawing,
       options.holdWindowDrawing,
     );
+    this.viewport.configurePhoneDensity({
+      ensureDebugSession: (entry) => this.debugSessions.ensure(entry),
+      displayScaleFactor: options.displayScaleFactor,
+    });
     this.find = new BrowserViewFind({
       entries: this.entries,
       send: options.send,
@@ -669,6 +677,7 @@ export class BrowserViewManager {
       for (const entry of this.entries.guestValues()) {
         entry.debugSession?.syncFileChooserInterception();
       }
+      this.viewport.refreshDisplayScale();
     });
     this.offDownloadChange = options.onDownloadChange((change) => {
       this.handleDownloadChange(change);
@@ -958,6 +967,10 @@ export class BrowserViewManager {
         this.openEntryDevTools(entry, windowId);
         return true;
     }
+  }
+
+  refreshDisplayScale(): void {
+    this.viewport.refreshDisplayScale();
   }
 
   applyElectronTabViewport(

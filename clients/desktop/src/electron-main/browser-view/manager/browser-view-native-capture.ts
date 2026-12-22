@@ -107,6 +107,7 @@ export interface BrowserViewNativeCaptureOptions {
     held: boolean,
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
+  readonly pageZoom?: (entry: BrowserViewEntry) => number;
   readonly now: () => number;
 }
 
@@ -208,7 +209,10 @@ export class BrowserViewNativeCapture {
         if (!entry.webContents.isDestroyed()) entry.webContents.invalidate();
       },
       pageZoom: () =>
-        entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
+        entry.webContents.isDestroyed()
+          ? 1
+          : (this.options.pageZoom?.(entry) ??
+            entry.webContents.getZoomFactor()),
       dialogsUnrelayed: () => {
         const relay = this.relays.get(entry);
         return relay?.isEngaged !== true || !relay.ownsOpenDialogs;

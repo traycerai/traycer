@@ -1071,6 +1071,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           geometry: frame.geometry,
           touch: frame.touch,
           remoteHolder: frame.remoteHolder,
+          phoneDensity: frame.phoneDensity,
         });
         return { ok: true, applied };
       } catch (error) {

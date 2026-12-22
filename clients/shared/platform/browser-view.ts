@@ -287,6 +287,8 @@ export interface BrowserViewGuestViewportRequested {
   readonly intent: BrowserViewportIntent;
   readonly zoom: number;
   readonly remoteHolder: boolean;
+  /** Guest-local surface density factor k > 1 while an active phone holds Fit. */
+  readonly densityScale?: number;
 }
 
 export interface BrowserViewGuestViewportResult {
@@ -304,6 +306,7 @@ export interface BrowserViewElectronViewport extends BrowserViewNativeTabCapabil
   readonly geometry: BrowserViewportGeometry;
   readonly touch: boolean;
   readonly remoteHolder: boolean;
+  readonly phoneDensity?: boolean;
 }
 
 export interface BrowserViewAttachSurface extends BrowserViewNativeTabCapability {

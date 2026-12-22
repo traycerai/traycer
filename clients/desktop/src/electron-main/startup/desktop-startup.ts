@@ -1420,6 +1420,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     }),
   );
   installScreenMonitor((reason, topology) => {
+    bridge.refreshBrowserDisplayScale();
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });
   });
   // Every window gets the stream; AppKit already routed the wheel ticks to

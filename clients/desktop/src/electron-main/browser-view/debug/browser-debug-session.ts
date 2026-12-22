@@ -72,6 +72,13 @@ type BrowserFieldEditHandler = (
   withFocus: BrowserInputDispatch,
 ) => Promise<BrowserFieldEditResult>;
 
+export interface BrowserViewportDensityOverride {
+  readonly width: number;
+  readonly height: number;
+  readonly deviceScaleFactor: number;
+  readonly scale: number;
+}
+
 /** One consumer's claim on the guest's attached debugger. */
 export interface BrowserDebugLease {
   /** Attaches, and for a full lease enables the CDP domains; resolves once live. */
@@ -122,6 +129,7 @@ export class BrowserDebugSession {
    * off the page; the next enable puts it back.
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
+  private viewportDensityOverride: BrowserViewportDensityOverride | null = null;
   private touchEmulation = false;
   private touchRevision = 0;
   private touchApplied: boolean | null = null;
@@ -467,6 +475,10 @@ export class BrowserDebugSession {
     };
   }
 
+  currentViewportDensityScale(): number {
+    return this.viewportDensityOverride?.scale ?? 1;
+  }
+
   dispatch(
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
@@ -475,7 +487,7 @@ export class BrowserDebugSession {
       target,
       command,
       this.inputResets,
-      (send) => send(1),
+      (send) => send(1 / this.currentViewportDensityScale()),
       () => null,
     );
   }
@@ -595,12 +607,19 @@ export class BrowserDebugSession {
               : null;
           // Chromium divides scroll travel by the webview's display scale.
           // Agent and remote wheels are already in the guest's coordinates.
-          const dispatchParams =
+          const wheelScaledParams =
             (command.kind === "cdpDispatchPointerEvent" ||
               command.kind === "cdpDispatchMouseEvent") &&
             command.type === "mouseWheel"
               ? scaleWheelParams(command, params, guestScale)
               : params;
+          const dispatchParams =
+            route.sessionId === null && method === "Input.dispatchMouseEvent"
+              ? scaleRootMouseParams(
+                  wheelScaledParams,
+                  this.currentViewportDensityScale(),
+                )
+              : wheelScaledParams;
           const sent = await this.webContents.debugger.sendCommand(
             method,
             dispatchParams,
@@ -684,11 +703,20 @@ export class BrowserDebugSession {
           if (move.session !== null && !move.session.isLive()) {
             continue;
           }
+          const hoverPoint =
+            move.sessionId === undefined &&
+            method === "Input.dispatchMouseEvent"
+              ? scaleRootMouseCoords(
+                  move.x,
+                  move.y,
+                  this.currentViewportDensityScale(),
+                )
+              : { x: move.x, y: move.y };
           // Hover only: a frame that went away in between has no hover to end.
           await this.webContents.debugger
             .sendCommand(
               method,
-              { ...params, x: move.x, y: move.y },
+              { ...params, x: hoverPoint.x, y: hoverPoint.y },
               move.sessionId,
             )
             .catch(() => undefined);
@@ -726,7 +754,12 @@ export class BrowserDebugSession {
               targetPoint.sessionId === undefined
                 ? this.webContents.debugger.sendCommand(
                     method,
-                    dispatchParams,
+                    method === "Input.dispatchMouseEvent"
+                      ? scaleRootMouseParams(
+                          dispatchParams,
+                          this.currentViewportDensityScale(),
+                        )
+                      : dispatchParams,
                     undefined,
                   )
                 : this.webContents.debugger.sendCommand(
@@ -843,6 +876,9 @@ export class BrowserDebugSession {
    */
   async clearDeviceMetricsOverride(): Promise<boolean> {
     this.forgetDeviceMetricsOverride();
+    if (this.viewportDensityOverride !== null) {
+      return false;
+    }
     if (!this.isAttached() || !(this.enabled || this.attachedBySession)) {
       return false;
     }
@@ -855,6 +891,50 @@ export class BrowserDebugSession {
       "Browser debugger detached during command",
     );
     return true;
+  }
+
+  /**
+   * Applies or clears the guest-local phone density surface override
+   * (`Emulation.setDeviceMetricsOverride` with `mobile: true, scale: k`).
+   * Kept on this guest's debugger attachment only so sibling tabs sharing a
+   * partition and the person's saved site zoom never move.
+   */
+  async setViewportDensityOverride(
+    override: BrowserViewportDensityOverride | null,
+  ): Promise<void> {
+    if (override !== null) {
+      this.viewportDensityOverride = override;
+      this.forgetDeviceMetricsOverride();
+      if (!this.isAttached()) return;
+      await this.raceWithAttachmentEnd(
+        this.webContents.debugger.sendCommand(
+          SET_DEVICE_METRICS,
+          toViewportDensityMetrics(override),
+          undefined,
+        ),
+        "Browser debugger detached during command",
+      );
+      return;
+    }
+    const hadOverride = this.viewportDensityOverride !== null;
+    this.viewportDensityOverride = null;
+    if (!hadOverride) return;
+    if (!this.isAttached() || !(this.enabled || this.attachedBySession)) return;
+    const restored = this.deviceMetricsOverride;
+    await this.raceWithAttachmentEnd(
+      restored !== null
+        ? this.webContents.debugger.sendCommand(
+            SET_DEVICE_METRICS,
+            restored,
+            undefined,
+          )
+        : this.webContents.debugger.sendCommand(
+            CLEAR_DEVICE_METRICS,
+            {},
+            undefined,
+          ),
+      "Browser debugger detached during command",
+    );
   }
 
   /** Touch belongs to an existing lease; it never attaches a debugger. */
@@ -1042,7 +1122,22 @@ export class BrowserDebugSession {
       });
       return Promise.reject(err);
     }
-    return this.replayTouch();
+    return Promise.all([this.replayViewportDensity(), this.replayTouch()]).then(
+      () => undefined,
+    );
+  }
+
+  private replayViewportDensity(): Promise<void> {
+    const override = this.viewportDensityOverride;
+    if (override === null || !this.isAttached()) return Promise.resolve();
+    return this.raceWithAttachmentEnd(
+      this.webContents.debugger.sendCommand(
+        SET_DEVICE_METRICS,
+        toViewportDensityMetrics(override),
+        undefined,
+      ),
+      "Browser debugger detached during command",
+    ).then(() => undefined);
   }
 
   private replayTouch(): Promise<void> {
@@ -1100,9 +1195,17 @@ export class BrowserDebugSession {
     }
     if (this.leases === 0) return Promise.resolve();
     if (this.isAttached()) {
-      if (this.enabled) return this.replayTouch();
+      if (this.enabled)
+        return Promise.all([
+          this.replayViewportDensity(),
+          this.replayTouch(),
+        ]).then(() => undefined);
       if (this.enablePromise !== null)
-        return this.enablePromise.then(() => this.replayTouch());
+        return this.enablePromise.then(() =>
+          Promise.all([this.replayViewportDensity(), this.replayTouch()]).then(
+            () => undefined,
+          ),
+        );
     }
     try {
       this.ensureAttached();
@@ -1116,7 +1219,10 @@ export class BrowserDebugSession {
 
     let enablePromise!: Promise<void>;
     const browserDebugger = this.webContents.debugger;
-    const replayed = this.deviceMetricsOverride;
+    const replayed =
+      this.viewportDensityOverride !== null
+        ? toViewportDensityMetrics(this.viewportDensityOverride)
+        : this.deviceMetricsOverride;
     enablePromise = this.raceWithDebugSessionEnd(
       Promise.all([
         // First: a clear sent from here on is applied after it. A refused
@@ -1210,6 +1316,17 @@ export class BrowserDebugSession {
     ) {
       this.queueTouchDisable(browserDebugger);
     }
+    if (
+      this.viewportDensityOverride !== null &&
+      !this.attachedBySession &&
+      browserDebugger !== null &&
+      browserDebugger.isAttached()
+    ) {
+      void browserDebugger
+        .sendCommand(CLEAR_DEVICE_METRICS, {}, undefined)
+        .catch(() => undefined);
+    }
+    this.viewportDensityOverride = null;
     this.touchEmulation = false;
     this.touchApplied = null;
     this.touchPending = null;
@@ -1316,6 +1433,18 @@ export class BrowserDebugSession {
     }
     // Nobody who set the override is left to want it back.
     this.forgetDeviceMetricsOverride();
+    if (this.bareLeases === 0) {
+      if (
+        this.viewportDensityOverride !== null &&
+        !this.attachedBySession &&
+        this.isAttached()
+      ) {
+        void this.webContents.debugger
+          .sendCommand(CLEAR_DEVICE_METRICS, {}, undefined)
+          .catch(() => undefined);
+      }
+      this.viewportDensityOverride = null;
+    }
     if (this.bareLeases > 0) {
       // A bare lease keeps the attachment. The interception the last full
       // lease put on it comes off now; its domains stay up until the detach.
@@ -1576,4 +1705,44 @@ function untilEnded<T>(
     if (ended.aborted && error === ended.reason) throw new Error(message);
     throw error;
   });
+}
+
+function toViewportDensityMetrics(
+  override: BrowserViewportDensityOverride,
+): Record<string, unknown> {
+  return {
+    width: override.width,
+    height: override.height,
+    deviceScaleFactor: override.deviceScaleFactor,
+    mobile: true,
+    scale: override.scale,
+  };
+}
+
+function scaleRootMouseCoords(
+  x: number,
+  y: number,
+  densityScale: number,
+): { readonly x: number; readonly y: number } {
+  if (!(densityScale > 1) || (x < 0 && y < 0)) return { x, y };
+  return { x: x * densityScale, y: y * densityScale };
+}
+
+function scaleRootMouseParams(
+  params: Record<string, unknown>,
+  densityScale: number,
+): Record<string, unknown> {
+  if (
+    !(densityScale > 1) ||
+    typeof params["x"] !== "number" ||
+    typeof params["y"] !== "number" ||
+    (params["x"] < 0 && params["y"] < 0)
+  ) {
+    return params;
+  }
+  return {
+    ...params,
+    x: params["x"] * densityScale,
+    y: params["y"] * densityScale,
+  };
 }

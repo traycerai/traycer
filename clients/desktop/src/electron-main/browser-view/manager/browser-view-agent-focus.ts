@@ -521,7 +521,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => send(1),
+        (send) => send(1 / session.currentViewportDensityScale()),
         refusal,
       );
     }

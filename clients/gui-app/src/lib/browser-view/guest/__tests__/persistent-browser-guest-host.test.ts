@@ -17,6 +17,7 @@ import { defineElectronWebview } from "./electron-webview-definition";
 import {
   browserGuestCssAnchorName,
   browserGuestCssSheetAnchorName,
+  browserGuestScale,
   browserGuestTileOf,
   browserGuestOverlay,
   clearBrowserGuestTilePlacement,
@@ -2739,5 +2740,132 @@ describe("the press relay on a guest", () => {
     expect(presses.seen).toEqual([]);
     presses.stop();
     webview.remove();
+  });
+});
+
+describe("persistent browser guest host phone density scaling", () => {
+  it("applies enlarged density box, transform displayScale / densityScale, confirmed viewport, and logical retained size", async () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const { wrapper, webview } = guestNodes(REGISTRATION_A);
+    const owner = Symbol("tile");
+    const displayScale = 0.8;
+
+    setOwnedPlacement(owner, {
+      registrationId: REGISTRATION_A,
+      instanceId: INSTANCE_A,
+      viewTabId: "view-1",
+      viewTabKind: "epic",
+      paneId: "pane-1",
+      presented: true,
+      viewport: {
+        width: 390,
+        height: 844,
+        scale: displayScale,
+        autoFit: true,
+        requestId: "req-density-1",
+      },
+    });
+    setMeasuredGuestSize(webview, 975, 2_110);
+    bridge.emitGuestViewportRequested({
+      requestId: "req-density-1",
+      registrationId: REGISTRATION_A,
+      revision: 1,
+      width: 975,
+      height: 2_110,
+      intent: { mode: "fit" },
+      zoom: 1,
+      remoteHolder: true,
+      densityScale: 2.5,
+    });
+
+    expect(webview.style.width).toBe("975px");
+    expect(webview.style.height).toBe("2110px");
+    expect(webview.style.transform).toBe(`scale(${displayScale / 2.5})`);
+    expect(browserGuestScale(REGISTRATION_A)).toBeCloseTo(
+      displayScale / 2.5,
+      6,
+    );
+
+    await waitForViewportRequest();
+
+    confirmBrowserGuestViewport({
+      registrationId: REGISTRATION_A,
+      state: {
+        sessionId: "session-1",
+        tabId: "tab-1",
+        intent: { mode: "fit" },
+        applied: { width: 390, height: 844, dpr: 2.5 },
+        revision: 1,
+        source: "user",
+        fitOwnerId: "phone-1",
+        touch: true,
+      },
+      zoom: 1,
+    });
+    expect(readBrowserGuestViewport(REGISTRATION_A)).toMatchObject({
+      requestId: "req-density-1",
+      confirmed: true,
+      width: 975,
+      height: 2_110,
+      densityScale: 2.5,
+    });
+
+    // Hiding and draw-holding preserves the logical 390x844 wrapper size.
+    setOwnedPlacement(owner, {
+      registrationId: REGISTRATION_A,
+      instanceId: INSTANCE_A,
+      viewTabId: "view-1",
+      viewTabKind: "epic",
+      paneId: "pane-1",
+      presented: false,
+      viewport: null,
+    });
+    bridge.emitGuestDrawHoldRequested({
+      holdId: "hold-density-1",
+      registrationId: REGISTRATION_A,
+    });
+    expect(wrapper.style.width).toBe("390px");
+    expect(wrapper.style.height).toBe("844px");
+    expect(wrapper.style.transform).toContain("100vw - 1px) - 1 / 390");
+    expect(wrapper.style.transform).toContain("100vh - 1px) - 1 / 844");
+
+    bridge.emitGuestDrawHoldReleased({
+      holdId: "hold-density-1",
+      registrationId: REGISTRATION_A,
+    });
+
+    // Re-present and drop densityScale (undefined) to verify scale returns to displayScale.
+    bridge.emitGuestViewportRequested({
+      requestId: "req-density-off",
+      registrationId: REGISTRATION_A,
+      revision: 2,
+      width: 390,
+      height: 844,
+      intent: { mode: "fit" },
+      zoom: 1,
+      remoteHolder: false,
+    });
+    setOwnedPlacement(owner, {
+      registrationId: REGISTRATION_A,
+      instanceId: INSTANCE_A,
+      viewTabId: "view-1",
+      viewTabKind: "epic",
+      paneId: "pane-1",
+      presented: true,
+      viewport: {
+        width: 390,
+        height: 844,
+        scale: displayScale,
+        autoFit: true,
+        requestId: "req-density-off",
+      },
+    });
+
+    expect(webview.style.width).toBe("390px");
+    expect(webview.style.height).toBe("844px");
+    expect(webview.style.transform).toBe(`scale(${displayScale})`);
+    expect(browserGuestScale(REGISTRATION_A)).toBe(displayScale);
   });
 });
