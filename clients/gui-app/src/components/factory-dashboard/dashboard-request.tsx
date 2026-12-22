@@ -51,12 +51,11 @@ export function DashboardRequest({
         <PopoverTrigger asChild>
           <Button
             type="button"
-            size={widget === null ? "sm" : "icon-sm"}
-            variant={widget === null ? "outline" : "ghost"}
+            size="icon-sm"
+            variant="ghost"
             aria-label={label}
           >
             <MessageSquarePlus />
-            {widget === null ? "Ask for changes" : null}
           </Button>
         </PopoverTrigger>
       </TooltipWrapper>

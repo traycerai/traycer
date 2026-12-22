@@ -15,6 +15,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -503,7 +504,15 @@ describe("the task panel's More menu, its groups", () => {
     expect(parseTileRef(serializeTileRef(dashboard))).toEqual(dashboard);
     const tile = await screen.findByTestId("task-dashboard-tile");
     expect(tile.textContent).toContain("Daily deliveries");
-    expect(tile.textContent).toContain("Ask for changes");
+    await userEvent
+      .setup()
+      .click(within(tile).getByRole("button", { name: "Ask for changes" }));
+    expect(
+      screen.getByPlaceholderText("Add a chart for reviews per day…"),
+    ).toBeTruthy();
+    expect(
+      within(tile).queryByRole("button", { name: "Open as tile" }),
+    ).toBeNull();
   });
 
   it("quotes the selected dashboard widget and request into the new bot draft", async () => {

@@ -22,6 +22,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { PanelsTopLeft } from "lucide-react";
 import { DashboardRequestContext } from "./dashboard-request-context";
 import { DashboardRequest } from "./dashboard-request";
@@ -106,25 +107,29 @@ function DashboardSurface({
     }),
     [epicId, viewTabId, windowDays, onOpenChange],
   );
-  const picker = (
-    <UsageWindowPicker
-      windowDays={windowDays}
-      onChange={(days) => {
-        if (!showHostUpdateNeededForGesture(hostId)) setWindowDays(days);
-      }}
-      triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
-    />
-  );
-  const content = (
-    <DashboardRequestContext value={target}>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <DashboardRequest widget={null} />
-        {onOpenChange !== null ? (
-          <Button
-            size="sm"
-            type="button"
-            variant="outline"
+  const controls = (
+    <div className="flex max-w-full flex-wrap items-center gap-1">
+      <UsageWindowPicker
+        windowDays={windowDays}
+        onChange={(days) => {
+          if (!showHostUpdateNeededForGesture(hostId)) setWindowDays(days);
+        }}
+        triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
+      />
 
+      <DashboardRequest widget={null} />
+      {onOpenChange !== null ? (
+        <TooltipWrapper
+          label="Open as tile"
+          side="bottom"
+          align={undefined}
+          sideOffset={undefined}
+        >
+          <Button
+            aria-label="Open as tile"
+            size="icon-sm"
+            type="button"
+            variant="ghost"
             onClick={() => {
               navigation.openTile(
                 tileIntent(
@@ -139,58 +144,66 @@ function DashboardSurface({
             }}
           >
             <PanelsTopLeft />
-            Open as tile
           </Button>
-        ) : null}
-      </div>
-      <FactoryDashboard
-        client={client}
-        hostId={hostId}
-        epicId={epicId}
-        open={open}
-        windowDays={windowDays}
-        config={config}
-        widgets={widgets}
-        itemsSupported={itemsSupported}
-        readSupported={readSupported}
-        customSupported={customSupported}
-      />
-    </DashboardRequestContext>
+        </TooltipWrapper>
+      ) : null}
+    </div>
   );
-  if (onOpenChange === null)
-    return (
-      <div
-        className="@container h-full min-w-0 overflow-auto p-4"
-        data-testid="task-dashboard-tile"
-      >
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-medium">Dashboard</h2>
-          {picker}
-        </div>
-        {content}
-      </div>
-    );
+  const content = (
+    <FactoryDashboard
+      client={client}
+      hostId={hostId}
+      epicId={epicId}
+      open={open}
+      windowDays={windowDays}
+      config={config}
+      widgets={widgets}
+      itemsSupported={itemsSupported}
+      readSupported={readSupported}
+      customSupported={customSupported}
+    />
+  );
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className={cn(
-          "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
-          USAGE_DIALOG_SHEET_CLASSES,
-          "max-[28rem]:h-[94dvh]",
-        )}
-        data-phone-sheet=""
-        data-mobile-shell-touch-scope=""
-        data-testid="task-dashboard-dialog"
-      >
-        <UsageDialogFrame
-          title="Dashboard"
-          description="Ask a bot to add charts, change filters or rearrange this dashboard."
-          footer={null}
-          headerControls={picker}
+    <DashboardRequestContext value={target}>
+      {onOpenChange === null ? (
+        <div
+          className="@container h-full min-w-0 overflow-auto p-4"
+          data-testid="task-dashboard-tile"
         >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-medium">Dashboard</h2>
+            {controls}
+          </div>
           {content}
-        </UsageDialogFrame>
-      </DialogContent>
-    </Dialog>
+        </div>
+      ) : (
+        <Dialog open={open} onOpenChange={onOpenChange}>
+          <DialogContent
+            className={cn(
+              "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
+              USAGE_DIALOG_SHEET_CLASSES,
+              "max-[28rem]:h-[94dvh]",
+            )}
+            data-phone-sheet=""
+            data-mobile-shell-touch-scope=""
+            data-testid="task-dashboard-dialog"
+          >
+            <UsageDialogFrame
+              title="Dashboard"
+              description={
+                <span className="sr-only">
+                  Ask a bot to add charts, change filters or rearrange this
+                  dashboard.
+                </span>
+              }
+              footer={null}
+              headerControls={controls}
+            >
+              {content}
+            </UsageDialogFrame>
+          </DialogContent>
+        </Dialog>
+      )}
+    </DashboardRequestContext>
   );
 }
