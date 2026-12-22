@@ -1,7 +1,6 @@
 import {
   sendCheckedDraftDelete,
   type DraftDeleteSelection,
-  type CheckedDraftCommand,
 } from "./checked-draft-delete";
 import {
   afterPhoneDraftSave,
@@ -829,7 +828,7 @@ const sink: DraftMirrorSink = {
           outcome === "unsupported" ? { unsupported: draftId } : draftId,
         );
   },
-  async applyUpsert(document, stillCurrent, sessionOwner, replacedSelection) {
+  async applyUpsert(document, stillCurrent, sessionOwner, storeId) {
     if (
       !stillCurrent() ||
       sessionOwner === null ||
@@ -850,12 +849,12 @@ const sink: DraftMirrorSink = {
       queue: null,
       stillCurrent,
       sessionOwner,
-      replacedSelection,
+      storeId,
     });
     return document.kind !== "chat-composer" || installed;
   },
-  openListing() {
-    const composerInstalls = new ComposerListingInstalls();
+  openListing(storeId) {
+    const composerInstalls = new ComposerListingInstalls(storeId);
     return {
       queueUpsert: (document, stillCurrent, sessionOwner) =>
         queueHostDocument(
@@ -1090,7 +1089,7 @@ interface ApplyQueue {
 }
 
 interface HostDocumentApplyContext {
-  readonly replacedSelection?: CheckedDraftCommand | null;
+  readonly storeId?: string | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
    * caller has none to offer (see `applyHeldHostDocument`).
@@ -1112,6 +1111,7 @@ interface HostDocumentApplyContext {
  * store first; each store still takes its rows in the order they were listed.
  */
 class ComposerListingInstalls {
+  constructor(private readonly storeId: string | null) {}
   private readonly waiting: WaitingComposerRow[] = [];
 
   /** By draft id, the row each document this listing installed went into. */
@@ -1171,7 +1171,7 @@ class ComposerListingInstalls {
       const takenBy = applyComposerHostDocumentsForOwner(
         live.map((row) => row.document),
         batchOwner,
-        null,
+        this.storeId,
       );
       live.forEach((row, index) => {
         const key = takenBy[index];
@@ -1681,19 +1681,14 @@ async function applyHeldHostDocument(
  */
 async function installComposerHostDocument(
   document: Extract<DraftDocument, { kind: "chat-composer" }>,
-  {
-    queue,
-    stillCurrent,
-    sessionOwner,
-    replacedSelection,
-  }: HostDocumentApplyContext,
+  { queue, stillCurrent, sessionOwner, storeId }: HostDocumentApplyContext,
 ): Promise<boolean> {
   if (predatesComposerDelete(document)) return false;
   if (queue === null) {
     const [key] = applyComposerHostDocumentsForOwner(
       [document],
       sessionOwner,
-      replacedSelection ?? null,
+      storeId ?? null,
     );
     if (key === null) return false;
     const saving = pendingPhoneDraftWrite(document.draftId);

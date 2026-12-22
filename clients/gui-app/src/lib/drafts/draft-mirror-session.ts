@@ -149,9 +149,9 @@ export interface DraftMirrorSink {
     document: DraftDocument,
     stillCurrent: () => boolean,
     sessionOwner: string | null,
-    replacedSelection: CheckedDraftCommand | null,
+    storeId: string | null,
   ): Promise<boolean | void>;
-  openListing(): DraftListing;
+  openListing(storeId: string | null): DraftListing;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
   applyDelete(draftId: string, revision: number, hostId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
@@ -830,7 +830,7 @@ export class DraftMirrorSession {
         this.listedScopeId === scope &&
         (listed.scopeId ?? null) === scope &&
         listed.snapshotSeq >= this.snapshotSeq
-        ? "conflict"
+        ? { replacementStoreId: storeId }
         : "failed";
     } catch {
       return "failed";
@@ -871,12 +871,7 @@ export class DraftMirrorSession {
       const row = this.listedOwnComposer(listed, draftId);
       if (row) {
         if (row.revision >= floor)
-          await this.applyStreamUpsert(
-            row,
-            listed.snapshotSeq,
-            signal,
-            replaced ? command : null,
-          );
+          await this.applyStreamUpsert(row, listed.snapshotSeq, signal);
         return;
       }
       // A prior delete frame advanced the session frontier while the
@@ -1208,7 +1203,6 @@ export class DraftMirrorSession {
     document: DraftDocument,
     storeSeq: number,
     signal: AbortSignal,
-    replacedSelection: CheckedDraftCommand | null,
   ): Promise<void> {
     const row = this.holdRow(document, storeSeq);
     const storeId = this.listedStoreId;
@@ -1223,7 +1217,7 @@ export class DraftMirrorSession {
         document,
         stillCurrent,
         this.sessionOwner,
-        replacedSelection,
+        storeId,
       );
     } catch (error: unknown) {
       appLogger.warn("[draft-mirror] subscribe install failed", {
@@ -1276,7 +1270,7 @@ export class DraftMirrorSession {
       !localDirty;
     if (!applies && !replay) return;
     if (frame.kind === "upsert") {
-      await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal, null);
+      await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal);
       return;
     }
     this.applyTombstone(frame, frame.storeSeq);
@@ -1777,7 +1771,7 @@ export class DraftMirrorSession {
     bootOwner: string | null,
     listedIds: Set<string>,
   ): Promise<boolean> {
-    const listing = this.sink.openListing();
+    const listing = this.sink.openListing(this.listedStoreId);
     const queued: Array<{
       readonly document: DraftDocument;
       readonly landed: Promise<boolean>;

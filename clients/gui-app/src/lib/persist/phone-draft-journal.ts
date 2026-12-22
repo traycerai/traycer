@@ -1,3 +1,4 @@
+import type { ReplacedDraftStore } from "@/lib/drafts/checked-draft-delete";
 import {
   draftsDeleteCheckedRequestSchema,
   type DraftsDeleteCheckedRequest,
@@ -203,6 +204,33 @@ function listedReceipt(local: Storage, owner: string, id: string) {
   return entry(raw, DRAFTS, key);
 }
 
+export function phoneReplacedSelection(
+  owner: string,
+  key: string,
+  storeId: string,
+  row: unknown,
+): boolean {
+  if (!isFieldRecord(row) || typeof row.draftId !== "string") return false;
+  const local = window.localStorage;
+  const marker = listedReceipt(local, owner, row.draftId);
+  if (
+    marker?.settled !== true ||
+    marker.replacementStoreId !== storeId ||
+    marker.location !== key ||
+    marker.lifetime !== phoneDraftLifetime(local)
+  )
+    return false;
+  const prior = draftsDeleteCheckedRequestSchema.safeParse(marker.previous);
+  return (
+    prior.success &&
+    prior.data.storeId !== storeId &&
+    prior.data.draftId === row.draftId &&
+    prior.data.hostId === row.ownerHostId &&
+    prior.data.expectedRevision === row.hostRevision &&
+    marker.document === listedDocument(encode(DRAFTS, key, row), key)
+  );
+}
+
 export function listedReceiptId(
   owner: string,
   key: string,
@@ -260,7 +288,9 @@ function retiredKey(owner: string, id: string): string {
 interface PhoneDeleteClaim {
   readonly command: DraftsDeleteCheckedRequest;
   readonly attempt: string;
-  readonly finish: (result: "deleted" | "absent" | "conflict") => boolean;
+  readonly finish: (
+    result: "deleted" | "absent" | "conflict" | ReplacedDraftStore,
+  ) => boolean;
 }
 
 // Capture the attempted issue before asking its document. A different
@@ -476,7 +506,7 @@ function issueDelete(
         local.getItem(retired) !== null
       )
         return false;
-      if (result === "conflict") {
+      if (result === "conflict" || typeof result === "object") {
         // This exact operation changed nothing. A crash here must release
         // the selection on recovery without recording a retirement.
         local.setItem(
@@ -485,6 +515,7 @@ function issueDelete(
             ...row,
             dispatching: attempt,
             conflict: true,
+            ...(typeof result === "object" ? result : {}),
           }),
         );
       } else {
@@ -1096,6 +1127,39 @@ export class PhoneDraftJournal {
     );
   }
 
+  // The newest store can eventually reach the previous revision with the
+  // same content. Consume the exception during drain, after the actual row
+  // has advanced, so even a replay of this batch closes it.
+  private retireReplacement(change: Change): void {
+    const { local, owner, name } = this.options;
+    if (change.field !== DRAFTS || name !== COMPOSER_DRAFTS_KEY) return;
+    const id =
+      checkedId(change.before, change.key) ??
+      entry(change.value, DRAFTS, change.key)?.sourceDraftId;
+    if (typeof id !== "string") return;
+    const marker = listedReceipt(local, owner, id);
+    if (
+      marker?.settled !== true ||
+      typeof marker.replacementStoreId !== "string" ||
+      typeof marker.location !== "string" ||
+      parseStampedDraftKey(marker.location)?.owner !== owner
+    )
+      return;
+    const source = listedSource(this.options, marker.location);
+    const saved = entry(source, DRAFTS, marker.location);
+    if (
+      saved?.draftId === id &&
+      phoneReplacedSelection(
+        owner,
+        marker.location,
+        marker.replacementStoreId,
+        saved,
+      )
+    )
+      return;
+    this.erase(DRAFTS, listedKey(owner, id));
+  }
+
   // One active operation per account and record. Every holder finishes the
   // predecessor first, even a tab that was open before a crash. No later edit
   // can be committed between applying a batch and retiring its replay key.
@@ -1109,6 +1173,7 @@ export class PhoneDraftJournal {
     ) {
       for (const [index, change] of batch.changes.entries()) {
         this.write(change, batch.changes[index - 1]);
+        this.retireReplacement(change);
         if (
           change.field !== DRAFTS ||
           checkedId(change.before, change.key) !== null
@@ -1890,6 +1955,7 @@ export class PhoneDraftJournal {
     const slot = receiptKey(owner, ["undo", key]);
     const projected = encode(DRAFTS, slot, {
       source: queueEditDraftFingerprint(physical),
+      sourceDraftId: checkedId(before, key),
       lifetime: this.lifetime,
       value,
     });
@@ -2027,6 +2093,40 @@ export class PhoneDraftJournal {
     }
     return fences;
   }
+  private settleListing(
+    key: string,
+    fence: PreferenceFieldRecord,
+    retract: boolean,
+  ) {
+    const { local } = this.options;
+    const slot = this.key(DRAFTS, key);
+    if (retract) {
+      // Suppress only the retracted replica, never its next revision.
+      local.setItem(slot, encode(DRAFTS, key, { ...fence, settled: true }));
+      return;
+    }
+    if (
+      fence.conflict === true &&
+      typeof fence.replacementStoreId === "string" &&
+      isFieldRecord(fence.listed)
+    ) {
+      // Replace the receipt atomically. This no longer masks a row or
+      // authorizes dispatch. Only the exact predecessor can use it.
+      local.setItem(
+        slot,
+        encode(DRAFTS, key, {
+          settled: true,
+          replacementStoreId: fence.replacementStoreId,
+          previous: fence.checked,
+          location: fence.location,
+          lifetime: this.lifetime,
+          document: fence.listed.document,
+        }),
+      );
+      return;
+    }
+    this.erase(DRAFTS, key);
+  }
   settle(
     draftId: string,
     settlement: PhoneDeleteSettlement,
@@ -2056,14 +2156,7 @@ export class PhoneDraftJournal {
               this.erase(FENCES, original);
             } else {
               const key = listedKey(owner, selectedId);
-              if (retract) {
-                // Suppress only the listed replica. A future revision of this
-                // ID is still eligible and must never be permanently retired.
-                local.setItem(
-                  this.key(DRAFTS, key),
-                  encode(DRAFTS, key, { ...fence, settled: true }),
-                );
-              } else this.erase(DRAFTS, key);
+              this.settleListing(key, fence, retract);
             }
             continue;
           }

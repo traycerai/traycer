@@ -5,6 +5,7 @@ import {
   checkedDeleteBusy,
   deliverChecked,
   type CheckedDraftCommand,
+  type ReplacedDraftStore,
   type DraftDeleteWitness,
   type DraftDeleteSelection,
 } from "@/lib/drafts/checked-draft-delete";
@@ -124,6 +125,7 @@ import {
   conditionalComposerSuccessor,
   phoneDeleteStatus,
   phoneReplicaHidden,
+  phoneReplacedSelection,
   promotePhoneDraft,
   withPhoneComposerWrite,
 } from "@/lib/persist/phone-draft-journal";
@@ -2380,8 +2382,12 @@ export async function dispatchComposerDelete(
 async function finishComposerDelete(
   draftId: string,
   request: {
-    outcome: Promise<DraftDeleteOutcome | "conflict">;
-    finish: ((result: "deleted" | "absent" | "conflict") => boolean) | null;
+    outcome: Promise<DraftDeleteOutcome | "conflict" | ReplacedDraftStore>;
+    finish:
+      | ((
+          result: "deleted" | "absent" | "conflict" | ReplacedDraftStore,
+        ) => boolean)
+      | null;
   },
   current: () => boolean,
 ): Promise<DraftDeleteOutcome | "conflict"> {
@@ -2395,9 +2401,10 @@ async function finishComposerDelete(
     ).catch(() => false);
     if (!saved || !current()) return "failed";
   }
-  if (outcome === "conflict") {
+  if (outcome === "conflict" || typeof outcome === "object") {
     // Discard only the rejected selection. The journal keeps the draft.
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    return "conflict";
   }
   return outcome;
 }
@@ -2599,13 +2606,9 @@ export function applyComposerHostDocuments(
 export function applyComposerHostDocumentsForOwner(
   documents: ReadonlyArray<DraftDocument>,
   sessionOwner: string | null,
-  replacedSelection: CheckedDraftCommand | null,
+  storeId: string | null,
 ): ReadonlyArray<string | null> {
-  return applyComposerHostDocumentsChecked(
-    documents,
-    sessionOwner,
-    replacedSelection,
-  );
+  return applyComposerHostDocumentsChecked(documents, sessionOwner, storeId);
 }
 
 function replicaCanInstall(
@@ -2632,7 +2635,7 @@ function replicaCanInstall(
 function applyComposerHostDocumentsChecked(
   documents: ReadonlyArray<DraftDocument>,
   sessionOwner: string | null | undefined,
-  replacedSelection: CheckedDraftCommand | null,
+  storeId: string | null,
 ): ReadonlyArray<string | null> {
   const owner = syncDraftOwnerFromAuth();
   if (owner === null) return documents.map(() => null);
@@ -2655,7 +2658,7 @@ function applyComposerHostDocumentsChecked(
       )
     )
       return null;
-    const next = draftsWithHostDocument(drafts, document, replacedSelection);
+    const next = draftsWithHostDocument(drafts, document, { owner, storeId });
     if (next === null) return null;
     if (
       phoneStorage &&
@@ -2673,20 +2676,36 @@ function applyComposerHostDocumentsChecked(
   return takenBy;
 }
 
-// Only the unchanged local side of a rejected selection can start over
-// at a lower revision on a confirmed replacement store.
+interface ComposerSource {
+  readonly owner: string;
+  readonly storeId: string | null;
+}
+
+// A replacement's revision sequence starts over. Require durable evidence
+// even if the first refresh was interrupted after releasing the delete.
 function replacesSelectedRevision(
   current: DraftState,
-  selection: CheckedDraftCommand | null,
+  key: string,
+  source: ComposerSource,
 ): boolean {
-  return (
-    selection !== null &&
-    current.origin === "own" &&
-    current.draftId === selection.draftId &&
-    current.ownerHostId === selection.hostId &&
-    current.hostRevision === selection.expectedRevision &&
-    current.generation === current.syncedGeneration
-  );
+  if (
+    !phoneStorage ||
+    !source.storeId ||
+    !current.draftId ||
+    current.origin !== "own" ||
+    current.generation !== current.syncedGeneration
+  )
+    return false;
+  try {
+    return phoneReplacedSelection(
+      source.owner,
+      stampDraftKey(source.owner, key),
+      source.storeId,
+      persistedDraftRow(current),
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -2696,7 +2715,7 @@ function replacesSelectedRevision(
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
   document: Extract<DraftDocument, { kind: "chat-composer" }>,
-  replacedSelection: CheckedDraftCommand | null,
+  source: ComposerSource,
 ): {
   readonly drafts: Partial<Record<string, DraftState>>;
   readonly key: string;
@@ -2740,7 +2759,7 @@ function draftsWithHostDocument(
     current.ownerHostId === document.ownerHostId &&
     document.revision > 0 &&
     current.hostRevision > document.revision &&
-    !replacesSelectedRevision(current, replacedSelection)
+    !replacesSelectedRevision(current, key, source)
   ) {
     return null;
   }

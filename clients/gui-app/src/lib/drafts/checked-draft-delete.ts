@@ -29,7 +29,13 @@ export type DraftDeleteWitness = {
   readonly expectedRevision: number;
 };
 
-export type CheckedDeleteResult = "deleted" | "conflict" | "failed";
+// Local evidence only. A store change must never be sent as a wire outcome.
+export type ReplacedDraftStore = { readonly replacementStoreId: string };
+export type CheckedDeleteResult =
+  | "deleted"
+  | "conflict"
+  | "failed"
+  | ReplacedDraftStore;
 
 export function canCheckDraftDelete(hostId: string, draftId: string): boolean {
   if (

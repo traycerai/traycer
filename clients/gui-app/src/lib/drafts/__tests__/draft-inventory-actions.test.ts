@@ -155,6 +155,7 @@ function typed(text: string) {
 interface HostLog {
   storeId: string;
   upsertRevision: number;
+  interruptListAfterRelease: string | null;
   readonly upserts: DraftWrite[];
   readonly deletes: string[];
   readonly retracts: string[];
@@ -178,6 +179,7 @@ function emptyLog(): HostLog {
   return {
     storeId: CHECKED_STORE_ID,
     upsertRevision: 1,
+    interruptListAfterRelease: null,
     upserts: [],
     deletes: [],
     retracts: [],
@@ -202,6 +204,13 @@ function fakeClient(log: HostLog) {
     getActiveHostId: () => HOST_ID,
     request: (method: string, params: unknown) => {
       if (method === "drafts.list") {
+        const id = log.interruptListAfterRelease;
+        if (id && !composerSubmittedDraftDeleteIsPending(id)) {
+          log.interruptListAfterRelease = null;
+          return Promise.reject(
+            new Error("Disconnected after releasing selection"),
+          );
+        }
         return Promise.resolve({
           drafts: log.rows,
           tombstones: log.tombstones,
@@ -2470,16 +2479,19 @@ describe("a browser's checked Delete refuses without its exact witness", () => {
   );
 
   it.each([
-    { prior: 1, typing: false },
-    { prior: 9, typing: false },
-    { prior: 9, typing: true },
+    { prior: 1, typing: false, interrupted: false },
+    { prior: 9, typing: false, interrupted: false },
+    { prior: 9, typing: true, interrupted: false },
+    { prior: 9, typing: false, interrupted: true },
   ])(
-    "releases a checked selection after a verified store replacement from revision $prior to 1, typing $typing",
-    async ({ prior, typing }) => {
+    "releases a checked selection after a verified store replacement from revision $prior to 1, typing $typing, interrupted $interrupted",
+    async ({ prior, typing, interrupted }) => {
       const log = emptyLog();
       log.upsertRevision = prior;
       const session = mountSession(log);
       const draftId = await publishChatDraft(log);
+      // Drop the publisher's reference, keeping just the session under test.
+      releaseDraftMirrorSession(HOST_ID);
       const result = vi.spyOn(session, "deleteOnHostOutcome");
       onTestFinished(() => {
         result.mockRestore();
@@ -2517,7 +2529,14 @@ describe("a browser's checked Delete refuses without its exact witness", () => {
         },
       ];
       log.storeId = crypto.randomUUID();
+      if (interrupted) log.interruptListAfterRelease = draftId;
       await session.refresh();
+      if (interrupted) {
+        expect(log.interruptListAfterRelease).toBeNull();
+        await useComposerDraftStore.persist.rehydrate();
+        await session.refresh();
+        expect(listedChatRow(ADDRESS, HOST_ID).id).toBe(draftId);
+      }
       await withAccountStorageLock(() => undefined);
       expect(log.checked).toHaveLength(1);
       expect(log.deletes).toEqual([]);
@@ -2533,6 +2552,24 @@ describe("a browser's checked Delete refuses without its exact witness", () => {
       expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
         typed(typing ? "new typing" : "replacement store"),
       );
+      if (interrupted) {
+        // The new store can later publish the old text with the same
+        // revision. A stale snapshot must not reuse the previous exception.
+        const stale = log.rows;
+        log.rows = [row];
+        await session.refresh();
+        expect(publishedRow(ADDRESS, HOST_ID).hostRevision).toBe(prior);
+        releaseDraftMirrorSession(HOST_ID);
+        await useComposerDraftStore.persist.rehydrate();
+        log.rows = stale;
+        const restarted = mountSession(log);
+        expect(restarted).not.toBe(session);
+        await restarted.refresh();
+        expect(publishedRow(ADDRESS, HOST_ID).hostRevision).toBe(prior);
+        expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+          row.portable.content,
+        );
+      }
     },
   );
 
