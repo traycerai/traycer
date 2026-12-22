@@ -4597,14 +4597,80 @@ describe("the record ledger", () => {
       null,
     );
 
+    // Target just 1 byte below current hydratedBytes so dropping only one
+    // span's contextBytes would falsely satisfy the target; atomic closure
+    // eviction must drop both spans and reclaim the shared record.
     const evicted = evictTranscriptWindowToBudget(
       window,
-      TRANSCRIPT_WINDOW_MAX_BYTES,
+      window.hydratedBytes - 1,
       null,
       [],
     );
     expect(evicted.spans.map((span) => span.fromOrdinal)).toEqual([18]);
     expect(evicted.records.messages.has("m-shared-ctx2")).toBe(false);
+    expect(evicted.evictionTerminal).toBe("none");
+  });
+
+  it("revisits a cold shared-turn span after a warmer bridge span drops for its exclusive record", () => {
+    // Cold span A shares X with warmer bridge B; B also holds exclusive Z and
+    // shares Y with protected tail C. On pass 1 A's closure reaches C via B,
+    // then B drops for Z, leaving A as sole holder of X. Revisiting drops A
+    // and reaches budget cleanly instead of reporting alias-group-unbreakable.
+    const recordX = messageWithText(
+      userMessage("m-bridge-x", 0),
+      "x".repeat(500 * 1024),
+    );
+    const recordZ = messageWithText(
+      userMessage("m-bridge-z", 8),
+      "z".repeat(10 * 1024),
+    );
+    const recordY = messageWithText(
+      userMessage("m-bridge-y", 18),
+      "y".repeat(400 * 1024),
+    );
+    let window = windowWithSkeleton(20);
+    window = applyRangeResponse(
+      window,
+      {
+        ...rangeResponse({
+          epoch: 1,
+          fromOrdinal: 0,
+          rowIds: ["row-0", "row-1"],
+          messages: [recordX],
+        }),
+        rowContext: { "row-0": { legacyRowAnchorAt: 100 } },
+      },
+      null,
+      null,
+    );
+    window = applyRangeResponse(
+      window,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 8,
+        rowIds: ["row-8", "row-9"],
+        messages: [recordX, recordZ, recordY],
+      }),
+      null,
+      null,
+    );
+    window = applyRangeResponse(
+      window,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 18,
+        rowIds: ["row-18", "row-19"],
+        messages: [recordY],
+      }),
+      null,
+      null,
+    );
+
+    const evicted = evictTranscriptWindowToBudget(window, 600 * 1024, null, []);
+    expect(evicted.spans.map((span) => span.fromOrdinal)).toEqual([18]);
+    expect(evicted.records.messages.has("m-bridge-x")).toBe(false);
+    expect(evicted.records.messages.has("m-bridge-z")).toBe(false);
+    expect(evicted.records.messages.has("m-bridge-y")).toBe(true);
     expect(evicted.evictionTerminal).toBe("none");
   });
 

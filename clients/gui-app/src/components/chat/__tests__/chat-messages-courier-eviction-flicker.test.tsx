@@ -131,6 +131,7 @@ describe("bot view eviction stability", () => {
         '[data-testid="chat-transcript-placeholder-row"]',
       ),
     ).toHaveLength(0);
+    expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
 
     // Evicting the two hidden trailing assistant turns drops them from spans
     // and messages while the tail span stays pinned. Neither row may reappear
@@ -142,7 +143,6 @@ describe("bot view eviction stability", () => {
       skeletonComplete: true,
       invalidated: false,
     });
-    visibleRanges.length = 0;
 
     act(() => {
       mounted.update({
@@ -158,9 +158,7 @@ describe("bot view eviction stability", () => {
         '[data-testid="chat-transcript-placeholder-row"]',
       ),
     ).toHaveLength(0);
-    for (const reported of visibleRanges) {
-      expect(reported?.toOrdinal ?? 0).toBeLessThanOrEqual(2);
-    }
+    expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
 
     // When the host later updates hiddenB's bodyDigest (for example adding a
     // reply), its placeholder must appear so the new body loads.
@@ -228,6 +226,68 @@ describe("bot view eviction stability", () => {
     // secondDoc (ordinal 2) joined onto firstDoc (ordinal 1), so the list ends
     // at ordinal 1 while the reported visible range extends to toOrdinal=3 to
     // keep ordinal 2 protected without pulling in unhydrated ordinal 3.
+    expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+  });
+
+  it("re-publishes the extended visible range when a trailing collapsed row arrives after mount without changing list row keys", async () => {
+    const prompt = userRow(0, "Update the docs", DAY + 10_000);
+    const firstDoc = docTurn(1, "doc-a", "Plan A", DAY + 20_000);
+    const secondDoc = docTurn(2, "doc-b", "Plan B", DAY + 30_000);
+    const hiddenTail = proseRow(3, "Waiting on workers", DAY + 40_000, false);
+
+    const initialSkeleton: RowSkeletonEntry[] = [
+      skeletonForRow(prompt, 64, "d-0"),
+      skeletonForRow(firstDoc, 512, "d-1"),
+    ];
+    const initialWindow = windowOf({
+      rowCount: 2,
+      spans: [span(0, [prompt.id, firstDoc.id])],
+      skeleton: initialSkeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    const visibleRanges: Array<OrdinalRange | null> = [];
+    const onVisibleOrdinalRangeChange = vi.fn((range: OrdinalRange | null) => {
+      visibleRanges.push(range);
+    });
+
+    const mounted = mount({
+      ...scene(null, [prompt, firstDoc]),
+      transcriptWindow: initialWindow,
+      onVisibleOrdinalRangeChange,
+    });
+    await settle();
+    expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
+
+    // Append hydrated secondDoc (collapsing onto firstDoc) and a hidden tail in
+    // a separate span. `listRows` keeps keys [prompt, firstDoc], so LegendList
+    // fires no viewability callback, yet the extended range [0, 3) must publish.
+    const nextSkeleton: RowSkeletonEntry[] = [
+      ...initialSkeleton,
+      skeletonForRow(secondDoc, 512, "d-2"),
+      skeletonForRow(hiddenTail, 512, "d-3"),
+    ];
+    const nextWindow = windowOf({
+      rowCount: 4,
+      spans: [
+        span(0, [prompt.id, firstDoc.id]),
+        span(2, [secondDoc.id]),
+        span(3, [hiddenTail.id]),
+      ],
+      skeleton: nextSkeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    act(() => {
+      mounted.update({
+        messages: [prompt, firstDoc, secondDoc, hiddenTail],
+        transcriptWindow: nextWindow,
+      });
+    });
+    await settle();
+
     expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
   });
 });

@@ -571,6 +571,17 @@ function useBotTailStart(
 
 const EMPTY_DEPENDENT_OMITTED_ROW_IDS: ReadonlySet<string> = new Set();
 
+function sameOrdinalRange(
+  left: OrdinalRange | null,
+  right: OrdinalRange | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.fromOrdinal === right.fromOrdinal && left.toOrdinal === right.toOrdinal
+  );
+}
+
 /**
  * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
  * and the index's word on a row not loaded yet. An old chat's old part is
@@ -8398,19 +8409,32 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // prop; closing over `listRows` would therefore pair new indexes with old
   // rows. `useInsertionEffect` refreshes this ref before any child layout
   // callback in the commit, while the stable callback avoids the slot race.
+  const lastTimelineVisibleRowsRef = useRef<{
+    readonly fromIndex: number;
+    readonly toIndex: number;
+    readonly published: OrdinalRange | null;
+    readonly extended: boolean;
+  } | null>(null);
+
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
       const currentRows = listRowsRef.current;
-      onVisibleOrdinalRangeChange(
-        extendVisibleOrdinalRangeForHydratedOmittedTail({
-          range: visibleOrdinalRange(currentRows, fromIndex, toIndex),
-          reachesListEnd:
-            toIndex >= currentRows.length &&
-            resolvedRowSliceRef.current.touchesTail,
-          transcript: visibleTailTranscriptRef.current,
-          dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
-        }),
-      );
+      const baseRange = visibleOrdinalRange(currentRows, fromIndex, toIndex);
+      const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedTail({
+        range: baseRange,
+        reachesListEnd:
+          toIndex >= currentRows.length &&
+          resolvedRowSliceRef.current.touchesTail,
+        transcript: visibleTailTranscriptRef.current,
+        dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
+      });
+      lastTimelineVisibleRowsRef.current = {
+        fromIndex,
+        toIndex,
+        published: effectiveRange,
+        extended: !sameOrdinalRange(baseRange, effectiveRange),
+      };
+      onVisibleOrdinalRangeChange(effectiveRange);
       // The first row of the whole list, not of a rendered slice of it.
       onListStartVisibleChangeRef.current?.(
         fromIndex === 0 && listStartRef.current === 0,
@@ -8419,6 +8443,49 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [checkRowSlice, onVisibleOrdinalRangeChange],
   );
+
+  // When a newly hydrated trailing row collapses into the last drawn row
+  // (`joinCourierLinesAcrossRows` / `withoutHiddenRequestAnswers`), `listRows`
+  // keeps the same keys so LegendList fires no viewability callback. Re-publish
+  // the extended visible range from the last reported list indexes so eviction
+  // keeps protecting the collapsed tail.
+  useLayoutEffect(() => {
+    const last = lastTimelineVisibleRowsRef.current;
+    if (last === null) return;
+    if (dependentOmittedRowIds.size === 0 && !last.extended) return;
+    const baseRange = visibleOrdinalRange(
+      listRows,
+      last.fromIndex,
+      last.toIndex,
+    );
+    const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedTail({
+      range: baseRange,
+      reachesListEnd:
+        last.toIndex >= listRows.length && resolvedRowSlice.touchesTail,
+      transcript: transcriptWindow,
+      dependentOmittedRowIds,
+    });
+    const extended = !sameOrdinalRange(baseRange, effectiveRange);
+    if (
+      sameOrdinalRange(last.published, effectiveRange) &&
+      last.extended === extended
+    ) {
+      return;
+    }
+    lastTimelineVisibleRowsRef.current = {
+      fromIndex: last.fromIndex,
+      toIndex: last.toIndex,
+      published: effectiveRange,
+      extended,
+    };
+    onVisibleOrdinalRangeChange(effectiveRange);
+  }, [
+    dependentOmittedRowIds,
+    listRows,
+    onVisibleOrdinalRangeChange,
+    resolvedRowSlice.touchesTail,
+    transcriptWindow,
+  ]);
 
   const onChatTimelineItemSizeChanged = useCallback((): void => {
     onTimelineItemSizeChanged();

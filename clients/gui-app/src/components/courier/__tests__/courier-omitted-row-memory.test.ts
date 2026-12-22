@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   createCourierOmittedRowMemory,
@@ -93,7 +94,7 @@ describe("createCourierOmittedRowMemory", () => {
       }),
     ).toBe(false);
 
-    // Passive follow body fence -> must reload.
+    // Passive follow body fence or withheld absence proof -> must reload.
     const fencedWindow = {
       ...evictedWindow,
       passiveFollowBodyFences: new Map([[1, "row-1"]]),
@@ -102,6 +103,17 @@ describe("createCourierOmittedRowMemory", () => {
       memory.isOmitted({
         entry: entry1,
         transcript: fencedWindow,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+    const withheldAbsenceWindow = {
+      ...evictedWindow,
+      unavailableRowProofWithheld: new Map([[1, "row-1"]]),
+    };
+    expect(
+      memory.isOmitted({
+        entry: entry1,
+        transcript: withheldAbsenceWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toBe(false);
@@ -237,6 +249,70 @@ describe("createCourierOmittedRowMemory", () => {
         exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toBe(true);
+  });
+
+  it("never caches person reaction rows so passive follow proof still refreshes cold reaction tails", () => {
+    const memory = createCourierOmittedRowMemory();
+    const reply = settledAssistant("row-0", 10);
+    const reaction: ChatMessage = {
+      ...model("reaction-1"),
+      role: "user",
+      createdAt: 20,
+      structuredContent: personReactionContent({
+        onMessageId: reply.id,
+        onBlockId: "send-0",
+        emoji: "👍",
+      }),
+    };
+    const reactionEntry: RowSkeletonEntry = {
+      ...skeletonEntry(reaction.id),
+      role: "user",
+      createdAt: 20,
+      bodyDigest: "d-react",
+      personReaction: true,
+    };
+    const skeleton: RowSkeletonEntry[] = [
+      assistantSkeleton("row-0", "d-0", 10),
+      reactionEntry,
+    ];
+    const hydratedWindow = windowOf({
+      rowCount: 2,
+      spans: [span(0, [reply.id]), span(1, [reaction.id])],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    memory.observe({
+      transcript: hydratedWindow,
+      messages: [reply, reaction],
+      keptBeforeJoin: [reply],
+      exchangePeers: NO_EXCHANGE_PEERS,
+      cut: null,
+    });
+
+    const coldWindow = windowOf({
+      rowCount: 2,
+      spans: [span(0, [reply.id])],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    expect(
+      memory.isOmitted({
+        entry: reactionEntry,
+        transcript: coldWindow,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
+    // Also reject a legacy host entry that omitted `personReaction` in the skeleton.
+    expect(
+      memory.isOmitted({
+        entry: { ...reactionEntry, personReaction: undefined },
+        transcript: coldWindow,
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toBe(false);
   });
 });
 

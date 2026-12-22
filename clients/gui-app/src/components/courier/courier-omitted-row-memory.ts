@@ -10,6 +10,7 @@ import {
   isOldHistoryRow,
   type OldHistoryCut,
 } from "@/lib/chat/old-history-cut";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   skeletonOrdinalByRowId,
@@ -98,12 +99,23 @@ function freshRememberableEntry(input: {
   readonly cut: OldHistoryCut | null;
 }): RowSkeletonEntry | null {
   const { transcript, ordinals, message, greetingEndOrdinal, cut } = input;
-  if (isBotGreetingRow(message)) return null;
+  if (isBotGreetingRow(message) || personReactionOfRow(message) !== null) {
+    return null;
+  }
   if (cut !== null && isOldHistoryRow(cut, message)) return null;
   const ordinal = ordinals.get(message.id);
   if (ordinal === undefined || ordinal <= greetingEndOrdinal) return null;
   const entry = transcript.skeleton[ordinal];
-  if (entry === undefined || entry.rowId !== message.id) return null;
+  if (
+    entry === undefined ||
+    entry.rowId !== message.id ||
+    entry.personReaction === true
+  ) {
+    return null;
+  }
+  if (transcript.unavailableRowProofWithheld.get(ordinal) === entry.rowId) {
+    return null;
+  }
   return freshSpanNamesRow(transcript, ordinal, entry.rowId) ? entry : null;
 }
 
@@ -126,6 +138,31 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
   const digestsByRowId = new Map<string, string>();
   let lastFencedMap: ReadonlyMap<number, string> | null = null;
   let fencedRowIds: ReadonlySet<string> | null = null;
+  let lastWithheldMap: ReadonlyMap<number, string> | null = null;
+  let withheldProofRowIds: ReadonlySet<string> | null = null;
+
+  const isRowFenced = (
+    transcript: TranscriptWindow,
+    rowId: string,
+  ): boolean => {
+    if (transcript.passiveFollowBodyFences.size > 0) {
+      if (lastFencedMap !== transcript.passiveFollowBodyFences) {
+        lastFencedMap = transcript.passiveFollowBodyFences;
+        fencedRowIds = new Set(transcript.passiveFollowBodyFences.values());
+      }
+      if (fencedRowIds?.has(rowId) === true) return true;
+    }
+    if (transcript.unavailableRowProofWithheld.size > 0) {
+      if (lastWithheldMap !== transcript.unavailableRowProofWithheld) {
+        lastWithheldMap = transcript.unavailableRowProofWithheld;
+        withheldProofRowIds = new Set(
+          transcript.unavailableRowProofWithheld.values(),
+        );
+      }
+      if (withheldProofRowIds?.has(rowId) === true) return true;
+    }
+    return false;
+  };
 
   const reset = (): void => {
     epoch = null;
@@ -183,18 +220,13 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
 
     isOmitted(input): boolean {
       const { entry, transcript, exchangePeers } = input;
+      if (entry.personReaction === true) return false;
       if (transcript === null || transcript.invalidated) return false;
       if (epoch !== transcript.epoch || peers !== exchangePeers) return false;
       if (transcript.untrackedRetainedSiblingRows.has(entry.rowId)) {
         return false;
       }
-      if (transcript.passiveFollowBodyFences.size > 0) {
-        if (lastFencedMap !== transcript.passiveFollowBodyFences) {
-          lastFencedMap = transcript.passiveFollowBodyFences;
-          fencedRowIds = new Set(transcript.passiveFollowBodyFences.values());
-        }
-        if (fencedRowIds?.has(entry.rowId) === true) return false;
-      }
+      if (isRowFenced(transcript, entry.rowId)) return false;
       return digestsByRowId.get(entry.rowId) === entry.bodyDigest;
     },
   };
