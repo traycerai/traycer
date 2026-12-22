@@ -580,6 +580,9 @@ describe("NotificationsBell", () => {
 
   describe("over waiting skill rows and changed-without-approval lines", () => {
     beforeEach(() => {
+      useSettingsStore.setState({
+        notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+      });
       signInAsSkillBellUser();
     });
 
@@ -661,11 +664,12 @@ describe("NotificationsBell", () => {
       },
     );
 
-    it("gives waiting rows no quiet dot while Needs action is switched off, and lines still give it", () => {
+    it("gives waiting rows no quiet dot while Needs action is switched off, and lines still give it while Info is on", () => {
       useSettingsStore.setState({
         notificationNotify: {
           ...DEFAULT_NOTIFICATION_NOTIFY,
           needs_action: false,
+          info: true,
         },
       });
       useHostNotificationsStore.getState().applySnapshot({
