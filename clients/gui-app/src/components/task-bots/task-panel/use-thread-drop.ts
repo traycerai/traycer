@@ -1,4 +1,3 @@
-import { toast } from "sonner";
 import {
   SIDEBAR_NODE_DND_TYPE,
   type EpicCanvasDragSourceData,
@@ -32,7 +31,7 @@ function eligible(
     row.userId === drag.ownerUserId &&
     !row.external &&
     !row.pendingMove &&
-    row.archivedAt === null
+    (id === drag.nodeId || row.archivedAt === null)
     ? row
     : null;
 }
@@ -144,11 +143,7 @@ export function useThreadDrop(input: {
     move(source: EpicCanvasDragSourceData, key: string) {
       const request = placement(source, key);
       if (!request) return;
-      mutation.mutate(request, {
-        onSuccess: (result) => {
-          if (!result.updated) toast.error("Couldn't move thread.");
-        },
-      });
+      mutation.mutate(request);
     },
   };
 }

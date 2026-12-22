@@ -586,7 +586,7 @@ function TaskBotsList(
       {filter === null && hidden.length > 0 && (
         <HiddenChatAttention hidden={hidden} />
       )}
-      {threadDrop.pending && <ThreadMovePending />}
+      {threadDrop.pending ? <ThreadMovePending /> : null}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>

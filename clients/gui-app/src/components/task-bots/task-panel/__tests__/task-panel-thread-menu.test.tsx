@@ -587,6 +587,31 @@ it("on touch, excludes descendants and moves to a thread of another bot", async 
   );
 });
 
+it("offers live destinations for an archived thread on touch", async () => {
+  pointer.coarse = true;
+  showArchived(true);
+  renderTab("bots", true);
+  openContext("t-old");
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Move thread…" }),
+  );
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(
+    within(picker).queryByRole("option", { name: /Retired bot/ }),
+  ).toBeNull();
+  await userEvent.selectOptions(picker, LIVE);
+  expect(sends.placement).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chatId: "t-old",
+      newParentId: LIVE,
+      threadAction: "move",
+    }),
+    expect.anything(),
+  );
+});
+
 it("dismisses promotion when edit permission is lost", async () => {
   renderTab("bots", false);
   await openMore(LIVE);

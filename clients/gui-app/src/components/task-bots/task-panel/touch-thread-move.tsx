@@ -1,5 +1,4 @@
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   useThreadPlacement,
@@ -71,8 +70,7 @@ export function TouchThreadMove({
             },
             {
               onSuccess: (result) => {
-                if (!result.updated) toast.error("Couldn't move thread.");
-                else close();
+                if (result.updated) close();
               },
             },
           );
@@ -90,7 +88,7 @@ export function TouchThreadMove({
           </option>
         ))}
       </select>
-      {mutation.isPending && <ThreadMovePending />}
+      {mutation.isPending ? <ThreadMovePending /> : null}
       <Button variant="ghost" disabled={mutation.isPending} onClick={close}>
         Cancel
       </Button>
