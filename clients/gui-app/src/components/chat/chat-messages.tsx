@@ -2494,7 +2494,7 @@ function observeManualFallbackAction({
   hold,
   chatKind,
 }: ManualObservation): ManualFallbackAnnouncementObservation {
-  const { labelFor, modelLabelFor, modelCatalogueSettledFor } = resolvers;
+  const { modelCatalogueSettledFor } = resolvers;
   // Every exit that is not a hold clears the hold. A held record outliving the
   // event it names is not merely stale: the deadline below is woken by a timer
   // armed from this field, so a record with nothing left to announce would
@@ -2544,7 +2544,7 @@ function observeManualFallbackAction({
           manual.sequence,
         ]),
         text: `Switched this ${chatNoun(chatKind)} to ${fallbackDestinationSentence(
-          fallbackDestinationOfTuple(target, labelFor, modelLabelFor),
+          fallbackDestinationOfTuple(target, resolvers),
           true,
         )}.`,
       },
@@ -2883,12 +2883,15 @@ function ChatFallbackAnnouncementSource(
   // `settledFor` beside the resolver, because this surface is the one that
   // cannot take back a name it has already spoken - see its use in
   // `observeState` below.
-  const { labelFor: modelLabelFor, settledFor: modelCatalogueSettledFor } =
-    useFallbackModelCatalogues(
-      client,
-      catalogueSubjects,
-      props.visible && announcing,
-    );
+  const {
+    labelFor: modelLabelFor,
+    effortLabelFor,
+    settledFor: modelCatalogueSettledFor,
+  } = useFallbackModelCatalogues(
+    client,
+    catalogueSubjects,
+    props.visible && announcing,
+  );
   const observerRef = useRef<FallbackAnnouncementObserver | null>(null);
   const lastManualSequence = useRef(0);
   const lastUnattendedSequence = useRef(0);
@@ -2907,13 +2910,13 @@ function ChatFallbackAnnouncementSource(
     const observer = observerRef.current;
     if (observer === null) return;
     const pending = state.pendingFallback;
+    const names = { labelFor, modelLabelFor, effortLabelFor };
     const targetIdentity =
       pending === undefined
         ? null
         : fallbackResolvedIdentitySentence(
             { kind: "fallback", pending },
-            labelFor,
-            modelLabelFor,
+            names,
           );
     // The card's plan for this frame, never a second reading of it.
     const plan =
@@ -2926,8 +2929,7 @@ function ChatFallbackAnnouncementSource(
         ? null
         : fallbackResolvedIdentitySentence(
             { kind: "return", pending: returning },
-            labelFor,
-            modelLabelFor,
+            names,
           );
     // A store rebase can precede React's new transcript props. Do not pair
     // that epoch with the OLD rows, or its history would arrive as live news.
@@ -2973,7 +2975,7 @@ function ChatFallbackAnnouncementSource(
       manual: state.confirmedManualFallbackAction,
       scope: props,
       lastSequence: lastManualSequence.current,
-      resolvers: { labelFor, modelLabelFor, modelCatalogueSettledFor },
+      resolvers: { ...names, modelCatalogueSettledFor },
       hold: holdClock,
       chatKind,
     });
@@ -3016,11 +3018,7 @@ function ChatFallbackAnnouncementSource(
           pending === undefined
             ? ""
             : fallbackDestinationSentence(
-                fallbackDestinationOfTuple(
-                  pending.failedTuple,
-                  labelFor,
-                  modelLabelFor,
-                ),
+                fallbackDestinationOfTuple(pending.failedTuple, names),
                 true,
               ),
         targetIdentity,
@@ -3150,6 +3148,7 @@ function ChatFallbackAnnouncementSource(
     // `useFallbackModelCatalogues`), so this dependency does not re-run the
     // effect on every render.
     modelLabelFor,
+    effortLabelFor,
     // The other half of the same subscription, and it is what actually
     // releases a HELD manual switch: `observeManualFallbackAction` declines to
     // consume one whose catalogue has not settled, and this dependency is the

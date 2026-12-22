@@ -478,6 +478,7 @@ import {
   agentGuiListModelsV12,
   agentGuiListModelsUpgradeV10ToV11,
   agentGuiListModelsUpgradeV11ToV12,
+  agentGuiListProviderModelsV10,
   chatSubscribeV10,
   chatSubscribeV11,
   chatSubscribeV12,
@@ -9243,6 +9244,21 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         2: {
           contract: agentGuiListModelsV12,
           upgradeFromPreviousVersion: agentGuiListModelsUpgradeV11ToV12,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // Optional (non-floor): the Model routing page falls back to the local
+  // sign-in's own list on a computer without it.
+  "agent.gui.listProviderModels": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: agentGuiListProviderModelsV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

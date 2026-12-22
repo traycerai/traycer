@@ -147,7 +147,7 @@ function firstOpenIntent(): TileOpenIntent {
 
 /**
  * The native `disabled` property, not `toBeDisabled()`: jest-dom's matchers
- * are not wired into this suite (see `fallback-tier-group-card.test.tsx`),
+ * are not wired into this suite,
  * so the matcher would be undefined rather than failing informatively.
  */
 function isDisabled(element: HTMLElement): boolean {

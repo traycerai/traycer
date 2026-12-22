@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { modelLabelForDisplay } from "@/lib/model-label";
+import { effortLabel } from "@/components/settings/model-routing/routing-copy";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -34,6 +35,7 @@ import {
   useChatOpencodeLine,
 } from "@/hooks/harnesses/chat-opencode-line-context";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -299,16 +301,24 @@ export type FallbackModelLabelResolver = (
   model: string,
 ) => string;
 
+/** An effort level as the model's own list words it. */
+export type FallbackEffortLabelResolver = (
+  harnessId: string,
+  model: string,
+  effort: string,
+) => string;
+
 /**
- * The pair of resolvers every routing surface needs to name a tuple.
+ * The resolvers every routing surface needs to name a tuple.
  *
  * They always travel together - an account label with a raw model slug beside
- * it is exactly the half-resolved state this pairing exists to prevent - so
- * helpers that take both take this rather than two positional arguments.
+ * it is exactly the half-resolved state this exists to prevent - so helpers
+ * take this rather than positional arguments.
  */
 export interface FallbackIdentityResolvers {
   readonly labelFor: FallbackProfileLabelResolver;
   readonly modelLabelFor: FallbackModelLabelResolver;
+  readonly effortLabelFor: FallbackEffortLabelResolver;
 }
 
 const NO_MODEL_HARNESSES: readonly GuiHarnessId[] = [];
@@ -351,6 +361,7 @@ interface ModelCatalogueRead {
  */
 export interface FallbackModelCatalogues {
   readonly labelFor: FallbackModelLabelResolver;
+  readonly effortLabelFor: FallbackEffortLabelResolver;
   /** An available harness's catalog model, for settings labels beyond its name. */
   readonly modelFor: (
     harnessId: string,
@@ -503,6 +514,54 @@ export function useFallbackModelCatalogues(
     });
   }, [available, wantedKey]);
 
+  // Every account's models, as routing walks them: a destination on another
+  // account is not in the list read below. A host without it answers that alone.
+  const hostId = useReactiveHostReadiness(client).hostId;
+  const merges = useHostMethodSupport(hostId, "agent.gui.listProviderModels");
+  const mergedRequests = useMemo(
+    () =>
+      merges === true
+        ? harnessIds.map((harnessId) => ({
+            method: "agent.gui.listProviderModels" as const,
+            params: { harnessId, refresh: false },
+          }))
+        : [],
+    [harnessIds, merges],
+  );
+  const mergedCatalogues = useHostQueries<
+    HostRpcRegistry,
+    "agent.gui.listProviderModels",
+    ReadonlyArray<ModelCatalogueRead>
+  >({
+    client,
+    cacheKeyIdentity: undefined,
+    requests: mergedRequests,
+    options: {
+      enabled,
+      subscribed: enabled,
+      // Answered from the host's memory, so every mount asks again.
+      staleTime: 0,
+      gcTime: Infinity,
+    },
+    combine: (
+      results: Array<
+        UseQueryResult<
+          ResponseOfMethod<HostRpcRegistry, "agent.gui.listProviderModels">,
+          HostRpcError
+        >
+      >,
+    ): ReadonlyArray<ModelCatalogueRead> =>
+      results.map((result) => ({
+        models: result.data?.models,
+        // An account still to answer may be the one with the model.
+        settled:
+          result.data?.accountsPending === 0 ||
+          result.isError ||
+          !enabled ||
+          readsFrozen,
+      })),
+  });
+
   // The chat's OpenCode line, so a fallback tuple on `opencode` is named from
   // the catalogue of the line the chat runs.
   const opencodeLine = useChatOpencodeLine();
@@ -590,8 +649,11 @@ export function useFallbackModelCatalogues(
   const byHarness = useMemo(() => {
     const outer = new Map<string, ReadonlyMap<string, GuiAgentModelOption>>();
     harnessIds.forEach((harnessId, index) => {
-      const models = modelCatalogues[index].models;
-      if (models === undefined) return;
+      const models = [
+        ...(modelCatalogues[index].models ?? []),
+        // Last, so the merged list's name for a model wins.
+        ...(mergedCatalogues.at(index)?.models ?? []),
+      ];
       const inner = new Map<string, GuiAgentModelOption>();
       for (const model of models) {
         inner.set(model.slug.toLowerCase(), model);
@@ -599,7 +661,7 @@ export function useFallbackModelCatalogues(
       outer.set(harnessId, inner);
     });
     return outer;
-  }, [harnessIds, modelCatalogues]);
+  }, [harnessIds, mergedCatalogues, modelCatalogues]);
 
   // Keyed off the WANTED ids, not off `harnessIds`, and that distinction is the
   // whole of this memo.
@@ -697,10 +759,22 @@ export function useFallbackModelCatalogues(
     }
 
     harnessIds.forEach((harnessId, index) => {
-      if (!modelCatalogues[index].settled) pendingIds.add(harnessId);
+      if (
+        !modelCatalogues[index].settled ||
+        mergedCatalogues.at(index)?.settled === false
+      )
+        pendingIds.add(harnessId);
     });
     return pendingIds;
-  }, [available, enabled, harnessIds, modelCatalogues, readsFrozen, wantedKey]);
+  }, [
+    available,
+    enabled,
+    harnessIds,
+    mergedCatalogues,
+    modelCatalogues,
+    readsFrozen,
+    wantedKey,
+  ]);
 
   return useMemo(
     () => ({
@@ -716,6 +790,15 @@ export function useFallbackModelCatalogues(
         model: string,
       ): GuiAgentModelOption | null =>
         byHarness.get(harnessId)?.get(model.toLowerCase()) ?? null,
+      effortLabelFor: (
+        harnessId: string,
+        model: string,
+        effort: string,
+      ): string =>
+        effortLabel(
+          effort,
+          byHarness.get(harnessId)?.get(model.toLowerCase()) ?? null,
+        ),
       // An id NOBODY asked about reads settled, and that is the safe default
       // rather than an oversight: this set holds the subjects a caller listed
       // and is still waiting on, so an id outside it has no read in flight for
@@ -766,13 +849,8 @@ export interface FallbackDestinationDescription {
 }
 
 /**
- * The effort a tuple actually carries, or `null`.
- *
- * Trimmed-and-emptied-to-null exactly as `resolveAgentReasoningLabel`'s own
- * normalisation does, and rendered RAW rather than through that resolver: the
- * resolver needs a model-catalog context these surfaces do not have, and its
- * own answer with no catalog entry is this same string. Matching its fallback
- * keeps a card and the turn footer from naming one effort two ways.
+ * The effort a tuple actually carries, or `null`; trimmed and emptied to null
+ * as `resolveAgentReasoningLabel` does.
  */
 function normalizedEffort(reasoningEffort: string | null): string | null {
   if (reasoningEffort === null) return null;
@@ -791,15 +869,22 @@ export function fallbackDestinationOfTuple(
     ChatRunSettings,
     "harnessId" | "model" | "profileId" | "reasoningEffort"
   >,
-  labelFor: FallbackProfileLabelResolver,
-  modelLabelFor: FallbackModelLabelResolver,
+  resolvers: FallbackIdentityResolvers,
 ): FallbackDestinationDescription {
-  const identity = fallbackTupleIdentity(tuple, labelFor, modelLabelFor);
+  const identity = fallbackTupleIdentity(
+    tuple,
+    resolvers.labelFor,
+    resolvers.modelLabelFor,
+  );
+  const effort = normalizedEffort(tuple.reasoningEffort);
   return {
     providerLabel: identity.providerLabel,
     profileLabel: identity.profileLabel,
     modelLabel: identity.model,
-    effortLabel: normalizedEffort(tuple.reasoningEffort),
+    effortLabel:
+      effort === null
+        ? null
+        : resolvers.effortLabelFor(tuple.harnessId, tuple.model, effort),
   };
 }
 
@@ -854,8 +939,7 @@ export type FallbackIdentitySubject =
  */
 export function fallbackResolvedIdentitySentence(
   subject: FallbackIdentitySubject,
-  labelFor: FallbackProfileLabelResolver,
-  modelLabelFor: FallbackModelLabelResolver,
+  resolvers: FallbackIdentityResolvers,
 ): string | null {
   const pair =
     subject.kind === "return"
@@ -869,7 +953,7 @@ export function fallbackResolvedIdentitySentence(
         };
   if (pair.destination === null) return null;
   return fallbackDestinationSentence(
-    fallbackDestinationOfTuple(pair.destination, labelFor, modelLabelFor),
+    fallbackDestinationOfTuple(pair.destination, resolvers),
     pair.destination.harnessId !== pair.source.harnessId,
   );
 }
