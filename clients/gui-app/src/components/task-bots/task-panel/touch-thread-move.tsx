@@ -1,3 +1,4 @@
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -7,6 +8,19 @@ import {
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { threadDestination } from "./use-thread-drop";
+
+export function ThreadMovePending() {
+  return (
+    <span role="status" className="inline-flex items-center gap-1 text-ui-sm">
+      <AgentSpinningDots
+        className={undefined}
+        testId={undefined}
+        variant={undefined}
+      />
+      <span className="sr-only">Moving thread</span>
+    </span>
+  );
+}
 
 export function TouchThreadMove({
   epicId,
@@ -38,7 +52,7 @@ export function TouchThreadMove({
         className="min-w-0 flex-1 bg-background text-ui-sm"
         aria-label="Move thread to"
         disabled={!choices.length || mutation.isPending}
-        value=""
+        value={mutation.isPending ? (mutation.variables.newParentId ?? "") : ""}
         onChange={(event) => {
           const newParentId = event.target.value;
           if (
@@ -76,6 +90,7 @@ export function TouchThreadMove({
           </option>
         ))}
       </select>
+      {mutation.isPending && <ThreadMovePending />}
       <Button variant="ghost" disabled={mutation.isPending} onClick={close}>
         Cancel
       </Button>

@@ -80,6 +80,7 @@ export function threadDestination(
 }
 
 export interface ThreadDrop {
+  readonly pending: boolean;
   accepts(source: EpicCanvasDragSourceData): boolean;
   canDrop(source: EpicCanvasDragSourceData, key: string): boolean;
   move(source: EpicCanvasDragSourceData, key: string): void;
@@ -137,6 +138,7 @@ export function useThreadDrop(input: {
     };
   }
   return {
+    pending: mutation.isPending,
     accepts,
     canDrop: (source, key) => placement(source, key) !== null,
     move(source: EpicCanvasDragSourceData, key: string) {

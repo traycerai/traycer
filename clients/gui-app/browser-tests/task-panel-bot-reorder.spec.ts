@@ -686,12 +686,18 @@ test("Bots list render counts are unchanged by reorder context", async () => {
       window.__taskPanelBotReorderProbe?.sampleRenderCount(),
     );
 
-    await startDrag(page, threadRow(page), "Alpha thread");
+    // Compare identical input events. Intermediate pointer moves can be
+    // coalesced into different React commits depending on frame timing.
+    await page.mouse.down();
+    await page.mouse.move(start.x + 16, start.y + 6);
+    await expect(overlay(page)).toBeVisible();
+    await expect(overlay(page)).toContainText("Alpha thread");
+    await nextFrames(page, 2);
     await page.evaluate(() =>
       window.__taskPanelBotReorderProbe?.sampleRenderCount(),
     );
     const composer = await centreOf(page.getByTestId("message-box-here-field"));
-    await page.mouse.move(composer.x, composer.y, { steps: 8 });
+    await page.mouse.move(composer.x, composer.y);
     await nextFrames(page, 2);
     await page.evaluate(() =>
       window.__taskPanelBotReorderProbe?.sampleRenderCount(),

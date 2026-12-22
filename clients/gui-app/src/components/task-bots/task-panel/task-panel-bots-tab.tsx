@@ -1,3 +1,4 @@
+import { ThreadMovePending } from "./touch-thread-move";
 import { useThreadDrop } from "./use-thread-drop";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
@@ -585,6 +586,7 @@ function TaskBotsList(
       {filter === null && hidden.length > 0 && (
         <HiddenChatAttention hidden={hidden} />
       )}
+      {threadDrop.pending && <ThreadMovePending />}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>
