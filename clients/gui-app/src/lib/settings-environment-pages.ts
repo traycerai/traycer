@@ -11,7 +11,7 @@ export type EnvironmentPageId =
   | "mcp-servers"
   | "skills"
   | "permissions"
-  | "approvals"
+  | "message-review"
   | "agents"
   | "model-routing"
   | "variables"
@@ -97,7 +97,7 @@ const PAGE_SECTIONS: Readonly<Record<EnvironmentPageId, SettingsSectionId>> = {
   "mcp-servers": "mcp-servers",
   skills: "skills",
   permissions: "permissions",
-  approvals: "approvals",
+  "message-review": "message-review",
   agents: "agents",
   "model-routing": "fallback",
   variables: "shell",
@@ -128,16 +128,16 @@ function isEnvironmentPageId(value: string): value is EnvironmentPageId {
 
 /**
  * Pages a kind of configuration does not offer. Personal and a Local row have
- * no members. A Local row also hides Sandboxes and Storage, which belong only
+ * no members or message review queue. A Local row also hides Sandboxes and Storage, which belong only
  * to a cloud configuration; Connectors and Skills stay visible on Local and
  * read that computer's own provider servers and folder skills.
  */
 const PAGES_HIDDEN_BY_PICK: Readonly<
   Record<EnvironmentPick["kind"], ReadonlySet<EnvironmentPageId>>
 > = {
-  unresolved: new Set(["members"]),
-  personal: new Set(["members"]),
-  local: new Set(["members", "sandboxes", "storage"]),
+  unresolved: new Set(["members", "message-review"]),
+  personal: new Set(["members", "message-review"]),
+  local: new Set(["members", "message-review", "sandboxes", "storage"]),
   team: new Set(),
 };
 

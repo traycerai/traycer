@@ -205,7 +205,7 @@ interface A2aReviewQueueNames {
   /** The queue's team, by the name the app already has for it. */
   readonly teamLabel: string | null;
   /** This viewer may edit the team's message review in Settings. */
-  readonly rulesHint: boolean;
+  readonly settingsHint: boolean;
 }
 
 /**
@@ -240,8 +240,7 @@ function useA2aReviewQueueNames(args: {
   return {
     environmentLabels,
     teamLabel: environmentLabels.get(args.environmentId) ?? null,
-    // Approvals offers the queue to verified team admins.
-    rulesHint: session !== null && role === "admin",
+    settingsHint: session !== null && role === "admin",
     naming: {
       viewerId: args.viewerId,
       teamLabels: a2aReviewTeamLabels(environments),
@@ -611,7 +610,7 @@ function A2aReviewQueueDialog(props: {
               pendingDecision={
                 decide.isPending ? decide.variables.request.decision : null
               }
-              rulesHint={names.rulesHint}
+              settingsHint={names.settingsHint}
               refreshing={refreshing}
               onRefresh={refresh}
               onLoadMore={() => {

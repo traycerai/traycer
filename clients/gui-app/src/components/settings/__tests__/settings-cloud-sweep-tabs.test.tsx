@@ -99,7 +99,7 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     assertCleanCloud(view.container, true);
   });
 
-  it("Permissions tabs and Approvals on Studio and Laptop", async () => {
+  it("Permissions: clicking Judge, Rules, Activity and Browser tabs on Studio and Laptop", async () => {
     const user = userEvent.setup();
     for (const host of [
       { id: STUDIO_ID, name: "Studio" },
@@ -107,16 +107,12 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     ]) {
       selectComputerScope("environment-dropdown", host.id, host.name);
       const view = await renderSection("permissions");
-      for (const tab of ["judge", "activity", "browser"] as const) {
+      for (const tab of ["judge", "rules", "activity", "browser"] as const) {
         await user.click(screen.getByTestId(`permissions-tab-${tab}`));
         await settle();
         expect(refusalReport()).toEqual([]);
         expect(view.container.textContent).not.toMatch(RAW_REFUSAL);
       }
-      cleanup();
-      const approvals = await renderSection("approvals");
-      expect(refusalReport()).toEqual([]);
-      expect(approvals.container.textContent).not.toMatch(RAW_REFUSAL);
       cleanup();
     }
   });

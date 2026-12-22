@@ -128,13 +128,13 @@ describe("the rules hint", () => {
     ];
   };
   const hint = (): HTMLElement | null =>
-    screen.queryByTestId("a2a-review-queue-rules-hint");
+    screen.queryByTestId("a2a-review-queue-settings-hint");
 
-  it("points a verified team admin to Approvals", async () => {
+  it("points a verified team admin to Message review", async () => {
     team("admin");
     await openDesk(rowsOf("r1"));
 
-    expect(hint()?.textContent).toBe("Team settings → Approvals");
+    expect(hint()?.textContent).toBe("Team settings → Message review");
   });
 
   it.each([
@@ -148,12 +148,8 @@ describe("the rules hint", () => {
     ],
   ])("is hidden when %s", async (_name, arrange) => {
     arrange();
-    try {
-      await openDesk(rowsOf("r1"));
-      expect(hint()).toBeNull();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    await openDesk(rowsOf("r1"));
+    expect(hint()).toBeNull();
   });
 });
 

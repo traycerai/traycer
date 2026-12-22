@@ -564,10 +564,9 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
   const intentProbe: { current: SettingsOpenIntent | null } = { current: null };
   function IntentProbe() {
-    const permissions = useSettingsOpenIntent("permissions");
-    const approvals = useSettingsOpenIntent("approvals");
+    const intent = useSettingsOpenIntent("permissions");
     useEffect(() => {
-      intentProbe.current = approvals ?? permissions;
+      intentProbe.current = intent;
     });
     return null;
   }
@@ -637,7 +636,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     useSettingsSectionStore.setState({ section: null });
   });
 
-  it("desktop: routes a legacy Rules draft to Approvals", async () => {
+  it("desktop: delivers the tab and draft to a probe reading useSettingsOpenIntent, plus the modal/section state", async () => {
     setInnerWidth(1024);
     const router = buildIntentRouter();
     render(<RouterProvider router={router} />);
@@ -655,14 +654,14 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
     await waitFor(() => {
       expect(intentProbe.current).toMatchObject({
-        section: "approvals",
-        tab: null,
+        section: "permissions",
+        tab: "rules",
         draft: DRAFT,
       });
     });
     expect(modalProbe.current?.active).toMatchObject({
       kind: "settings",
-      section: "approvals",
+      section: "permissions",
     });
     expect(router.state.location.search).toMatchObject({
       settingsOverlay: true,
@@ -900,17 +899,13 @@ describe("openSettings carries tab and draft into the settings-open-intent store
         hostId: null,
       });
     });
-    await waitFor(() => expect(intentProbe.current?.section).toBe("approvals"));
+    await waitFor(() => expect(intentProbe.current?.tab).toBe("rules"));
 
     act(() => {
       acknowledgeSettingsOpenIntent(staleId);
     });
 
-    expect(intentProbe.current).toMatchObject({
-      section: "approvals",
-      tab: null,
-      draft: DRAFT,
-    });
+    expect(intentProbe.current).toMatchObject({ tab: "rules", draft: DRAFT });
   });
 });
 

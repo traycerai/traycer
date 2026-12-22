@@ -29,10 +29,7 @@ import {
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
-import {
-  ApprovalsSettingsPanel,
-  PermissionsSettingsPanel,
-} from "@/components/settings/panels/permissions-settings-panel";
+import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import type { PendingRuleDraft } from "@/components/settings/panels/auto-policy-document";
 import { settingsHostSelection } from "@/stores/settings/__tests__/settings-host-scope-test-support";
 import { personalPoolSource } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -42,7 +39,6 @@ import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
-import * as systemModalBridge from "@/stores/tabs/system-tab-modal-bridge";
 import type { SettingsRuleDraft } from "@/stores/tabs/system-overlay-types";
 
 // The panel is host-scoped, so it reads `useHostScope`; mocked at that
@@ -296,7 +292,6 @@ afterEach(() => {
 });
 
 function armIntent(overrides: {
-  readonly section?: "permissions" | "approvals";
   readonly tab: string | null;
   readonly draft: SettingsRuleDraft | null;
   readonly hostId: string | null;
@@ -344,12 +339,13 @@ function activeTabTestId(): string | null {
 }
 
 describe("PermissionsSettingsPanel", () => {
-  it("renders five tab triggers, each carrying its settings anchor", () => {
+  it("renders six tab triggers, each carrying its settings anchor", () => {
     render(<PermissionsSettingsPanel />);
 
     for (const [tab, label] of [
       ["modes", "Modes"],
       ["judge", "Judge"],
+      ["rules", "Rules"],
       ["activity", "Activity"],
       ["allowed", "Allowed"],
       ["browser", "Browser"],
@@ -360,7 +356,7 @@ describe("PermissionsSettingsPanel", () => {
         `permissions-tab-${tab}`,
       );
     }
-    expect(screen.getAllByRole("tab")).toHaveLength(5);
+    expect(screen.getAllByRole("tab")).toHaveLength(6);
   });
 
   it("shows the Browser agent access switch on its tab and keeps the visited tab hidden", async () => {
@@ -440,10 +436,10 @@ describe("PermissionsSettingsPanel", () => {
       });
     });
 
-    function renderPersonalSource(page: ReactNode) {
+    function renderPersonalSource() {
       return render(
         <ConfigurationSourceContext.Provider value={personalPoolSource()}>
-          {page}
+          <PermissionsSettingsPanel />
         </ConfigurationSourceContext.Provider>,
       );
     }
@@ -452,7 +448,7 @@ describe("PermissionsSettingsPanel", () => {
       scopeOverrides.current = { host: null, hostId: null, hosts: [] };
       physicalHostFixture.current = null;
       requesterFixture.current = null;
-      renderPersonalSource(<PermissionsSettingsPanel />);
+      renderPersonalSource();
 
       expect(screen.queryByTestId("permissions-tab-rules")).toBeNull();
       await userEvent.click(screen.getByTestId("permissions-tab-browser"));
@@ -478,7 +474,7 @@ describe("PermissionsSettingsPanel", () => {
       };
       placementFixtures.byHostId.set("host-b", { kind: "pending" });
       armIntent({ tab: "judge", draft: null, hostId: "host-b" });
-      renderPersonalSource(<PermissionsSettingsPanel />);
+      renderPersonalSource();
 
       expect(shownConnectingNotices()).toHaveLength(1);
       expect(useSettingsOpenIntentStore.getState().intent).not.toBeNull();
@@ -496,7 +492,7 @@ describe("PermissionsSettingsPanel", () => {
       );
     });
 
-    it("keeps account Rules, without the Team policy editor, on a matching Personal computer", () => {
+    it("keeps account Rules, without the Team policy editor, on a matching Personal computer", async () => {
       const host = hostScopeOptionFixture({
         hostId: "host-a",
         name: "MacBook Pro",
@@ -508,7 +504,10 @@ describe("PermissionsSettingsPanel", () => {
         "host-a",
         bindingPlacement("host-a", "env-personal", "user"),
       );
-      renderPersonalSource(<ApprovalsSettingsPanel />);
+      renderPersonalSource();
+
+      expect(screen.getByTestId("permissions-tab-rules")).not.toBeNull();
+      await userEvent.click(screen.getByTestId("permissions-tab-rules"));
       expect(screen.getByTestId("rules-body")).not.toBeNull();
       expect(screen.queryByTestId("environment-policy")).toBeNull();
     });
@@ -536,12 +535,16 @@ describe("PermissionsSettingsPanel", () => {
       scopeOverrides.current = { status: "connecting" };
     });
 
-    it("holds Judge and Activity behind the connecting copy", async () => {
+    it("holds Judge, Rules and Activity behind the connecting copy", async () => {
       const user = userEvent.setup();
       render(<PermissionsSettingsPanel />);
 
       // The gate holds a body inside a hidden `Activity`, so "not shown" is
       // concealed rather than absent.
+      await user.click(screen.getByTestId("permissions-tab-rules"));
+      expect(shownConnectingNotices()).toHaveLength(1);
+      expect(isConcealed(screen.getByTestId("rules-body"))).toBe(true);
+
       await user.click(screen.getByTestId("permissions-tab-judge"));
       expect(shownConnectingNotices()).toHaveLength(1);
       expect(isConcealed(screen.getByTestId("judge-body"))).toBe(true);
@@ -561,16 +564,15 @@ describe("PermissionsSettingsPanel", () => {
       expect(screen.getByTestId("judge-body")).not.toBeNull();
     });
 
-    it("hands an approval draft to the rules editor", () => {
+    it("opens Rules for a draft, and hands it to the tab", () => {
       armIntent({
-        section: "approvals",
         tab: null,
         draft: { section: "allow", text: "Run the linter" },
         hostId: null,
       });
-      render(<ApprovalsSettingsPanel />);
+      render(<PermissionsSettingsPanel />);
 
-      expect(screen.getByRole("heading", { name: "Approvals" })).toBeTruthy();
+      expect(activeTabTestId()).toBe("permissions-tab-rules");
       expect(rulesProps.current).toEqual([
         { id: 1, draft: { section: "allow", text: "Run the linter" } },
       ]);
@@ -583,14 +585,14 @@ describe("PermissionsSettingsPanel", () => {
         pick: { kind: "local", hostId: "host-a", hostName: "MacBook Pro" },
       });
       scopeOverrides.current = { hostId: "host-a" };
-      render(<ApprovalsSettingsPanel />);
+      render(<PermissionsSettingsPanel />);
+      await user.click(screen.getByTestId("permissions-tab-rules"));
       await user.click(screen.getByRole("button", { name: "stub edit" }));
       expect(screen.getByTestId("rules-text").textContent).toBe("UNSAVED EDIT");
 
       act(() => {
         armIntent({
-          section: "approvals",
-          tab: null,
+          tab: "rules",
           draft: { section: "allow", text: "second draft" },
           hostId: "host-a",
         });
@@ -676,8 +678,12 @@ describe("PermissionsSettingsPanel", () => {
       );
     }
 
-    function renderPicked(page: ReactNode) {
-      return render(<PickedSource>{page}</PickedSource>);
+    function renderPicked() {
+      return render(
+        <PickedSource>
+          <PermissionsSettingsPanel />
+        </PickedSource>,
+      );
     }
 
     beforeEach(() => {
@@ -711,9 +717,9 @@ describe("PermissionsSettingsPanel", () => {
     });
 
     it("shows the unified Permissions tabs while the Team remains selected", () => {
-      renderPicked(<PermissionsSettingsPanel />);
+      renderPicked();
 
-      expect(screen.queryByTestId("permissions-tab-rules")).toBeNull();
+      expect(screen.getByTestId("permissions-tab-rules")).not.toBeNull();
       expect(screen.getByTestId("permissions-tab-browser")).not.toBeNull();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         TEAM_PICK,
@@ -726,7 +732,7 @@ describe("PermissionsSettingsPanel", () => {
         "host-a",
         bindingPlacement("host-a", "env-a", "organization"),
       );
-      renderPicked(<PermissionsSettingsPanel />);
+      renderPicked();
 
       expect(screen.getByTestId("permissions-tab-allowed")).not.toBeNull();
       expect(screen.getByTestId("permissions-tab-judge")).not.toBeNull();
@@ -742,21 +748,18 @@ describe("PermissionsSettingsPanel", () => {
         "host-b",
         bindingPlacement("host-b", "env-a", "organization"),
       );
-      renderPicked(<PermissionsSettingsPanel />);
+      renderPicked();
 
       expect(screen.queryByTestId("permissions-tab-allowed")).toBeNull();
       expect(screen.queryByTestId("permissions-tab-activity")).toBeNull();
-      expect(screen.queryByTestId("permissions-tab-rules")).toBeNull();
+      expect(screen.getByTestId("permissions-tab-rules")).not.toBeNull();
     });
 
     it("shows the selected policy in Rules and Browser in its tab", async () => {
-      const view = renderPicked(<ApprovalsSettingsPanel />);
+      renderPicked();
+
+      await userEvent.click(screen.getByTestId("permissions-tab-rules"));
       expect(screen.getByTestId("environment-policy")).not.toBeNull();
-      view.rerender(
-        <PickedSource>
-          <PermissionsSettingsPanel />
-        </PickedSource>,
-      );
       await userEvent.click(screen.getByTestId("permissions-tab-browser"));
       const group = screen.getByTestId("settings-browser-agent-access");
       expect(group.textContent).toContain("Browser agent access");
@@ -793,7 +796,7 @@ describe("PermissionsSettingsPanel", () => {
         bindingPlacement("host-b", "env-a", "organization"),
       );
       armIntent({ tab: "judge", draft: null, hostId: "host-b" });
-      const view = renderPicked(<PermissionsSettingsPanel />);
+      renderPicked();
 
       await waitFor(() =>
         expect(useSettingsOpenIntentStore.getState().intent).toBeNull(),
@@ -804,18 +807,9 @@ describe("PermissionsSettingsPanel", () => {
       expect(screen.queryByTestId("permissions-tab-judge")).toBeNull();
       expect(screen.queryByTestId("judge-body")).toBeNull();
 
-      view.rerender(
-        <PickedSource>
-          <ApprovalsSettingsPanel />
-        </PickedSource>,
-      );
+      await userEvent.click(screen.getByTestId("permissions-tab-rules"));
       expect(screen.getByTestId("environment-policy")).not.toBeNull();
       expect(screen.queryByTestId("rules-body")).toBeNull();
-      view.rerender(
-        <PickedSource>
-          <PermissionsSettingsPanel />
-        </PickedSource>,
-      );
       await userEvent.click(screen.getByTestId("permissions-tab-browser"));
       expect(
         screen.getByTestId("settings-browser-agent-access"),
@@ -835,7 +829,7 @@ describe("PermissionsSettingsPanel", () => {
         );
         placementFixtures.byHostId.set("host-b", remotePlacement);
         armIntent({ tab: "judge", draft: null, hostId: "host-b" });
-        renderPicked(<PermissionsSettingsPanel />);
+        renderPicked();
 
         expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
           TEAM_PICK,
@@ -858,7 +852,7 @@ describe("PermissionsSettingsPanel", () => {
       const later = { kind: "team", environmentId: "env-c" } as const;
       armIntent({ tab: "judge", draft: null, hostId: "host-b" });
       useSettingsEnvironmentPickStore.getState().setPick(later);
-      renderPicked(<PermissionsSettingsPanel />);
+      renderPicked();
 
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(later);
       expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
@@ -870,18 +864,13 @@ describe("PermissionsSettingsPanel", () => {
         "host-a",
         bindingPlacement("host-a", "env-a", "organization"),
       );
-      armIntent({
-        section: "approvals",
-        tab: null,
-        draft: null,
-        hostId: "host-a",
-      });
-      renderPicked(<ApprovalsSettingsPanel />);
+      armIntent({ tab: "rules", draft: null, hostId: "host-a" });
+      renderPicked();
 
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         TEAM_PICK,
       );
-      expect(screen.getByRole("heading", { name: "Approvals" })).toBeTruthy();
+      expect(activeTabTestId()).toBe("permissions-tab-rules");
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
       expect(screen.getByTestId("environment-policy")).not.toBeNull();
       expect(screen.queryByTestId("rules-body")).toBeNull();
@@ -898,7 +887,7 @@ describe("PermissionsSettingsPanel", () => {
           "host-b",
           bindingPlacement("host-b", "env-a", "organization"),
         );
-        renderPicked(<PermissionsSettingsPanel />);
+        renderPicked();
 
         expect(screen.queryByTestId("permissions-tab-judge")).toBeNull();
         expect(screen.queryByTestId("judge-body")).toBeNull();
@@ -910,7 +899,8 @@ describe("PermissionsSettingsPanel", () => {
         pick: { kind: "local", hostId: "host-a", hostName: "MacBook Pro" },
         defaultPick: PERSONAL_PICK,
       });
-      render(<ApprovalsSettingsPanel />);
+      render(<PermissionsSettingsPanel />);
+      await userEvent.click(screen.getByTestId("permissions-tab-rules"));
 
       expect(screen.getByTestId("rules-body")).not.toBeNull();
       expect(screen.queryByTestId("environment-policy")).toBeNull();
@@ -920,6 +910,19 @@ describe("PermissionsSettingsPanel", () => {
   });
 
   describe("a settings-search reveal", () => {
+    it("switches to Rules for the Rules tab anchor", () => {
+      useSettingsSearchStore.setState({
+        pendingReveal: {
+          section: "permissions",
+          anchor: "permissions-tab-rules",
+          requestedAt: 1,
+        },
+      });
+      render(<PermissionsSettingsPanel />);
+
+      expect(activeTabTestId()).toBe("permissions-tab-rules");
+    });
+
     it("switches to Modes for the default-permission row anchor", () => {
       armIntent({ tab: "judge", draft: null, hostId: null });
       render(<PermissionsSettingsPanel />);
@@ -953,37 +956,17 @@ describe("PermissionsSettingsPanel", () => {
   });
 
   describe("tab-to-tab hand-offs from Activity", () => {
-    it("requests Approvals with the drafted line from Activity", async () => {
-      const openSettings = vi.fn();
-      const bridge = vi.spyOn(systemModalBridge, "getSystemTabModalApi");
-      bridge.mockReturnValue({
-        active: null,
-        openSettings,
-        openHistory: vi.fn(),
-        close: vi.fn(),
-        setSection: vi.fn(),
-        isOverlayActive: () => false,
-      });
-      try {
-        armIntent({ tab: "activity", draft: null, hostId: null });
-        const view = render(<PermissionsSettingsPanel />);
-        await userEvent.click(
-          screen.getByRole("button", { name: "stub allow" }),
-        );
-        expect(openSettings).toHaveBeenCalledWith({
-          section: "approvals",
-          tab: null,
-          draft: null,
-          hostId: null,
-          resetToGeneral: false,
-        });
-        view.rerender(<ApprovalsSettingsPanel />);
-        expect(rulesProps.current).toEqual([
-          { id: 1, draft: { section: "allow", text: "from activity" } },
-        ]);
-      } finally {
-        bridge.mockRestore();
-      }
+    it("Allow from now on opens Rules with the drafted line", async () => {
+      const user = userEvent.setup();
+      armIntent({ tab: "activity", draft: null, hostId: null });
+      render(<PermissionsSettingsPanel />);
+
+      await user.click(screen.getByRole("button", { name: "stub allow" }));
+
+      expect(activeTabTestId()).toBe("permissions-tab-rules");
+      expect(rulesProps.current).toEqual([
+        { id: 1, draft: { section: "allow", text: "from activity" } },
+      ]);
     });
 
     it("Fix in Judge switches to Judge", async () => {
@@ -1108,17 +1091,9 @@ describe("PermissionsSettingsPanel", () => {
       });
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
       expect(judgeRenderedUnder.current).toEqual([]);
-      view.rerender(
-        <PhonePickedSource>
-          <ApprovalsSettingsPanel />
-        </PhonePickedSource>,
-      );
+      await userEvent.click(screen.getByRole("combobox", { name: "Section" }));
+      await userEvent.click(screen.getByRole("option", { name: "Rules" }));
       expect(screen.getByTestId("environment-policy")).not.toBeNull();
-      view.rerender(
-        <PhonePickedSource>
-          <PermissionsSettingsPanel />
-        </PhonePickedSource>,
-      );
       await userEvent.click(screen.getByRole("combobox", { name: "Section" }));
       await userEvent.click(screen.getByRole("option", { name: "Browser" }));
       expect(screen.getByText("On")).not.toBeNull();

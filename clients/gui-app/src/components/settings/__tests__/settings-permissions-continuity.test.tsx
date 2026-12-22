@@ -14,6 +14,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +47,7 @@ import {
 // ---- surface boundary -----------------------------------------------------
 
 const route = vi.hoisted((): { pathname: string; mobile: boolean } => ({
-  pathname: "/settings/approvals",
+  pathname: "/settings/permissions",
   mobile: false,
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -194,7 +195,7 @@ function renderWithSettingsProviders(ui: ReactNode) {
 }
 
 beforeEach(() => {
-  route.pathname = "/settings/approvals";
+  route.pathname = "/settings/permissions";
   route.mobile = false;
   policy.current = {
     body: joinAutoPolicySections({
@@ -223,8 +224,16 @@ function allowField(): HTMLTextAreaElement {
   return element;
 }
 
-async function expectRulesEditor(): Promise<void> {
-  await screen.findByTestId("auto-policy-input-allow");
+async function openRules(): Promise<void> {
+  const user = userEvent.setup();
+  const tab = screen.queryByTestId("permissions-tab-rules");
+  if (tab !== null) {
+    await user.click(tab);
+    return;
+  }
+  // A phone swaps the tab strip for a Section select.
+  await user.click(screen.getByRole("combobox", { name: "Section" }));
+  await user.click(screen.getByRole("option", { name: /rules/i }));
 }
 
 function occurrences(haystack: string, needle: string): number {
@@ -232,12 +241,12 @@ function occurrences(haystack: string, needle: string): number {
 }
 
 async function typeAndDeliverDraft(): Promise<void> {
-  await expectRulesEditor();
+  await openRules();
   fireEvent.change(allowField(), { target: { value: TYPED } });
   act(() => {
     armSettingsOpenIntent({
-      section: "approvals",
-      tab: null,
+      section: "permissions",
+      tab: "rules",
       draft: { section: "allow", text: DRAFTED },
       hostId: null,
       resetToGeneral: false,
@@ -256,20 +265,20 @@ function expectEditKeptOnce(): void {
 describe("Rules edit across sections inside Settings", () => {
   it("modal: keeps the typed text and the consumed draft, each once, through another section", async () => {
     const view = renderWithSettingsProviders(
-      <SettingsModalContent section="approvals" />,
+      <SettingsModalContent section="permissions" />,
     );
     await typeAndDeliverDraft();
 
     view.rerender(<SettingsModalContent section="providers" />);
     expect(screen.getByTestId("providers-panel-probe")).not.toBeNull();
-    view.rerender(<SettingsModalContent section="approvals" />);
-    await expectRulesEditor();
+    view.rerender(<SettingsModalContent section="permissions" />);
+    await openRules();
 
     expectEditKeptOnce();
   });
 
   it("modal under StrictMode: an intent's draft is queued once", async () => {
-    const modal = (section: "approvals" | "providers"): ReactNode => (
+    const modal = (section: "permissions" | "providers"): ReactNode => (
       <StrictMode>
         <SettingsModalContent section={section} />
       </StrictMode>
@@ -277,21 +286,21 @@ describe("Rules edit across sections inside Settings", () => {
     const view = renderWithSettingsProviders(null);
     act(() => {
       armSettingsOpenIntent({
-        section: "approvals",
-        tab: null,
+        section: "permissions",
+        tab: "rules",
         draft: { section: "allow", text: DRAFTED },
         hostId: null,
         resetToGeneral: false,
       });
     });
-    view.rerender(modal("approvals"));
-    await expectRulesEditor();
+    view.rerender(modal("permissions"));
+    await openRules();
 
     expect(occurrences(allowField().value, DRAFTED)).toBe(1);
 
     view.rerender(modal("providers"));
-    view.rerender(modal("approvals"));
-    await expectRulesEditor();
+    view.rerender(modal("permissions"));
+    await openRules();
 
     expect(occurrences(allowField().value, DRAFTED)).toBe(1);
   });
@@ -336,6 +345,7 @@ describe("Rules edit across sections inside Settings", () => {
         </QueryClientProvider>
       ),
     });
+    await screen.findByRole("combobox", { name: "Section" });
     await typeAndDeliverDraft();
 
     route.pathname = "/settings";
@@ -344,9 +354,9 @@ describe("Rules edit across sections inside Settings", () => {
     route.pathname = "/settings/providers";
     view.rerender(<SettingsSurface lastPath={null} />);
     expect(screen.getByTestId("providers-panel-probe")).not.toBeNull();
-    route.pathname = "/settings/approvals";
+    route.pathname = "/settings/permissions";
     view.rerender(<SettingsSurface lastPath={null} />);
-    await expectRulesEditor();
+    await openRules();
 
     expectEditKeptOnce();
   });

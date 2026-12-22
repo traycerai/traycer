@@ -293,7 +293,7 @@ function modalApi(): SystemTabModalApi {
   return api;
 }
 
-async function openSettingsModal(section: "approvals" | "appearance") {
+async function openSettingsModal(section: "permissions" | "appearance") {
   await waitFor(() => expect(modalProbe.current).not.toBeNull());
   act(() => {
     modalApi().openSettings({
@@ -315,36 +315,26 @@ function allowField(): HTMLTextAreaElement {
   return element;
 }
 
-async function expectRulesEditor(): Promise<void> {
-  await screen.findByTestId("auto-policy-input-allow");
+async function openRules(): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(await screen.findByTestId("permissions-tab-rules"));
 }
 
 function occurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
 
-async function typeAndDeliverDraft(surface: "modal" | "tab"): Promise<void> {
-  await expectRulesEditor();
+async function typeAndDeliverDraft(): Promise<void> {
+  await openRules();
   fireEvent.change(allowField(), { target: { value: TYPED } });
   act(() => {
-    const draft = { section: "allow" as const, text: DRAFTED };
-    if (surface === "tab") {
-      armSettingsOpenIntent({
-        section: "approvals",
-        tab: null,
-        draft,
-        hostId: null,
-        resetToGeneral: false,
-      });
-    } else {
-      modalApi().openSettings({
-        section: "permissions",
-        tab: "rules",
-        draft,
-        hostId: null,
-        resetToGeneral: false,
-      });
-    }
+    armSettingsOpenIntent({
+      section: "permissions",
+      tab: "rules",
+      draft: { section: "allow", text: DRAFTED },
+      hostId: null,
+      resetToGeneral: false,
+    });
   });
   expect(allowField().value).toContain(TYPED);
   expect(allowField().value).toContain(DRAFTED);
@@ -364,7 +354,9 @@ function settingsDialog(): HTMLElement {
   return screen.getByRole("dialog", { name: "Settings" });
 }
 
-async function goToSection(section: "approvals" | "appearance"): Promise<void> {
+async function goToSection(
+  section: "permissions" | "appearance",
+): Promise<void> {
   act(() => {
     modalApi().setSection(section);
   });
@@ -409,15 +401,15 @@ describe("Rules edit through the system-tab modal shell", () => {
 
   it("H4 modal remount: Rules -> Appearance -> Create theme -> cancel -> Rules keeps the edit once each", async () => {
     renderShell();
-    await openSettingsModal("approvals");
-    await typeAndDeliverDraft("modal");
+    await openSettingsModal("permissions");
+    await typeAndDeliverDraft();
 
     await goToSection("appearance");
     // Editing a theme flips the Dialog to non-modal, and Radix remounts its
     // content on that change.
     await openThemeEditorThenCancel();
-    await goToSection("approvals");
-    await expectRulesEditor();
+    await goToSection("permissions");
+    await openRules();
 
     expectEditKeptOnce();
   });
@@ -425,31 +417,31 @@ describe("Rules edit through the system-tab modal shell", () => {
   it("H4 close: the real close button, then reopen, shows only the record", async () => {
     const user = userEvent.setup();
     renderShell();
-    await openSettingsModal("approvals");
-    await typeAndDeliverDraft("modal");
+    await openSettingsModal("permissions");
+    await typeAndDeliverDraft();
 
     await user.click(screen.getByTestId("system-tab-modal-close-settings"));
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
-    await openSettingsModal("approvals");
-    await expectRulesEditor();
+    await openSettingsModal("permissions");
+    await openRules();
 
     expectRecordOnly();
   });
 
   it("H4 history: Settings -> History -> Settings resets the edit", async () => {
     renderShell();
-    await openSettingsModal("approvals");
-    await typeAndDeliverDraft("modal");
+    await openSettingsModal("permissions");
+    await typeAndDeliverDraft();
 
     act(() => {
       modalApi().openHistory();
     });
     await screen.findByRole("dialog", { name: "History" });
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
-    await openSettingsModal("approvals");
-    await expectRulesEditor();
+    await openSettingsModal("permissions");
+    await openRules();
 
     expectRecordOnly();
   });
@@ -467,11 +459,11 @@ describe("Rules edit through the system-tab modal shell", () => {
       useTabsStore.getState().openSystemTab({
         kind: "settings",
         name: "Settings",
-        lastPath: "/settings/approvals",
+        lastPath: "/settings/permissions",
       });
     });
     await screen.findByTestId("settings-tab-standin");
-    await typeAndDeliverDraft("tab");
+    await typeAndDeliverDraft();
 
     act(() => {
       setEvicted(true);
@@ -482,7 +474,7 @@ describe("Rules edit through the system-tab modal shell", () => {
       setEvicted(false);
     });
     await screen.findByTestId("settings-tab-standin");
-    await expectRulesEditor();
+    await openRules();
 
     expectEditKeptOnce();
   });
@@ -499,11 +491,11 @@ describe("Rules edit through the system-tab modal shell", () => {
       useTabsStore.getState().openSystemTab({
         kind: "settings",
         name: "Settings",
-        lastPath: "/settings/approvals",
+        lastPath: "/settings/permissions",
       });
     });
     await screen.findByTestId("settings-tab-standin");
-    await typeAndDeliverDraft("tab");
+    await typeAndDeliverDraft();
 
     act(() => {
       useTabsStore.getState().closeSystemTab("settings");
@@ -513,11 +505,11 @@ describe("Rules edit through the system-tab modal shell", () => {
       useTabsStore.getState().openSystemTab({
         kind: "settings",
         name: "Settings",
-        lastPath: "/settings/approvals",
+        lastPath: "/settings/permissions",
       });
     });
     await screen.findByTestId("settings-tab-standin");
-    await expectRulesEditor();
+    await openRules();
 
     expectRecordOnly();
   });

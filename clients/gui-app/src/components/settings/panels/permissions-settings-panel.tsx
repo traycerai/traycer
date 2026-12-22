@@ -55,7 +55,6 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { EnvironmentHostBinding } from "@/components/settings/environment/environment-host-binding";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
-import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import {
@@ -69,50 +68,52 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { PersonalPermissionsComputerStatus } from "@/components/settings/personal/personal-page-frame";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
 /**
- * Permissions and Approvals resolve a named computer before mounting a
- * host-scoped editor. Team approvals belong to the selected environment.
- * Account rules use the Local or matching Personal computer, and their drafts
- * live with Settings so switching sections or computers preserves the edit.
+ * Settings ▸ Permissions: which mode, who reviews, what rules, what happened,
+ * what is allowed in a conversation, and whether agents get the in-app
+ * browser - one tab per question, in that order.
+ *
+ * Modes is app-scoped. A selected environment's Rules and Browser use its
+ * service values; Judge and Allowed appear only on a reachable matching
+ * computer. Local
+ * retains the host's account Rules and Activity. A matching Personal computer
+ * retains those account-scoped paths as well. HostScopeGate wraps host bodies,
+ * never the page or its tab triggers.
+ *
+ * The open intent selects a tab, hands a prepared rule to Rules, and names the
+ * machine the caller had in mind. Its environment is resolved before a
+ * computer-specific body mounts; only the matching computer offers Judge.
+ *
+ * The Rules edit lives with this window's Settings, not with the page
+ * (`rules-edit-store.ts`), keyed by the signed-in account alone. The policy is
+ * the account's - traycer-server stores it and every machine reads the same
+ * one - so a switch of machine re-keys the editor under `HostScopeGate` but
+ * must not lose an unsaved edit: the remounted editor resumes from the stored
+ * copy and re-takes its opening read on the machine now showing. Leaving
+ * Permissions for another section, the modal's remount when theme editing
+ * releases it, a promotion to the Settings tab, and that tab's eviction all
+ * replace this page, and none of them touches the edit. Only a switch of
+ * account, Discard, or closing Settings drops it.
  */
-type PermissionSettingsSection = "permissions" | "approvals";
-
 export function PermissionsSettingsPanel(): ReactNode {
-  return <PermissionSettingsPage section="permissions" />;
-}
-
-export function ApprovalsSettingsPanel(): ReactNode {
-  return <PermissionSettingsPage section="approvals" />;
-}
-
-function PermissionSettingsPage(props: {
-  readonly section: PermissionSettingsSection;
-}): ReactNode {
   const source = useConfigurationSource();
   // Keyed by configuration: a draft or a write's outcome stays with the
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
   const pick = useEnvironmentPick();
   return source.kind === "pool" ? (
-    <TeamPermissionsUnlessMachineAsked
-      key={configurationKey}
-      section={props.section}
-    />
+    <TeamPermissionsUnlessMachineAsked key={configurationKey} />
   ) : (
     <LocalPermissionsUnlessMachineAsked
-      section={props.section}
       key={pick.kind === "local" ? pick.hostId : configurationKey}
     />
   );
 }
 
-function LocalPermissionsUnlessMachineAsked(props: {
-  readonly section: PermissionSettingsSection;
-}): ReactNode {
-  const intent = useSettingsOpenIntent(props.section);
+function LocalPermissionsUnlessMachineAsked(): ReactNode {
+  const intent = useSettingsOpenIntent("permissions");
   const pick = useEnvironmentPick();
   const scope = usePersonalHostScope();
   const physicalHostId = useReactiveLocalHostId();
@@ -171,14 +172,12 @@ function LocalPermissionsUnlessMachineAsked(props: {
   )
     return (
       <PendingPermissionTarget
-        section={props.section}
         hostName={name ?? UNNAMED_HOST_LABEL}
         placement={placement}
       />
     );
   return (
-    <PermissionSettingsBody
-      section={props.section}
+    <HostPermissionsSettingsPanel
       environmentComputer={null}
       accountRules
       description={null}
@@ -276,9 +275,8 @@ function useTeamPermissionsIntent(
   source: ConfigurationSource,
   physicalHostId: string | null,
   matchingComputer: boolean,
-  section: PermissionSettingsSection,
 ) {
-  const intent = useSettingsOpenIntent(section);
+  const intent = useSettingsOpenIntent("permissions");
   const scope = usePersonalHostScope();
   // An open superseded by a later act names no machine: the team stays.
   const hostId = useSettingsEnvironmentPickStore((state) =>
@@ -364,9 +362,7 @@ function useTeamPermissionsIntent(
   };
 }
 
-function TeamPermissionsUnlessMachineAsked(props: {
-  readonly section: PermissionSettingsSection;
-}): ReactNode {
+function TeamPermissionsUnlessMachineAsked(): ReactNode {
   const source = useConfigurationSource();
   const name = useConfigurationName();
   const physicalHostId = useReactiveLocalHostId();
@@ -389,20 +385,17 @@ function TeamPermissionsUnlessMachineAsked(props: {
     source,
     physicalHostId,
     matchingComputer,
-    props.section,
   );
   if (target.pending) {
     return (
       <PendingPermissionTarget
-        section={props.section}
         hostName={target.hostName}
         placement={target.placement}
       />
     );
   }
   const page = (
-    <PermissionSettingsBody
-      section={props.section}
+    <HostPermissionsSettingsPanel
       environmentComputer={matchingComputer}
       physicalScope={physicalScope}
       description={
@@ -419,7 +412,6 @@ function TeamPermissionsUnlessMachineAsked(props: {
   );
   return (
     <PersonalPermissionsComputerStatus
-      section={props.section}
       active={
         source.kind === "pool" &&
         source.configuration === "personal" &&
@@ -433,7 +425,6 @@ function TeamPermissionsUnlessMachineAsked(props: {
 }
 
 function PendingPermissionTarget(props: {
-  readonly section: PermissionSettingsSection;
   readonly hostName: string;
   readonly placement: EnvironmentHostRead;
 }): ReactNode {
@@ -443,9 +434,7 @@ function PendingPermissionTarget(props: {
   else if (placement.kind === "binding" && placement.query.isError)
     retry = () => void placement.query.refetch();
   return (
-    <SettingsPanelShell
-      title={props.section === "approvals" ? "Approvals" : "Permissions"}
-    >
+    <SettingsPanelShell title="Permissions">
       {retry === null ? (
         <HostScopeConnecting hostName={props.hostName} />
       ) : (
@@ -484,6 +473,7 @@ function permissionsDescription(pick: EnvironmentPick): string {
 function permissionTabs(
   environmentComputer: boolean | null,
   accountRules: boolean,
+  teamPolicy: boolean,
   tab: PermissionsTab,
 ): {
   readonly tabs: readonly PermissionsTab[];
@@ -493,25 +483,35 @@ function permissionTabs(
     (value) =>
       environmentComputer === null ||
       ((value !== "activity" || accountRules || environmentComputer) &&
+        (value !== "rules" || accountRules || teamPolicy) &&
         ((value !== "judge" && value !== "allowed") || environmentComputer)),
   );
   return { tabs, shownTab: tabs.includes(tab) ? tab : "modes" };
 }
 
-/** Keep the Browser tab mounted after its first visit. */
-function usePermissionsTabState(scopeHostId: string | null) {
+/** Keep a visited editor and a pending intent with this selected page. */
+function usePermissionsTabState(
+  scopeHostId: string | null,
+  accountRules: boolean,
+) {
   const intent = useSettingsOpenIntent("permissions");
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
   const [tab, setTab] = useState<PermissionsTab>("modes");
+  const [rulesVisited, setRulesVisited] = useState(false);
   const [browserVisited, setBrowserVisited] = useState(false);
   const [appliedIntentId, setAppliedIntentId] = useState<number | null>(null);
   const [appliedRevealAt, setAppliedRevealAt] = useState<number | null>(null);
+  const rules = useRulesEdit();
+  const { enqueueIntentDraft } = rules;
 
   // The intent, applied once per arm during render so the requested tab is the
-  // first one drawn.
+  // first one drawn. A draft always means Rules, whatever else was asked; the
+  // draft itself is queued below, with the acknowledgement.
   if (intent !== null && intent.id !== appliedIntentId) {
     setAppliedIntentId(intent.id);
-    if (isPermissionsTab(intent.tab)) {
+    if (intent.draft !== null) {
+      setTab("rules");
+    } else if (isPermissionsTab(intent.tab)) {
       setTab(intent.tab);
     }
   }
@@ -527,13 +527,23 @@ function usePermissionsTabState(scopeHostId: string | null) {
     const revealTab = permissionsTabForAnchor(pendingReveal.anchor);
     if (revealTab !== null) setTab(revealTab);
   }
+  // Rules starts its read when it mounts, so it mounts on its first visit -
+  // a draft handed to it is one - and stays mounted from then on.
+  if (tab === "rules" && !rulesVisited) setRulesVisited(true);
   if (tab === "browser" && !browserVisited) setBrowserVisited(true);
-  // Move the Settings scope before the newly selected tab paints.
+  // The intent's machine becomes the Settings scope before paint, its draft is
+  // queued, and the intent is spent. The draft goes to the Rules edit, a store
+  // this page does not own, so it is queued here rather than during render (a
+  // render may only adjust its own component's state), and before paint.
+  // LAYOUT, so the host-scoped bodies below never paint a frame of the
+  // previous machine.
   useLayoutEffect(() => {
     if (intent === null) return;
     carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
+    if (intent.draft !== null && accountRules)
+      enqueueIntentDraft(intent.id, intent.draft);
     acknowledgeSettingsOpenIntent(intent.id);
-  }, [intent]);
+  }, [intent, enqueueIntentDraft, accountRules]);
   // Until then the gated bodies hold, so none of them mounts - and starts a
   // read - against the machine the page is about to leave. Compared with the
   // machine the scope RESOLVES to, not the pin: an intent naming the machine
@@ -541,94 +551,29 @@ function usePermissionsTabState(scopeHostId: string | null) {
   // body for a frame.
   const scopePending =
     intent !== null && intent.hostId !== null && intent.hostId !== scopeHostId;
-  return { tab, setTab, browserVisited, scopePending };
+  return { tab, setTab, rules, rulesVisited, browserVisited, scopePending };
 }
 
-interface PermissionSettingsBodyProps {
+/** The common Permissions tabs, with host bodies gated by placement. */
+function HostPermissionsSettingsPanel(props: {
   readonly environmentComputer: boolean | null;
   readonly accountRules: boolean;
   readonly description: string | null;
   readonly physicalScope: HostScope | null;
-}
-
-function PermissionSettingsBody(
-  props: PermissionSettingsBodyProps & {
-    readonly section: PermissionSettingsSection;
-  },
-): ReactNode {
+}): ReactNode {
   const personalScope = usePersonalHostScope();
   const scope = props.physicalScope ?? personalScope;
-  if (props.section === "approvals")
-    return <ApprovalsBody scope={scope} accountRules={props.accountRules} />;
-  return <HostPermissionsSettingsPanel {...props} scope={scope} />;
-}
-
-function ApprovalsBody(props: {
-  readonly scope: HostScope;
-  readonly accountRules: boolean;
-}): ReactNode {
   const source = useConfigurationSource();
   const teamPolicy = source.kind === "pool" && source.configuration === "team";
-  const intent = useSettingsOpenIntent("approvals");
-  const rules = useRulesEdit();
-  const { enqueueIntentDraft } = rules;
-  useLayoutEffect(() => {
-    if (intent === null) return;
-    carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
-    if (intent.draft !== null && props.accountRules)
-      enqueueIntentDraft(intent.id, intent.draft);
-    acknowledgeSettingsOpenIntent(intent.id);
-  }, [intent, enqueueIntentDraft, props.accountRules]);
-  const scopePending =
-    intent !== null &&
-    intent.hostId !== null &&
-    intent.hostId !== props.scope.hostId;
-
-  return (
-    <SettingsPanelShell
-      title="Approvals"
-      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
-    >
-      <div className="flex flex-col gap-6">
-        {teamPolicy ? <EnvironmentPolicy /> : null}
-        <TeamMessageReview />
-        {props.accountRules && !scopePending ? (
-          <PermissionsHostGate scope={props.scope}>
-            <RulesTab
-              active
-              drafts={rules.edit.drafts}
-              onDraftsConsumed={rules.onDraftsConsumed}
-              snapshot={rules.edit.snapshot}
-              onSnapshot={rules.onSnapshot}
-            />
-          </PermissionsHostGate>
-        ) : null}
-        {!teamPolicy && !props.accountRules ? (
-          <p className="text-ui-sm text-muted-foreground">
-            Open Approvals on a computer running Personal to edit your rules.
-          </p>
-        ) : null}
-      </div>
-    </SettingsPanelShell>
-  );
-}
-
-/** The common Permissions tabs, with host bodies gated by placement. */
-function HostPermissionsSettingsPanel(
-  props: PermissionSettingsBodyProps & {
-    readonly scope: HostScope;
-  },
-): ReactNode {
-  const scope = props.scope;
-  const { enqueueDraft } = useRulesEdit();
   const pick = useEnvironmentPick();
   const isMobile = useIsMobileViewport();
-  const { tab, setTab, browserVisited, scopePending } = usePermissionsTabState(
-    scope.hostId,
-  );
+  const { tab, setTab, rules, rulesVisited, browserVisited, scopePending } =
+    usePermissionsTabState(scope.hostId, props.accountRules);
+  const { enqueueDraft } = rules;
   const { tabs, shownTab } = permissionTabs(
     props.environmentComputer,
     props.accountRules,
+    teamPolicy,
     tab,
   );
 
@@ -685,6 +630,32 @@ function HostPermissionsSettingsPanel(
         <TabsContent value="judge" className="pt-5" {...contentLabel("judge")}>
           {props.environmentComputer !== false ? gated(<JudgeTab />) : null}
         </TabsContent>
+        {/* Mounted while hidden once visited, so a save in flight - whose
+            answer re-seeds the editor - survives a look at another tab; the
+            edit itself lives with Settings (`rules-edit-store.ts`). Never
+            before the first visit, so opening on another tab starts no Rules
+            read. Radix leaves a force-mounted pane visible, hence the class. */}
+        <TabsContent
+          value="rules"
+          forceMount={rulesVisited ? true : undefined}
+          className="pt-5 data-[state=inactive]:hidden"
+          {...contentLabel("rules")}
+        >
+          <div className="flex flex-col gap-6">
+            {teamPolicy ? <EnvironmentPolicy /> : null}
+            {props.accountRules
+              ? gated(
+                  <RulesTab
+                    active={tab === "rules"}
+                    drafts={rules.edit.drafts}
+                    onDraftsConsumed={rules.onDraftsConsumed}
+                    snapshot={rules.edit.snapshot}
+                    onSnapshot={rules.onSnapshot}
+                  />,
+                )
+              : null}
+          </div>
+        </TabsContent>
         <TabsContent
           value="activity"
           className="pt-5"
@@ -698,8 +669,8 @@ function HostPermissionsSettingsPanel(
                   onAllowFromNowOn={
                     props.accountRules
                       ? (draft) => {
-                          if (navigateToSettingsSection("approvals"))
-                            enqueueDraft(draft);
+                          setTab("rules");
+                          enqueueDraft(draft);
                         }
                       : null
                   }

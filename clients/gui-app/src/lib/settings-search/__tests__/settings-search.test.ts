@@ -220,8 +220,12 @@ describe("settings search", () => {
     expect(landingFor("judge", DESKTOP)).toBe(
       "permissions#permissions-tab-judge",
     );
-    expect(landingFor("policy", DESKTOP)).toBe("approvals#<top>");
-    expect(landingFor("allow rule", DESKTOP)).toBe("approvals#<top>");
+    expect(landingFor("policy", DESKTOP)).toBe(
+      "permissions#permissions-tab-rules",
+    );
+    expect(landingFor("allow rule", DESKTOP)).toBe(
+      "permissions#permissions-tab-rules",
+    );
     expect(landingFor("activity", DESKTOP)).toBe(
       "permissions#permissions-tab-activity",
     );
@@ -277,7 +281,7 @@ describe("settings search", () => {
       ["Connectors", "mcp-servers", "Connectors"],
       ["Providers", "providers", "Providers"],
       ["Permissions", "permissions", "Permissions"],
-      ["Approvals", "approvals", "Approvals"],
+      ["Message review", "message-review", "Message review"],
       ["Sandboxes", "sandboxes", "Sandboxes"],
       ["Members", "members", "Members"],
     ] as const) {

@@ -12,6 +12,7 @@ import {
   render as rtlRender,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,10 +27,7 @@ import {
   EMPTY_AUTO_POLICY_SECTIONS,
   joinAutoPolicySections,
 } from "@/components/settings/panels/auto-policy-document";
-import {
-  ApprovalsSettingsPanel,
-  PermissionsSettingsPanel,
-} from "@/components/settings/panels/permissions-settings-panel";
+import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -271,6 +269,11 @@ function discardButton(): HTMLButtonElement {
   return element;
 }
 
+async function openRules(): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId("permissions-tab-rules"));
+}
+
 function render(ui: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -313,8 +316,8 @@ async function moveViewer(next: string): Promise<void> {
 function armDraftIntent(text: string, hostId: string | null): void {
   act(() => {
     armSettingsOpenIntent({
-      section: "approvals",
-      tab: null,
+      section: "permissions",
+      tab: "rules",
       draft: { section: "allow", text },
       hostId,
       resetToGeneral: false,
@@ -324,7 +327,8 @@ function armDraftIntent(text: string, hostId: string | null): void {
 
 describe("Rules editor across host scope changes", () => {
   it("A: a transient disconnect on the same host keeps the typed text and the consumed draft", async () => {
-    render(<ApprovalsSettingsPanel />);
+    render(<PermissionsSettingsPanel />);
+    await openRules();
     fireEvent.change(allowField(), { target: { value: "typed edit" } });
     armDraftIntent("drafted rule", null);
     expect(allowField().value).toContain("typed edit");
@@ -339,13 +343,14 @@ describe("Rules editor across host scope changes", () => {
     expect(screen.getByText(DRAFT_NOTE)).not.toBeNull();
   });
 
-  it("B: an intent naming the host Settings already follows appends its draft below the unsaved edit", () => {
+  it("B: an intent naming the host Settings already follows appends its draft below the unsaved edit", async () => {
     useSettingsEnvironmentPickStore.getState().setPick({
       kind: "local",
       hostId: "host-a",
       hostName: "host-a",
     });
-    render(<ApprovalsSettingsPanel />);
+    render(<PermissionsSettingsPanel />);
+    await openRules();
     fireEvent.change(allowField(), { target: { value: "first edit" } });
     expect(allowField().value).toBe("first edit");
 
@@ -359,7 +364,8 @@ describe("Rules editor across host scope changes", () => {
   });
 
   it("C: moving to another host keeps the unsaved edit and re-runs the opening read for the new host", async () => {
-    render(<ApprovalsSettingsPanel />);
+    render(<PermissionsSettingsPanel />);
+    await openRules();
     fireEvent.change(allowField(), { target: { value: "edit on host-a" } });
     expect(refetchedFor.current).toContain("host-a");
     expect(refetchedFor.current).not.toContain("host-b");
@@ -371,7 +377,12 @@ describe("Rules editor across host scope changes", () => {
   });
 
   describe("the Rules read waits for the first visit", () => {
-    it("starts no Rules read while Permissions is open", async () => {
+    async function openTab(name: "modes" | "rules"): Promise<void> {
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId(`permissions-tab-${name}`));
+    }
+
+    it("starts no Rules read while the page is opened on Modes and Rules was never shown", async () => {
       render(<PermissionsSettingsPanel />);
       await flushTimers();
 
@@ -379,21 +390,24 @@ describe("Rules editor across host scope changes", () => {
       expect(screen.queryByTestId("auto-policy-input-allow")).toBeNull();
     });
 
-    it("reads on opening Approvals and keeps the edit across a look at Permissions", async () => {
-      const view = render(<ApprovalsSettingsPanel />);
+    it("mounts and reads on the first visit, then keeps the edit across a look at Modes", async () => {
+      render(<PermissionsSettingsPanel />);
+      await openTab("rules");
       await flushTimers();
       expect(refetchMock).toHaveBeenCalled();
       fireEvent.change(allowField(), { target: { value: "kept edit" } });
 
-      view.rerender(<PermissionsSettingsPanel />);
-      expect(screen.queryByTestId("auto-policy-input-allow")).toBeNull();
-      view.rerender(<ApprovalsSettingsPanel />);
+      await openTab("modes");
+      // Still mounted, hidden.
+      expect(allowField().value).toBe("kept edit");
+      await openTab("rules");
+
       expect(allowField().value).toBe("kept edit");
     });
 
     it("counts a draft intent as a visit", async () => {
       armDraftIntent("from a card", null);
-      render(<ApprovalsSettingsPanel />);
+      render(<PermissionsSettingsPanel />);
       await flushTimers();
 
       expect(refetchMock).toHaveBeenCalled();
@@ -403,7 +417,8 @@ describe("Rules editor across host scope changes", () => {
 
   describe("the edit follows the account, not the machine or a moment of not knowing who", () => {
     it("drops the edit when a different account signs in", async () => {
-      render(<ApprovalsSettingsPanel />);
+      render(<PermissionsSettingsPanel />);
+      await openRules();
       fireEvent.change(allowField(), { target: { value: "viewer-a edit" } });
 
       await moveViewer("viewer-b");
@@ -413,7 +428,8 @@ describe("Rules editor across host scope changes", () => {
 
     it("keeps an edit made before the account resolved, once it does", async () => {
       viewerStore.set("");
-      render(<ApprovalsSettingsPanel />);
+      render(<PermissionsSettingsPanel />);
+      await openRules();
       fireEvent.change(allowField(), { target: { value: "early edit" } });
 
       await moveViewer("viewer-a");
@@ -422,7 +438,8 @@ describe("Rules editor across host scope changes", () => {
     });
 
     it("keeps the edit through a gap of not knowing the account", async () => {
-      render(<ApprovalsSettingsPanel />);
+      render(<PermissionsSettingsPanel />);
+      await openRules();
       fireEvent.change(allowField(), {
         target: { value: "edit across a gap" },
       });
@@ -435,7 +452,8 @@ describe("Rules editor across host scope changes", () => {
   });
 
   it("a save still in flight when the machine switches leaves a clean editor once the new machine's read shows it", async () => {
-    render(<ApprovalsSettingsPanel />);
+    render(<PermissionsSettingsPanel />);
+    await openRules();
     await flushTimers();
     fireEvent.change(allowField(), { target: { value: "saved edit" } });
     fireEvent.click(screen.getByTestId("auto-policy-save"));

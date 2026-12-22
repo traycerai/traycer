@@ -61,7 +61,7 @@ export type SettingsSectionId =
   | "machine-setup"
   | "notifications"
   | "permissions"
-  | "approvals"
+  | "message-review"
   | "agents"
   | "fallback"
   | "keybindings"
@@ -380,9 +380,9 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     group: "personal",
   },
   {
-    id: "approvals",
-    label: "Approvals",
-    icon: ShieldCheck,
+    id: "message-review",
+    label: "Message review",
+    icon: MessageSquareDot,
     group: "personal",
   },
   // The selection guide agents read to pick a harness, model and effort.

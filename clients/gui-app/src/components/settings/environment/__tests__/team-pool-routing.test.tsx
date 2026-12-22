@@ -29,10 +29,7 @@ import type {
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
-import {
-  ApprovalsSettingsPanel,
-  PermissionsSettingsPanel,
-} from "@/components/settings/panels/permissions-settings-panel";
+import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -669,14 +666,13 @@ describe("team pages on a build with a server pool", () => {
       "environment.list": () => environmentList,
     });
     removeSurfaceHost();
-    const view = render(<ApprovalsSettingsPanel />, {
-      wrapper: harness.Wrapper,
-    });
+    render(<PermissionsSettingsPanel />, { wrapper: harness.Wrapper });
+
+    await userEvent.click(await screen.findByTestId("permissions-tab-rules"));
     expect(
       (await screen.findByRole("textbox", { name: "Approval policy" }))
         .textContent,
     ).toContain("Allow reads");
-    view.rerender(<PermissionsSettingsPanel />);
     await userEvent.click(screen.getByTestId("permissions-tab-browser"));
     expect(
       await screen.findByRole("switch", {
@@ -736,7 +732,10 @@ describe("team pages on a build with a server pool", () => {
         }),
       ]);
     });
-    await userEvent.click(screen.getByTestId("permissions-tab-modes"));
+    await userEvent.click(screen.getByTestId("permissions-tab-rules"));
+    expect(
+      await screen.findByRole("textbox", { name: "Approval policy" }),
+    ).toBeTruthy();
     await userEvent.click(screen.getByTestId("permissions-tab-browser"));
     expect(
       screen.getByRole("switch", {
@@ -880,15 +879,15 @@ describe("team pages on a build with a server pool", () => {
       "autoJudge.set": () => ({ selection: null }),
     });
     armSettingsOpenIntent({
-      section: "approvals",
-      tab: null,
+      section: "permissions",
+      tab: "judge",
       draft: null,
       hostId: remoteHostId,
       resetToGeneral: false,
     });
     render(
       <PersonalPageFrame section="permissions">
-        <ApprovalsSettingsPanel />
+        <PermissionsSettingsPanel />
       </PersonalPageFrame>,
       { wrapper: harness.Wrapper },
     );
@@ -908,6 +907,7 @@ describe("team pages on a build with a server pool", () => {
       binding.resolve(bindingForTeam(remoteHostId, "env-b", "team-b", "Beta"));
       await binding.promise;
     });
+    await userEvent.click(await screen.findByTestId("permissions-tab-rules"));
 
     await waitFor(() => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({

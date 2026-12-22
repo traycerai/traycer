@@ -26,7 +26,6 @@ import { Route as SettingsAlertsRouteImport } from "./routes/settings.alerts";
 import { Route as SettingsAppDiagnosticsRouteImport } from "./routes/settings.app-diagnostics";
 import { Route as SettingsAppNotificationsRouteImport } from "./routes/settings.app-notifications";
 import { Route as SettingsAppearanceRouteImport } from "./routes/settings.appearance";
-import { Route as SettingsApprovalsRouteImport } from "./routes/settings.approvals";
 import { Route as SettingsBrowserRouteImport } from "./routes/settings.browser";
 import { Route as SettingsBrowserAgentAccessRouteImport } from "./routes/settings.browser-agent-access";
 import { Route as SettingsCreditsRouteImport } from "./routes/settings.credits";
@@ -46,6 +45,7 @@ import { Route as SettingsLinkPhoneRouteImport } from "./routes/settings.link-ph
 import { Route as SettingsMachineSetupRouteImport } from "./routes/settings.machine-setup";
 import { Route as SettingsMcpServersRouteImport } from "./routes/settings.mcp-servers";
 import { Route as SettingsMembersRouteImport } from "./routes/settings.members";
+import { Route as SettingsMessageReviewRouteImport } from "./routes/settings.message-review";
 import { Route as SettingsNotificationsRouteImport } from "./routes/settings.notifications";
 import { Route as SettingsOpeningBehaviorRouteImport } from "./routes/settings.opening-behavior";
 import { Route as SettingsPermissionsRouteImport } from "./routes/settings.permissions";
@@ -147,11 +147,6 @@ const SettingsAppearanceRoute = SettingsAppearanceRouteImport.update({
   path: "/appearance",
   getParentRoute: () => SettingsRoute,
 } as any);
-const SettingsApprovalsRoute = SettingsApprovalsRouteImport.update({
-  id: "/approvals",
-  path: "/approvals",
-  getParentRoute: () => SettingsRoute,
-} as any);
 const SettingsBrowserRoute = SettingsBrowserRouteImport.update({
   id: "/browser",
   path: "/browser",
@@ -249,6 +244,11 @@ const SettingsMembersRoute = SettingsMembersRouteImport.update({
   path: "/members",
   getParentRoute: () => SettingsRoute,
 } as any);
+const SettingsMessageReviewRoute = SettingsMessageReviewRouteImport.update({
+  id: "/message-review",
+  path: "/message-review",
+  getParentRoute: () => SettingsRoute,
+} as any);
 const SettingsNotificationsRoute = SettingsNotificationsRouteImport.update({
   id: "/notifications",
   path: "/notifications",
@@ -331,7 +331,6 @@ export interface FileRoutesByFullPath {
   "/settings/app-diagnostics": typeof SettingsAppDiagnosticsRoute;
   "/settings/app-notifications": typeof SettingsAppNotificationsRoute;
   "/settings/appearance": typeof SettingsAppearanceRoute;
-  "/settings/approvals": typeof SettingsApprovalsRoute;
   "/settings/browser": typeof SettingsBrowserRoute;
   "/settings/browser-agent-access": typeof SettingsBrowserAgentAccessRoute;
   "/settings/credits": typeof SettingsCreditsRoute;
@@ -351,6 +350,7 @@ export interface FileRoutesByFullPath {
   "/settings/machine-setup": typeof SettingsMachineSetupRoute;
   "/settings/mcp-servers": typeof SettingsMcpServersRoute;
   "/settings/members": typeof SettingsMembersRoute;
+  "/settings/message-review": typeof SettingsMessageReviewRoute;
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
@@ -381,7 +381,6 @@ export interface FileRoutesByTo {
   "/settings/app-diagnostics": typeof SettingsAppDiagnosticsRoute;
   "/settings/app-notifications": typeof SettingsAppNotificationsRoute;
   "/settings/appearance": typeof SettingsAppearanceRoute;
-  "/settings/approvals": typeof SettingsApprovalsRoute;
   "/settings/browser": typeof SettingsBrowserRoute;
   "/settings/browser-agent-access": typeof SettingsBrowserAgentAccessRoute;
   "/settings/credits": typeof SettingsCreditsRoute;
@@ -401,6 +400,7 @@ export interface FileRoutesByTo {
   "/settings/machine-setup": typeof SettingsMachineSetupRoute;
   "/settings/mcp-servers": typeof SettingsMcpServersRoute;
   "/settings/members": typeof SettingsMembersRoute;
+  "/settings/message-review": typeof SettingsMessageReviewRoute;
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
@@ -434,7 +434,6 @@ export interface FileRoutesById {
   "/settings/app-diagnostics": typeof SettingsAppDiagnosticsRoute;
   "/settings/app-notifications": typeof SettingsAppNotificationsRoute;
   "/settings/appearance": typeof SettingsAppearanceRoute;
-  "/settings/approvals": typeof SettingsApprovalsRoute;
   "/settings/browser": typeof SettingsBrowserRoute;
   "/settings/browser-agent-access": typeof SettingsBrowserAgentAccessRoute;
   "/settings/credits": typeof SettingsCreditsRoute;
@@ -454,6 +453,7 @@ export interface FileRoutesById {
   "/settings/machine-setup": typeof SettingsMachineSetupRoute;
   "/settings/mcp-servers": typeof SettingsMcpServersRoute;
   "/settings/members": typeof SettingsMembersRoute;
+  "/settings/message-review": typeof SettingsMessageReviewRoute;
   "/settings/notifications": typeof SettingsNotificationsRoute;
   "/settings/opening-behavior": typeof SettingsOpeningBehaviorRoute;
   "/settings/permissions": typeof SettingsPermissionsRoute;
@@ -488,7 +488,6 @@ export interface FileRouteTypes {
     | "/settings/app-diagnostics"
     | "/settings/app-notifications"
     | "/settings/appearance"
-    | "/settings/approvals"
     | "/settings/browser"
     | "/settings/browser-agent-access"
     | "/settings/credits"
@@ -508,6 +507,7 @@ export interface FileRouteTypes {
     | "/settings/machine-setup"
     | "/settings/mcp-servers"
     | "/settings/members"
+    | "/settings/message-review"
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
@@ -538,7 +538,6 @@ export interface FileRouteTypes {
     | "/settings/app-diagnostics"
     | "/settings/app-notifications"
     | "/settings/appearance"
-    | "/settings/approvals"
     | "/settings/browser"
     | "/settings/browser-agent-access"
     | "/settings/credits"
@@ -558,6 +557,7 @@ export interface FileRouteTypes {
     | "/settings/machine-setup"
     | "/settings/mcp-servers"
     | "/settings/members"
+    | "/settings/message-review"
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
@@ -590,7 +590,6 @@ export interface FileRouteTypes {
     | "/settings/app-diagnostics"
     | "/settings/app-notifications"
     | "/settings/appearance"
-    | "/settings/approvals"
     | "/settings/browser"
     | "/settings/browser-agent-access"
     | "/settings/credits"
@@ -610,6 +609,7 @@ export interface FileRouteTypes {
     | "/settings/machine-setup"
     | "/settings/mcp-servers"
     | "/settings/members"
+    | "/settings/message-review"
     | "/settings/notifications"
     | "/settings/opening-behavior"
     | "/settings/permissions"
@@ -760,13 +760,6 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof SettingsAppearanceRouteImport;
       parentRoute: typeof SettingsRoute;
     };
-    "/settings/approvals": {
-      id: "/settings/approvals";
-      path: "/approvals";
-      fullPath: "/settings/approvals";
-      preLoaderRoute: typeof SettingsApprovalsRouteImport;
-      parentRoute: typeof SettingsRoute;
-    };
     "/settings/browser": {
       id: "/settings/browser";
       path: "/browser";
@@ -900,6 +893,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof SettingsMembersRouteImport;
       parentRoute: typeof SettingsRoute;
     };
+    "/settings/message-review": {
+      id: "/settings/message-review";
+      path: "/message-review";
+      fullPath: "/settings/message-review";
+      preLoaderRoute: typeof SettingsMessageReviewRouteImport;
+      parentRoute: typeof SettingsRoute;
+    };
     "/settings/notifications": {
       id: "/settings/notifications";
       path: "/notifications";
@@ -1013,7 +1013,6 @@ interface SettingsRouteChildren {
   SettingsAppDiagnosticsRoute: typeof SettingsAppDiagnosticsRoute;
   SettingsAppNotificationsRoute: typeof SettingsAppNotificationsRoute;
   SettingsAppearanceRoute: typeof SettingsAppearanceRoute;
-  SettingsApprovalsRoute: typeof SettingsApprovalsRoute;
   SettingsBrowserRoute: typeof SettingsBrowserRoute;
   SettingsBrowserAgentAccessRoute: typeof SettingsBrowserAgentAccessRoute;
   SettingsCreditsRoute: typeof SettingsCreditsRoute;
@@ -1033,6 +1032,7 @@ interface SettingsRouteChildren {
   SettingsMachineSetupRoute: typeof SettingsMachineSetupRoute;
   SettingsMcpServersRoute: typeof SettingsMcpServersRoute;
   SettingsMembersRoute: typeof SettingsMembersRoute;
+  SettingsMessageReviewRoute: typeof SettingsMessageReviewRoute;
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute;
   SettingsOpeningBehaviorRoute: typeof SettingsOpeningBehaviorRoute;
   SettingsPermissionsRoute: typeof SettingsPermissionsRoute;
@@ -1055,7 +1055,6 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsAppDiagnosticsRoute: SettingsAppDiagnosticsRoute,
   SettingsAppNotificationsRoute: SettingsAppNotificationsRoute,
   SettingsAppearanceRoute: SettingsAppearanceRoute,
-  SettingsApprovalsRoute: SettingsApprovalsRoute,
   SettingsBrowserRoute: SettingsBrowserRoute,
   SettingsBrowserAgentAccessRoute: SettingsBrowserAgentAccessRoute,
   SettingsCreditsRoute: SettingsCreditsRoute,
@@ -1075,6 +1074,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsMachineSetupRoute: SettingsMachineSetupRoute,
   SettingsMcpServersRoute: SettingsMcpServersRoute,
   SettingsMembersRoute: SettingsMembersRoute,
+  SettingsMessageReviewRoute: SettingsMessageReviewRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsOpeningBehaviorRoute: SettingsOpeningBehaviorRoute,
   SettingsPermissionsRoute: SettingsPermissionsRoute,

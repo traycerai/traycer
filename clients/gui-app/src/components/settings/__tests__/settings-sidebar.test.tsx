@@ -764,7 +764,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["mcp-servers", "personal"],
   ["skills", "personal"],
   ["permissions", "personal"],
-  ["approvals", "personal"],
+  ["message-review", "personal"],
   ["agents", "personal"],
   ["fallback", "personal"],
   ["shell", "personal"],
@@ -922,7 +922,7 @@ describe("<SettingsSidebar /> scope groups", () => {
       // of the Environment group (`environment-picker-trigger`), not as a
       // `settings-sidebar-item-*` row; Machine setup, Agent definitions,
       // Browser agent access and Notifications are retired from navigation;
-      // Members is a team's page, and the default pick is Personal.
+      // Members and Message review are team pages. The default pick is Personal.
       const omittedIds = new Set<string>([
         "delete-account",
         "environments",
@@ -931,6 +931,7 @@ describe("<SettingsSidebar /> scope groups", () => {
         "browser-agent-access",
         "notifications",
         "members",
+        "message-review",
         "worktrees",
         "diagnostics",
       ]);
@@ -1026,7 +1027,6 @@ describe("<SettingsSidebar /> Environment pick", () => {
     "Connectors",
     "Skills",
     "Permissions",
-    "Approvals",
     "Agents",
     "Model routing",
     "Variables & shells",
@@ -1041,7 +1041,6 @@ describe("<SettingsSidebar /> Environment pick", () => {
     "Connectors",
     "Skills",
     "Permissions",
-    "Approvals",
     "Agents",
     "Model routing",
     "Variables & shells",
@@ -1068,13 +1067,18 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(environmentRows()).toEqual(LOCAL_ROWS);
   });
 
-  it("shows Members when a team is picked", async () => {
+  it("shows Message review and Members when a team is picked", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: "env-team" },
     });
 
     await renderRail();
 
-    expect(environmentRows()).toEqual([...PERSONAL_ROWS, "Members"]);
+    expect(environmentRows()).toEqual([
+      ...PERSONAL_ROWS.slice(0, 5),
+      "Message review",
+      ...PERSONAL_ROWS.slice(5),
+      "Members",
+    ]);
   });
 });

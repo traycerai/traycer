@@ -1,5 +1,5 @@
 /**
- * Docs: see ../../SETTINGS.md (Approvals).
+ * Docs: see ../../SETTINGS.md (Permissions ▸ Rules).
  * Update that file whenever this settings surface changes.
  */
 import {
@@ -136,7 +136,7 @@ const PREDATES_AUTO_MODE =
   "This host predates Auto mode. Update it to choose a judge and write a policy.";
 
 /**
- * Settings ▸ Approvals: the account's Auto mode policy, edited in
+ * Settings ▸ Permissions ▸ Rules: the account's Auto mode policy, edited in
  * place as four sections (plus Notes when the stored document has any), each
  * beside the built-in rules it extends.
  *
