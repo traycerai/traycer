@@ -80,13 +80,13 @@ export interface BotActivityParts {
 export function botActivityParts(
   state: TaskBotState,
   bot: TaskChatRow,
-  readState: ReadState,
+  unread: boolean,
   now: number,
 ): BotActivityParts {
   if (state.activity === "working") return { word: "Working", detail: null };
   if (state.activity === "waiting") return { word: "Waiting", detail: null };
   return {
-    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    word: unread ? "Replied" : "Idle",
     detail: panelTimeLabel(bot.updatedAt, now),
   };
 }

@@ -12,6 +12,14 @@ export {
   type HostOs,
 } from "@traycer/protocol/host/environment/host-os";
 
+export {
+  canonicalEnvOverrideKey,
+  canonicalEnvOverridePrefix,
+  chooseEnvOverrideRow,
+  envOverrideKeyAliases,
+  envOverrideVarNameForHarness,
+} from "@traycer/protocol/host/environment/env-override-key";
+
 /** The shared TUI map where ids differ (`claude` is `claude-code`), else the same name. */
 export function providerIdOfHarness(harnessId: string): ProviderId | null {
   for (const [tuiHarnessId, providerId] of Object.entries(

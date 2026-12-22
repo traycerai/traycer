@@ -3364,3 +3364,242 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     expect(() => canonicalJsonStringify(replacedPlan)).not.toThrow();
   });
 });
+
+describe("computeMovePlan — Claude Code env override key forms", () => {
+  const envOverrideItem = (
+    key: string,
+    os: "any" | "linux" | "macos",
+    revision: string | null,
+    value: string,
+  ): MoveCloudEnvironmentSnapshot["items"][number] => ({
+    kind: "env_override",
+    key,
+    os,
+    value: { value },
+    ...(revision !== null ? { revision } : {}),
+  });
+
+  const laterMoveToPersonal = (
+    source: HostEffectiveDeclarativeSettings,
+    items: MoveCloudEnvironmentSnapshot["items"],
+  ): MovePlan =>
+    parsePlan(
+      computeMovePlan(
+        source,
+        makeCloudSnapshot({ hostCount: 2, items }),
+        makeContext({ direction: "local_to_personal" }),
+      ),
+    );
+
+  it("projects a legacy claude-code:X row onto the claude harness without a claude-code harness or an Off to On row", () => {
+    const plan = laterMoveToPersonal(
+      makeDeclarative({ providerEnabled: { claude: true } }),
+      [envOverrideItem("claude-code:DEST_ONLY", "any", null, "d")],
+    );
+
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "gain",
+        key: "penv:claude::DEST_ONLY",
+        harnessId: "claude",
+        after: "d",
+      }),
+    );
+    expect(plan.rows.filter((r) => r.harnessId === "claude-code")).toEqual([]);
+    expect(
+      plan.rows.filter((r) => r.settingKind === "provider_enabled"),
+    ).toEqual([]);
+  });
+
+  it("chooses between claude:X and claude-code:X rows by own OS, then revision, then claude:", () => {
+    const plan = laterMoveToPersonal(
+      makeDeclarative({ providerEnabled: { claude: true } }),
+      [
+        envOverrideItem("claude:OS_VAR", "any", "9", "canonical-any"),
+        envOverrideItem("claude-code:OS_VAR", "linux", "1", "legacy-linux"),
+        envOverrideItem("claude:OTHER_OS", "macos", "9", "canonical-macos"),
+        envOverrideItem("claude-code:OTHER_OS", "any", "1", "legacy-any"),
+        envOverrideItem("claude:REV_VAR", "any", "2", "canonical-older"),
+        envOverrideItem("claude-code:REV_VAR", "any", "10", "legacy-newer"),
+        envOverrideItem("claude-code:TIE_VAR", "any", "4", "legacy"),
+        envOverrideItem("claude:TIE_VAR", "any", "4", "canonical"),
+      ],
+    );
+
+    const gains = Object.fromEntries(
+      plan.rows
+        .filter(
+          (r) => r.category === "gain" && r.settingKind === "provider_env",
+        )
+        .map((r) => [r.key, r.after]),
+    );
+    expect(gains).toEqual({
+      "penv:claude::OS_VAR": "legacy-linux",
+      "penv:claude::OTHER_OS": "legacy-any",
+      "penv:claude::REV_VAR": "legacy-newer",
+      "penv:claude::TIE_VAR": "canonical",
+    });
+  });
+
+  it("plans every moved variable as claude:NAME and lets claude beat a legacy claude-code entry of the same name", () => {
+    const plan = laterMoveToPersonal(
+      makeDeclarative({
+        providerEnabled: { claude: true },
+        providerEnvOverrides: {
+          "claude-code": { LEGACY_SRC: "legacy-only", BOTH: "legacy" },
+          claude: { NEW_SRC: "canonical-only", BOTH: "canonical" },
+        },
+      }),
+      [],
+    );
+
+    const puts = plan.operations.flatMap((op) =>
+      op.op === "put_environment_item" && op.kind === "env_override"
+        ? [{ key: op.key, os: op.os, value: op.value }]
+        : [],
+    );
+    expect(puts).toHaveLength(3);
+    expect(puts).toContainEqual({
+      key: "claude:BOTH",
+      os: "any",
+      value: { value: "canonical" },
+    });
+    expect(puts).toContainEqual({
+      key: "claude:LEGACY_SRC",
+      os: "any",
+      value: { value: "legacy-only" },
+    });
+    expect(puts).toContainEqual({
+      key: "claude:NEW_SRC",
+      os: "any",
+      value: { value: "canonical-only" },
+    });
+    expect(plan.rows.filter((r) => r.harnessId === "claude-code")).toEqual([]);
+  });
+
+  it("lets a stored host override beat environment rows of either form, even ones with a higher revision", () => {
+    const plan = parsePlan(
+      computeMovePlan(
+        null,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: null,
+          sourceEnvironmentLabel: "Acme",
+          sourceTeamId: null,
+          sourceOnline: false,
+          storedSourceTeamSnapshot: {
+            environment: makeCloudSnapshot({
+              kind: "team",
+              environmentId: "env-team-stored",
+              label: "Acme",
+              teamId: "team-stored",
+              hostCount: 2,
+              items: [
+                envOverrideItem(
+                  "claude:LEGACY_HOST",
+                  "any",
+                  "99",
+                  "env-canonical",
+                ),
+                envOverrideItem(
+                  "claude-code:LEGACY_HOST",
+                  "linux",
+                  "50",
+                  "env-legacy",
+                ),
+                envOverrideItem(
+                  "claude:CANONICAL_HOST",
+                  "any",
+                  "5",
+                  "env-canonical",
+                ),
+                envOverrideItem(
+                  "claude-code:CANONICAL_HOST",
+                  "linux",
+                  "70",
+                  "env-legacy",
+                ),
+                envOverrideItem("claude:ENV_ONLY", "any", "2", "env-canonical"),
+                envOverrideItem(
+                  "claude-code:ENV_ONLY",
+                  "any",
+                  "10",
+                  "env-legacy",
+                ),
+              ],
+            }),
+            hostOverrides: [
+              {
+                kind: "host_env_override",
+                key: "claude-code:LEGACY_HOST",
+                value: { value: "host-legacy-key" },
+              },
+              {
+                kind: "host_env_override",
+                key: "claude:CANONICAL_HOST",
+                value: { value: "host-canonical-key" },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    const departing = Object.fromEntries(
+      plan.rows
+        .filter(
+          (r) => r.category === "depart" && r.settingKind === "provider_env",
+        )
+        .map((r) => [r.key, r.before]),
+    );
+    expect(departing).toEqual({
+      "penv:claude::LEGACY_HOST": "host-legacy-key",
+      "penv:claude::CANONICAL_HOST": "host-canonical-key",
+      "penv:claude::ENV_ONLY": "env-legacy",
+    });
+  });
+
+  it("personal_to_local: merges a legacy claude-code map beneath claude and leaves no claude-code entry behind", () => {
+    const plan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({
+          providerEnabled: { claude: true },
+          providerEnvOverrides: {
+            "claude-code": { LEGACY_ONLY: "legacy-only", BOTH: "legacy" },
+            claude: { BOTH: "canonical", CANONICAL_ONLY: "canonical-only" },
+          },
+        }),
+        null,
+        makeContext({
+          direction: "personal_to_local",
+          sourceEnvironmentId: "env-personal",
+          isThisHost: true,
+        }),
+      ),
+    );
+
+    const materialize = plan.operations.find(
+      (op) => op.op === "materialize_local_settings",
+    );
+    expect(materialize?.op).toBe("materialize_local_settings");
+    if (materialize?.op === "materialize_local_settings") {
+      expect(materialize.declarative.providerEnvOverrides).toEqual({
+        claude: {
+          LEGACY_ONLY: "legacy-only",
+          BOTH: "canonical",
+          CANONICAL_ONLY: "canonical-only",
+        },
+      });
+    }
+    expect(
+      plan.rows
+        .filter((r) => r.settingKind === "provider_env")
+        .map((r) => `${r.key}=${r.before}`),
+    ).toEqual([
+      "penv:claude::BOTH=canonical",
+      "penv:claude::CANONICAL_ONLY=canonical-only",
+      "penv:claude::LEGACY_ONLY=legacy-only",
+    ]);
+  });
+});

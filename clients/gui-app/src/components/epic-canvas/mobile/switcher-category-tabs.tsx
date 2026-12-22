@@ -1,3 +1,4 @@
+import { AttentionDot } from "@/components/task-bots/task-panel/task-attention-scope";
 import {
   useEffect,
   useLayoutEffect,
@@ -216,7 +217,10 @@ export function SwitcherCategoryTabs(props: {
               className="min-h-[44px] flex-none data-[state=active]:bg-transparent dark:data-[state=active]:bg-transparent group-data-[orientation=horizontal]/tabs:after:bottom-0 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-0.5 before:rounded-full before:bg-foreground before:opacity-0 before:transition-opacity data-[state=active]:before:opacity-100"
               data-testid={`mobile-switcher-tab-${definition.id}`}
             >
-              <Icon className="size-4" />
+              <span className="relative">
+                <Icon className="size-4" />
+                <AttentionDot panelId={definition.id} />
+              </span>
               {definition.title}
             </TabsTrigger>
           );

@@ -10,6 +10,10 @@ import {
   type HostOverrideWriteAnswer,
   type McpServerName,
 } from "@traycer-clients/shared/environment/host-overrides";
+import type {
+  EnvironmentConnectorSummary,
+  GithubConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -21,6 +25,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import {
+  useConnectorServices,
+  type ConnectorServicesResult,
+} from "@/hooks/environment/use-connector-services";
 import {
   useDeleteHostOverrideMutation,
   usePutHostOverrideMutation,
@@ -85,6 +93,63 @@ function resolveTargetConnectorKey(
   if (focusKey === null) return null;
   if (focusKey.startsWith(prefix)) return focusKey.slice(prefix.length);
   return focusKey;
+}
+
+function readableConnectorServices(
+  services: ConnectorServicesResult,
+): readonly EnvironmentConnectorSummary[] | null {
+  if (
+    !services.isViewAllowed() ||
+    services.accessRefused ||
+    services.isPending ||
+    services.isError ||
+    services.data === undefined
+  ) {
+    return null;
+  }
+  return services.data.connectors;
+}
+
+function githubAccountOf(
+  serverId: string,
+  connectors: readonly EnvironmentConnectorSummary[],
+): GithubConnectorSummary["github"]["accounts"][number] | undefined {
+  return connectors
+    .flatMap((service) => ("github" in service ? service.github.accounts : []))
+    .find(
+      (account) =>
+        account.toolsServerId === serverId || account.linkId === serverId,
+    );
+}
+
+function envConnectorStatusWord(
+  server: McpServerName,
+  effectiveEnabled: boolean,
+  connectors: readonly EnvironmentConnectorSummary[] | null,
+  serversError: boolean,
+): "Connected" | "Not connected" | "Disabled" | null {
+  if (!effectiveEnabled) return "Disabled";
+  if (connectors === null) return null;
+  const namedService = connectors.find(
+    (service) =>
+      (service.tools?.serverId ?? service.actionSnapshot.tools?.serverId) ===
+      server.id,
+  );
+  if (
+    namedService?.tools?.status === "connected" ||
+    namedService?.events?.status === "connected"
+  ) {
+    return "Connected";
+  }
+  // The server can hide a connected tools side. Only the entry shows its state then.
+  if (namedService?.tools) return "Not connected";
+  const account = githubAccountOf(server.id, connectors);
+  if (account !== undefined) {
+    return account.status === "connected" ? "Connected" : "Not connected";
+  }
+  if (serversError) return null;
+  if (server.oauthDisconnected) return "Not connected";
+  return "Connected";
 }
 
 function HostConnectorInlineAddForm(props: {
@@ -265,6 +330,8 @@ export function HostConnectorsSegment(props: {
     select: answerAsIs,
     enabled: environmentId !== null,
   });
+  const services = useConnectorServices(environmentId);
+  const readableConnectors = readableConnectorServices(services);
 
   const putOverride = usePutHostOverrideMutation();
   const deleteOverride = useDeleteHostOverrideMutation();
@@ -494,6 +561,12 @@ export function HostConnectorsSegment(props: {
               parsedToggle !== null && parsedToggle.success
                 ? parsedToggle.data.enabled
                 : envEnabled;
+            const statusWord = envConnectorStatusWord(
+              server,
+              effectiveEnabled,
+              readableConnectors,
+              serversQuery.isError,
+            );
             return (
               <li
                 key={server.id}
@@ -518,9 +591,11 @@ export function HostConnectorsSegment(props: {
                     <span className="truncate text-ui-sm font-medium text-foreground">
                       {server.name}
                     </span>
-                    <span className="shrink-0 text-ui-xs text-muted-foreground">
-                      {effectiveEnabled ? "Connected" : "Disabled"}
-                    </span>
+                    {statusWord !== null ? (
+                      <span className="shrink-0 text-ui-xs text-muted-foreground">
+                        {statusWord}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <ConnectorToggleSource

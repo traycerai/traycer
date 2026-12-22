@@ -18,6 +18,7 @@ import {
   isBotConnectorRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 
 /** A call to a bot's connector settings that did not answer `ok`. */
 export class BotConnectorSettingsError extends Error {
@@ -180,6 +181,7 @@ export async function refreshBotConnectorReads(
     void refreshConnectorUsage(queryClient);
   await queryClient.cancelQueries(filters);
   await queryClient.invalidateQueries(filters);
+  void queryClient.invalidateQueries({ queryKey: taskMoveQueryKeys.moves() });
 }
 
 /** A task loss can affect every account in a catalogue, including reads

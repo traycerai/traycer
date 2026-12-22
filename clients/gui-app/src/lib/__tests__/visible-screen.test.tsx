@@ -51,6 +51,7 @@ const TILE_KINDS: ReadonlyArray<readonly [TileKindId, string]> = [
   ["simulator", "simulator"],
   ["comm-graph", "graph"],
   ["blank", "task"],
+  ["dashboard", "other"],
   ["deleted-artifacts", "other"],
 ];
 

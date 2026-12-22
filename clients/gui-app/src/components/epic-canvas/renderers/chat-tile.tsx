@@ -9,9 +9,11 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import {
   ChatReadOnlyReasonContext,
-  closedInputFromAccessVerdict,
+  closedInputForTask,
   type ChatReadOnlyReason,
 } from "./chat-read-only-reason-context";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -703,6 +705,7 @@ function personWriteRefusalNotice(
   reason: ChatReadOnlyReason | null,
   chatKind: ChatTitleKind,
 ): string | null {
+  if (reason === "task-moving") return TASK_MOVING_MESSAGE;
   if (verdict.kind === "allowed") return null;
   if (verdict.kind === "pending")
     return "Checking access. Try again in a moment.";
@@ -2618,15 +2621,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     () => ({ hostId: props.ownerHostId ?? null, userId: ownerUserId }),
     [ownerUserId, props.ownerHostId],
   );
-  useMarkCourierChatSeen({
-    chatId: view.node.id,
-    visible: view.surfaceVisible,
-    snapshotLoaded: view.snapshotLoaded,
-    failed: view.fatalClose !== null,
-    isLiveSession: props.isLiveSession,
-    messages: view.messages,
-    transcriptWindow: view.transcriptWindow,
-  });
   // Viewport → hydration bridge: `ChatMessages` computes which ordinals the
   // reader is looking at; the session store turns that into range requests.
   // Keyed on the handle so a reconnected store keeps receiving reports.
@@ -3739,9 +3733,35 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     <CourierReactionsContext value={view.reactions}>
       <ChatSurfaceAttentionContext value={surfaceAttention}>
         {tile}
+        <ChatReadReceipt
+          chatId={view.node.id}
+          visible={view.surfaceVisible}
+          snapshotLoaded={view.snapshotLoaded}
+          failed={view.fatalClose !== null}
+          isLiveSession={props.isLiveSession}
+          messages={view.messages}
+          transcriptWindow={view.transcriptWindow}
+        />
       </ChatSurfaceAttentionContext>
     </CourierReactionsContext>
   );
+}
+
+interface ChatReadReceiptProps {
+  readonly chatId: string;
+  readonly visible: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly failed: boolean;
+  readonly isLiveSession: boolean;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly transcriptWindow: TranscriptWindow | null;
+}
+
+// Keep presence changes local to the receipt. The transcript can install a
+// history hold in layout before the receipt rechecks focus in its effect.
+function ChatReadReceipt(props: ChatReadReceiptProps) {
+  useMarkCourierChatSeen(props);
+  return null;
 }
 
 function useRestoredComposerForTile(input: {
@@ -4437,13 +4457,15 @@ function useChatTileSessionViewModel(
     handle.store,
     connectionChatAccessVerdict,
   );
+  // A moving task is read-only: the same closed input, with its own reason.
+  const taskMoving = useTaskMoveFreeze(currentEpicId) !== null;
   const closedInput = useMemo(
     () =>
-      closedInputFromAccessVerdict(accessVerdict, {
+      closedInputForTask(taskMoving, accessVerdict, {
         hostId: chatHostId,
         onLaneHost: chatHostId === laneHostId,
       }),
-    [accessVerdict, chatHostId, laneHostId],
+    [accessVerdict, chatHostId, laneHostId, taskMoving],
   );
   const readOnlyReason = closedInput.reason;
   const inputClosed = closedInput.closed;
@@ -4451,18 +4473,19 @@ function useChatTileSessionViewModel(
     const verdictNow = effectiveChatAccessVerdict(handle.store.getState());
     return {
       verdict: verdictNow,
-      decision: closedInputFromAccessVerdict(verdictNow, {
+      decision: closedInputForTask(taskMoving, verdictNow, {
         hostId: chatHostId,
         onLaneHost:
           openEpic !== null &&
           chatHostId === getEpicSessionHandleHostId(openEpic),
       }),
     };
-  }, [chatHostId, handle, openEpic]);
+  }, [chatHostId, handle, openEpic, taskMoving]);
   const personWriteBlockedNow = useCallback(
     (): boolean =>
+      taskMoving ||
       effectiveChatAccessVerdict(handle.store.getState()).kind !== "allowed",
-    [handle],
+    [handle, taskMoving],
   );
   const personWriteRefusal = useCallback((): string | null => {
     const current = closedInputNow();

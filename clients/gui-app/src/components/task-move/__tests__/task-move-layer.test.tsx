@@ -1,0 +1,374 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+import {
+  baseMove,
+  MOVE_ID,
+  surroundingsOf,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
+import type {
+  ChatMoveHostLineage,
+  MovedChatOwners,
+  MovedChatRecordPlacement,
+} from "@/hooks/task-move/use-task-move-progress";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  chatMoveSwapKey,
+  taskMoveInstanceKey,
+  useTaskMoveDialogStore,
+} from "@/stores/task-move/task-move-dialog-store";
+import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+
+const harness = vi.hoisted(() => ({
+  move: null as TaskMove | null,
+  parked: false,
+  toast: vi.fn(),
+  surroundingsSessionActive: [] as boolean[],
+  placements: new Map<string, MovedChatRecordPlacement>(),
+  hostLineage: new Map<string, ChatMoveHostLineage>(),
+  placementsCalls: [] as Array<{
+    readonly enabled: boolean;
+    readonly owners: MovedChatOwners;
+  }>,
+}));
+vi.mock("sonner", () => ({
+  toast: Object.assign(harness.toast, { error: vi.fn() }),
+}));
+vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epics/epic-parking")>()),
+  useEpicParked: () => harness.parked,
+}));
+vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/task-move/use-task-move-progress")
+  >()),
+  useTaskMove: () => harness.move,
+  useTaskMoveSurroundings: (
+    _epicId: string,
+    _move: TaskMove | null,
+    _started: unknown,
+    sessionActive: boolean,
+  ) => {
+    harness.surroundingsSessionActive.push(sessionActive);
+    return surroundingsOf({});
+  },
+  useMovedChatPlacements: (
+    _taskId: string,
+    enabled: boolean,
+    owners: MovedChatOwners,
+  ) => {
+    harness.placementsCalls.push({ enabled, owners });
+    return enabled
+      ? {
+          placements: harness.placements,
+          hostLineage: harness.hostLineage,
+          recordsLoaded: true,
+        }
+      : {
+          placements: new Map(),
+          hostLineage: new Map(),
+          recordsLoaded: false,
+        };
+  },
+}));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => "user-me",
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => ({
+    auth: {
+      taskMove: () =>
+        Promise.resolve({ kind: "move", move: null, startsAllowed: true }),
+    },
+  }),
+}));
+vi.mock("@/hooks/home-focus/use-focus-stop-agent-mutation", () => ({
+  useFocusStopAgent: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+const { TaskMoveControllerHost, TaskMoveHiddenBar, TaskMoveLayer } =
+  await import("../task-move-moving");
+
+function tree(queryClient: QueryClient, showSurface: boolean): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <button type="button">Outside</button>
+      <div data-epic-shell-root="true" />
+      <TaskMoveControllerHost />
+      <TaskMoveHiddenBar epicId="task-1" />
+      {showSurface ? <TaskMoveLayer epicId="task-1" active /> : null}
+    </QueryClientProvider>
+  );
+}
+function moveIn(
+  state: TaskMove["state"],
+  endReason: TaskMove["endReason"],
+): TaskMove {
+  return baseMove({
+    state,
+    endReason,
+    chats: [
+      {
+        chatId: "chat-1",
+        state: state === "done" ? "rekeyed" : "pending",
+        sourceHostId: "host-laptop",
+      },
+    ],
+  });
+}
+function startedHere(): void {
+  useTaskMoveDialogStore
+    .getState()
+    .showStarted({ taskId: "task-1", moveId: MOVE_ID, teamName: "Acme" });
+}
+
+beforeEach(() => {
+  vi.useRealTimers();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useEpicCanvasStore.getState().openEpicTab("task-1", "Task 1");
+  useTaskMoveDialogStore.setState(
+    useTaskMoveDialogStore.getInitialState(),
+    true,
+  );
+  startedHere();
+  harness.move = null;
+  harness.parked = false;
+  harness.toast.mockReset();
+  harness.surroundingsSessionActive = [];
+  harness.placements = new Map();
+  harness.hostLineage = new Map();
+  harness.placementsCalls = [];
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTaskMoveDialogStore.getState().reset();
+  const setup = useTaskMoveSetupStore.getState();
+  useTaskMoveSetupStore.setState({
+    ...setup,
+    records: new Map(),
+    dismissedKeys: new Set(),
+  });
+});
+
+describe("task move progress layer", () => {
+  it("debounces the moving dialog, so a fast completed move never flashes it", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    harness.move = moveIn("done", "moved");
+    view.rerender(tree(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.toast).toHaveBeenCalledTimes(1);
+    expect(harness.toast).toHaveBeenCalledWith("Moved to Acme");
+  });
+
+  it("shows the moving dialog after the debounce for a slow move", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    render(tree(new QueryClient(), true));
+    await act(() => vi.advanceTimersByTimeAsync(249));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(
+      screen.getByRole("dialog", { name: "Moving to Acme…" }),
+    ).toBeTruthy();
+  });
+
+  it("shows the hidden bar only after Hide, hands focus to Show, and removes the bar on Show", async () => {
+    vi.useFakeTimers();
+    harness.move = moveIn("preparing", null);
+    const view = render(tree(new QueryClient(), true));
+    screen.getByRole("button", { name: "Outside" }).focus();
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    const hide = screen.getByRole("button", { name: "Hide" });
+    hide.focus();
+    fireEvent.click(hide);
+    expect(screen.getByTestId("task-move-hidden-bar")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Show" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    expect(screen.queryByTestId("task-move-hidden-bar")).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    view.unmount();
+  });
+
+  it("preserves frozenTasks and completion handling across surface eviction and parking without reading parked sessions", () => {
+    useTaskMoveSetupStore.getState().saveRecord({
+      userId: "user-me",
+      taskId: "task-1",
+      moveId: MOVE_ID,
+      destinationKind: "team",
+      destinationEnvironmentId: "env-acme",
+      destinationLabel: "Acme",
+      targetHostId: "host-box",
+      targetHostLabel: "Build box",
+      targetIsSandbox: true,
+      snapshot: { movingBots: [], secrets: [], mcpServers: [] },
+    });
+    harness.move = moveIn("preparing", null);
+    harness.parked = true;
+    const client = new QueryClient();
+    const view = render(tree(client, true));
+    expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
+      true,
+    );
+
+    // Simulate TopLevelTabHost 5-surface LRU evicting the epic's surface while tab stays open.
+    harness.surroundingsSessionActive = [];
+    harness.placementsCalls = [];
+    view.rerender(tree(client, false));
+    expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
+      true,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(new Set(harness.surroundingsSessionActive)).toEqual(
+      new Set([false]),
+    );
+    expect(harness.placementsCalls.length).toBeGreaterThan(0);
+    expect(
+      harness.placementsCalls.every(
+        (call) =>
+          !call.enabled &&
+          call.owners.taskFromOwner === "user-me" &&
+          call.owners.destinationOwner === "env-acme",
+      ),
+    ).toBe(true);
+
+    // Completion / cancellation still runs cleanly while evicted and parked.
+    harness.move = moveIn("cancelled", "cancelled");
+    view.rerender(tree(client, false));
+    expect(useTaskMoveDialogStore.getState().frozenTasks.has("task-1")).toBe(
+      false,
+    );
+    expect(
+      useTaskMoveSetupStore
+        .getState()
+        .records.has(`user-me\ntask-1\n${MOVE_ID}`),
+    ).toBe(false);
+    expect(harness.toast).toHaveBeenCalledTimes(1);
+  });
+
+  it("keys hidden moves and end notices by task and move", () => {
+    const store = useTaskMoveDialogStore.getState();
+    store.setMoveHidden("task-1", MOVE_ID, true);
+    store.setMoveHidden("task-2", MOVE_ID, false);
+    store.setMoveEnd("task-1", MOVE_ID, "told");
+    store.setMoveEnd("task-2", MOVE_ID, "watched");
+    expect(useTaskMoveDialogStore.getState().hiddenMoveIds).toEqual(
+      new Set([taskMoveInstanceKey("task-1", MOVE_ID)]),
+    );
+    expect(useTaskMoveDialogStore.getState().moveEnds).toEqual(
+      new Map([
+        [taskMoveInstanceKey("task-1", MOVE_ID), "told"],
+        [taskMoveInstanceKey("task-2", MOVE_ID), "watched"],
+      ]),
+    );
+  });
+
+  it("keeps third-owner tabs untouched when a cloud-copy move completes while parked, while swapping tagged fromOwner and pre-park lineage tabs", () => {
+    const [tabId] = useEpicCanvasStore.getState().openTabOrder;
+    expect(tabId).toBeTruthy();
+    const open = (
+      instanceId: string,
+      hostId: string,
+      ownerUserId: string | undefined,
+    ) => {
+      useEpicCanvasStore.getState().openTileInTab(tabId, {
+        id: "chat-1",
+        instanceId,
+        type: "chat",
+        name: "Chat 1",
+        hostId,
+        ...(ownerUserId === undefined ? {} : { ownerUserId }),
+      });
+    };
+    const tiles = () => {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("expected canvas");
+      return collectPanes(canvas.root).flatMap((pane) =>
+        pane.tabInstanceIds.map((instanceId) => {
+          const tile = canvas.tilesByInstanceId[instanceId];
+          return tile?.type === "chat"
+            ? `${tile.id}@${tile.hostId}#${tile.ownerUserId ?? "none"}`
+            : "other";
+        }),
+      );
+    };
+
+    // Open observed foreign, unseen untagged third-owner, tagged third-owner, tagged fromOwner, and pre-park lineage tabs.
+    open("stay-untagged", "host-staying", undefined);
+    open("stay-unseen", "host-unseen-staying", undefined);
+    open("stay-tagged", "host-staying-2", "user-staying");
+    open("moved-tagged", "host-a0", "user-me");
+    open("moved-prepark", "host-pre", undefined);
+
+    // Observe lineage while preparing (unparked), then park BEFORE done arrives.
+    harness.hostLineage = new Map([
+      [
+        "chat-1",
+        {
+          lineageHostIds: new Set(["host-pre"]),
+          foreignHostIds: new Set(["host-staying"]),
+        },
+      ],
+    ]);
+    harness.move = baseMove({
+      state: "preparing",
+      endReason: null,
+      targetHostId: "host-box",
+      chats: [{ chatId: "chat-1", state: "pending", sourceHostId: null }],
+    });
+    const client = new QueryClient();
+    const view = render(tree(client, false));
+    expect(
+      useTaskMoveDialogStore
+        .getState()
+        .chatMoveSwaps.get(chatMoveSwapKey("task-1", MOVE_ID, "chat-1")),
+    ).toMatchObject({
+      lineageHostIds: new Set(["host-pre"]),
+      foreignHostIds: new Set(["host-staying"]),
+    });
+
+    // Park before done arrives with sourceHostId: null.
+    harness.parked = true;
+    harness.move = baseMove({
+      state: "done",
+      endReason: "moved",
+      targetHostId: "host-box",
+      chats: [
+        {
+          chatId: "chat-1",
+          state: "rekeyed",
+          sourceHostId: null,
+          ownerEpoch: 2,
+        },
+      ],
+    });
+    view.rerender(tree(client, false));
+
+    expect(tiles()).toEqual([
+      "chat-1@host-staying#none",
+      "chat-1@host-unseen-staying#none",
+      "chat-1@host-staying-2#user-staying",
+      "chat-1@host-box#env-acme",
+    ]);
+    view.unmount();
+  });
+});

@@ -19,8 +19,10 @@ import {
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 import {
   BrowserSessionsContext,
+  BrowserSessionsCoordinatorKeyContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import * as coordinator from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   sessionInfo,
@@ -30,6 +32,11 @@ import {
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
+}));
+
+vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
+  useCoarsePointer: () => true,
+  isCoarsePointer: () => true,
 }));
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
@@ -63,12 +70,16 @@ interface ListState {
   readonly fitOwnerId: string | null;
   readonly revision: number;
   readonly agentActing: boolean;
+  readonly nativeShape?: boolean;
   readonly streamLive: boolean;
+  readonly loading?: boolean;
+  readonly coordinatorKey?: string;
   readonly connectionGeneration: number;
 }
 
 interface SentReport {
   readonly claim: boolean;
+  readonly geometry: { readonly width: number; readonly height: number };
   readonly viewerId: string;
 }
 
@@ -88,7 +99,7 @@ function sessionsFor(
 ): BrowserSessionsState {
   return {
     ...peekSessions(PEEK_NODE, null),
-    supportsNativeBrowserShape: list.agentActing,
+    supportsNativeBrowserShape: list.nativeShape ?? list.agentActing,
     lifecycle: list.streamLive ? "live" : "connecting",
     connectionGeneration: list.connectionGeneration,
     viewports: {
@@ -113,6 +124,7 @@ function sessionsFor(
           tabInfo({
             tabId: PEEK_NODE.tabId,
             boundWindowId: null,
+            status: list.loading ? "navigating" : "ready",
             agentDriven: list.agentActing,
           }),
         ],
@@ -127,19 +139,25 @@ function tile(
   shown: { readonly visible: boolean; readonly focused: boolean },
 ): React.JSX.Element {
   return (
-    <BrowserSessionsContext.Provider value={sessionsFor(list, reportViewport)}>
-      <PaneSurfaceActivityContext.Provider value={shown}>
-        <BrowserPeekTile
-          scope={{ kind: "epic", epicId: "epic-1" }}
-          visible={shown.visible}
-          onConvertToPip={() => {}}
-          onRequestNewTab={null}
-          onRequestCloseTab={null}
-          node={PEEK_NODE}
-          completeMeans="ended"
-        />
-      </PaneSurfaceActivityContext.Provider>
-    </BrowserSessionsContext.Provider>
+    <BrowserSessionsCoordinatorKeyContext.Provider
+      value={list.coordinatorKey ?? null}
+    >
+      <BrowserSessionsContext.Provider
+        value={sessionsFor(list, reportViewport)}
+      >
+        <PaneSurfaceActivityContext.Provider value={shown}>
+          <BrowserPeekTile
+            scope={{ kind: "epic", epicId: "epic-1" }}
+            visible={shown.visible}
+            onConvertToPip={() => {}}
+            onRequestNewTab={null}
+            onRequestCloseTab={null}
+            node={PEEK_NODE}
+            completeMeans="ended"
+          />
+        </PaneSurfaceActivityContext.Provider>
+      </BrowserSessionsContext.Provider>
+    </BrowserSessionsCoordinatorKeyContext.Provider>
   );
 }
 
@@ -163,6 +181,19 @@ function emitLayout(
 
 /** A JPEG frame of the layout in force, presented once its image loads. */
 function presentFrame(stream: FakeStreamSession, sequence: number): void {
+  queueFrame(stream, sequence);
+  fireEvent.load(screen.getByAltText<HTMLImageElement>("Browser screencast"));
+}
+
+function queueFrame(stream: FakeStreamSession, sequence: number): void {
+  queueSizedFrame(stream, sequence, PHONE);
+}
+
+function queueSizedFrame(
+  stream: FakeStreamSession,
+  sequence: number,
+  layout: { width: number; height: number },
+): void {
   act(() => {
     stream.emit(
       {
@@ -172,8 +203,8 @@ function presentFrame(stream: FakeStreamSession, sequence: number): void {
         metadata: {
           offsetTop: 0,
           pageScaleFactor: 1,
-          deviceWidth: PHONE.width,
-          deviceHeight: PHONE.height,
+          deviceWidth: layout.width,
+          deviceHeight: layout.height,
           scrollOffsetX: 0,
           scrollOffsetY: 0,
           timestamp: sequence,
@@ -182,7 +213,6 @@ function presentFrame(stream: FakeStreamSession, sequence: number): void {
       new Uint8Array([sequence, 2, 3]),
     );
   });
-  fireEvent.load(screen.getByAltText<HTMLImageElement>("Browser screencast"));
 }
 
 function started(
@@ -211,7 +241,21 @@ function pictureShown(): boolean {
   return screen.queryByAltText("Browser screencast") !== null;
 }
 
+function touchEventInit(buttons: number): Record<string, unknown> {
+  return {
+    pointerId: 3,
+    isPrimary: true,
+    pointerType: "touch",
+    clientX: PHONE.width / 2,
+    clientY: PHONE.height / 2,
+    button: 0,
+    buttons,
+    detail: 0,
+  };
+}
+
 interface OpenTile {
+  readonly reports: readonly SentReport[];
   readonly stream: FakeStreamSession;
   readonly viewerId: string;
   readonly show: (
@@ -228,16 +272,24 @@ function openOn(
   list: ListState,
   picture: { readonly width: number; readonly height: number },
 ): OpenTile {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
-    PHONE.width,
+  return openInPane(list, picture, PHONE);
+}
+
+function openInPane(
+  list: ListState,
+  picture: { readonly width: number; readonly height: number },
+  pane: { width: number; height: number },
+): OpenTile {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+    () => pane.width,
   );
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
-    PHONE.height,
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+    () => pane.height,
   );
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const reports: SentReport[] = [];
   const reportViewport: BrowserSessionsState["reportViewport"] = (report) => {
-    reports.push({ claim: report.claim, viewerId: report.viewerId });
+    reports.push(report);
   };
   const view = renderPeekTile(
     tile(list, reportViewport, { visible: true, focused: true }),
@@ -251,6 +303,7 @@ function openOn(
   expect(pictureShown()).toBe(true);
   return {
     stream,
+    reports,
     viewerId: claim.viewerId,
     show: (list, shown) => {
       view.rerender(tile(list, reportViewport, shown));
@@ -281,6 +334,306 @@ describe("BrowserPeekTile opening on the phone's size", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  describe("an opening with no confirmed layout", () => {
+    const initial = { ...FIRST_LIST, applied: null, fitOwnerId: null };
+    const visible = { visible: true, focused: true };
+    const retry = () => screen.queryByRole("button", { name: "Retry Fit" });
+    const wait = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function rotatingPhone() {
+      const observers = new Set<() => void>();
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private readonly notify: () => void) {}
+          observe(element: Element) {
+            if (element.hasAttribute("data-browser-viewport-area"))
+              observers.add(this.notify);
+          }
+          unobserve() {
+            observers.delete(this.notify);
+          }
+          disconnect() {
+            observers.delete(this.notify);
+          }
+        },
+      );
+      const pane = { width: 390, height: 800 };
+      const start = { ...initial, nativeShape: true };
+      const opened = openInPane(start, FIRST_LAYOUT, pane);
+      const held = { ...start, fitOwnerId: opened.viewerId, revision: 7 };
+      opened.show(held, visible);
+      wait(5000);
+      const button = screen.getByRole("button", { name: "Retry Fit" });
+      const resize = () => {
+        for (const callback of observers) callback();
+      };
+      const rotate = () => window.dispatchEvent(new Event("orientationchange"));
+      return { ...opened, held, button, pane, resize, rotate };
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each(["before React commits", "after 120 ms"] as const)(
+      "blocks keyboard retry %s during rotation and uses the final settled phone size",
+      (when) => {
+        const { stream, show, reports, held, button, pane, resize, rotate } =
+          rotatingPhone();
+        const page = screen.getByRole("button", {
+          name: "Browser screencast controls",
+        });
+        const press = () => button.click();
+        act(() => {
+          button.focus();
+          pane.width = 800;
+          rotate();
+          if (when === "before React commits") press();
+        });
+        wait(120);
+        if (when === "after 120 ms") act(press);
+        expect(reports).toMatchObject([
+          { claim: true, geometry: { width: 390, height: 800, touch: true } },
+        ]);
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        fireEvent.pointerDown(page, touchEventInit(1));
+        act(() => {
+          pane.height = 390;
+          resize();
+        });
+        wait(349);
+        expect(reports).toHaveLength(1);
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        wait(1);
+        const landscape = { width: 800, height: 390, touch: true };
+        expect(reports.slice(1)).toMatchObject([
+          { claim: false, geometry: landscape },
+        ]);
+        expect(button.getAttribute("aria-disabled")).toBe("false");
+        act(press);
+        expect(reports.slice(2)).toMatchObject([
+          { claim: true, geometry: landscape },
+        ]);
+        expect(loaderUp()).toBe(true);
+        show({ ...held, applied: pane, revision: 12 }, visible);
+        emitLayout(stream, 2, pane);
+        queueSizedFrame(stream, 2, pane);
+        expect(loaderUp()).toBe(true);
+        fireEvent.load(screen.getByAltText("Browser screencast"));
+        expect(loaderUp()).toBe(false);
+        fireEvent.pointerUp(page, touchEventInit(0));
+        expect(
+          stream.sentFrames.filter(
+            (frame) => frame.kind === "pointer" || frame.kind === "arm",
+          ),
+        ).toEqual([]);
+      },
+    );
+
+    it("keeps the rotation deadline through a Fit owner echo", () => {
+      const pane = { width: 390, height: 800 };
+      const start = { ...initial, nativeShape: true };
+      const { show, reports, viewerId } = openInPane(start, FIRST_LAYOUT, pane);
+      pane.width = 800;
+      pane.height = 390;
+      act(() => {
+        window.dispatchEvent(new Event("orientationchange"));
+      });
+      wait(120);
+      show({ ...start, fitOwnerId: viewerId, revision: 7 }, visible);
+      wait(229);
+      expect(reports).toHaveLength(1);
+      wait(1);
+      const landscape = { width: 800, height: 390, touch: true };
+      expect(reports.slice(1)).toMatchObject([
+        { claim: false, geometry: landscape },
+      ]);
+      wait(5000);
+      fireEvent.click(screen.getByRole("button", { name: "Retry Fit" }));
+      expect(reports.slice(2)).toMatchObject([
+        { claim: true, geometry: landscape },
+      ]);
+    });
+
+    it("uses the last reported shape when resize beats orientation and retires retry on ownership loss", () => {
+      const { pane, button, resize, rotate, reports, held, show } =
+        rotatingPhone();
+      pane.width = 800;
+      act(resize);
+      fireEvent.click(button);
+      expect(reports.slice(1)).toMatchObject([
+        { claim: true, geometry: { width: 390, height: 800, touch: true } },
+      ]);
+      act(() => {
+        rotate();
+      });
+      wait(120);
+      pane.height = 390;
+      act(resize);
+      show({ ...held, fitOwnerId: "another", revision: 8 }, visible);
+      wait(5000);
+      expect(retry()).toBeNull();
+      expect(reports.filter((r) => r.claim)).toHaveLength(2);
+    });
+
+    it("offers a throttled retry after a failed write and waits for its confirmed picture", () => {
+      const { stream, viewerId, reports, show } = openOn(initial, FIRST_LAYOUT);
+      const claims = () => reports.filter((report) => report.claim);
+      const page = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+      const held = { ...initial, fitOwnerId: viewerId, revision: 7 };
+      show(held, visible);
+      fireEvent.pointerDown(page, touchEventInit(1));
+      wait(3000);
+      // A failed write can publish null again at an unrelated revision.
+      show({ ...held, revision: 42 }, visible);
+      show({ ...held, revision: 42 }, visible);
+      wait(1999);
+      expect(retry()).toBeNull();
+      expect(loaderUp()).toBe(true);
+      wait(1);
+      expect(claims()).toHaveLength(1);
+      const button = screen.getByRole("button", { name: "Retry Fit" });
+      expect(page.contains(button)).toBe(false);
+      expect(page.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.pointerDown(button, { ...touchEventInit(1), pointerId: 8 });
+      fireEvent.pointerUp(button, { ...touchEventInit(0), pointerId: 8 });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(claims()).toHaveLength(2);
+      expect(claims()[1]).toMatchObject({ viewerId, geometry: PHONE });
+      expect(loaderUp()).toBe(true);
+      wait(5000);
+      expect(claims()).toHaveLength(2);
+      const again = screen.getByRole("button", { name: "Retry Fit" });
+      act(() => again.focus());
+      expect(document.activeElement).toBe(again);
+      fireEvent.click(again, { detail: 0 });
+      expect(claims()).toHaveLength(3);
+      show({ ...held, applied: PHONE, revision: 51 }, visible);
+      expect(retry()).toBeNull();
+      emitLayout(stream, 2, PHONE);
+      queueFrame(stream, 2);
+      expect(loaderUp()).toBe(true);
+      fireEvent.load(screen.getByAltText("Browser screencast"));
+      expect(loaderUp()).toBe(false);
+      fireEvent.pointerUp(page, touchEventInit(0));
+      expect(
+        stream.sentFrames.filter(
+          (frame) => frame.kind === "pointer" || frame.kind === "arm",
+        ),
+      ).toEqual([]);
+    });
+
+    it("can retry without a new holder echo, but an ordinary delayed layout needs no retry", () => {
+      const { viewerId: owner } = openOn(initial, FIRST_LAYOUT);
+      cleanup();
+      const { stream, viewerId, show, reports } = openOn(
+        { ...initial, fitOwnerId: owner },
+        FIRST_LAYOUT,
+      );
+      expect(viewerId).toBe(owner);
+      wait(5000);
+      expect(retry()).not.toBeNull();
+      show(
+        { ...initial, fitOwnerId: owner, applied: PHONE, revision: 23 },
+        visible,
+      );
+      expect(retry()).toBeNull();
+      expect(loaderUp()).toBe(true);
+      emitLayout(stream, 2, PHONE);
+      presentFrame(stream, 2);
+      expect(loaderUp()).toBe(false);
+      expect(reports.filter((report) => report.claim)).toHaveLength(1);
+    });
+
+    it.each([
+      ["another holder", { fitOwnerId: "another" }],
+      ["a new connection", { connectionGeneration: 2 }],
+      ["an inactive list", { streamLive: false }],
+      ["an agent acting", { agentActing: true }],
+      ["a desktop guest", { runtime: "electron" }],
+      ["a tab that is not ready", { loading: true }],
+    ] as const)("withdraws a pending retry for %s", (_why, change) => {
+      const { show, viewerId, reports } = openOn(initial, FIRST_LAYOUT);
+      const held = { ...initial, fitOwnerId: viewerId, revision: 8 };
+      show(held, visible);
+      wait(4999);
+      show({ ...held, ...change }, visible);
+      wait(5001);
+      expect(retry()).toBeNull();
+      expect(reports.filter((report) => report.claim)).toHaveLength(1);
+    });
+
+    it("does not take Fit from another holder while waiting for the first echo", () => {
+      const { viewerId, show, reports } = openOn(
+        { ...initial, fitOwnerId: "another" },
+        FIRST_LAYOUT,
+      );
+      wait(6000);
+      expect(retry()).toBeNull();
+      expect(loaderUp()).toBe(true);
+      // The inventory can batch the holder echo and a successful write.
+      show(
+        {
+          ...initial,
+          fitOwnerId: viewerId,
+          applied: FIRST_LAYOUT,
+          revision: 42,
+        },
+        visible,
+      );
+      expect(loaderUp()).toBe(false);
+      expect(reports.filter((report) => report.claim)).toHaveLength(1);
+    });
+
+    it.each([
+      ["the connection changes", { connectionGeneration: 2 }],
+      ["another viewer takes the tab", { fitOwnerId: "other" }],
+      ["an agent starts driving", { agentActing: true }],
+      ["the size is confirmed", { applied: PHONE }],
+    ] as const)(
+      "rechecks the latest inventory if %s before React repaints",
+      (_why, change) => {
+        const start = { ...initial, coordinatorKey: "opening-claim" };
+        const { viewerId, show, reports } = openOn(start, FIRST_LAYOUT);
+        const held = { ...start, fitOwnerId: viewerId, revision: 9 };
+        show(held, visible);
+        wait(5000);
+        const button = screen.getByRole("button", { name: "Retry Fit" });
+        const latest = sessionsFor({ ...held, ...change }, vi.fn());
+        vi.spyOn(
+          coordinator,
+          "browserSessionsCoordinatorState",
+        ).mockReturnValue(latest);
+        fireEvent.click(button);
+        expect(reports.filter((report) => report.claim)).toHaveLength(1);
+        expect(latest.reportViewport).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps a hidden tile from retrying", () => {
+      const { show, viewerId } = openOn(initial, FIRST_LAYOUT);
+      const held = { ...initial, fitOwnerId: viewerId, revision: 8 };
+      show(held, visible);
+      wait(5000);
+      expect(retry()).not.toBeNull();
+      show(held, { visible: false, focused: false });
+      expect(retry()).toBeNull();
+    });
   });
 
   it("keeps the loader over the old layout's picture until the layout applied for this viewer is up, then never again", () => {
@@ -316,6 +669,141 @@ describe("BrowserPeekTile opening on the phone's size", () => {
     expect(loaderUp()).toBe(false);
     expect(pictureShown()).toBe(true);
   });
+
+  it("keeps accessible Connecting through Fit claim loss and layout ACK until its JPEG paints", () => {
+    const { stream, show } = openOnTheOldLayout();
+
+    emitLayout(stream, 2, PHONE);
+    show(
+      { ...FIRST_LIST, fitOwnerId: "second-computer" },
+      { visible: true, focused: true },
+    );
+
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
+    expect(pictureShown()).toBe(true);
+
+    queueFrame(stream, 2);
+
+    expect(stream.sentFrames).toContainEqual(
+      expect.objectContaining({ kind: "ack", sequence: 2 }),
+    );
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
+    expect(pictureShown()).toBe(true);
+
+    fireEvent.load(screen.getByAltText<HTMLImageElement>("Browser screencast"));
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+    expect(pictureShown()).toBe(true);
+  });
+
+  it("keeps the cached preview marked through ACK and a late load from the previous viewport", () => {
+    openOnTheOldLayout();
+    const cached =
+      screen.getByAltText<HTMLImageElement>("Browser screencast").src;
+    cleanup();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    renderPeekTile(
+      tile(FIRST_LIST, () => {}, { visible: true, focused: true }),
+    );
+    const stream = fixtureLiveStream(hookState);
+    const button = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    expect(screen.getByAltText<HTMLImageElement>("").src).toBe(cached);
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
+
+    emitLayout(stream, 1, FIRST_LAYOUT);
+    started(stream, FIRST_LAYOUT);
+    queueFrame(stream, 2);
+    expect(stream.sentFrames).toContainEqual(
+      expect.objectContaining({ kind: "ack", sequence: 2 }),
+    );
+    fireEvent.pointerDown(button, touchEventInit(1));
+    emitLayout(stream, 2, PHONE);
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(loaderUp()).toBe(true);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+
+    presentFrame(stream, 3);
+    expect(loaderUp()).toBe(false);
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    fireEvent.pointerUp(button, touchEventInit(0));
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "arm" || frame.kind === "pointer",
+      ),
+    ).toEqual([]);
+  });
+
+  it.each(["headless", "electron"] as const)(
+    "drops a touch held through Fit readiness on a %s session, then arms and sends only a fresh touch before grant",
+    (runtime) => {
+      const initial = {
+        ...FIRST_LIST,
+        runtime,
+      };
+      const { stream, viewerId, show } = openOn(initial, FIRST_LAYOUT);
+      const button = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+
+      const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
+      vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, PHONE.width, PHONE.height),
+      );
+      const actions = () =>
+        stream.sentFrames.filter(
+          (frame) => frame.kind === "pointer" || frame.kind === "arm",
+        );
+      expect(loaderUp()).toBe(true);
+      fireEvent.pointerDown(button, touchEventInit(1));
+      fireEvent.wheel(button, { deltaY: 10, clientX: 100, clientY: 100 });
+      expect(actions()).toEqual([]);
+
+      show(
+        { ...initial, applied: PHONE, fitOwnerId: viewerId, revision: 2 },
+        { visible: true, focused: true },
+      );
+      emitLayout(stream, 2, PHONE);
+      queueFrame(stream, 2);
+      expect(stream.sentFrames).toContainEqual(
+        expect.objectContaining({ kind: "ack", sequence: 2 }),
+      );
+      expect(loaderUp()).toBe(true);
+      fireEvent.load(image);
+      expect(loaderUp()).toBe(false);
+      fireEvent.pointerUp(button, touchEventInit(0));
+      expect(actions()).toEqual([]);
+
+      fireEvent.pointerDown(button, touchEventInit(1));
+      expect(actions()).toMatchObject([
+        { kind: "arm", armEpoch: 1 },
+        {
+          kind: "pointer",
+          type: "touchStart",
+          castSequence: 2,
+          armEpoch: 1,
+          seq: 0,
+        },
+      ]);
+      fireEvent.pointerUp(button, touchEventInit(0));
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+          null,
+        );
+      });
+      expect(actions()).toMatchObject([
+        { kind: "arm" },
+        { type: "touchStart" },
+        { type: "touchEnd", seq: 1 },
+      ]);
+    },
+  );
 
   it("ends the opening, showing the picture, when the agent acts on the tab", () => {
     const { show } = openOnTheOldLayout();
@@ -362,15 +850,24 @@ describe("BrowserPeekTile opening on the phone's size", () => {
     expect(pictureShown()).toBe(true);
   });
 
-  it("does not open again when the tile is hidden and shown with the window not focused", () => {
+  it("marks a retained picture immediately without reclaiming Fit in an unfocused window", () => {
     const { show } = openOnTheOldLayout();
-
     show(FIRST_LIST, { visible: false, focused: false });
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     show(FIRST_LIST, { visible: true, focused: true });
 
-    expect(loaderUp()).toBe(false);
+    expect(screen.getByRole("status").textContent).toContain("Connecting");
+    expect(screen.getAllByTestId("screencast-connecting")).toHaveLength(1);
     expect(pictureShown()).toBe(true);
+
+    // No new Fit claim, so the first fresh paint at the old size is usable.
+    const stream = fixtureLiveStream(hookState);
+    emitLayout(stream, 1, FIRST_LAYOUT);
+    started(stream, FIRST_LAYOUT);
+    queueFrame(stream, 2);
+    expect(loaderUp()).toBe(true);
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(loaderUp()).toBe(false);
   });
 
   it("ends the opening when the screencast stream is lost", () => {

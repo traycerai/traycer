@@ -2070,6 +2070,22 @@ export function landingConfirmationInProgress(): boolean {
   return confirmingDrafts.size !== 0;
 }
 
+/**
+ * Places the task of a draft whose delivery `place` records. The sweep that
+ * delivery starts leaves this draft, and its tab, to `place`.
+ */
+export function placeConfirmedLandingDraft(
+  draftId: string,
+  place: () => void,
+): void {
+  confirmingDrafts.add(draftId);
+  try {
+    place();
+  } finally {
+    confirmingDrafts.delete(draftId);
+  }
+}
+
 /** The confirmation is for this row, its runtime and its ownership epoch. */
 function confirmationNamesRow(
   row: LandingDraftTab,

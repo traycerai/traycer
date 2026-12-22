@@ -12,7 +12,7 @@ export function portForwardListenPort(forward: ChatPortForward): number {
 export function portForwardEventLabel(kind: PortForwardEventKind): string {
   switch (kind) {
     case "port-taken":
-      return "Port taken";
+      return "Port unavailable";
     case "target-refused":
       return "Nothing listening";
     case "lease-reaped":

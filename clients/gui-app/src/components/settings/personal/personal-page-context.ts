@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { envOverrideVarNameForHarness } from "@traycer/protocol/host/environment/env-override-key";
 import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
 import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -67,6 +68,10 @@ export type PersonalRowNotesTarget =
   | { readonly kind: "variable" }
   | { readonly kind: "env_override"; readonly keyPrefix: string };
 
+function harnessFromKeyPrefix(keyPrefix: string): string {
+  return keyPrefix.endsWith(":") ? keyPrefix.slice(0, -1) : keyPrefix;
+}
+
 /**
  * The notes of the target's rows, keyed by the row's key. Empty outside a
  * Personal page.
@@ -77,10 +82,16 @@ export function usePersonalRowNotes(
   const value = useContext(PersonalPageContext);
   if (value === null) return EMPTY_NOTES;
   const notes = new Map<string, PersonalRowNote>();
-  const prefix = target.kind === "variable" ? "" : target.keyPrefix;
+  const targetHarness =
+    target.kind === "variable" ? null : harnessFromKeyPrefix(target.keyPrefix);
   for (const key of pendingUploadKeys(value.state, target.kind)) {
-    if (key.startsWith(prefix)) {
-      notes.set(key.slice(prefix.length), { kind: "pending" });
+    if (targetHarness === null) {
+      notes.set(key, { kind: "pending" });
+      continue;
+    }
+    const varName = envOverrideVarNameForHarness(key, targetHarness);
+    if (varName !== null) {
+      notes.set(varName, { kind: "pending" });
     }
   }
   return notes.size === 0 ? EMPTY_NOTES : notes;
