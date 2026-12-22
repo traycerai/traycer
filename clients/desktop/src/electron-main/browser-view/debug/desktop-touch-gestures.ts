@@ -1230,6 +1230,10 @@ export class DesktopTouchGestures {
       return;
     }
     const pageScale = await this.port.readPageScale();
+    if (this.opening !== opening || !opening.stillValid()) {
+      if (this.opening === opening) this.opening = null;
+      return;
+    }
     const mapped = mapTouchPointsForDispatch(
       [{ id: 0, x: point.x, y: point.y }],
       null,

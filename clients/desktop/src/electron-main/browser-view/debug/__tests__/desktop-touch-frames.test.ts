@@ -72,6 +72,24 @@ class TouchSceneHarness {
     return () => lease.release();
   }
 
+  /** The page runs `method` at once; its answer waits for `release`. */
+  holdAnswer(method: string): {
+    readonly reached: Promise<void>;
+    readonly release: () => void;
+  } {
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    this.webContents.debugger.sendCommand = async (sent, params, sessionId) => {
+      const answer = await this.handleSendCommand(sent, params, sessionId);
+      if (sent === method) {
+        reached.resolve();
+        await released.promise;
+      }
+      return answer;
+    };
+    return { reached: reached.promise, release: released.resolve };
+  }
+
   detachFrame(frameId: string): void {
     const sessionId = this.sessionByFrameId.get(frameId);
     this.documents.delete(frameId);
@@ -356,6 +374,76 @@ function touchCommand(
   };
 }
 
+const FINGER_DOWN = {
+  type: "touchStart",
+  touchPoints: [{ id: 1, x: 50, y: 50 }],
+} as const;
+
+/** Frames whose every touch lands in one out-of-process iframe. */
+function framesOverOneOopif() {
+  const sent: RecordedCommand[] = [];
+  const page = {
+    live: true,
+    answerTouchSwitch: (_enabled: boolean): Promise<unknown> =>
+      Promise.resolve({}),
+  };
+  const frames = new DesktopTouchFrames({
+    send: async (method, params, sessionId) => {
+      sent.push({ method, params, sessionId });
+      if (method === "Page.getLayoutMetrics") {
+        return {
+          cssVisualViewport: {
+            pageX: 0,
+            pageY: 0,
+            offsetX: 0,
+            offsetY: 0,
+            scale: 1,
+          },
+        };
+      }
+      if (method === "DOM.getNodeForLocation") {
+        return { backendNodeId: 20, frameId: "root" };
+      }
+      if (method === "DOM.describeNode") {
+        return { node: { frameId: "oopif-1" } };
+      }
+      if (method === "DOM.getBoxModel") {
+        return {
+          model: {
+            border: [0, 0, 200, 0, 200, 200, 0, 200],
+            content: [0, 0, 200, 0, 200, 200, 0, 200],
+            width: 200,
+            height: 200,
+          },
+        };
+      }
+      if (method === "Emulation.setTouchEmulationEnabled") {
+        return page.answerTouchSwitch(params["enabled"] === true);
+      }
+      return {};
+    },
+    frameSession: async () => ({
+      sessionId: "oopif-session-1",
+      isLive: () => page.live,
+    }),
+  });
+  return { frames, sent, page };
+}
+
+/** Each touch switch sent to a child session, in order. */
+function childTouchSwitches(commands: readonly RecordedCommand[]) {
+  return commands
+    .filter(
+      (cmd) =>
+        cmd.method === "Emulation.setTouchEmulationEnabled" &&
+        cmd.sessionId !== undefined,
+    )
+    .map((cmd) => ({
+      sessionId: cmd.sessionId,
+      enabled: cmd.params["enabled"],
+    }));
+}
+
 describe("DesktopTouchFrames", () => {
   it("pins 0 -> 1 to root or OOPIF via hit-test + box model, reuses pinned OOPIF across 2nd-5th contacts without hopping, and resolves fresh after -> 0", async () => {
     const sent: RecordedCommand[] = [];
@@ -615,45 +703,7 @@ describe("DesktopTouchFrames", () => {
   });
 
   it("cancels an active live OOPIF touch on its child session, and skips root fallback when already detached", async () => {
-    const dispatched: RecordedCommand[] = [];
-    let live = true;
-    const frames = new DesktopTouchFrames({
-      send: async (method, params, sessionId) => {
-        dispatched.push({ method, params, sessionId });
-        if (method === "Page.getLayoutMetrics") {
-          return {
-            cssVisualViewport: {
-              pageX: 0,
-              pageY: 0,
-              offsetX: 0,
-              offsetY: 0,
-              scale: 1,
-            },
-          };
-        }
-        if (method === "DOM.getNodeForLocation") {
-          return { backendNodeId: 20, frameId: "root" };
-        }
-        if (method === "DOM.describeNode") {
-          return { node: { frameId: "oopif-1" } };
-        }
-        if (method === "DOM.getBoxModel") {
-          return {
-            model: {
-              border: [0, 0, 200, 0, 200, 200, 0, 200],
-              content: [0, 0, 200, 0, 200, 200, 0, 200],
-              width: 200,
-              height: 200,
-            },
-          };
-        }
-        return {};
-      },
-      frameSession: async () => ({
-        sessionId: "oopif-session-1",
-        isLive: () => live,
-      }),
-    });
+    const { frames, sent: dispatched, page } = framesOverOneOopif();
 
     const p1 = await frames.plan({
       type: "touchStart",
@@ -677,7 +727,7 @@ describe("DesktopTouchFrames", () => {
       touchPoints: [{ id: 2, x: 50, y: 50 }],
     });
     p2.commit();
-    live = false;
+    page.live = false;
     await frames.cancelActiveTouch();
     expect(
       dispatched.filter((cmd) => cmd.method === "Input.dispatchTouchEvent"),
@@ -685,6 +735,150 @@ describe("DesktopTouchFrames", () => {
     expect(frames.hasActiveContacts()).toBe(false);
     expect(frames.pinnedRecipient()).toBeNull();
   });
+
+  it("turns touch off once in an embedded page that got it, even when that is refused, and on again for its next touch", async () => {
+    const { frames, sent, page } = framesOverOneOopif();
+    page.answerTouchSwitch = (enabled) =>
+      enabled
+        ? Promise.resolve({})
+        : Promise.reject(new Error("Session closed"));
+    (await frames.plan(FINGER_DOWN)).commit();
+    await frames.cancelActiveTouch();
+
+    await expect(frames.disableFrameTouchEmulation()).resolves.toBeUndefined();
+    await frames.plan(FINGER_DOWN);
+
+    expect(childTouchSwitches(sent)).toEqual([
+      { sessionId: "oopif-session-1", enabled: true },
+      { sessionId: "oopif-session-1", enabled: false },
+      { sessionId: "oopif-session-1", enabled: true },
+    ]);
+  });
+
+  it("turns touch off in an embedded page that has not answered being switched on", async () => {
+    const { frames, sent, page } = framesOverOneOopif();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<unknown>();
+    page.answerTouchSwitch = (enabled) => {
+      if (!enabled) return Promise.resolve({});
+      asked.resolve();
+      return answer.promise;
+    };
+
+    const planning = frames.plan(FINGER_DOWN);
+    await asked.promise;
+    await frames.disableFrameTouchEmulation();
+    answer.resolve({});
+    await planning;
+
+    expect(childTouchSwitches(sent)).toEqual([
+      { sessionId: "oopif-session-1", enabled: true },
+      { sessionId: "oopif-session-1", enabled: false },
+    ]);
+  });
+
+  it("asks an embedded page for touch again after it refused", async () => {
+    const { frames, sent, page } = framesOverOneOopif();
+    page.answerTouchSwitch = () => Promise.reject(new Error("Not ready"));
+    await expect(frames.plan(FINGER_DOWN)).rejects.toThrow("Not ready");
+    page.answerTouchSwitch = () => Promise.resolve({});
+    await frames.plan(FINGER_DOWN);
+
+    expect(childTouchSwitches(sent)).toEqual([
+      { sessionId: "oopif-session-1", enabled: true },
+      { sessionId: "oopif-session-1", enabled: true },
+    ]);
+  });
+
+  describe.each([
+    {
+      name: "reset",
+      drop: async (frames: DesktopTouchFrames) => frames.reset(),
+    },
+    {
+      name: "cancelActiveTouch",
+      drop: (frames: DesktopTouchFrames) => frames.cancelActiveTouch(),
+    },
+  ])("a plan made before $name", ({ drop }) => {
+    async function staleMove() {
+      const { frames } = framesOverOneOopif();
+      (await frames.plan(FINGER_DOWN)).commit();
+      const move = await frames.plan({
+        type: "touchMove",
+        touchPoints: [{ id: 1, x: 60, y: 60 }],
+      });
+      await drop(frames);
+      return { frames, move };
+    }
+
+    it("does not bring the dropped contacts back when it rolls back", async () => {
+      const { frames, move } = await staleMove();
+      move.rollback();
+      expect(frames.hasActiveContacts()).toBe(false);
+      expect(frames.pinnedRecipient()).toBeNull();
+    });
+
+    it("refuses to commit", async () => {
+      const { frames, move } = await staleMove();
+      expect(() => move.commit()).toThrow(
+        "Touch contacts were reset before dispatch.",
+      );
+      expect(frames.hasActiveContacts()).toBe(false);
+      expect(frames.pinnedRecipient()).toBeNull();
+    });
+  });
+
+  it("turns touch off in an embedded page when the tab is handed back", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+    );
+    await harness.session.resetTouchViewport();
+
+    const sessionId = harness.sessionByFrameId.get("oopif-a");
+    expect(sessionId).toBeTruthy();
+    expect(childTouchSwitches(harness.webContents.debugger.commands)).toEqual([
+      { sessionId, enabled: true },
+      { sessionId, enabled: false },
+    ]);
+    release();
+  });
+
+  it.each([
+    { name: "the viewport is read", method: "Page.getLayoutMetrics" },
+    { name: "the touched frame is looked up", method: "DOM.describeNode" },
+  ])(
+    "refuses a touch and leaves touch off in its embedded page when the tab is handed back while $name",
+    async ({ method }) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      const answer = harness.holdAnswer(method);
+      const touch = harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+      );
+      await answer.reached;
+      await harness.session.resetTouchViewport();
+      answer.release();
+      const result = await touch;
+
+      expect(childTouchSwitches(harness.webContents.debugger.commands)).toEqual(
+        [],
+      );
+      expect(result).toEqual({
+        kind: "cdpDispatchTouchEvent",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: "Touch contacts were reset before dispatch.",
+          code: null,
+        },
+      });
+      release();
+    },
+  );
 
   it("with k = 2.5 phone density, scales root touch coordinates by k = 2.5 while sending frame-local coordinates to OOPIF sessions", async () => {
     const harness = new TouchSceneHarness([

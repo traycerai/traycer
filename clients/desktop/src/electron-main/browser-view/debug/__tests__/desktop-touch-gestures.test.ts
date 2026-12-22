@@ -280,16 +280,23 @@ class TouchGesturesVmHarness {
   }
 
   /** The page runs the first matching evaluation at once; its answer waits for `release`. */
-  holdEvaluationAnswer(expressionPart: string): {
+  holdEvaluationAnswer(expressionPart: string) {
+    return this.holdAnswer(
+      ({ method, params }) =>
+        method === "Runtime.evaluate" &&
+        String(params["expression"]).includes(expressionPart),
+    );
+  }
+
+  /** The first matching command runs at once; its answer waits for `release`. */
+  holdAnswer(matches: (command: RecordedCommand) => boolean): {
     readonly reached: Promise<void>;
     readonly release: () => void;
   } {
     const reached = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
     this.heldAnswer = {
-      matches: ({ method, params }) =>
-        method === "Runtime.evaluate" &&
-        String(params["expression"]).includes(expressionPart),
+      matches,
       reached: reached.resolve,
       released: released.promise,
     };
@@ -1258,6 +1265,49 @@ describe("DesktopTouchGestures", () => {
         harness.input.selectionEnd,
       ]).toEqual([6, 10]);
       await dispatchTouch(harness.session, "touchEnd", []);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      name: "a navigation starts",
+      interrupt: async (session: BrowserDebugSession) =>
+        session.notifyTouchNavigationStarted(),
+    },
+    {
+      name: "touch is handed back",
+      interrupt: (session: BrowserDebugSession) =>
+        session.setTouchEmulation(false),
+    },
+  ])(
+    "open link taps nothing when $name while the page scale is read",
+    async ({ interrupt }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const scaleRead = harness.holdAnswer(
+        ({ method }) => method === "Page.getLayoutMetrics",
+      );
+      const touchesBefore = harness.touchEventsSent().length;
+      const opening = harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpTouchMenuAction",
+        frameDocument: null,
+        action: "openLink",
+        text: null,
+      });
+      await scaleRead.reached;
+      await interrupt(harness.session);
+      scaleRead.release();
+      await opening;
+
+      expect(harness.touchEventsSent().slice(touchesBefore)).toEqual([]);
       release();
     },
   );

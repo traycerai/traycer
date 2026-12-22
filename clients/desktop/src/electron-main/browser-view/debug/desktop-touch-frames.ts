@@ -97,6 +97,8 @@ export class DesktopTouchFrames {
   private pinnedLocalMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
   private activeIds = new Set<number>();
   private readonly touchEnabledSessions = new Set<string>();
+  /** Raised when the contacts are dropped: a plan made before is void. */
+  private contactGeneration = 0;
 
   constructor(port: PointerFramesPort) {
     this.port = port;
@@ -115,6 +117,7 @@ export class DesktopTouchFrames {
   }
 
   reset(): void {
+    this.contactGeneration += 1;
     this.pinned = null;
     this.pinnedHops = [];
     this.pinnedLocalMapper = null;
@@ -128,6 +131,7 @@ export class DesktopTouchFrames {
    * clears local state. Never falls back to root for a dead OOPIF.
    */
   async cancelActiveTouch(): Promise<void> {
+    this.contactGeneration += 1;
     const recipient = this.pinned;
     const hadContacts = this.activeIds.size > 0;
     this.pinned = null;
@@ -155,7 +159,29 @@ export class DesktopTouchFrames {
       .catch(() => undefined);
   }
 
+  /**
+   * Turns touch off in every embedded page that got it for a gesture. The
+   * main page's own switch does not reach them, so after a hand-back the
+   * desktop's mouse would still act as touch inside them.
+   */
+  async disableFrameTouchEmulation(): Promise<void> {
+    const sessions = [...this.touchEnabledSessions];
+    this.touchEnabledSessions.clear();
+    await Promise.all(
+      sessions.map((sessionId) =>
+        this.port
+          .send(
+            "Emulation.setTouchEmulationEnabled",
+            { enabled: false },
+            sessionId,
+          )
+          .catch(() => undefined),
+      ),
+    );
+  }
+
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
+    const contactGeneration = this.contactGeneration;
     const rootMetrics = await this.readViewportMetrics(undefined);
     const pageScale = rootMetrics?.scale ?? 1;
     const previousPinned = this.pinned;
@@ -214,6 +240,10 @@ export class DesktopTouchFrames {
         }
         throw new Error("Touch target frame detached during gesture.");
       }
+      // A hand-back while the page was read has turned touch off in the
+      // embedded pages; this plan must not turn it back on.
+      if (this.contactGeneration !== contactGeneration)
+        throw new Error("Touch contacts were reset before dispatch.");
       await this.ensureFrameTouchEmulation(recipient.session);
       if (input.touchPoints.length === 0) {
         localPoints = [];
@@ -254,12 +284,15 @@ export class DesktopTouchFrames {
       previousContactCount: previousIds.size,
       nextContactCount: nextIds.size,
       commit: () => {
+        if (this.contactGeneration !== contactGeneration)
+          throw new Error("Touch contacts were reset before dispatch.");
         this.activeIds = nextIds;
         this.pinned = nextPinned;
         this.pinnedHops = nextHops;
         this.pinnedLocalMapper = nextMapper;
       },
       rollback: () => {
+        if (this.contactGeneration !== contactGeneration) return;
         this.activeIds = previousIds;
         this.pinned = previousPinned;
         this.pinnedHops = previousHops;
@@ -272,12 +305,18 @@ export class DesktopTouchFrames {
     session: PointerFrameSession,
   ): Promise<void> {
     if (this.touchEnabledSessions.has(session.sessionId)) return;
-    await this.port.send(
-      "Emulation.setTouchEmulationEnabled",
-      { enabled: true, maxTouchPoints: 5 },
-      session.sessionId,
-    );
+    // Recorded before the answer, so a hand-back meanwhile turns it off.
     this.touchEnabledSessions.add(session.sessionId);
+    try {
+      await this.port.send(
+        "Emulation.setTouchEmulationEnabled",
+        { enabled: true, maxTouchPoints: 5 },
+        session.sessionId,
+      );
+    } catch (error) {
+      this.touchEnabledSessions.delete(session.sessionId);
+      throw error;
+    }
   }
 
   private async resolveRecipient(

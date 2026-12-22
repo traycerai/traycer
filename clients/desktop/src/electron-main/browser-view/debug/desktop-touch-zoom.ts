@@ -604,7 +604,9 @@ export class DesktopTouchZoom {
         const midY = (y0 + y1) / 2;
 
         if (input.type === "touchStart" || this.pinch === null) {
+          const gesture = this.gestureGeneration;
           const vp = plan.viewport ?? (await this.port.readViewportMetrics());
+          if (!this.gestureCurrent(gesture)) return {};
           if (vp !== null && span >= MIN_PINCH_SPAN_DIP) {
             const guestWidth = vp.clientWidth * vp.scale;
             const guestHeight = vp.clientHeight * vp.scale;
@@ -648,6 +650,9 @@ export class DesktopTouchZoom {
           this.pinch.spanDip >= MIN_PINCH_SPAN_DIP
         ) {
           const activePinch = this.pinch;
+          const gesture = this.gestureGeneration;
+          const stepCurrent = (): boolean =>
+            this.pinch === activePinch && this.gestureCurrent(gesture);
           if (!activePinch.zoomed) {
             const policy = await this.evaluatePinchPolicy(
               x0,
@@ -663,7 +668,7 @@ export class DesktopTouchZoom {
             activePinch.minScale = policy.minScale;
             activePinch.maxScale = policy.maxScale;
           }
-          if (this.pinch !== activePinch) return {};
+          if (!stepCurrent()) return {};
           const rawNext =
             activePinch.anchorScale * (span / activePinch.spanDip);
           const nextScale = clamp(
@@ -686,13 +691,13 @@ export class DesktopTouchZoom {
               )
               .catch(() => undefined);
             const freshVp = await this.port.readViewportMetrics();
-            if (freshVp !== null && this.pinch === activePinch) {
+            if (freshVp !== null && stepCurrent()) {
               activePinch.scroll.visualX = freshVp.offsetX;
               activePinch.scroll.visualY = freshVp.offsetY;
               activePinch.scroll.currentScale = freshVp.scale;
             }
           }
-          if (this.pinch !== activePinch) return {};
+          if (!stepCurrent()) return {};
           const applied = await this.applyScaleWithFocalPoint(
             nextScale,
             activePinch.focalDocX,
@@ -703,7 +708,7 @@ export class DesktopTouchZoom {
             densityScale,
             activePinch.scroll,
           );
-          if (!applied) return {};
+          if (!applied || !stepCurrent()) return {};
           this.lastPinchScroll = activePinch.scroll;
           this.emitPageScale(nextScale, false);
           return { pageScaleFactor: nextScale };
@@ -718,7 +723,9 @@ export class DesktopTouchZoom {
         const settled = this.lastPinchScroll;
         this.lastPinchScroll = null;
         if (settled !== null) {
+          const gesture = this.gestureGeneration;
           await this.settleAfterRaf(settled, guestScale, densityScale);
+          if (!this.gestureCurrent(gesture)) return {};
         }
         this.emitPageScale(scale, true);
       }
@@ -748,8 +755,7 @@ export class DesktopTouchZoom {
           // A hand-back or a navigation while the page is asked ends the
           // gesture: its zoom must not land on the page that follows.
           const gesture = this.gestureGeneration;
-          const current = (): boolean =>
-            this.gestureGeneration === gesture && this.port.isTouchApplied();
+          const current = (): boolean => this.gestureCurrent(gesture);
           const policy = await this.evaluateDoubleTapPolicy(
             tx,
             ty,
@@ -788,7 +794,7 @@ export class DesktopTouchZoom {
                   currentScale: vp.scale,
                 },
               );
-              if (applied) {
+              if (applied && current()) {
                 zoomedScale = policy.nextScale;
                 this.emitPageScale(policy.nextScale, true);
               }
@@ -821,6 +827,7 @@ export class DesktopTouchZoom {
     densityScale: number,
     scroll: FocalScrollState,
   ): Promise<boolean> {
+    const gesture = this.gestureGeneration;
     try {
       await this.port.sendCommand(
         "Emulation.setPageScaleFactor",
@@ -830,6 +837,7 @@ export class DesktopTouchZoom {
     } catch {
       return false;
     }
+    if (!this.gestureCurrent(gesture)) return false;
     const {
       guestWidth,
       guestHeight,
@@ -859,6 +867,7 @@ export class DesktopTouchZoom {
 
     if (maxLayoutX > 0 || maxLayoutY > 0) {
       await this.evaluateScrollLayout(wantLayoutX, wantLayoutY);
+      if (!this.gestureCurrent(gesture)) return false;
     }
 
     const dVisualX = wantVisualX - curVisualX;
@@ -910,6 +919,7 @@ export class DesktopTouchZoom {
     guestScale: number,
     densityScale: number,
   ): Promise<void> {
+    const gesture = this.gestureGeneration;
     const contextId = await this.ensureInstalled();
     if (contextId === null) return;
     const raw = await this.port
@@ -925,6 +935,7 @@ export class DesktopTouchZoom {
         undefined,
       )
       .catch(() => null);
+    if (!this.gestureCurrent(gesture)) return;
     const parsed = settledVisualOffsetSchema.safeParse(raw);
     if (!parsed.success) return;
     const { ox, oy, scale } = parsed.data.result.value;
@@ -997,6 +1008,14 @@ export class DesktopTouchZoom {
 
   private emitPageScale(pageScaleFactor: number, ended: boolean): void {
     for (const sink of this.sinks) sink.pageScale(pageScaleFactor, ended);
+  }
+
+  /**
+   * False once a hand-back or a navigation ended the gesture that read
+   * `generation`: what it was waiting for must not act on the page.
+   */
+  private gestureCurrent(generation: number): boolean {
+    return this.gestureGeneration === generation && this.port.isTouchApplied();
   }
 
   private clearGestureState(): void {

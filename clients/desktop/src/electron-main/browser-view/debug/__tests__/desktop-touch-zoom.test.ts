@@ -8,7 +8,10 @@ import {
   type DesktopTouchZoomObserverSink,
   type DesktopTouchZoomPort,
 } from "../desktop-touch-zoom";
-import type { DesktopTouchPlan } from "../desktop-touch-frames";
+import type {
+  DesktopTouchPlan,
+  DesktopTouchViewportMetrics,
+} from "../desktop-touch-frames";
 import {
   FakeWebContents,
   type RecordedCommand,
@@ -511,24 +514,26 @@ function dispatchTouch(
   );
 }
 
+const RESTING_VIEWPORT: DesktopTouchViewportMetrics = {
+  pageX: 0,
+  pageY: 0,
+  offsetX: 0,
+  offsetY: 0,
+  scale: 1,
+  clientWidth: 390,
+  clientHeight: 844,
+  layoutWidth: 390,
+  layoutHeight: 844,
+  contentWidth: 390,
+  contentHeight: 844,
+};
+
 const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   recipient: { kind: "top" },
   sessionId: undefined,
   localPoints: null,
   pageScale: 1,
-  viewport: {
-    pageX: 0,
-    pageY: 0,
-    offsetX: 0,
-    offsetY: 0,
-    scale: 1,
-    clientWidth: 390,
-    clientHeight: 844,
-    layoutWidth: 390,
-    layoutHeight: 844,
-    contentWidth: 390,
-    contentHeight: 844,
-  },
+  viewport: RESTING_VIEWPORT,
   previousContactCount: 1,
   nextContactCount: 2,
   commit: () => undefined,
@@ -664,6 +669,106 @@ async function doubleTap(
   };
   await tap(1);
   return tap(1.12);
+}
+
+/** Two fingers land 100 apart around (200, 400). */
+function pinchDown(
+  zoom: DesktopTouchZoom,
+  viewport: DesktopTouchViewportMetrics | null,
+): Promise<DesktopTouchDispatchOutcome> {
+  return zoom.afterTouchDispatched(
+    {
+      type: "touchStart",
+      touchPoints: [
+        { id: 1, x: 150, y: 400 },
+        { id: 2, x: 250, y: 400 },
+      ],
+    },
+    { ...SECOND_FINGER_PLAN, viewport },
+    1,
+    1,
+    1,
+  );
+}
+
+/** Spreads the fingers of `pinchDown` to 200 apart, which asks for scale 2. */
+function pinchSpread(
+  zoom: DesktopTouchZoom,
+): Promise<DesktopTouchDispatchOutcome> {
+  return zoom.afterTouchDispatched(
+    {
+      type: "touchMove",
+      touchPoints: [
+        { id: 1, x: 100, y: 400 },
+        { id: 2, x: 300, y: 400 },
+      ],
+    },
+    { ...SECOND_FINGER_PLAN, previousContactCount: 2, viewport: null },
+    1.01,
+    1,
+    1,
+  );
+}
+
+const VIEWPORT_READ = "readViewportMetrics";
+
+/**
+ * A subscribed zoom whose matching port calls are held. The viewport read is
+ * matched under the name `VIEWPORT_READ`, a command under its method.
+ */
+function makeHeldZoom(
+  isHeld: (call: string, params: Record<string, unknown>) => boolean,
+): {
+  readonly commands: RecordedCommand[];
+  readonly zoom: DesktopTouchZoom;
+  readonly reached: Promise<void>;
+  readonly release: () => void;
+  readonly withdrawTouch: () => void;
+  readonly reports: ReadonlyArray<{
+    readonly pageScaleFactor: number;
+    readonly ended: boolean;
+  }>;
+} {
+  const { commands, port } = makeZoomPort();
+  const { reached, release, hold } = makeAnswerHold();
+  let touchApplied = true;
+  const zoom = new DesktopTouchZoom({
+    ...port,
+    isTouchApplied: () => touchApplied,
+    sendCommand: (method, params, sessionId) => {
+      const answer = port.sendCommand(method, params, sessionId);
+      return isHeld(method, params) ? hold(answer) : answer;
+    },
+    readViewportMetrics: () => {
+      const answer = port.readViewportMetrics();
+      return isHeld(VIEWPORT_READ, {}) ? hold(answer) : answer;
+    },
+  });
+  const reports: Array<{
+    readonly pageScaleFactor: number;
+    readonly ended: boolean;
+  }> = [];
+  zoom.subscribe({
+    pageScale: (pageScaleFactor, ended) =>
+      reports.push({ pageScaleFactor, ended }),
+    tapSettled: () => undefined,
+  });
+  return {
+    commands,
+    zoom,
+    reached,
+    release,
+    withdrawTouch: () => {
+      touchApplied = false;
+    },
+    reports,
+  };
+}
+
+function appliedScales(commands: readonly RecordedCommand[]): unknown[] {
+  return commands
+    .filter(({ method }) => method === "Emulation.setPageScaleFactor")
+    .map(({ params }) => params["pageScaleFactor"]);
 }
 
 describe("DesktopTouchZoom", () => {
@@ -1485,43 +1590,169 @@ describe("DesktopTouchZoom", () => {
     zoom.dispose();
   });
 
-  it.each(["policy answer", "viewport metrics"])(
-    "drops a double tap handed back while it waits for the %s",
-    async (heldRead) => {
-      const { commands, port } = makeZoomPort();
-      const read = makeAnswerHold();
-      const zoom = new DesktopTouchZoom({
-        ...port,
-        sendCommand: (method, params, sessionId) => {
-          const answer = port.sendCommand(method, params, sessionId);
-          return heldRead === "policy answer" && isDoubleTapPolicyCall(params)
-            ? read.hold(answer)
-            : answer;
-        },
-        readViewportMetrics: () => {
-          const answer = port.readViewportMetrics();
-          return heldRead === "viewport metrics" ? read.hold(answer) : answer;
-        },
-      });
-      const reportedScales: number[] = [];
-      zoom.subscribe({
-        pageScale: (pageScaleFactor) => reportedScales.push(pageScaleFactor),
-        tapSettled: () => undefined,
-      });
+  it.each([
+    {
+      name: "policy answer",
+      isHeld: (_call: string, params: Record<string, unknown>) =>
+        isDoubleTapPolicyCall(params),
+    },
+    {
+      name: "viewport metrics",
+      isHeld: (call: string) => call === VIEWPORT_READ,
+    },
+  ])(
+    "drops a double tap handed back while it waits for the $name",
+    async ({ isHeld }) => {
+      const { commands, zoom, reached, release, reports } =
+        makeHeldZoom(isHeld);
 
       const secondLift = doubleTap(zoom);
-      await read.reached;
+      await reached;
       zoom.reset();
-      read.release();
+      release();
       await secondLift;
 
-      expect({
-        appliedScales: commands
-          .filter(({ method }) => method === "Emulation.setPageScaleFactor")
-          .map(({ params }) => params["pageScaleFactor"]),
-        reportedScales,
-      }).toEqual({ appliedScales: [], reportedScales: [] });
+      expect({ applied: appliedScales(commands), reports }).toEqual({
+        applied: [],
+        reports: [],
+      });
       zoom.dispose();
     },
   );
+
+  it("reports no scale for a double tap handed back while its scale is being set", async () => {
+    const { zoom, reached, release, reports } = makeHeldZoom(
+      (call) => call === "Emulation.setPageScaleFactor",
+    );
+
+    const secondLift = doubleTap(zoom);
+    await reached;
+    zoom.reset();
+    release();
+    await secondLift;
+
+    expect(reports).toEqual([]);
+    zoom.dispose();
+  });
+
+  it("drops a double tap when touch is withdrawn without a hand-back while the page is asked", async () => {
+    const { commands, zoom, reached, release, withdrawTouch } = makeHeldZoom(
+      (_call, params) => isDoubleTapPolicyCall(params),
+    );
+
+    const secondLift = doubleTap(zoom);
+    await reached;
+    withdrawTouch();
+    release();
+    await secondLift;
+
+    expect(appliedScales(commands)).toEqual([]);
+    zoom.dispose();
+  });
+
+  it("does not zoom from a pinch start handed back while it reads the viewport", async () => {
+    const { commands, zoom, reached, release } = makeHeldZoom(
+      (call) => call === VIEWPORT_READ,
+    );
+
+    const down = pinchDown(zoom, null);
+    await reached;
+    zoom.reset();
+    release();
+    await down;
+    await pinchSpread(zoom);
+
+    expect(appliedScales(commands)).toEqual([]);
+    zoom.dispose();
+  });
+
+  it.each([
+    {
+      name: "scale is being set",
+      isHeld: (call: string) => call === "Emulation.setPageScaleFactor",
+    },
+    {
+      name: "layout is being scrolled",
+      isHeld: (_call: string, params: Record<string, unknown>) =>
+        String(params["expression"]).includes("?.scrollLayout("),
+    },
+  ])("stops a pinch step handed back while its $name", async ({ isHeld }) => {
+    const { commands, zoom, reached, release, reports } = makeHeldZoom(isHeld);
+    // Content 10px wider than the layout: the step scrolls the layout, then
+    // pans the rest with a wheel.
+    await pinchDown(zoom, { ...RESTING_VIEWPORT, contentWidth: 400 });
+
+    const step = pinchSpread(zoom);
+    await reached;
+    zoom.reset();
+    commands.length = 0;
+    release();
+    const outcome = await step;
+
+    expect({
+      sent: commands.map(({ method }) => method),
+      reports,
+      outcome,
+    }).toEqual({ sent: [], reports: [], outcome: {} });
+    zoom.dispose();
+  });
+
+  it.each([
+    {
+      name: "page is asked",
+      isHeld: (_call: string, params: Record<string, unknown>) =>
+        String(params["expression"]).includes("?.pinchPolicy("),
+    },
+    {
+      name: "viewport is read after the touch cancel",
+      isHeld: (call: string) => call === VIEWPORT_READ,
+    },
+  ])(
+    "stops a pinch step when touch is withdrawn without a hand-back while the $name",
+    async ({ isHeld }) => {
+      const { commands, zoom, reached, release, withdrawTouch } =
+        makeHeldZoom(isHeld);
+      await pinchDown(zoom, RESTING_VIEWPORT);
+
+      const step = pinchSpread(zoom);
+      await reached;
+      withdrawTouch();
+      commands.length = 0;
+      release();
+      await step;
+
+      expect(commands.map(({ method }) => method)).toEqual([]);
+      zoom.dispose();
+    },
+  );
+
+  it("sends no correction and no final scale for a pinch lift handed back while the page settles", async () => {
+    const { commands, zoom, reached, release, reports } = makeHeldZoom(
+      (_call, params) =>
+        String(params["expression"]).includes("?.settledVisualOffset("),
+    );
+    await pinchDown(zoom, RESTING_VIEWPORT);
+    // The fake page pans as if drawn at 0.4, so this step, sent at 1, settles
+    // off its target and needs a correction.
+    await pinchSpread(zoom);
+
+    const lift = zoom.afterTouchDispatched(
+      { type: "touchEnd", touchPoints: [] },
+      { ...SECOND_FINGER_PLAN, previousContactCount: 2, nextContactCount: 0 },
+      1.02,
+      1,
+      1,
+    );
+    await reached;
+    zoom.reset();
+    commands.length = 0;
+    release();
+    await lift;
+
+    expect({ sent: commands.map(({ method }) => method), reports }).toEqual({
+      sent: [],
+      reports: [{ pageScaleFactor: 2, ended: false }],
+    });
+    zoom.dispose();
+  });
 });

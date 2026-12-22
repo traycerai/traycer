@@ -1275,6 +1275,7 @@ export class BrowserDebugSession {
     this.touchGestures.reset();
     if (this.isReady()) {
       await this.touchFrames.cancelActiveTouch();
+      await this.touchFrames.disableFrameTouchEmulation();
     } else {
       this.touchFrames.reset();
     }
