@@ -10,11 +10,10 @@ import {
 } from "@traycer/protocol/host/browser/connector-guest-policy";
 import { browserFieldRectSchema } from "@traycer/protocol/host/browser/field-reader";
 import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
-import type { BrowserViewGuestDispatchLayout } from "@traycer-clients/shared/platform/browser-view";
 import { config } from "../../../config";
 import { recordValue } from "../guards";
 import {
-  mapTouchPointsToWindow,
+  mapTouchPointsForDispatch,
   type DesktopTouchInput,
   type DesktopTouchPlan,
 } from "./desktop-touch-frames";
@@ -817,7 +816,6 @@ export class DesktopTouchGestures {
   private opening: {
     readonly menuId: number;
     aims: number;
-    readonly layout: BrowserViewGuestDispatchLayout;
     readonly stillValid: () => boolean;
   } | null = null;
   private lastSelectionAt: number | null = null;
@@ -873,9 +871,7 @@ export class DesktopTouchGestures {
   }
 
   navigationSettled(): void {
-    this.contextId = null;
-    this.installing = null;
-    if (!this.disposed && this.port.isReady()) {
+    if (!this.disposed && this.port.isReady() && this.contextId === null) {
       void this.ensureInstalled();
     }
   }
@@ -1085,7 +1081,6 @@ export class DesktopTouchGestures {
   menuAction(
     action: BrowserTouchMenuAction,
     text: string | null,
-    layout: BrowserViewGuestDispatchLayout,
     canExecute: () => boolean,
   ): Promise<BrowserTouchMenuOutcome | null> {
     const documentGeneration = this.documentGeneration;
@@ -1094,13 +1089,12 @@ export class DesktopTouchGestures {
       this.port.isTouchApplied() &&
       this.documentGeneration === documentGeneration &&
       canExecute();
-    return this.run(() => this.act(action, text, layout, stillValid));
+    return this.run(() => this.act(action, text, stillValid));
   }
 
   private async act(
     action: BrowserTouchMenuAction,
     text: string | null,
-    layout: BrowserViewGuestDispatchLayout,
     stillValid: () => boolean,
   ): Promise<BrowserTouchMenuOutcome | null> {
     if (!stillValid()) return null;
@@ -1154,7 +1148,6 @@ export class DesktopTouchGestures {
         this.opening = {
           menuId: menu.id,
           aims: OPEN_LINK_AIMS,
-          layout,
           stillValid,
         };
         await this.aimOpenLink(menu.id);
@@ -1196,9 +1189,9 @@ export class DesktopTouchGestures {
       return;
     }
     const pageScale = await this.port.readPageScale();
-    const mapped = mapTouchPointsToWindow(
+    const mapped = mapTouchPointsForDispatch(
       [{ id: 0, x: point.x, y: point.y }],
-      opening.layout,
+      null,
       pageScale,
       this.port.readDensityScale(),
     );

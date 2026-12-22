@@ -9,6 +9,8 @@ import type {
   BrowserViewGuestViewportRequested,
 } from "@traycer-clients/shared/platform/browser-view";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import { describeLogError, log } from "../../app/logger";
+import type { BrowserViewZoomLockTarget } from "../browser-view-port";
 import type {
   BrowserDebugLease,
   BrowserDebugSession,
@@ -36,6 +38,7 @@ interface ViewportEntry {
   densityDpr: number | null;
   densityLease: BrowserDebugLease | null;
   touchLease: BrowserDebugLease | null;
+  guestZoomLimitsUnlocked: boolean;
   work: Promise<void>;
 }
 
@@ -58,6 +61,9 @@ export class BrowserViewViewport {
   private readonly pending = new Map<string, PendingPresentation>();
   private phoneDensity: BrowserViewPhoneDensityOptions | null = null;
   private debugSessions: BrowserViewDebugSessions | null = null;
+  private embedderZoomLockTarget:
+    | ((windowId: string) => BrowserViewZoomLockTarget | null)
+    | null = null;
 
   constructor(
     private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>,
@@ -76,6 +82,12 @@ export class BrowserViewViewport {
 
   attachDebugSessions(debugSessions: BrowserViewDebugSessions): void {
     this.debugSessions = debugSessions;
+  }
+
+  configureEmbedderZoomLock(
+    resolveTarget: (windowId: string) => BrowserViewZoomLockTarget | null,
+  ): void {
+    this.embedderZoomLockTarget = resolveTarget;
   }
 
   isTouchConfirmed(entry: BrowserViewEntry): boolean {
@@ -98,6 +110,64 @@ export class BrowserViewViewport {
     return null;
   }
 
+  private async relockEmbedderZoomLimits(
+    entry: BrowserViewEntry,
+  ): Promise<void> {
+    const windowId =
+      entry.surface?.windowId ?? entry.identity.lifecycleWindowId;
+    const target = this.embedderZoomLockTarget?.(windowId) ?? null;
+    if (target === null) return;
+    await target.setVisualZoomLevelLimits(1, 1).catch((error: unknown) => {
+      log.warn("[browser-view] failed to lock embedder visual zoom limits", {
+        error: describeLogError(error),
+      });
+    });
+  }
+
+  private async syncGuestTouchZoomLimits(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+    touchEnabled: boolean,
+  ): Promise<void> {
+    const densityActive = state.densityScale > 1 + DENSITY_EPSILON;
+    if (touchEnabled) {
+      if (densityActive) {
+        // Under k > 1, mobile device-metrics emulation already enables 0.25..5
+        // page scale in Chromium without unlocking the embedder window or
+        // forcing SetInitialPageScaleOverride(1) on non-viewport pages.
+        if (state.guestZoomLimitsUnlocked) {
+          await this.relockEmbedderZoomLimits(entry);
+        }
+        return;
+      }
+      state.guestZoomLimitsUnlocked = true;
+      if (!entry.webContents.isDestroyed()) {
+        await entry.webContents
+          .setVisualZoomLevelLimits(1, 5)
+          .catch((error: unknown) => {
+            log.warn(
+              "[browser-view] failed to unlock guest visual zoom limits",
+              { error: describeLogError(error) },
+            );
+          });
+      }
+      await this.relockEmbedderZoomLimits(entry);
+      return;
+    }
+    if (!state.guestZoomLimitsUnlocked) return;
+    state.guestZoomLimitsUnlocked = false;
+    if (!entry.webContents.isDestroyed()) {
+      await entry.webContents
+        .setVisualZoomLevelLimits(1, 1)
+        .catch((error: unknown) => {
+          log.warn("[browser-view] failed to reset guest visual zoom limits", {
+            error: describeLogError(error),
+          });
+        });
+    }
+    await this.relockEmbedderZoomLimits(entry);
+  }
+
   private async applyTouchMode(
     entry: BrowserViewEntry,
     state: ViewportEntry,
@@ -113,7 +183,7 @@ export class BrowserViewViewport {
       if (checkCurrent) this.requireCurrent(entry, state, input);
       await debug.setTouchEmulation(true);
       if (checkCurrent) this.requireCurrent(entry, state, input);
-      await entry.webContents.setVisualZoomLevelLimits(1, 5);
+      await this.syncGuestTouchZoomLimits(entry, state, true);
       if (checkCurrent) this.requireCurrent(entry, state, input);
       return debug.isTouchApplied();
     }
@@ -122,7 +192,7 @@ export class BrowserViewViewport {
       await debug.resetTouchViewport();
       if (checkCurrent) this.requireCurrent(entry, state, input);
     }
-    await entry.webContents.setVisualZoomLevelLimits(1, 1);
+    await this.syncGuestTouchZoomLimits(entry, state, false);
     state.touchLease?.release();
     state.touchLease = null;
     return false;
@@ -191,6 +261,9 @@ export class BrowserViewViewport {
           revision: state.latest.revision,
         };
         const geometry = await this.land(entry, state, next);
+        if (state.confirmed.touch === true) {
+          await this.syncGuestTouchZoomLimits(entry, state, true);
+        }
         this.releaseUnusedDensityLease(state);
         state.confirmed = { ...state.confirmed, geometry };
       });
@@ -214,6 +287,7 @@ export class BrowserViewViewport {
       densityDpr: null,
       densityLease: null,
       touchLease: null,
+      guestZoomLimitsUnlocked: false,
       work: Promise.resolve(),
     };
     if (
@@ -405,6 +479,9 @@ export class BrowserViewViewport {
           revision: state.latest.revision,
         })
       : current;
+    if (confirmed.touch === true) {
+      await this.syncGuestTouchZoomLimits(entry, state, true);
+    }
     this.releaseUnusedDensityLease(state);
     state.confirmed = { ...confirmed, geometry };
     state.confirmedZoom = entry.webContents.getZoomFactor();
@@ -445,6 +522,10 @@ export class BrowserViewViewport {
           ?.setViewportDensityOverride(null)
           .catch(() => undefined);
         lease.release();
+      }
+      if (state.guestZoomLimitsUnlocked) {
+        state.guestZoomLimitsUnlocked = false;
+        void this.relockEmbedderZoomLimits(entry);
       }
       state.touchLease?.release();
       state.touchLease = null;

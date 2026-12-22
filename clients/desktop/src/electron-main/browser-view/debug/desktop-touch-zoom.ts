@@ -15,7 +15,7 @@ const DOUBLE_TAP_SLOP_DIP = 36;
 const MAX_SINGLE_TAP_DURATION_MS = 280;
 const DOUBLE_TAP_WINDOW_MS = 300;
 const TAP_SETTLED_FALLBACK_MS = 80;
-const DEFAULT_MIN_SCALE = 1;
+const DEFAULT_MIN_SCALE = 0.25;
 const DEFAULT_MAX_SCALE = 5;
 
 export interface DesktopTouchDispatchOutcome {
@@ -47,6 +47,8 @@ export interface DesktopTouchZoomPort {
 interface FocalScrollState {
   readonly guestWidth: number;
   readonly guestHeight: number;
+  readonly layoutWidth: number;
+  readonly layoutHeight: number;
   readonly contentWidth: number;
   readonly contentHeight: number;
   visualX: number;
@@ -144,9 +146,24 @@ function desktopTouchZoomSource(): string {
     return hit;
   };
 
-  const parseViewportPolicy = () => {
+  const computeFitScale = (v) => {
+    const dipWidth = v.width * v.scale;
+    if (!(dipWidth > 0) || !Number.isFinite(dipWidth)) return 1;
+    const root = document.documentElement;
+    const body = document.body;
+    const contentW = Math.max(
+      dipWidth,
+      root ? root.scrollWidth : 0,
+      root ? root.clientWidth : 0,
+      body ? body.scrollWidth : 0,
+      body ? body.clientWidth : 0,
+    );
+    return contentW > 0 ? Math.max(${DEFAULT_MIN_SCALE}, Math.min(1, dipWidth / contentW)) : 1;
+  };
+
+  const parseViewportPolicy = (fitScale) => {
     let userScalable = true;
-    let minScale = ${DEFAULT_MIN_SCALE};
+    let minScale = fitScale;
     let maxScale = ${DEFAULT_MAX_SCALE};
     for (const tag of document.querySelectorAll('meta[name="viewport" i]')) {
       const content = tag.getAttribute("content") || "";
@@ -217,8 +234,9 @@ function desktopTouchZoomSource(): string {
     pinchPolicy: (x0, y0, x1, y1) =>
       new Promise((resolve) =>
         setTimeout(() => {
-          const vp = parseViewportPolicy();
           const v = view();
+          const fitScale = computeFitScale(v);
+          const vp = parseViewportPolicy(fitScale);
           const p0 = fromTile(x0, y0);
           const p1 = fromTile(x1, y1);
           const allowed =
@@ -228,7 +246,7 @@ function desktopTouchZoomSource(): string {
             checkTouchAction(p1.x, p1.y, "pinch");
           resolve({
             allowed,
-            minScale: Math.min(vp.minScale, v.scale),
+            minScale: Math.max(${DEFAULT_MIN_SCALE}, Math.min(vp.minScale, v.scale)),
             maxScale: vp.maxScale,
           });
         }, 0),
@@ -236,9 +254,10 @@ function desktopTouchZoomSource(): string {
     doubleTapPolicy: (tx, ty) =>
       new Promise((resolve) =>
         setTimeout(() => {
-          const vp = parseViewportPolicy();
           const v = view();
           const dipWidth = v.width * v.scale;
+          const fitScale = computeFitScale(v);
+          const vp = parseViewportPolicy(fitScale);
           const pt = fromTile(tx, ty);
           const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
           if (
@@ -250,15 +269,15 @@ function desktopTouchZoomSource(): string {
             resolve({ allowed: false, nextScale: v.scale });
             return;
           }
-          if (v.scale > 1.05) {
-            resolve({ allowed: true, nextScale: 1 });
+          if (v.scale > fitScale * 1.05) {
+            resolve({ allowed: true, nextScale: fitScale });
             return;
           }
           if (isDeviceWidth(dipWidth)) {
-            resolve({ allowed: false, nextScale: 1 });
+            resolve({ allowed: false, nextScale: v.scale });
             return;
           }
-          let targetScale = 2;
+          let targetScale = fitScale < 0.98 ? Math.max(1, fitScale * 2) : 2;
           for (let cur = hit; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
             const display = getComputedStyle(cur).display;
             if (display === "inline") continue;
@@ -293,12 +312,28 @@ function desktopTouchZoomSource(): string {
         }),
       ),
   };
+  let reportedFittedScale = 1;
+  const maybeReportFittedScale = () => {
+    const s = view().scale;
+    if (!(s > 0) || !Number.isFinite(s)) return;
+    if (Math.abs(s - reportedFittedScale) <= 0.005) return;
+    if (reportedFittedScale === 1 && Math.abs(s - 1) <= 0.005) return;
+    reportedFittedScale = s;
+    post({ type: "fittedScale", scale: s });
+  };
+  if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
+    window.visualViewport.addEventListener("resize", maybeReportFittedScale);
+  }
   post({ type: "ready" });
+  maybeReportFittedScale();
 })();`;
 }
 
 const bindingPayloadSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready") }).strict(),
+  z
+    .object({ type: z.literal("fittedScale"), scale: z.number().positive() })
+    .strict(),
   z
     .object({
       type: z.literal("tapSettled"),
@@ -392,9 +427,7 @@ export class DesktopTouchZoom {
   }
 
   navigationSettled(): void {
-    this.contextId = null;
-    this.installing = null;
-    if (!this.disposed && this.port.isReady()) {
+    if (!this.disposed && this.port.isReady() && this.contextId === null) {
       void this.ensureInstalled();
     }
   }
@@ -559,6 +592,8 @@ export class DesktopTouchZoom {
           if (vp !== null && span >= MIN_PINCH_SPAN_DIP) {
             const guestWidth = vp.clientWidth * vp.scale;
             const guestHeight = vp.clientHeight * vp.scale;
+            const layoutWidth = Math.max(1, vp.layoutWidth);
+            const layoutHeight = Math.max(1, vp.layoutHeight);
             this.pinch = {
               spanDip: span,
               focalDocX: vp.pageX + midX / vp.scale,
@@ -567,8 +602,10 @@ export class DesktopTouchZoom {
               scroll: {
                 guestWidth,
                 guestHeight,
-                contentWidth: Math.max(vp.contentWidth, guestWidth),
-                contentHeight: Math.max(vp.contentHeight, guestHeight),
+                layoutWidth,
+                layoutHeight,
+                contentWidth: Math.max(vp.contentWidth, layoutWidth),
+                contentHeight: Math.max(vp.contentHeight, layoutHeight),
                 visualX: vp.offsetX,
                 visualY: vp.offsetY,
                 wantVisualX: vp.offsetX,
@@ -692,6 +729,8 @@ export class DesktopTouchZoom {
             if (vp !== null) {
               const guestWidth = vp.clientWidth * vp.scale;
               const guestHeight = vp.clientHeight * vp.scale;
+              const layoutWidth = Math.max(1, vp.layoutWidth);
+              const layoutHeight = Math.max(1, vp.layoutHeight);
               const focalDocX = vp.pageX + tx / vp.scale;
               const focalDocY = vp.pageY + ty / vp.scale;
               const applied = await this.applyScaleWithFocalPoint(
@@ -705,8 +744,10 @@ export class DesktopTouchZoom {
                 {
                   guestWidth,
                   guestHeight,
-                  contentWidth: Math.max(vp.contentWidth, guestWidth),
-                  contentHeight: Math.max(vp.contentHeight, guestHeight),
+                  layoutWidth,
+                  layoutHeight,
+                  contentWidth: Math.max(vp.contentWidth, layoutWidth),
+                  contentHeight: Math.max(vp.contentHeight, layoutHeight),
                   visualX: vp.offsetX,
                   visualY: vp.offsetY,
                   wantVisualX: vp.offsetX,
@@ -758,19 +799,28 @@ export class DesktopTouchZoom {
     } catch {
       return false;
     }
-    const { guestWidth, guestHeight, contentWidth, contentHeight } = scroll;
-    const maxVisualX = Math.max(0, guestWidth - guestWidth / nextScale);
-    const maxVisualY = Math.max(0, guestHeight - guestHeight / nextScale);
-    let curVisualX = clamp(scroll.visualX, 0, maxVisualX);
-    let curVisualY = clamp(scroll.visualY, 0, maxVisualY);
+    const {
+      guestWidth,
+      guestHeight,
+      layoutWidth,
+      layoutHeight,
+      contentWidth,
+      contentHeight,
+    } = scroll;
+    const visibleWidth = guestWidth / nextScale;
+    const visibleHeight = guestHeight / nextScale;
+    const maxVisualX = Math.max(0, layoutWidth - visibleWidth);
+    const maxVisualY = Math.max(0, layoutHeight - visibleHeight);
+    const curVisualX = clamp(scroll.visualX, 0, maxVisualX);
+    const curVisualY = clamp(scroll.visualY, 0, maxVisualY);
 
-    const maxPageX = Math.max(0, contentWidth - guestWidth / nextScale);
-    const maxPageY = Math.max(0, contentHeight - guestHeight / nextScale);
+    const maxPageX = Math.max(0, contentWidth - visibleWidth);
+    const maxPageY = Math.max(0, contentHeight - visibleHeight);
     const wantPageX = clamp(focalDocX - focalTileX / nextScale, 0, maxPageX);
     const wantPageY = clamp(focalDocY - focalTileY / nextScale, 0, maxPageY);
 
-    const maxLayoutX = Math.max(0, contentWidth - guestWidth);
-    const maxLayoutY = Math.max(0, contentHeight - guestHeight);
+    const maxLayoutX = Math.max(0, contentWidth - layoutWidth);
+    const maxLayoutY = Math.max(0, contentHeight - layoutHeight);
     const wantLayoutX = clamp(wantPageX, 0, maxLayoutX);
     const wantLayoutY = clamp(wantPageY, 0, maxLayoutY);
     const wantVisualX = clamp(wantPageX - wantLayoutX, 0, maxVisualX);
@@ -1093,6 +1143,16 @@ export class DesktopTouchZoom {
       return;
     }
     if (params["executionContextId"] !== this.contextId) return;
+    if (parsed.data.type === "fittedScale") {
+      if (
+        this.port.isTouchApplied() &&
+        this.pinch === null &&
+        !this.awaitingZoomEndLift
+      ) {
+        this.emitPageScale(parsed.data.scale, true);
+      }
+      return;
+    }
     this.settlePendingTap(parsed.data.token);
   }
 }

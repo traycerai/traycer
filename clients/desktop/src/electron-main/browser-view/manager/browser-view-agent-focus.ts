@@ -95,6 +95,10 @@ export interface BrowserViewFocusHostWebContents {
   isDestroyed(): boolean;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
 }

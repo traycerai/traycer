@@ -313,6 +313,13 @@ export interface BrowserViewFocusedFrame extends BrowserViewFrame {
   isDestroyed(): boolean;
 }
 
+export interface BrowserViewZoomLockTarget {
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
+}
+
 export interface BrowserViewWebContents {
   readonly id: number;
   readonly session: BrowserStorageSession;

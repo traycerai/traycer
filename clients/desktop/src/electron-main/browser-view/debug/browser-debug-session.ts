@@ -31,7 +31,7 @@ import {
 } from "./browser-pointer-frames";
 import {
   DesktopTouchFrames,
-  mapTouchPointsToWindow,
+  mapTouchPointsForDispatch,
   resolveGuestDispatchLayout,
   type DesktopTouchInput,
 } from "./desktop-touch-frames";
@@ -866,9 +866,9 @@ export class BrowserDebugSession {
           plan.commit();
           return Promise.resolve({});
         }
-        const mappedPoints = mapTouchPointsToWindow(
+        const mappedPoints = mapTouchPointsForDispatch(
           touchInput.touchPoints,
-          layout,
+          plan.localPoints,
           plan.pageScale,
           appliedDensityScale,
         );
@@ -1242,12 +1242,11 @@ export class BrowserDebugSession {
         await this.touchGestures.refreshSelection();
         return { kind: command.kind, ok: true };
       case "cdpTouchMenuAction": {
-        const outcome = await around((layout) => {
+        const outcome = await around(() => {
           ensureAllowed();
           return this.touchGestures.menuAction(
             command.action,
             command.text,
-            layout,
             canExecute,
           );
         });
