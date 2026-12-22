@@ -135,11 +135,69 @@ describe("testRows", () => {
     ]);
   });
 
-  it("claims no destination past an account whose usage is not known", () => {
+  it("names both of two accounts of one standing, since either may have more room", () => {
     expect(
-      lines([current, account("new", "unknown", "authenticated")], answered),
+      lines(
+        [
+          current,
+          account("near-a", "near_limit", "authenticated"),
+          account("room-a", "ok", "authenticated"),
+          account("near-b", "near_limit", "authenticated"),
+          account("room-b", "ok", "authenticated"),
+        ],
+        answered,
+      ).slice(0, 3),
+    ).toEqual([
+      "> 1 Opus on room-a or room-b, whichever has more room left",
+      "2 Opus on near-a or near-b, whichever has more room left",
+      "3 sonnet on spare",
+    ]);
+  });
+
+  it("counts three or more accounts of one standing instead of naming them", () => {
+    expect(
+      lines(
+        [
+          current,
+          account("a", "ok", "authenticated"),
+          account("b", "ok", "authenticated"),
+          account("c", "ok", "authenticated"),
+        ],
+        answered,
+      ).slice(0, 2),
+    ).toEqual([
+      "> 1 Opus on whichever of 3 accounts has the most room left",
+      "2 sonnet on spare",
+    ]);
+  });
+
+  // The computer takes a known account without reading the unknown one.
+  it("goes to a known account beside one whose usage is not known", () => {
+    expect(
+      lines(
+        [
+          current,
+          account("new", "unknown", "authenticated"),
+          account("near", "near_limit", "authenticated"),
+        ],
+        answered,
+      ).slice(0, 2),
+    ).toEqual(["> 1 Opus on near", "- Opus on new Usage not known"]);
+  });
+
+  it("claims no destination when only an account of unknown usage could take the chat", () => {
+    expect(
+      lines(
+        [
+          current,
+          account("new", "unknown", "authenticated"),
+          account("used", "hard_limit", "authenticated"),
+        ],
+        answered,
+      ),
     ).toEqual([
       "- Opus on new Usage not known",
+      "- Opus on used Skipped, used up",
       "1 sonnet on spare",
       "2 Wait for the reset, up to 6 hours",
       "3 Notify you",

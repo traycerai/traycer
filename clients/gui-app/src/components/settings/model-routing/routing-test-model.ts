@@ -164,22 +164,28 @@ function accountState(
   return assessment.severity === "near_limit" ? "near" : "ok";
 }
 
-const ACCOUNT_NOTES: Readonly<Record<AccountState, string | null>> = {
-  ok: null,
-  near: null,
+/** The standings a chat can move to, best first. */
+const TAKING_STANDINGS = ["ok", "near"] as const;
+
+/** Why an account in any other standing is not one the chat moves to. */
+const ACCOUNT_NOTES: Readonly<
+  Record<Exclude<AccountState, (typeof TAKING_STANDINGS)[number]>, string>
+> = {
   "signed-out": "Skipped, signed out",
   "used-up": "Skipped, used up",
   unknown: "Usage not known",
 };
 
-/** `ok` before `near`, each in list order, then the accounts that can't take the chat. */
-const ACCOUNT_RANK: Readonly<Record<AccountState, number>> = {
-  ok: 0,
-  near: 1,
-  "signed-out": 2,
-  "used-up": 2,
-  unknown: 2,
-};
+/**
+ * The accounts of one standing, as one destination. The computer picks between
+ * them by who has used least, which this page has no figure for.
+ */
+function accountsPhrase(names: readonly string[]): string {
+  if (names.length === 1) return names[0];
+  if (names.length === 2)
+    return `${names[0]} or ${names[1]}, whichever has more room left`;
+  return `whichever of ${String(names.length)} accounts has the most room left`;
+}
 
 /** A provider's account as the answering computer lists it, turned-off ones left out. */
 export interface TestAccount {
@@ -219,8 +225,7 @@ function accountRows(args: {
     .map((account) => ({
       account,
       state: accountState(account.profile, model),
-    }))
-    .sort((a, b) => ACCOUNT_RANK[a.state] - ACCOUNT_RANK[b.state]);
+    }));
   if (others.length === 0) {
     return [
       {
@@ -233,19 +238,38 @@ function accountRows(args: {
       },
     ];
   }
-  const anyTakes = others.some(
-    ({ state }) => state === "ok" || state === "near",
-  );
-  return others.map(({ account, state }) => ({
-    key: `account-${account.profile.profileId}`,
-    harnessId: subject.harnessId,
-    name: `${subject.label} on ${account.name}`,
-    note: ACCOUNT_NOTES[state],
-    kind: ACCOUNT_NOTES[state] === null ? "takes" : "passed",
-    // The host checks such an account before using it, so with no account
-    // known to take the chat, what follows depends on that check.
-    unsure: state === "unknown" && !anyTakes,
-  }));
+  const takers = TAKING_STANDINGS.flatMap((standing): readonly DraftRow[] => {
+    const names = others
+      .filter(({ state }) => state === standing)
+      .map(({ account }) => account.name);
+    if (names.length === 0) return [];
+    return [
+      {
+        key: `account-${standing}`,
+        harnessId: subject.harnessId,
+        name: `${subject.label} on ${accountsPhrase(names)}`,
+        note: null,
+        kind: "takes",
+        unsure: false,
+      },
+    ];
+  });
+  const passed = others.flatMap(({ account, state }): readonly DraftRow[] => {
+    if (state === "ok" || state === "near") return [];
+    return [
+      {
+        key: `account-${account.profile.profileId}`,
+        harnessId: subject.harnessId,
+        name: `${subject.label} on ${account.name}`,
+        note: ACCOUNT_NOTES[state],
+        kind: "passed",
+        // The computer checks such an account only when no other can take the
+        // chat, and what follows then depends on that check.
+        unsure: state === "unknown" && takers.length === 0,
+      },
+    ];
+  });
+  return [...takers, ...passed];
 }
 
 const MATCHES_SHOWN = 3;
