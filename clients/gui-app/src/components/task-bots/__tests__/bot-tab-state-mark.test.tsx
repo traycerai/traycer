@@ -3,8 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
+import { DndContext } from "@dnd-kit/core";
 import type { StoreApi } from "zustand/vanilla";
-import { TabItemIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  TabItemIcon,
+  TabStrip,
+} from "@/components/epic-canvas/canvas/tab-strip";
+import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 import {
@@ -20,6 +25,7 @@ import {
 import {
   BotTabStatesContext,
   createBotTabStatesStore,
+  type BotTabMark,
   type BotTabStates,
 } from "@/components/task-bots/bot-tab-state";
 import {
@@ -69,6 +75,12 @@ const FAILED: HostNotificationsIndicatorState = {
   unreadDone: false,
   unreadCount: 1,
 };
+const DOT_STATUS_BY_MARK: Readonly<Record<BotTabMark, string>> = {
+  failed: "failure",
+  reply: "interview",
+  approval: "approval",
+  working: "running",
+};
 
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
   const actual =
@@ -86,6 +98,9 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
     }),
   };
 });
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 
 vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: (input: {
@@ -175,6 +190,7 @@ function renderIcon(
     readonly scope: boolean;
     readonly archived: boolean;
     readonly published: boolean;
+    readonly indicators?: SurfaceNotificationIndicators;
   },
 ) {
   const chat: ChatProjection = chatProjection("chat", {
@@ -222,13 +238,19 @@ function renderIcon(
     return (
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext.Provider value={handle}>
-          {options.scope ? (
-            <BotTabStatesContext value={store}>
-              {props.children}
-            </BotTabStatesContext>
-          ) : (
-            props.children
-          )}
+          <NotificationIndicatorsContext
+            value={createNotificationIndicatorsStore(
+              options.indicators ?? { epics: {}, chats: {} },
+            )}
+          >
+            {options.scope ? (
+              <BotTabStatesContext value={store}>
+                {props.children}
+              </BotTabStatesContext>
+            ) : (
+              props.children
+            )}
+          </NotificationIndicatorsContext>
         </EpicSessionContext.Provider>
       </QueryClientProvider>
     );
@@ -241,6 +263,9 @@ function renderIcon(
         titleGenerationPending={false}
         browserPresentation={null}
       />
+      {kind === "bot" && !options.published ? (
+        <BotTabStateDot tile={liveTab} />
+      ) : null}
     </div>,
     { wrapper: Providers },
   );
@@ -253,6 +278,7 @@ function renderWithReader(
     readonly ownerUserId?: string | null;
     readonly tileOwnerUserId?: string | null;
     readonly instanceId?: string;
+    readonly indicators?: SurfaceNotificationIndicators;
   },
 ) {
   const chat: ChatProjection = chatProjection("chat", {
@@ -282,7 +308,15 @@ function renderWithReader(
     return (
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext.Provider value={handle}>
-          <BotTabStatesScope epicId={EPIC}>{props.children}</BotTabStatesScope>
+          <NotificationIndicatorsContext
+            value={createNotificationIndicatorsStore(
+              options.indicators ?? { epics: {}, chats: {} },
+            )}
+          >
+            <BotTabStatesScope epicId={EPIC}>
+              {props.children}
+            </BotTabStatesScope>
+          </NotificationIndicatorsContext>
         </EpicSessionContext.Provider>
       </QueryClientProvider>
     );
@@ -295,6 +329,7 @@ function renderWithReader(
         titleGenerationPending={false}
         browserPresentation={null}
       />
+      {kind === "bot" ? <BotTabStateDot tile={tab} /> : null}
     </div>,
     { wrapper: Providers },
   );
@@ -307,9 +342,23 @@ describe("bot tab state marks", () => {
       archived: false,
       published: false,
     });
-    expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.getByTestId("bot-mascot-chat")).not.toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
+
+  it("shows an unread reply as a named dot on a bot tab", () => {
+    renderWithReader("bot", {
+      indicators: {
+        epics: {},
+        chats: { chat: { ...FAILED, unreadFailure: false, unreadDone: true } },
+      },
+    });
+
+    const dot = screen.getByTestId("bot-tab-state-dot");
+    expect(dot.getAttribute("data-status-dot")).toBe("done");
+    expect(screen.getByRole("status", { name: "Unread" })).not.toBeNull();
+  });
+
   it.each(["thread", "agent"] as const)(
     "does not subscribe for %s tabs",
     (kind) => {
@@ -320,7 +369,9 @@ describe("bot tab state marks", () => {
         archived: false,
         published: false,
       });
-      expect(screen.queryByTestId("bot-tab-mascot")).toBeNull();
+      expect(
+        screen.getByTestId(kind === "thread" ? "thread-mark" : "worker-mark"),
+      ).not.toBeNull();
       expect(subscribe).not.toHaveBeenCalled();
     },
   );
@@ -332,7 +383,7 @@ describe("bot tab state marks", () => {
       published: true,
     });
     expect(screen.getByTestId("bot-mascot-chat")).not.toBeNull();
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("an archived bot keeps its mascot box without a mark", () => {
@@ -342,8 +393,8 @@ describe("bot tab state marks", () => {
       "connected",
     );
     renderWithReader("bot", { archived: true });
-    expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.getByTestId("bot-mascot-chat")).not.toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("a bot tab outside the state scope keeps its mascot box without a mark", () => {
@@ -352,11 +403,11 @@ describe("bot tab state marks", () => {
       archived: false,
       published: false,
     });
-    expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.getByTestId("bot-mascot-chat")).not.toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
-  it("a bot icon with state marks disabled has no mascot box", () => {
+  it("a bot icon without its state dot still keeps the mascot", () => {
     const chat = chatProjection("chat", { chatKind: "bot" });
     warmEpic(EPIC, [chat]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC);
@@ -368,11 +419,10 @@ describe("bot tab state marks", () => {
           thread={null}
           worker={<span />}
           fallback={<span />}
-          botStateTile={null}
         />
       </EpicSessionContext.Provider>,
     );
-    expect(screen.queryByTestId("bot-tab-mascot")).toBeNull();
+    expect(screen.getByTestId("bot-mascot-chat")).not.toBeNull();
   });
 
   it("a working, failed or waiting thread does not mark its parent bot's tab", () => {
@@ -427,8 +477,8 @@ describe("bot tab state marks", () => {
         </EpicSessionContext.Provider>
       </QueryClientProvider>,
     );
-    expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.getByTestId("bot-mascot-bot")).not.toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("a working bot's tab wears the Working mark from the reader and clears it when its turn ends", () => {
@@ -439,9 +489,9 @@ describe("bot tab state marks", () => {
     );
     renderWithReader("bot", {});
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
-    expect(screen.getByLabelText("Working")).not.toBeNull();
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("running");
+    expect(screen.getByLabelText("Running")).not.toBeNull();
     act(() =>
       __setAgentActivityStateForTests(
         { [EPIC]: { working: [], turn: [] } },
@@ -449,7 +499,7 @@ describe("bot tab state marks", () => {
         "connected",
       ),
     );
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("a bot working only in the background has no mark", () => {
@@ -459,8 +509,8 @@ describe("bot tab state marks", () => {
       "connected",
     );
     renderWithReader("bot", {});
-    expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.getByTestId("bot-mascot-chat")).not.toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("an unread failed turn outranks a working bot's activity", () => {
@@ -476,14 +526,14 @@ describe("bot tab state marks", () => {
     });
     renderWithReader("bot", {});
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("failed");
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("failure");
     expect(screen.getByLabelText("Failed")).not.toBeNull();
   });
 
   it.each([
     [
-      "reply",
+      "interview",
       { pendingInterviews: [{ blockId: "question", requestedAt: 1 }] },
       "reply",
     ],
@@ -526,8 +576,8 @@ describe("bot tab state marks", () => {
       session.store.setState(patch);
       renderWithReader("bot", {});
       expect(
-        screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-      ).toBe(mark);
+        screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+      ).toBe(DOT_STATUS_BY_MARK[mark]);
     },
   );
 
@@ -541,8 +591,8 @@ describe("bot tab state marks", () => {
       ownerUserId: "owner-a",
       tileOwnerUserId: "owner-b",
     });
-    expect(screen.getByTestId("bot-tab-mascot")).not.toBeNull();
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.getByTestId("bot-mascot-chat")).not.toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("a bot owner change removes the existing mark", () => {
@@ -556,8 +606,8 @@ describe("bot tab state marks", () => {
       tileOwnerUserId: "owner-a",
     });
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("running");
     const handle = __getOpenEpicRegistryForTests().peek(EPIC);
     if (handle === null) throw new Error("task was not opened");
     const chats = handle.store.getState().chats;
@@ -570,7 +620,7 @@ describe("bot tab state marks", () => {
         },
       }),
     );
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("a mounted team owner hides a personal failure and stays hidden when the row changes to personal", () => {
@@ -595,8 +645,8 @@ describe("bot tab state marks", () => {
     });
     renderWithReader("bot", { ownerUserId: "team-owner" });
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("failed");
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("failure");
     const handle = __getOpenEpicRegistryForTests().peek(EPIC);
     if (handle === null) throw new Error("task was not opened");
     const chats = handle.store.getState().chats;
@@ -609,7 +659,7 @@ describe("bot tab state marks", () => {
         },
       }),
     );
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
     surface.unmount();
   });
 
@@ -633,8 +683,8 @@ describe("bot tab state marks", () => {
       tileOwnerUserId: "owner-a",
     });
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("running");
     surface.unmount();
   });
 
@@ -659,11 +709,11 @@ describe("bot tab state marks", () => {
       ownerUserId: "owner-a",
       tileOwnerUserId: "owner-a",
     });
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
     void act(() => {
       authority.connectComputer("host-a");
     });
-    expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(screen.getByTestId("bot-tab-state-dot")).not.toBeNull();
     surface.unmount();
   });
 
@@ -677,7 +727,7 @@ describe("bot tab state marks", () => {
       ownerUserId: "owner-a",
       tileOwnerUserId: "owner-b",
     });
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("an unmounted tagged tab does not identify a legacy row without an owner", () => {
@@ -690,7 +740,7 @@ describe("bot tab state marks", () => {
       ownerUserId: null,
       tileOwnerUserId: "owner-a",
     });
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("an unmounted untagged tab hides a row owned by another viewer", () => {
@@ -700,7 +750,7 @@ describe("bot tab state marks", () => {
       "connected",
     );
     renderWithReader("bot", { ownerUserId: "owner-b" });
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
   });
 
   it("known gap: an unmounted untagged tab shows the viewer's personal row even where it would mount a team chat of the same id", () => {
@@ -710,7 +760,7 @@ describe("bot tab state marks", () => {
       "connected",
     );
     renderWithReader("bot", { ownerUserId: "viewer-a" });
-    expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(screen.getByTestId("bot-tab-state-dot")).not.toBeNull();
   });
 
   it("keeps the working mark hidden across reconnect after not-owner until the host allows access", () => {
@@ -727,8 +777,8 @@ describe("bot tab state marks", () => {
     });
     renderWithReader("bot", {});
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("running");
     const session = __getChatSessionRegistryForTests().peek(
       EPIC,
       "chat",
@@ -742,8 +792,8 @@ describe("bot tab state marks", () => {
       }),
     );
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("running");
 
     const epoch = session.store.getState().connectionEpoch;
     act(() =>
@@ -754,14 +804,14 @@ describe("bot tab state marks", () => {
         accessVerdictEpoch: epoch,
       }),
     );
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
 
     act(() =>
       session.store.setState({
         connectionEpoch: epoch + 1,
       }),
     );
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
 
     act(() =>
       session.store.setState({
@@ -770,8 +820,8 @@ describe("bot tab state marks", () => {
       }),
     );
     expect(
-      screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-    ).toBe("working");
+      screen.getByTestId("bot-tab-state-dot").getAttribute("data-status-dot"),
+    ).toBe("running");
   });
 
   it("a takeover hides only the affected live tile mark", () => {
@@ -784,13 +834,13 @@ describe("bot tab state marks", () => {
     renderWithReader("bot", { instanceId: "second-instance" });
     const firstTab = screen.getByTestId("tab-first-instance");
     const secondTab = screen.getByTestId("tab-second-instance");
-    expect(within(firstTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
-    expect(within(secondTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(within(firstTab).getByTestId("bot-tab-state-dot")).not.toBeNull();
+    expect(within(secondTab).getByTestId("bot-tab-state-dot")).not.toBeNull();
     act(() => reportChatRemoteDeletionState("first-instance", true));
-    expect(within(firstTab).queryByTestId("bot-tab-state-mark")).toBeNull();
-    expect(within(secondTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(within(firstTab).queryByTestId("bot-tab-state-dot")).toBeNull();
+    expect(within(secondTab).getByTestId("bot-tab-state-dot")).not.toBeNull();
     act(() => reportChatRemoteDeletionState("first-instance", false));
-    expect(within(firstTab).getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(within(firstTab).getByTestId("bot-tab-state-dot")).not.toBeNull();
   });
 
   it.each([
@@ -820,11 +870,13 @@ describe("bot tab state marks", () => {
       });
       renderWithReader("bot", {});
       if (mark === null) {
-        expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+        expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
       } else {
         expect(
-          screen.getByTestId("bot-tab-state-mark").getAttribute("data-mark"),
-        ).toBe(mark);
+          screen
+            .getByTestId("bot-tab-state-dot")
+            .getAttribute("data-status-dot"),
+        ).toBe(DOT_STATUS_BY_MARK[mark]);
       }
     },
   );
@@ -836,27 +888,31 @@ describe("bot tab state marks", () => {
       "connected",
     );
     const view = renderWithReader("bot", {});
-    expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(screen.getByTestId("bot-tab-state-dot")).not.toBeNull();
+    const tab: EpicCanvasTileRef = {
+      id: "chat",
+      instanceId: "chat-tab",
+      type: "chat",
+      name: "Chat title",
+      hostId: "host-a",
+    };
     const icon = () => (
-      <TabItemIcon
-        epicId={EPIC}
-        tab={{
-          id: "chat",
-          instanceId: "chat-tab",
-          type: "chat",
-          name: "Chat title",
-          hostId: "host-a",
-        }}
-        titleGenerationPending={false}
-        browserPresentation={null}
-      />
+      <>
+        <TabItemIcon
+          epicId={EPIC}
+          tab={tab}
+          titleGenerationPending={false}
+          browserPresentation={null}
+        />
+        <BotTabStateDot tile={tab} />
+      </>
     );
     await act(() => unreachableHostIds.add("host-a"));
     view.rerender(icon());
-    expect(screen.queryByTestId("bot-tab-state-mark")).toBeNull();
+    expect(screen.queryByTestId("bot-tab-state-dot")).toBeNull();
     await act(() => unreachableHostIds.delete("host-a"));
     view.rerender(icon());
-    expect(screen.getByTestId("bot-tab-state-mark")).not.toBeNull();
+    expect(screen.getByTestId("bot-tab-state-dot")).not.toBeNull();
   });
 });
 
@@ -935,22 +991,31 @@ describe("thread tab child worker rollup", () => {
         >
           <EpicSessionContext.Provider value={handle}>
             <BotTabStatesScope epicId={EPIC}>
-              <div data-testid="thread-slot">
-                <TabItemIcon
+              <DndContext>
+                <TabStrip
                   epicId={EPIC}
-                  tab={threadTab}
-                  titleGenerationPending={false}
-                  browserPresentation={null}
+                  tabId="bot-tab-state-test-view"
+                  groupId="bot-tab-state-test-group"
+                  tabs={[threadTab, botTab]}
+                  activeTabId={botTab.instanceId}
+                  onSelectTab={() => undefined}
+                  onCloseTab={() => undefined}
+                  onPromotePreview={() => undefined}
+                  onSplit={() => undefined}
+                  onCloseGroup={() => undefined}
+                  onOpenBlankTab={() => undefined}
+                  canRenameTabs={false}
+                  menuHandlers={{
+                    onClose: () => undefined,
+                    onCloseOthers: () => undefined,
+                    onCloseRight: () => undefined,
+                    onCloseAll: () => undefined,
+                    onSplit: () => undefined,
+                    onRevealInSidebar: () => undefined,
+                    onRename: () => undefined,
+                  }}
                 />
-              </div>
-              <div data-testid="bot-slot">
-                <TabItemIcon
-                  epicId={EPIC}
-                  tab={botTab}
-                  titleGenerationPending={false}
-                  browserPresentation={null}
-                />
-              </div>
+              </DndContext>
             </BotTabStatesScope>
           </EpicSessionContext.Provider>
         </NotificationIndicatorsContext>
@@ -958,22 +1023,34 @@ describe("thread tab child worker rollup", () => {
     );
   }
 
-  it("shows a running spinner on an idle thread tab when its child worker runs a turn, and clears when done", () => {
+  function stripTab(name: "Thread" | "Bot"): HTMLElement {
+    return screen.getByTestId(
+      `tab-item-${name === "Thread" ? "thread" : "bot"}-tab`,
+    );
+  }
+
+  it("shows a running dot on an idle thread tab when its child worker runs a turn, and clears when done", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["worker"], turn: ["worker"] } },
       "local",
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
-      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).getByTestId("chat-tab-state-activity-thread"),
     ).not.toBeNull();
-    expect(within(threadSlot).queryByTestId("thread-mark")).toBeNull();
     expect(
-      within(screen.getByTestId("bot-slot")).queryByTestId(
-        "bot-tab-state-mark",
-      ),
+      within(threadSlot)
+        .getByTestId("chat-tab-state-activity-thread")
+        .getAttribute("data-status-dot"),
+    ).toBe("running");
+    expect(
+      within(threadSlot).getByRole("status", { name: "Running" }),
+    ).not.toBeNull();
+    expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
+    expect(
+      within(stripTab("Bot")).queryByTestId("bot-tab-state-dot"),
     ).toBeNull();
 
     act(() =>
@@ -986,7 +1063,7 @@ describe("thread tab child worker rollup", () => {
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
   });
 
-  it("shows a background clock on an idle thread tab when its child worker only works in the background", () => {
+  it("shows a background ring on an idle thread tab when its child worker only works in the background", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["worker"], turn: [] } },
       "local",
@@ -994,13 +1071,13 @@ describe("thread tab child worker rollup", () => {
     );
     renderThreadTabWithWorker({});
     expect(
-      within(screen.getByTestId("thread-slot")).getByTestId(
-        "chat-tab-spinner-background-activity-thread",
+      within(stripTab("Thread")).getByTestId(
+        "chat-tab-state-background-activity-thread",
       ),
     ).not.toBeNull();
   });
 
-  it("shows an approval glyph on an idle thread tab when its child worker awaits approval", () => {
+  it("shows a needs-you dot on an idle thread tab when its child worker awaits approval", () => {
     holdChatSession({
       epicId: EPIC,
       chatId: "worker",
@@ -1009,35 +1086,42 @@ describe("thread tab child worker rollup", () => {
     });
     renderThreadTabWithWorker({});
     expect(
-      within(screen.getByTestId("thread-slot")).getByTestId(
-        "chat-tab-spinner-approval-thread",
-      ),
+      within(stripTab("Thread")).getByTestId("chat-tab-state-approval-thread"),
     ).not.toBeNull();
     expect(
-      within(screen.getByTestId("bot-slot")).queryByTestId(
-        "bot-tab-state-mark",
-      ),
+      within(stripTab("Thread")).getByRole("status", {
+        name: "Needs you",
+      }),
+    ).not.toBeNull();
+    expect(
+      within(stripTab("Bot")).queryByTestId("bot-tab-state-dot"),
     ).toBeNull();
   });
 
-  it("shows a failure glyph on an idle or unread-done thread tab when its child worker fails, leaving the bot unmarked", () => {
+  it("shows a failed dot on an idle or unread-done thread tab when its child worker fails, leaving the bot unmarked", () => {
     failureAnswers.byHost.set("host-a", {
       epics: {},
       chats: { worker: FAILED },
       complete: true,
     });
     renderThreadTabWithWorker({ threadIndicator: DONE });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
-      within(threadSlot).getByTestId("chat-tab-spinner-failure-thread"),
+      within(threadSlot).getByTestId("chat-tab-state-failure-thread"),
     ).not.toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-done-thread"),
+      within(threadSlot)
+        .getByTestId("chat-tab-state-failure-thread")
+        .getAttribute("data-status-dot"),
+    ).toBe("failure");
+    expect(
+      within(threadSlot).getByRole("status", { name: "Failed" }),
+    ).not.toBeNull();
+    expect(
+      within(threadSlot).queryByTestId("chat-tab-state-done-thread"),
     ).toBeNull();
     expect(
-      within(screen.getByTestId("bot-slot")).queryByTestId(
-        "bot-tab-state-mark",
-      ),
+      within(stripTab("Bot")).queryByTestId("bot-tab-state-dot"),
     ).toBeNull();
   });
 
@@ -1052,17 +1136,17 @@ describe("thread tab child worker rollup", () => {
       tileOwner: "owner-b",
       threadIndicator: FAILED,
     });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-activity-thread"),
     ).toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-failure-thread"),
     ).toBeNull();
   });
 
-  it("withholds a running thread's own spinner and notifications when its session is read-only", () => {
+  it("withholds a running thread's own dot and notifications when its session is read-only", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["thread"], turn: ["thread"] } },
       "local",
@@ -1085,31 +1169,31 @@ describe("thread tab child worker rollup", () => {
       access: { role: "viewer", ownerUserId: "viewer-a", canAct: false },
     });
     renderThreadTabWithWorker({ threadIndicator: DONE });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-activity-thread"),
     ).toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-done-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-done-thread"),
     ).toBeNull();
     expect(within(threadSlot).getByRole("status")).not.toBeNull();
   });
 
-  it("withholds a running thread's live spinner when the tab took a remote deletion inline", () => {
+  it("withholds a running thread's live dot when the tab took a remote deletion inline", () => {
     __setAgentActivityStateForTests(
       { [EPIC]: { working: ["thread"], turn: ["thread"] } },
       "local",
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
-      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).getByTestId("chat-tab-state-activity-thread"),
     ).not.toBeNull();
 
     act(() => reportChatRemoteDeletionState("thread-tab", true));
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-activity-thread"),
     ).toBeNull();
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
   });
@@ -1139,14 +1223,14 @@ describe("thread tab child worker rollup", () => {
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
       within(threadSlot).getByTestId(
-        "chat-tab-spinner-background-activity-thread",
+        "chat-tab-state-background-activity-thread",
       ),
     ).not.toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-activity-thread"),
     ).toBeNull();
 
     act(() =>
@@ -1162,7 +1246,7 @@ describe("thread tab child worker rollup", () => {
       ),
     );
     expect(
-      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).getByTestId("chat-tab-state-activity-thread"),
     ).not.toBeNull();
   });
 
@@ -1193,12 +1277,12 @@ describe("thread tab child worker rollup", () => {
       complete: true,
     });
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
-      within(threadSlot).getByTestId("chat-tab-spinner-failure-thread"),
+      within(threadSlot).getByTestId("chat-tab-state-failure-thread"),
     ).not.toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-activity-thread"),
     ).toBeNull();
   });
 
@@ -1224,12 +1308,12 @@ describe("thread tab child worker rollup", () => {
       "connected",
     );
     renderThreadTabWithWorker({});
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(
-      within(threadSlot).getByTestId("chat-tab-spinner-activity-thread"),
+      within(threadSlot).getByTestId("chat-tab-state-activity-thread"),
     ).not.toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-failure-thread"),
     ).toBeNull();
   });
 
@@ -1240,10 +1324,10 @@ describe("thread tab child worker rollup", () => {
       complete: true,
     });
     renderThreadTabWithWorker({ workerHostId: "host-b" });
-    const threadSlot = screen.getByTestId("thread-slot");
+    const threadSlot = stripTab("Thread");
     expect(within(threadSlot).getByTestId("thread-mark")).not.toBeNull();
     expect(
-      within(threadSlot).queryByTestId("chat-tab-spinner-failure-thread"),
+      within(threadSlot).queryByTestId("chat-tab-state-failure-thread"),
     ).toBeNull();
   });
 });

@@ -36,6 +36,18 @@ import type { HostFleetRoute } from "../host-selection/selection-authority-contr
 /** Per-request budget, mirrors the auth helper's `AUTH_FETCH_TIMEOUT_MS`. */
 const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
 
+/** Desktop diagnostics contain no dialable host records. */
+export interface BlockedHost {
+  readonly hostId: string;
+  readonly displayName: string | null;
+  readonly canVerify: boolean;
+  readonly staging: boolean;
+}
+
+export type RegisteredHostList = HostListResponse & {
+  readonly blockedHosts?: readonly BlockedHost[];
+};
+
 /**
  * Outcome of a `GET /api/v3/hosts` call. A discriminated, structured-clone-safe
  * shape (mirrors the auth outcomes) so it crosses the Electron IPC boundary
@@ -47,7 +59,7 @@ const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
  *                      query layer surfaces it as retriable, not "no hosts".
  */
 export type HostListFetchResult =
-  | { readonly kind: "ok"; readonly response: HostListResponse }
+  | { readonly kind: "ok"; readonly response: RegisteredHostList }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | { readonly kind: "network-error" };
 

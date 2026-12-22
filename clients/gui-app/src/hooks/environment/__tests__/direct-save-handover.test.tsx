@@ -9,8 +9,6 @@ import {
 } from "@/components/settings/environment/mcp-server-form";
 import { useEnvironmentUndoMutation } from "@/hooks/environment/use-environment-undo-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
-import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { OwnEnvironmentAuthProvider } from "./own-environment-auth-provider";
 import {
@@ -61,8 +59,6 @@ beforeEach(async () => {
       request.url.search.includes("kind=mcp_server")
     )
       return jsonResponse(200, { items: [] });
-    if (request.url.pathname.endsWith("/hosts"))
-      return jsonResponse(200, { hosts: [] });
     if (
       request.method === "POST" &&
       (request.url.pathname.endsWith("/undo") ||
@@ -113,15 +109,18 @@ function holdAnswers() {
  * (`environment.list`); a press before it answers sends nothing.
  */
 async function directoryRead(): Promise<void> {
-  const directoryKey = hostQueryKeys.method<
-    HostRpcRegistry,
-    "environment.list"
-  >(ENVIRONMENT_CLOUD_QUERY_SCOPE, "environment.list", {});
   await waitFor(() =>
     expect(
       client
         .getQueryCache()
-        .findAll({ queryKey: directoryKey })
+        .findAll({
+          type: "active",
+          predicate: (query) =>
+            hostQueryKeys.matchesMethodOnAnyHost(
+              query.queryKey,
+              "environment.list",
+            ),
+        })
         .some((query) => query.state.status === "success"),
     ).toBe(true),
   );
@@ -133,12 +132,10 @@ describe("direct saves hand over", () => {
     const { result } = renderHook(() => useEnvironmentUndoMutation(), {
       wrapper,
     });
-    await waitFor(() =>
-      expect(
-        transport.requests.some((r) => r.url.pathname.endsWith("/hosts")),
-      ).toBe(true),
-    );
     await directoryRead();
+    expect(
+      transport.requests.some((r) => r.url.pathname.endsWith("/hosts")),
+    ).toBe(false);
     let settled = false;
     const mutation = result.current.mutateAsync({ noticeId }).then((value) => {
       settled = true;

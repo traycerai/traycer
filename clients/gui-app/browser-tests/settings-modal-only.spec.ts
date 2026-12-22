@@ -30,6 +30,22 @@ async function pickPersonal(page: Page): Promise<void> {
   })()`);
 }
 
+async function openLocal(
+  page: Page,
+  section: "providers" | "worktrees",
+): Promise<void> {
+  await open(page, "kind=settings&section=" + section + "&theme=dark");
+  // The fixture lists Mac Studio without an environment.status answer.
+  await page.evaluate(`(async () => {
+      const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
+      useSettingsEnvironmentPickStore.getState().setPick({
+        kind: "local",
+        hostId: "fixture-host-studio",
+        hostName: "Mac Studio",
+      });
+    })()`);
+}
+
 function frame(page: Page) {
   return page.locator('[data-slot="dialog-content"]');
 }
@@ -41,7 +57,7 @@ function titleBar(page: Page) {
 test.describe("desktop window", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-  test("the loading ring stays centered on the whole Settings dialog", async ({
+  test("the loading ring stays centered in the pane beside the Settings rail", async ({
     page,
   }) => {
     await open(page, "kind=settings&section=host");
@@ -52,17 +68,19 @@ test.describe("desktop window", () => {
       .filter({ hasText: "Loading hosts…" });
     const ring = status.locator("svg");
     await expect(ring).toBeVisible();
+    const pane = dialog.locator("[data-settings-panel-pane]");
     await expect(dialog.locator("[data-settings-sidebar]")).toBeVisible();
-    await expect
-      .poll(async () => centreOf(ring))
-      .toEqual(await centreOf(dialog));
+    // Both sides are read each time: the dialog's opening scale moves the pane.
+    const expectCentred = async (): Promise<void> =>
+      expect(async () => {
+        expect(await centreOf(ring)).toEqual(await centreOf(pane));
+      }).toPass();
+    await expectCentred();
     const caption = await boxOf(status.getByText("Loading hosts…"));
     const icon = await boxOf(ring);
     expect(caption.y).toBeGreaterThan(icon.y + icon.height);
     await page.setViewportSize({ width: 1024, height: 700 });
-    await expect
-      .poll(async () => centreOf(ring))
-      .toEqual(await centreOf(dialog));
+    await expectCentred();
   });
 
   for (const theme of ["dark", "light"] as const) {
@@ -126,20 +144,65 @@ test.describe("desktop window", () => {
     ).toHaveAttribute("aria-selected", "true");
   });
 
+  test("Cursor switches between one line of tabs and the Section menu without losing the current edit", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 828, height: 936 });
+    await openLocal(page, "providers");
+    const modal = frame(page);
+    const section = modal.getByRole("combobox", {
+      name: "Section",
+      exact: true,
+    });
+    const tabs = modal.getByRole("tablist");
+    const account = modal.getByRole("tabpanel", { name: "Account" });
+    const key = account.getByLabel("API key", { exact: true });
+    await expect(section).toHaveText("Account");
+    await expect(tabs).toHaveCount(0);
+    await expect(key).toBeVisible();
+    const keyBox = await key.boundingBox();
+    const saveBox = await account
+      .getByRole("button", { name: "Save" })
+      .boundingBox();
+    if (!keyBox || !saveBox) throw new Error("Missing API key editor");
+    expect(keyBox.y + keyBox.height).toBeLessThanOrEqual(saveBox.y);
+    const sectionBox = await section.boundingBox();
+    const panelBox = await account.boundingBox();
+    if (!sectionBox || !panelBox)
+      throw new Error(
+        "The provider navigation and editor must have layout boxes",
+      );
+    expect(sectionBox.y + sectionBox.height).toBeLessThanOrEqual(
+      panelBox.y + 0.5,
+    );
+    await key.fill("sample draft");
+    await page.setViewportSize({ width: 1720, height: 1000 });
+    await expect(tabs).toBeVisible();
+    await expect(section).toHaveCount(0);
+    await expect(key).toHaveValue("sample draft");
+    const rows = await tabs
+      .getByRole("tab")
+      .evaluateAll(
+        (nodes) =>
+          new Set(nodes.map((node) => node.getBoundingClientRect().top)).size,
+      );
+    expect(rows).toBe(1);
+    const names = await tabs.getByRole("tab").allTextContents();
+    expect(names).toHaveLength(8);
+    await modal.getByRole("tab", { name: "Env", exact: true }).click();
+    await page.setViewportSize({ width: 884, height: 940 });
+    await expect(section).toHaveText("Env");
+    await section.click();
+    await expect(page.getByRole("option")).toHaveText(names);
+    await page.getByRole("option", { name: "Account", exact: true }).click();
+    await expect(key).toBeVisible();
+    await expect(section).toHaveText("Account");
+  });
+
   test("Settings modal opens a remembered Worktrees section as a Host tab", async ({
     page,
   }) => {
-    await open(page, "kind=settings&section=worktrees&theme=dark");
-    // The fixture lists Mac Studio without an environment.status answer.
-    // Supply its Local pick and let the remembered section choose the tab.
-    await page.evaluate(`(async () => {
-      const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
-      useSettingsEnvironmentPickStore.getState().setPick({
-        kind: "local",
-        hostId: "fixture-host-studio",
-        hostName: "Mac Studio",
-      });
-    })()`);
+    await openLocal(page, "worktrees");
 
     const modal = frame(page);
     await expect(

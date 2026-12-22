@@ -48,6 +48,7 @@ import {
   beginRulesEditHandoff,
 } from "@/components/settings/panels/permissions/rules-edit-store";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import {
   parseSystemTabOverlayView,
   withOverlayCleared,
@@ -133,6 +134,12 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // reads the same intent whichever surface mounts it. A call with
       // neither clears what an earlier one left unconsumed.
       armSettingsOpenIntent(opts);
+      // A link names the environment's settings unless it asks for a host's.
+      if (
+        (opts.section === "providers" || opts.section === "shell") &&
+        opts.tab !== "host-overrides"
+      )
+        useSettingsScopeStore.getState().open(opts.section);
       // The modal opens only on a window wider than a phone once the app is up
       // past the host-readiness gate (`systemModalsShowAsModals`). Otherwise
       // Settings is its routed page: the phone's drill-down, or the page a
@@ -557,6 +564,7 @@ export function useSystemPageBecomesModal(): void {
         useSettingsSearchStore.getState().beginRevealHandoff();
       beginRulesEditHandoff();
       useEnvironmentsPageStore.getState().beginHandoff();
+      useSettingsScopeStore.getState().beginHandoff();
     }
     const { location } = router.state;
     const page = {
@@ -651,6 +659,8 @@ function abandonSettingsHandOver(): void {
   if (environmentsPage.handoffPending) {
     environmentsPage.reset();
   }
+  const scope = useSettingsScopeStore.getState();
+  if (scope.handoffPending) scope.reset();
 }
 
 function isSystemPagePath(pathname: string): boolean {

@@ -12,11 +12,7 @@ import {
   yUndoPluginKey,
 } from "@tiptap/y-tiptap";
 import { rebindableCollaborationPlugin } from "../artifact-collaboration-rebind";
-import {
-  canApplyBodyEdit,
-  isUnsyncedExitFenceHeld,
-} from "@/lib/windows/unsynced-exit-fence";
-import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
+import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { Placeholder } from "@tiptap/extensions";
 import * as Y from "yjs";
@@ -60,34 +56,15 @@ const artifactNodeViews = new Map<string, () => NodeViewRenderer>([
 ]);
 
 const ArtifactCollaboration = Collaboration.extend({
-  addCommands() {
-    const commands = this.parent?.();
-    // Collaborative history mutates Yjs directly, before a PM transaction.
-    return {
-      ...commands,
-      undo: () => (props) =>
-        !isUnsyncedExitFenceHeld() && (commands?.undo?.()(props) ?? false),
-      redo: () => (props) =>
-        !isUnsyncedExitFenceHeld() && (commands?.redo?.()(props) ?? false),
-    };
-  },
   addProseMirrorPlugins() {
     const plugins = this.parent?.() ?? [];
-    return [
-      ...plugins.map((plugin) => {
-        if (plugin.spec.key === ySyncPluginKey)
-          return rebindableCollaborationPlugin(plugin, "sync");
-        if (plugin.spec.key === yUndoPluginKey)
-          return rebindableCollaborationPlugin(plugin, "undo");
-        return plugin;
-      }),
-      new Plugin({
-        filterTransaction: (transaction) =>
-          !transaction.docChanged ||
-          isChangeOrigin(transaction) ||
-          canApplyBodyEdit(),
-      }),
-    ];
+    return plugins.map((plugin) => {
+      if (plugin.spec.key === ySyncPluginKey)
+        return rebindableCollaborationPlugin(plugin, "sync");
+      if (plugin.spec.key === yUndoPluginKey)
+        return rebindableCollaborationPlugin(plugin, "undo");
+      return plugin;
+    });
   },
 });
 

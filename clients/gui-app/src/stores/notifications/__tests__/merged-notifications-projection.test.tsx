@@ -23,6 +23,7 @@ import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import {
   __resetAppLocalNotificationsStoreForTests,
   useAppLocalNotificationsStore,
@@ -446,6 +447,7 @@ function resetPopoverFilters(): void {
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
   });
 }
@@ -1729,14 +1731,15 @@ describe("Recent filters leave Attention invariant", () => {
     cleanup();
   });
 
-  it("keeps Attention stable while unreadOnly and categories change Recent", () => {
+  it("filters both Attention and Recent by severity and unreadOnly", () => {
     applyHostSnapshot(
       [
         hostPrompt("prompt", 100, null),
+        hostFailure("fail-unread", 95, null),
         hostDone("done-unread", 90, null),
         hostDone("done-read", 80, 10),
       ],
-      { unreadCount: 2, attentionCount: 1 },
+      { unreadCount: 3, attentionCount: 2 },
     );
     seedAppLocal([appLocalEntry("app-read", 70, 5)]);
     seedGlobal([globalEntry("collab", 60, null)]);
@@ -1746,8 +1749,10 @@ describe("Recent filters leave Attention invariant", () => {
     );
     const { result: recent } = renderHook(() => useRecentNotificationIds());
 
-    const attentionBefore = [...attention.current];
-    expect(attentionBefore).toEqual([hostFeedId("prompt")]);
+    expect(attention.current).toEqual([
+      hostFeedId("prompt"),
+      hostFeedId("fail-unread"),
+    ]);
     expect(recent.current).toEqual([
       hostFeedId("done-unread"),
       hostFeedId("done-read"),
@@ -1758,7 +1763,10 @@ describe("Recent filters leave Attention invariant", () => {
     act(() => {
       useNotificationsPopoverStore.getState().setUnreadOnly(true);
     });
-    expect(attention.current).toEqual(attentionBefore);
+    expect(attention.current).toEqual([
+      hostFeedId("prompt"),
+      hostFeedId("fail-unread"),
+    ]);
     expect(recent.current).toEqual([
       hostFeedId("done-unread"),
       globalFeedId("collab"),
@@ -1766,35 +1774,36 @@ describe("Recent filters leave Attention invariant", () => {
 
     act(() => {
       useNotificationsPopoverStore.getState().setUnreadOnly(false);
-      useNotificationsPopoverStore.getState().toggleCategory("task");
+      useNotificationsPopoverStore.getState().toggleSeverity("done");
+      useNotificationsPopoverStore.getState().toggleSeverity("needs_action");
     });
-    expect(attention.current).toEqual(attentionBefore);
+    expect(attention.current).toEqual([hostFeedId("fail-unread")]);
     expect(recent.current).toEqual([
       appLocalFeedId("app-read"),
       globalFeedId("collab"),
     ]);
 
     act(() => {
-      useNotificationsPopoverStore.getState().toggleCategory("system");
+      useNotificationsPopoverStore.getState().toggleSeverity("failure");
       useNotificationsPopoverStore.getState().toggleCategory("collaboration");
     });
-    expect(attention.current).toEqual(attentionBefore);
+    expect(attention.current).toEqual([]);
     expect(recent.current).toEqual([]);
   });
 
-  it("keeps unreadOnly and categories across open and close - the filters are durable", () => {
+  it("keeps unreadOnly and severities across open and close - the filters are durable", () => {
     act(() => {
       useNotificationsPopoverStore.getState().setUnreadOnly(true);
-      useNotificationsPopoverStore.getState().toggleCategory("task");
-      useNotificationsPopoverStore.getState().toggleCategory("system");
+      useNotificationsPopoverStore.getState().toggleSeverity("done");
+      useNotificationsPopoverStore.getState().toggleSeverity("failure");
     });
 
     expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(true);
-    expect(useNotificationsPopoverStore.getState().categories.has("task")).toBe(
+    expect(useNotificationsPopoverStore.getState().severities.has("done")).toBe(
       false,
     );
     expect(
-      useNotificationsPopoverStore.getState().categories.has("system"),
+      useNotificationsPopoverStore.getState().severities.has("failure"),
     ).toBe(false);
 
     act(() => {
@@ -1805,7 +1814,7 @@ describe("Recent filters leave Attention invariant", () => {
     // filtered it. `resetFilters` is the explicit way back to the default.
     expect(useNotificationsPopoverStore.getState().open).toBe(true);
     expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(true);
-    expect(useNotificationsPopoverStore.getState().categories.has("task")).toBe(
+    expect(useNotificationsPopoverStore.getState().severities.has("done")).toBe(
       false,
     );
 
@@ -1814,20 +1823,20 @@ describe("Recent filters leave Attention invariant", () => {
     });
     expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(false);
     expect(
-      [...useNotificationsPopoverStore.getState().categories].sort(),
-    ).toEqual([...ALL_NOTIFICATION_CATEGORIES].sort());
+      [...useNotificationsPopoverStore.getState().severities].sort(),
+    ).toEqual([...ALL_NOTIFICATION_SEVERITIES].sort());
 
     act(() => {
       useNotificationsPopoverStore.getState().setUnreadOnly(true);
-      useNotificationsPopoverStore.getState().toggleCategory("collaboration");
+      useNotificationsPopoverStore.getState().toggleSeverity("info");
       useNotificationsPopoverStore.getState().setOpen(false);
     });
 
     // Closing leaves filters alone too - durable in both directions.
     expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(true);
-    expect(
-      useNotificationsPopoverStore.getState().categories.has("collaboration"),
-    ).toBe(false);
+    expect(useNotificationsPopoverStore.getState().severities.has("info")).toBe(
+      false,
+    );
   });
 
   it("drops a global row from Recent immediately after store markAsRead while unreadOnly is active", () => {

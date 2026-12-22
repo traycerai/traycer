@@ -1,3 +1,8 @@
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -76,8 +81,11 @@ function reset(): void {
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 }
 
-beforeEach(() => {
+let locks: ComposerWebLocks;
+
+beforeEach(async () => {
   reset();
+  locks = installComposerWebLocks();
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: {
@@ -85,14 +93,18 @@ beforeEach(() => {
       username: "user-empty-address",
     },
   });
+  await useComposerDraftStore.persist.rehydrate();
 });
-afterEach(reset);
+afterEach(() => {
+  removeComposerWebLocks();
+  reset();
+});
 
 describe.each([
   ["an empty task", NO_TASK],
   ["an empty chat", NO_CHAT],
 ])("a chat draft addressed with %s", (_name, address) => {
-  it("is saved by no composer action, in the store or in storage, and throws nothing", () => {
+  it("is saved by no composer action, in the store or in storage, and throws nothing", async () => {
     const composer = useComposerDraftStore.getState();
 
     expect(() => {
@@ -106,6 +118,7 @@ describe.each([
       window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task") ??
         "",
     ).not.toContain("typed");
+    await locks.idle();
     expect(storedComposerBytes()).not.toContain("typed");
   });
 
@@ -178,7 +191,7 @@ function interviewHostDocument(address: ChatDraftAddress): DraftDocument {
 }
 
 describe("a host chat-composer document", () => {
-  it("lands under a real task and chat", () => {
+  it("lands under a real task and chat", async () => {
     expect(
       applyComposerHostDocument(
         composerHostDocument({ epicId: "task-1", chatId: "chat-1" }),
@@ -188,6 +201,7 @@ describe("a host chat-composer document", () => {
     expect(Object.keys(useComposerDraftStore.getState().drafts)).toHaveLength(
       1,
     );
+    await locks.idle();
     expect(
       window.localStorage.getItem(
         phoneDraftRowKey(
@@ -209,7 +223,7 @@ describe("a host chat-composer document", () => {
   it.each([
     ["an empty task", NO_TASK],
     ["an empty chat", NO_CHAT],
-  ])("with %s is refused and saves no row", (_name, address) => {
+  ])("with %s is refused and saves no row", async (_name, address) => {
     expect(applyComposerHostDocument(composerHostDocument(address))).toBe(
       false,
     );
@@ -219,6 +233,7 @@ describe("a host chat-composer document", () => {
       window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task") ??
         "",
     ).not.toContain("composer-doc");
+    await locks.idle();
     expect(storedComposerBytes()).not.toContain("composer-doc");
   });
 });

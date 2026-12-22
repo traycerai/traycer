@@ -713,6 +713,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // Draft mirrors address their computer. Drafts addresses the pool for
   // published rows whose computer has no live session.
   "drafts.delete": "addressed-peer",
+  "drafts.deleteChecked": "target-host",
   "drafts.list": "addressed-peer",
   // A whole draft lives only in its cloud row; callers address the pool.
   "drafts.mutateWhole": "addressed-peer",

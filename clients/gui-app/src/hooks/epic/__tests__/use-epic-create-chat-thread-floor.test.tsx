@@ -12,10 +12,19 @@ import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
 import {
   useEpicCreateChatForHostClient,
+  useThreadPlacement,
   type CreateChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+
+const session = vi.hoisted(() => vi.fn<() => HostClient<HostRpcRegistry>>());
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: session,
+}));
+vi.mock("@/hooks/epic/use-epic-record-mutation-client", () => ({
+  useEpicRecordMutationClient: () => session,
+}));
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -64,12 +73,14 @@ function fixtureAt(minor: number): {
   });
   const handshake = new Map<string, SchemaVersion>([
     ["epic.createChat", { major: 1, minor }],
+    ["epic.reparentChat", { major: 1, minor }],
   ]);
   const messenger = new FloorEnforcingMessenger<HostRpcRegistry>(
     {
       registry: hostRpcRegistry,
       requestId: () => "req-thread-floor",
       handlers: {
+        "epic.reparentChat": () => ({ updated: true }),
         "epic.createChat": (request: { readonly chatId: string }) => ({
           chatId: request.chatId,
         }),
@@ -166,4 +177,24 @@ describe("useEpicCreateChatForHostClient with a thread", () => {
 
     expect(fixture.messenger.dispatched).toEqual(["epic.createChat"]);
   });
+});
+
+it("refuses promotion when the dispatch connection only supports generic reparenting", async () => {
+  const fixture = fixtureAt(0);
+  session.mockReturnValue(fixture.client);
+  const { result } = renderHook(() => useThreadPlacement(), {
+    wrapper: fixture.Wrapper,
+  });
+  await act(async () => {
+    await expect(
+      result.current.mutateAsync({
+        hostId: HOST_ID,
+        epicId: "epic-1",
+        chatId: "thread-1",
+        newParentId: null,
+        threadAction: "promote",
+      }),
+    ).rejects.toBeInstanceOf(HostMethodVersionUnsatisfiedError);
+  });
+  expect(fixture.messenger.dispatched).toEqual([]);
 });

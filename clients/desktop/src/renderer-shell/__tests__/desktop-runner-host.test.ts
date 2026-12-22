@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DesktopSystemWake } from "../../ipc-contracts/host-types";
+import type {
+  DesktopSystemWake,
+  RegisteredHostsPush,
+} from "../../ipc-contracts/host-types";
 import type { ConnectorReturnDelivery } from "@traycer-clients/shared/platform/connector-return";
 import type {
   HostControllerStatus,
@@ -107,6 +110,7 @@ interface FakeBridgeHandle {
     readonly bytes: ArrayBuffer;
   }>;
   emit(snapshot: LocalHostSnapshot | null): void;
+  emitRegisteredHostsChange(push: RegisteredHostsPush): void;
   emitSystemResumed(wake: DesktopSystemWake): void;
   systemResumedBridgeSubscriptionCount(): number;
   emitSystemSuspended(): void;
@@ -124,7 +128,7 @@ function buildFakeBridge(
   let firstSubscriberServed = false;
   const handlers = new Set<(snapshot: LocalHostSnapshot | null) => void>();
   const registeredHostsHandlers = new Set<
-    (push: RegisteredHostsChange) => void
+    (push: RegisteredHostsPush) => void
   >();
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
@@ -394,9 +398,7 @@ function buildFakeBridge(
     // plus a dispose closure), but WITHOUT the replay: production has no
     // cache to replay from either (`host-bridge.ts` - "nothing for a cache
     // or a first-subscribe pull to repair").
-    onRegisteredHostsChange: (
-      handler: (push: RegisteredHostsChange) => void,
-    ) => {
+    onRegisteredHostsChange: (handler: (push: RegisteredHostsPush) => void) => {
       registeredHostsHandlers.add(handler);
       return {
         dispose: () => {
@@ -836,6 +838,7 @@ function buildFakeBridge(
       },
       hostKeyPin: {
         onMismatch: () => ({ dispose: () => undefined }),
+        verify: () => Promise.resolve(false),
         snapshotPqSignals: () => Promise.resolve([]),
         onPqSignal: (handler) => {
           pqConflictHandlers.add(handler);
@@ -1076,6 +1079,11 @@ function buildFakeBridge(
       lastEmitted = snapshot;
       for (const handler of handlers) {
         handler(snapshot);
+      }
+    },
+    emitRegisteredHostsChange(push: RegisteredHostsPush): void {
+      for (const handler of registeredHostsHandlers) {
+        handler(push);
       }
     },
     emitSystemResumed(wake: DesktopSystemWake): void {
@@ -2337,5 +2345,195 @@ describe("DesktopRunnerHost.appIconBadge", () => {
     await host.appIconBadge.setCount(6);
     expect(setAppBadgeCount).toHaveBeenCalledTimes(1);
     expect(setAppBadgeCount).toHaveBeenCalledWith(6);
+  });
+});
+
+describe("DesktopRunnerHost.fleetHoldsListing", () => {
+  it("acknowledges only an adoptedInFleetRevision listing until auth session, host-key state, or a newer fleet revision moves", async () => {
+    let fireAuthChange: () => void = () => undefined;
+    const fake = buildFakeBridge(null);
+    const adoptedResponse = { hosts: [] };
+    const plainResponse = { hosts: [] };
+    const listRegisteredHosts = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: "ok" as const,
+        response: adoptedResponse,
+        adoptedInFleetRevision: 1,
+      })
+      .mockResolvedValueOnce({
+        kind: "ok" as const,
+        response: plainResponse,
+      });
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts,
+        windows: {
+          ...fake.bridge.windows,
+          authSession: {
+            ...fake.bridge.windows.authSession,
+            onChange: (handler) => {
+              fireAuthChange = () => {
+                handler({
+                  status: "signed-out",
+                  token: null,
+                  profile: null,
+                  credentialVersion: 1,
+                });
+              };
+              return { dispose: () => undefined };
+            },
+          },
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    const forwardedPushes: RegisteredHostsChange[] = [];
+    const pushSub = host.onRegisteredHostsChange((push) => {
+      forwardedPushes.push(push);
+    });
+
+    // Main publishes a listing's own push (fleetRevision: 1) before adopting it;
+    // that own push must not invalidate the listing's acknowledgement.
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: adoptedResponse,
+      fleetRevision: 1,
+    });
+    expect(forwardedPushes).toEqual([
+      { identityKey: "user-1", response: adoptedResponse },
+    ]);
+
+    const first = await host.listRegisteredHosts("token-1");
+    expect(first).toEqual({ kind: "ok", response: adoptedResponse });
+    if (first.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(first.response)).toBe(true);
+    expect(host.fleetHoldsListing(structuredClone(first.response))).toBe(false);
+
+    const second = await host.listRegisteredHosts("token-1");
+    if (second.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(second.response)).toBe(false);
+
+    fireAuthChange();
+    expect(host.fleetHoldsListing(first.response)).toBe(false);
+
+    pushSub?.dispose();
+    host.dispose();
+  });
+
+  it("invalidates an adopted listing when a newer fleet adoption publishes during or after listRegisteredHosts", async () => {
+    const fake = buildFakeBridge(null);
+    const firstPending = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly response: { hosts: [] };
+      readonly adoptedInFleetRevision: number;
+    }>();
+    const secondPending = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly response: { hosts: [] };
+      readonly adoptedInFleetRevision: number;
+    }>();
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts: vi
+          .fn()
+          .mockImplementationOnce(() => firstPending.promise)
+          .mockImplementationOnce(() => secondPending.promise),
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    // Case 1: newer fleet adoption (rev 2) publishes while rev 1 reply is in flight.
+    const inFlightFirst = host.listRegisteredHosts("token-1");
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: { hosts: [] },
+      fleetRevision: 1,
+    });
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: { hosts: [] },
+      fleetRevision: 2,
+    });
+    firstPending.resolve({
+      kind: "ok",
+      response: { hosts: [] },
+      adoptedInFleetRevision: 1,
+    });
+    const first = await inFlightFirst;
+    if (first.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(first.response)).toBe(false);
+
+    // Case 2: rev 2 reply lands while rev 2 is current, then rev 3 publishes.
+    const inFlightSecond = host.listRegisteredHosts("token-1");
+    secondPending.resolve({
+      kind: "ok",
+      response: { hosts: [] },
+      adoptedInFleetRevision: 2,
+    });
+    const second = await inFlightSecond;
+    if (second.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(second.response)).toBe(true);
+
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-1",
+      response: { hosts: [] },
+      fleetRevision: 3,
+    });
+    expect(host.fleetHoldsListing(second.response)).toBe(false);
+
+    host.dispose();
+  });
+
+  it("rejects adoptedInFleetRevision when auth session changes while listRegisteredHosts is in flight", async () => {
+    let fireAuthChange: () => void = () => undefined;
+    const fake = buildFakeBridge(null);
+    const pending = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly response: { hosts: [] };
+      readonly adoptedInFleetRevision: number;
+    }>();
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        listRegisteredHosts: vi.fn(() => pending.promise),
+        windows: {
+          ...fake.bridge.windows,
+          authSession: {
+            ...fake.bridge.windows.authSession,
+            onChange: (handler) => {
+              fireAuthChange = () => {
+                handler({
+                  status: "signed-out",
+                  token: null,
+                  profile: null,
+                  credentialVersion: 1,
+                });
+              };
+              return { dispose: () => undefined };
+            },
+          },
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    const inFlight = host.listRegisteredHosts("token-1");
+    fireAuthChange();
+    pending.resolve({
+      kind: "ok",
+      response: { hosts: [] },
+      adoptedInFleetRevision: 1,
+    });
+
+    const result = await inFlight;
+    expect(result).toEqual({ kind: "ok", response: { hosts: [] } });
+    if (result.kind !== "ok") throw new Error("expected ok");
+    expect(host.fleetHoldsListing(result.response)).toBe(false);
+
+    host.dispose();
   });
 });

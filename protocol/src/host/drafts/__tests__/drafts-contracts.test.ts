@@ -6,6 +6,8 @@ import {
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import {
   downgradeRequestAcrossMajors,
+  downgradeResponseAcrossMajors,
+  upgradeResponseToVersion,
   splitConnectionManifest,
   upgradeRequestToVersion,
 } from "@traycer/protocol/framework/index";
@@ -19,6 +21,7 @@ import {
   DRAFTS_LIST_NAMED_IDS_MAX,
   draftDialectKindOf,
   draftDocumentSchema,
+  draftsDeleteCheckedV10,
   draftsDeleteV10,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
@@ -26,6 +29,7 @@ import {
   draftsListV10,
   draftsListV20,
   draftsListV21,
+  draftsListV22,
   draftsPutBlobRequestSchema,
   draftsPutBlobResponseSchema,
   draftsPutBlobV10,
@@ -50,6 +54,7 @@ import {
 const UNARY_METHODS = [
   "drafts.upsert",
   "drafts.delete",
+  "drafts.deleteChecked",
   "drafts.list",
   "drafts.retract",
   "drafts.putBlob",
@@ -199,6 +204,50 @@ describe("drafts unary contracts", () => {
     }
   });
 
+  it("accepts only a scoped checked delete and its operation result", () => {
+    const line = hostRpcRegistry["drafts.deleteChecked"][1];
+    expect(line.versions[0].contract).toBe(draftsDeleteCheckedV10);
+    expect(line.downgradePathsFromLatest).toEqual({});
+    const { requestSchema, responseSchema } = line.versions[0].contract;
+    const operationId = "00000000-0000-4000-8000-000000000002";
+    const request = {
+      storeId: "00000000-0000-4000-8000-000000000001",
+      hostId: "host",
+      draftId: "draft-1",
+      expectedRevision: Number.MAX_SAFE_INTEGER,
+      operationId,
+    };
+    expect(requestSchema.parse(request)).toEqual(request);
+    for (const change of [
+      { storeId: "invalid" },
+      { hostId: "" },
+      { draftId: "" },
+      { draftId: " draft-1" },
+      { draftId: "draft-1 " },
+      { expectedRevision: 0 },
+      { expectedRevision: 1.5 },
+      { expectedRevision: Number.MAX_SAFE_INTEGER + 1 },
+      { operationId: "invalid" },
+      { kind: "chat-composer" },
+    ]) {
+      expect(requestSchema.safeParse({ ...request, ...change }).success).toBe(
+        false,
+      );
+    }
+    for (const status of ["deleted", "conflict", "unavailable"]) {
+      const result = { operationId, status };
+      expect(responseSchema.parse(result)).toEqual(result);
+    }
+    for (const result of [
+      { status: "deleted" },
+      { operationId: "invalid", status: "deleted" },
+      { operationId, status: "saved" },
+      { operationId, status: "deleted", saved: true },
+    ]) {
+      expect(responseSchema.safeParse(result).success).toBe(false);
+    }
+  });
+
   it("keeps every additive method optional and unsupported on older hosts", () => {
     const split = splitConnectionManifest(
       hostRpcRegistry,
@@ -219,7 +268,8 @@ describe("drafts unary contracts", () => {
     > = {
       "drafts.upsert": { major: 2, minor: 0 },
       "drafts.delete": { major: 1, minor: 0 },
-      "drafts.list": { major: 2, minor: 1 },
+      "drafts.deleteChecked": { major: 1, minor: 0 },
+      "drafts.list": { major: 2, minor: 2 },
       "drafts.retract": { major: 1, minor: 0 },
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
@@ -278,9 +328,54 @@ describe("drafts wire documents", () => {
     ).toBe(false);
   });
 
+  it("binds the store only on list 2.2 and keeps the named 2.1 request", () => {
+    const registry = hostRpcRegistry["drafts.list"];
+    expect(registry[2].versions[2].contract).toBe(draftsListV22);
+    const v21 = draftsListV21.schemaVersion;
+    const v22 = draftsListV22.schemaVersion;
+    const request = { draftIds: ["draft-1"] };
+    for (const [client, host] of [
+      [v21, v22],
+      [v22, v21],
+    ] as const) {
+      expect(
+        prepareRequestPayload(
+          registry,
+          client,
+          host,
+          request,
+          "req",
+          "drafts.list",
+        ),
+      ).toEqual({
+        onWireVersion: v21,
+        onWirePayload: request,
+      });
+    }
+    const snapshot = { drafts: [], tombstones: [], snapshotSeq: 7 };
+    const bound = {
+      ...snapshot,
+      storeId: "00000000-0000-4000-8000-000000000001",
+    };
+    expect(draftsListV22.responseSchema.parse(bound)).toEqual(bound);
+    expect(draftsListV22.responseSchema.parse(snapshot)).toEqual(snapshot);
+    expect(
+      draftsListV22.responseSchema.safeParse({ ...snapshot, storeId: null })
+        .success,
+    ).toBe(false);
+    expect(draftsListV21.responseSchema.parse(bound)).toEqual(snapshot);
+    expect(upgradeResponseToVersion(registry, v21, v22, snapshot)).toEqual(
+      snapshot,
+    );
+    expect(downgradeResponseAcrossMajors(registry, 2, 1, bound)).toEqual({
+      ok: true,
+      value: snapshot,
+    });
+  });
+
   it("handles drafts.list@2.1 optional draftIds, cap, upgrades, and downgrades", () => {
     const registry = hostRpcRegistry["drafts.list"];
-    expect(registry[2].latestMinor).toBe(1);
+    expect(registry[2].latestMinor).toBe(2);
     expect(registry[2].versions[0].contract).toBe(draftsListV20);
     expect(registry[2].versions[1].contract).toBe(draftsListV21);
 

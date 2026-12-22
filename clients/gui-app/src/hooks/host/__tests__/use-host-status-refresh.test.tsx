@@ -285,6 +285,10 @@ describe("the host status refresh button", () => {
     await vi.waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
     );
+    // The call precedes its answer, and a press on the disabled button is lost.
+    await vi.waitFor(() =>
+      expect((button as HTMLButtonElement).disabled).toBe(false),
+    );
     const list = Promise.withResolvers<SandboxListFetchResult>();
     binding.auth.listSandboxes.mockReturnValueOnce(list.promise);
     act(() => button.click());

@@ -131,6 +131,7 @@ export function LayoutSettingsPanel(): ReactNode {
             className="flex flex-col md:h-full md:min-h-0"
           >
             <SettingsMasterDetail
+              phoneDetailHidden={false}
               railLabel="Layout areas"
               mobileSelect={
                 <SettingsMasterSelect

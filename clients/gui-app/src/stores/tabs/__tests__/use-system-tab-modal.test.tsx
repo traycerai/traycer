@@ -21,6 +21,7 @@ import {
   type SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -194,6 +195,39 @@ describe("settings section is store-backed, not URL-backed", () => {
     });
     // Section nav is store-only: it must not re-render the root route.
     expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
+  it("opens Providers on Environment after a host-scoped page was retained", async () => {
+    const router = buildModalRouter();
+    useSettingsScopeStore.getState().save("providers", {
+      key: "viewer-a\0env-a\0providers",
+      hostId: "host-a",
+      provider: {
+        providerId: "codex",
+        segment: "env",
+        environmentTab: "env",
+      },
+    });
+    const initialOpen = useSettingsScopeStore.getState().opens.providers;
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+
+    act(() => {
+      modalProbe.current?.openSettings({
+        section: "providers",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(useSettingsScopeStore.getState().entries.providers).toBeNull();
+      expect(useSettingsScopeStore.getState().opens.providers).toBe(
+        initialOpen + 1,
+      );
+    });
   });
 
   it("command-only modal actions do not subscribe to section changes", async () => {

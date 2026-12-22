@@ -67,7 +67,7 @@ import {
  * editor gate.
  *
  * Drawn only in the `bar` form: in the `pane` form each tile's own header
- * opens the sheet.
+ * opens the drawer.
  */
 export function EpicMobileSwitcherTrigger(props: { readonly tabId: string }) {
   const { tabId } = props;

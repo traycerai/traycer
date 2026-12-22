@@ -333,7 +333,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     expect(
       await screen.findByTestId("host-overview-installation-dot"),
     ).not.toBeNull();
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("updates");
     expect(
       await screen.findByTestId("host-overview-command-line-tools"),
     ).not.toBeNull();

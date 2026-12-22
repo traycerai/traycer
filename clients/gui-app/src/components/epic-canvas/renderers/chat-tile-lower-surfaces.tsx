@@ -204,7 +204,6 @@ import {
   ChatComposerDeliveryStatus,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
-import { ChatRetirementHoldBanner } from "@/components/chat/composer/chat-retirement-hold";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type {
   PendingInterviewView,
@@ -1147,10 +1146,10 @@ function drawnDockFrame(
 }
 
 /**
- * One sandbox in the dock's Sandboxes panel: the status row its chat card
- * draws, at row density. No creation start to count from here, so a sandbox
- * still coming up shows its state without an elapsed. A viewer can open the
- * information for a sandbox in their list and changes nothing from the chat.
+ * One sandbox in the dock's Sandboxes panel. No creation start to count from
+ * here, so a sandbox still coming up shows its state without an elapsed. A
+ * viewer can open the information for a sandbox in their list and changes
+ * nothing from the chat.
  */
 function useChatSandboxRow(
   readOnly: boolean,
@@ -1159,8 +1158,6 @@ function useChatSandboxRow(
     (sandbox: SandboxSummary) => (
       <LiveSandboxStatusRow
         summary={sandbox}
-        density="row"
-        creatingSince={null}
         readOnly={readOnly}
         className={CHAT_SANDBOXES_ROW_CLASS}
         testId="chat-sandboxes-row"
@@ -2367,7 +2364,6 @@ function LiveChatComposer(props: {
         ) : null}
         <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
         <ChatComposerOpencodeLineHeld />
-        <ChatRetirementHoldBanner />
       </>
     ),
     [

@@ -1018,12 +1018,51 @@ describe("host extension segments", () => {
     const conflict = "Changed by another member a moment ago";
     expect(await screen.findByText(conflict)).toBeTruthy();
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    await user.click(screen.getByRole("button", { name: "Use Acme's value" }));
+    await user.click(screen.getByRole("button", { name: "Use default" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
+    );
     const forbidden = "You no longer have access to change these settings.";
     expect(await screen.findByText(forbidden)).toBeTruthy();
     expect(screen.queryByText(conflict)).toBeNull();
     view.rerender(<HostConnectorsSegment {...props} providerId="codex" />);
     expect(screen.queryByText(forbidden)).toBeNull();
+  });
+
+  it("deletes a connector override when its switch returns to the environment value", async () => {
+    const harness = await mountHostHarness({});
+    const override: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "mcp_server_toggle",
+      key: "claude:docs",
+      value: { enabled: false },
+      revision: "3",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    };
+    const path = `/api/v3/environments/env-a/host-overrides/${localHostId}/mcp_server_toggle`;
+    const deletes: unknown[] = [];
+    harness.cloudResponses.set(connectorPath, () =>
+      jsonEnvironmentAnswer({ servers: [{ id: "docs", name: "Docs" }] }),
+    );
+    harness.cloudResponses.set(`DELETE ${path}`, (request) => {
+      deletes.push(request.body);
+      return jsonEnvironmentAnswer({});
+    });
+    render(
+      <HostConnectorsSegment {...emptySegmentProps()} overrides={[override]} />,
+      { wrapper: harness.Wrapper },
+    );
+    const toggle = await screen.findByRole("switch", {
+      name: "Docs for Claude Code on Mock Mac",
+      checked: false,
+    });
+
+    await userEvent.setup().click(toggle);
+    await waitFor(() => {
+      expect(deletes).toEqual([
+        { key: override.key, revision: override.revision },
+      ]);
+    });
   });
 
   it("reports a refused host skill removal and clears it after a successful toggle", async () => {
@@ -1190,6 +1229,59 @@ describe("host extension segments", () => {
     await save.finish();
   });
 
+  it("deletes a built-in skill override when its switch returns to the environment value", async () => {
+    const harness = await mountHostHarness({});
+    const skill = listedSkill({
+      skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
+      builtIn: {
+        name: "review",
+        settled: "v1",
+        places: [{ kind: "all_environments" }],
+      },
+      inUse: null,
+      mode: "follows",
+    });
+    harness.skillsRequest.mockResolvedValue({
+      kind: "answered",
+      status: 200,
+      text: JSON.stringify({ skills: [skill] }),
+    });
+    const override: HostOverrideRow = {
+      hostId: localHostId,
+      kind: "skill_provider_toggle",
+      key: "claude:builtin:review",
+      value: { enabled: false },
+      revision: "7",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    };
+    const path = `/api/v3/environments/env-a/host-overrides/${localHostId}/skill_provider_toggle`;
+    const deletes: unknown[] = [];
+    harness.cloudResponses.set(`DELETE ${path}`, (request) => {
+      deletes.push(request.body);
+      return jsonEnvironmentAnswer({});
+    });
+    render(
+      <HostSkillsSegment
+        {...emptySegmentProps()}
+        readiness={{ ...readiness(), liveReadable: false, client: null }}
+        liveState={null}
+        overrides={[override]}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const card = within(
+      await screen.findByTestId(`host-skill-card-${skill.skillId}`),
+    );
+    const toggle = card.getByRole("switch", { checked: false });
+
+    await userEvent.setup().click(toggle);
+    await waitFor(() => {
+      expect(deletes).toEqual([
+        { key: override.key, revision: override.revision },
+      ]);
+    });
+  });
+
   it("disables a following copy by name then ignores that override after an edit", async () => {
     const harness = await mountHostHarness({});
     const skillId = "20b7be99-8a63-40ed-b2d0-5aa54fe7c554";
@@ -1251,9 +1343,7 @@ describe("host extension segments", () => {
       exact: true,
     });
     const edited = await screen.findByRole("switch", { checked: true });
-    expect(
-      screen.queryByRole("button", { name: "Use Acme's value" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
     const second = holdPut(harness, "skill_provider_toggle");
     await user.click(edited);
     expect(await second.reached).toEqual({
@@ -1393,9 +1483,12 @@ describe("host extension segments", () => {
       expect(
         await screen.findByRole("switch", { checked: false }),
       ).toBeTruthy();
-      const button = screen.getByRole("button", { name: "Use Acme's value" });
+      const button = screen.getByRole("button", { name: "Use default" });
       await waitFor(() => expect(button).toHaveProperty("disabled", false));
       await user.click(button);
+      await user.click(
+        await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
+      );
       expect(await reset).toEqual({ key, revision: "1" });
       await waitFor(() => {
         const deletion = harness.queryClient
@@ -1470,7 +1563,7 @@ describe("host extension segments", () => {
       });
       expect(toggle).toHaveProperty("disabled", true);
       expect(
-        screen.getByRole("button", { name: "Use Acme's value" }),
+        screen.getByRole("button", { name: "Use default" }),
       ).toHaveProperty("disabled", true);
       expect(
         screen.getByRole("switch", {
@@ -1540,7 +1633,7 @@ describe("host extension segments", () => {
       await screen.findByTestId(`host-skill-card-${narrowed.skillId}`),
     );
     const toggle = card.getByRole("switch", { checked: false });
-    const button = card.getByRole("button", { name: "Use Acme's value" });
+    const button = card.getByRole("button", { name: "Use default" });
     const local = screen.getByRole("switch", {
       name: "independent for Claude Code on Mock Mac",
     });
@@ -1569,6 +1662,9 @@ describe("host extension segments", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     await user.click(button);
+    await user.click(
+      await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
+    );
     expect(await reset).toEqual({
       key: stored.key,
       revision: stored.revision,

@@ -16,6 +16,7 @@ export const devicePreferenceListSchema = z.enum([
   "worktree-tiers",
   "folded-sections",
   "notification-categories",
+  "notification-severities",
 ]);
 
 export type DevicePreferenceList = z.infer<typeof devicePreferenceListSchema>;
@@ -180,6 +181,7 @@ const LIST_ROUTES: Readonly<Record<DevicePreferenceList, string>> = {
   "worktree-tiers": "traycer-gui-app:worktrees-settings-view",
   "folded-sections": "traycer-gui-app:side-tab-strip",
   "notification-categories": "traycer-gui-app:notifications-filter",
+  "notification-severities": "traycer-gui-app:notifications-filter",
 };
 
 /** The routed key whose record the operation changes. */

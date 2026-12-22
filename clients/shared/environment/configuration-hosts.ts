@@ -20,6 +20,7 @@ import {
   parseSettings,
   sendSettings,
   type EnvironmentCloud,
+  type EnvironmentAnswer,
 } from "./environment-cloud";
 
 // The binding fields come only with `include=binding`, and the version, update
@@ -53,7 +54,42 @@ const authnHostRowSchema = z.object({
   latestAvailableVersion: z.string().nullable().optional(),
 });
 const authnHostsSchema = z.object({ hosts: z.array(authnHostRowSchema) });
-type AuthnHostRow = z.infer<typeof authnHostRowSchema>;
+const summaryRowSchema = authnHostRowSchema.omit({
+  items: true,
+  purgePending: true,
+});
+type SummaryRow = z.infer<typeof summaryRowSchema>;
+// The compact view omits defaults and sends the release version once.
+// Both the fleet controls and the host list use these inventory fields.
+export const compactHostSummariesSchema = z
+  .object({
+    latestAvailableVersion: z.string().nullable(),
+    summaries: z.array(summaryRowSchema),
+  })
+  .transform((result) => ({
+    hosts: result.summaries.map((row) => ({
+      ...row,
+      purgePending: false,
+      appVersion: row.appVersion ?? null,
+      desiredVersion: row.desiredVersion ?? null,
+      updatePolicy: row.updatePolicy ?? ("manual" as const),
+      updatesExternallyManaged: row.updatesExternallyManaged ?? false,
+      sandboxState: row.sandboxState ?? null,
+      overrideCount: row.overrideCount ?? 0,
+      latestAvailableVersion: result.latestAvailableVersion,
+    })),
+  }));
+
+const summariesSchema = z.union([
+  compactHostSummariesSchema,
+  // Older authn ignores view=summary. Skip parsing its per-item reports.
+  z.object({ hosts: z.array(authnHostRowSchema.omit({ items: true })) }),
+]);
+
+export type EnvironmentHostSummary = Omit<EnvironmentHostRecordV13, "applied">;
+export interface EnvironmentHostSummaries {
+  readonly hosts: EnvironmentHostSummary[];
+}
 
 function reportedItemState(
   status: "applied" | "pending" | "failed" | "unsupported",
@@ -70,14 +106,21 @@ function reportedItemState(
  * `not_readable`, so the last list is not kept through them; the same statuses
  * without the code are a malformed request and a plain `forbidden`.
  */
-async function readHostRows(
+async function requestHostRows(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<readonly AuthnHostRow[]> {
+  view: "summary" | "reports" | { readonly hostId: string },
+): Promise<EnvironmentAnswer> {
+  const suffix =
+    typeof view === "object"
+      ? `&view=variables&hostId=${encodeURIComponent(view.hostId)}`
+      : view === "summary"
+        ? "&view=summary"
+        : "";
   const answer = await sendSettings(
     cloud,
     "GET",
-    `${environmentPath(environmentId)}/hosts?include=localRow,binding,inventory`,
+    `${environmentPath(environmentId)}/hosts?include=localRow,binding,inventory${suffix}`,
     null,
   );
   const code = errorBodyCode(answer.body);
@@ -87,7 +130,77 @@ async function readHostRows(
   if (answer.status === 403 && code === "environment_action_forbidden") {
     throw new EnvironmentCloudError("not_readable", NEEDS_PERMISSION_MESSAGE);
   }
-  return parseSettings(answer, authnHostsSchema).hosts;
+  return answer;
+}
+
+function summaryOf(row: SummaryRow): EnvironmentHostSummary {
+  return {
+    hostId: row.hostId,
+    hostLabel: row.hostName,
+    hostPlatform: row.hostPlatform ?? null,
+    enrolledByUserId: row.enrolledByUserId ?? null,
+    kind: row.hostKind,
+    boundAt: row.boundAt ?? null,
+    reachable: row.online,
+    lastReportedAt: row.reportedAt,
+    hasLocalRow: row.hasLocalRow ?? null,
+    ...inventoryOf(row),
+  };
+}
+
+export async function readConfigurationHostSummaries(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentHostSummaries> {
+  const result = parseSettings(
+    await requestHostRows(cloud, environmentId, "summary"),
+    summariesSchema,
+  );
+  return {
+    hosts: result.hosts.filter((row) => !row.purgePending).map(summaryOf),
+  };
+}
+
+const hostVariablesSchema = z.object({
+  hostId: z.string().min(1),
+  kind: authnHostRowSchema.shape.hostKind,
+  hasLocalRow: z.boolean().nullable(),
+  variableNames: z.array(z.string()),
+});
+export type HostVariables = z.infer<typeof hostVariablesSchema>;
+const variablesResponseSchema = z.union([
+  z.object({ host: hostVariablesSchema.nullable() }),
+  authnHostsSchema,
+]);
+
+export async function readHostVariables(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  hostId: string,
+): Promise<HostVariables | null> {
+  const result = parseSettings(
+    await requestHostRows(cloud, environmentId, { hostId }),
+    variablesResponseSchema,
+  );
+  if ("host" in result)
+    return result.host?.hostId === hostId ? result.host : null;
+  const row = result.hosts.find(
+    (host) => host.hostId === hostId && !host.purgePending,
+  );
+  if (row === undefined) return null;
+  return {
+    hostId,
+    kind: row.hostKind,
+    hasLocalRow: row.hasLocalRow ?? null,
+    variableNames:
+      row.reportedAt === null
+        ? []
+        : row.items
+            .filter(
+              (item) => item.kind === "variable" && item.status === "applied",
+            )
+            .map((item) => item.key),
+  };
 }
 
 /** `environment.host.list`: every host of the environment but one being purged. */
@@ -95,23 +208,17 @@ export async function readConfigurationHostList(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<EnvironmentHostListResponseV13> {
-  const hosts = await readHostRows(cloud, environmentId);
+  const { hosts } = parseSettings(
+    await requestHostRows(cloud, environmentId, "reports"),
+    authnHostsSchema,
+  );
   return {
     hosts: hosts
       .filter((row) => !row.purgePending)
       .map((row) => {
         const reportedAt = row.reportedAt;
         return {
-          hostId: row.hostId,
-          hostLabel: row.hostName,
-          hostPlatform: row.hostPlatform ?? null,
-          enrolledByUserId: row.enrolledByUserId ?? null,
-          kind: row.hostKind,
-          boundAt: row.boundAt ?? null,
-          reachable: row.online,
-          lastReportedAt: reportedAt,
-          hasLocalRow: row.hasLocalRow ?? null,
-          ...inventoryOf(row),
+          ...summaryOf(row),
           applied:
             reportedAt === null
               ? []
@@ -138,7 +245,7 @@ export async function readConfigurationHostList(
 
 /** The `include=inventory` fields authn sent, each left out when it sent none. */
 function inventoryOf(
-  row: AuthnHostRow,
+  row: SummaryRow,
 ): Pick<
   EnvironmentHostRecordV13,
   | "appVersion"

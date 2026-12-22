@@ -3,7 +3,6 @@ import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import type { ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
-import { BotTabMascot } from "@/components/task-bots/bot-tab-state-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
@@ -13,7 +12,6 @@ import {
 } from "@/components/task-bots/use-task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 /**
  * Pure mark renderer for surfaces that already resolved the mark from a shared
@@ -62,11 +60,6 @@ export function TaskChatTabIcon(props: {
    * tab-icon surface has a smaller existing icon slot.
    */
   readonly mascotSize?: BotMascotSize;
-  /**
-   * The live chat tile whose bot wears its state on the mascot's corner
-   * ({@link BotTabMascot}), in the desktop canvas strip only; `null` for none.
-   */
-  readonly botStateTile: EpicArtifactRef | null;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
   const mark = useResolvedTaskChatMark(handle, props.tab);
@@ -88,17 +81,14 @@ export function TaskChatTabIcon(props: {
   switch (mark.kind) {
     case "thread":
       return props.thread ?? <ThreadMark className="size-3.5" />;
-    case "bot": {
-      const mascot = (
+    case "bot":
+      return (
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
           size={mascotSize}
         />
       );
-      if (props.botStateTile === null) return mascot;
-      return <BotTabMascot tile={props.botStateTile}>{mascot}</BotTabMascot>;
-    }
     case "agent":
       return props.worker;
   }

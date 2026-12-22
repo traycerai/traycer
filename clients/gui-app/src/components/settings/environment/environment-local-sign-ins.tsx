@@ -135,13 +135,10 @@ function EnvironmentLocalSignInRow(props: {
     computer.hostId,
     "providers.setProfileEnabled",
   );
-  const authorizeWrite = computer.authorizeWrite;
   const setEnabled = useProvidersSetProfileEnabledForClient(
     client,
     state.providerId,
-    authorizeWrite === null
-      ? undefined
-      : () => authorizeWrite(state.providerId, false, undefined),
+    () => computer.authorizeWrite(state.providerId, false, undefined),
   );
   const enabled = state.localSignIn?.status !== "disabled";
   const toggle =

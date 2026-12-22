@@ -872,6 +872,20 @@ export function accumulateEvent(
       ) {
         return blocks;
       }
+      // Request stamps are monotonic per block (`null` -> open -> settled for
+      // one `requestId`), matching `withRequestOpened` / `withRequestSettled`.
+      // Returning `blocks` by identity on duplicates or regressions prevents
+      // both reverting a settled card and inflating `blocksVersion`.
+      const rawCurrent: unknown = block.request;
+      const current = rawCurrent === undefined ? null : block.request;
+      if (
+        current !== null &&
+        (current.requestId !== event.request.requestId ||
+          current.settlement !== null ||
+          event.request.settlement === null)
+      ) {
+        return blocks;
+      }
       const next = [...blocks];
       next[at] = { ...block, request: event.request };
       return next;

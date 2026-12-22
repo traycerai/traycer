@@ -25,7 +25,6 @@ import {
   type Mock,
 } from "vitest";
 import type {
-  EnvironmentDescriptorV11,
   EnvironmentHostRecordV13,
   EnvironmentInvitation,
 } from "@traycer/protocol/host/environment/contracts";
@@ -53,7 +52,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { makeRegisteredHostItem } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { EnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
-import type { EnvironmentMembersListResult } from "@/hooks/environment/use-environment-members-list";
+import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
   PERSONAL_PICK,
@@ -96,25 +95,12 @@ interface EnvironmentsTestHarnessState {
   hostScope: HostScope;
   pickerModel: EnvironmentPickerStatusModel;
   personalRunning: HostsRunningConfiguration;
-  environments: readonly EnvironmentDescriptorV11[];
+  environments: readonly SettingsEnvironment[];
   environmentsError: boolean;
   environmentsRetry: "cached" | "uncached" | null;
   environmentsRefetch: () => void;
   invitations: readonly EnvironmentInvitation[];
   hostLists: EnvironmentHostLists;
-  membersByEnvId: ReadonlyMap<string, EnvironmentMembersListResult>;
-}
-
-function emptyMembersResult(): EnvironmentMembersListResult {
-  return {
-    members: [],
-    legacyMembers: [],
-    legacyRoleNoticeSeenAt: null,
-    isPending: false,
-    isError: false,
-    error: null,
-    retry: () => {},
-  };
 }
 
 function makeDefaultHostScope(): HostScope {
@@ -189,7 +175,6 @@ function makeInitialState(): EnvironmentsTestHarnessState {
       failedEnvironmentIds: new Set(),
       retryFailed: () => {},
     },
-    membersByEnvId: new Map(),
   };
 }
 
@@ -238,6 +223,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
         s.environmentsError && s.environmentsRetry !== "cached"
           ? undefined
           : { environments: [...s.environments] },
+      isSuccess: !pending && !s.environmentsError,
       isPending: pending,
       isError: s.environmentsError && !pending,
       isFetching: s.environmentsRetry !== null,
@@ -281,20 +267,6 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
       ),
     };
   },
-}));
-
-vi.mock("@/hooks/environment/use-environment-members-list", () => ({
-  useEnvironmentMembersList: (environmentId: string | null) => {
-    if (environmentId === null) return emptyMembersResult();
-    return (
-      mockState.getState().membersByEnvId.get(environmentId) ??
-      emptyMembersResult()
-    );
-  },
-}));
-
-vi.mock("@/hooks/environment/use-environment-status-lifecycle", () => ({
-  useEnvironmentStatusPlacementLists: () => {},
 }));
 
 vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
@@ -545,7 +517,9 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     setPickDirectly({ kind: "team", environmentId: "env-acme" });
     const page = renderWithProviders(<SidebarAndPage />);
     const trigger = screen.getByTestId("environment-picker-trigger");
-    expect(trigger.textContent).toContain("4 hosts");
+    expect(trigger.textContent).not.toContain("4 hosts");
+    const teamBefore = screen.getByTestId("environments-row-team-env-acme");
+    expect(teamBefore.textContent).toContain("4 hosts");
 
     const removed: EnvironmentHostRecordV13 = {
       ...makeTeamHostRecord({
@@ -561,7 +535,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       hostsByEnvironmentId: new Map([["env-acme", [removed]]]),
     };
     page.rerender(<SidebarAndPage />);
-    expect(trigger.textContent).toContain("no hosts yet");
+    expect(trigger.textContent).not.toContain("no hosts yet");
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("no hosts yet");
     fireEvent.click(team);
@@ -571,9 +545,10 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
   });
 
   it("shows known members beside the host count and keeps the role in the detail", () => {
-    harnessState.membersByEnvId = new Map([
-      ["env-acme", { ...emptyMembersResult(), legacyMembers: ["member-a"] }],
-    ]);
+    harnessState.environments = harnessState.environments.map((row) => ({
+      ...row,
+      memberCount: row.ownerKind === "organization" ? 1 : null,
+    }));
     renderWithProviders(<EnvironmentsPage />);
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("1 member · 4 hosts");
@@ -584,14 +559,170 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     ).toContain("Team · 1 member · Admin");
   });
 
+  it("omits duplicated host counts from sidebar switcher and uses end-truncation across switcher and Environments UI", () => {
+    const longTeamName =
+      "Very Long Engineering Team Name That Truncates At The End";
+    const longHostName = "very-long-production-workstation-name.internal";
+    harnessState.personalRunning = {
+      ...harnessState.personalRunning,
+      hosts: [
+        {
+          hostId: "host-mac",
+          hostName: "MacBook Pro",
+          name: "MacBook Pro",
+          kind: "personal",
+          isThisComputer: true,
+        },
+        {
+          hostId: "host-mini",
+          hostName: "Mac Mini",
+          name: "Mac Mini",
+          kind: "personal",
+          isThisComputer: false,
+        },
+      ],
+    };
+    harnessState.environments = [
+      harnessState.environments[0],
+      {
+        ...harnessState.environments[1],
+        label: longTeamName,
+        hostCount: 7,
+      },
+    ];
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([
+        [
+          "env-acme",
+          [
+            makeTeamHostRecord({
+              hostId: "host-long",
+              hostName: longHostName,
+              online: true,
+            }),
+            ...Array.from({ length: 6 }, (_, index) =>
+              makeTeamHostRecord({
+                hostId: `host-${String(index)}`,
+                hostName: `Worker ${String(index + 1)}`,
+                online: false,
+              }),
+            ),
+          ],
+        ],
+      ]),
+    };
+
+    const view = renderWithProviders(<SidebarAndPage />);
+    const trigger = screen.getByTestId("environment-picker-trigger");
+    expect(trigger.textContent).toContain("Personal");
+    expect(trigger.textContent).toContain("Cloud");
+    expect(trigger.textContent).not.toContain("2 hosts");
+    expect(trigger.querySelector('[dir="ltr"]')).toBeNull();
+
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    view.rerender(<SidebarAndPage />);
+    expect(trigger.textContent).toContain(longTeamName);
+    expect(trigger.textContent).toContain("Team");
+    expect(trigger.textContent).not.toContain("Team · View only");
+    expect(trigger.textContent).not.toContain("7 hosts");
+    expect(trigger.querySelector('[dir="ltr"]')).toBeNull();
+    const returnButton = screen.getByTestId("environment-return-this-mac");
+    expect(returnButton.querySelector('[dir="ltr"]')).toBeNull();
+    expect(returnButton.querySelector(".truncate")).not.toBeNull();
+
+    harnessState.environments = [
+      harnessState.environments[0],
+      {
+        ...harnessState.environments[1],
+        effectiveRole: "viewer",
+      },
+    ];
+    view.rerender(<SidebarAndPage />);
+    expect(trigger.textContent).toContain("Team · View only");
+    expect(trigger.textContent).not.toContain("7 hosts");
+
+    setPickDirectly(PERSONAL_PICK);
+    view.rerender(<SidebarAndPage />);
+    const teamRow = screen.getByTestId("environments-row-team-env-acme");
+    expect(teamRow.querySelector('[dir="ltr"]')).toBeNull();
+    expect(teamRow.querySelector(".truncate")?.textContent).toBe(longTeamName);
+
+    fireEvent.click(teamRow);
+    const detail = screen.getByTestId("environments-detail-pane");
+    expect(detail.querySelector('[dir="ltr"]')).toBeNull();
+    const detailMeta = screen.getByTestId("environments-detail-meta");
+    expect(detailMeta.closest(".flex.items-start")?.className).toContain(
+      "min-w-[min(100%,10rem)]",
+    );
+    const openSettings = screen.getByTestId("environments-open-settings");
+    expect(openSettings.className).toContain("max-w-[min(100%,18rem)]");
+    expect(openSettings.querySelector(".truncate")?.textContent).toBe(
+      `Open ${longTeamName}'s settings`,
+    );
+    const allHosts = screen.getByTestId("environments-all-hosts");
+    expect(allHosts.className).toContain("max-w-[min(100%,16rem)]");
+    expect(allHosts.querySelector(".truncate")?.textContent).toBe(
+      `Open ${longTeamName}'s 7 hosts`,
+    );
+
+    const previewHost = screen.getByTestId(
+      "environments-preview-host-host-long",
+    );
+    expect(previewHost.querySelector('[dir="ltr"]')).toBeNull();
+    expect(previewHost.querySelector(".truncate")?.textContent).toBe(
+      longHostName,
+    );
+    fireEvent.click(previewHost);
+    const openHost = screen.getByTestId("environments-open-host");
+    expect(openHost.className).toContain("max-w-[min(100%,18rem)]");
+    expect(openHost.querySelector(".truncate")?.textContent).toBe(
+      `Open ${longHostName} in ${longTeamName}`,
+    );
+  });
+
   it("omits unresolved member counts without claiming the team is empty", () => {
-    harnessState.membersByEnvId = new Map([
-      ["env-acme", { ...emptyMembersResult(), isPending: true }],
-    ]);
     renderWithProviders(<EnvironmentsPage />);
     const team = screen.getByTestId("environments-row-team-env-acme");
     expect(team.textContent).toContain("4 hosts");
     expect(team.textContent).not.toMatch(/member|Admin/);
+  });
+
+  it("loads the active team's hosts when the previewed team disappears", () => {
+    const [personal, active] = harnessState.environments;
+    setPickDirectly({ kind: "team", environmentId: active.environmentId });
+    harnessState.environments = [
+      personal,
+      active,
+      {
+        ...active,
+        environmentId: "preview",
+        ownerId: "org-preview",
+        label: "Preview",
+      },
+    ];
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([
+        [
+          active.environmentId,
+          [
+            makeTeamHostRecord({
+              hostId: "active-box",
+              hostName: "Build computer",
+              online: true,
+            }),
+          ],
+        ],
+      ]),
+    };
+    const page = renderWithProviders(<EnvironmentsPage />);
+    fireEvent.click(screen.getByTestId("environments-row-team-preview"));
+    const pane = within(screen.getByTestId("environments-detail-pane"));
+    expect(pane.queryByText("Build computer")).toBeNull();
+    harnessState.environments = [personal, active];
+    page.rerender(<EnvironmentsPage />);
+    expect(pane.getByText("Build computer")).toBeTruthy();
   });
 
   it("keeps pending, failed, and answered-empty team host lists distinct", () => {
@@ -868,6 +999,65 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     );
   });
 
+  it("switches directly from the sidebar and leaves a team-only section when returning to Personal", async () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    const onSelect = vi.fn();
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "members", onSelect }}
+        variant="rail"
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "Switch environment" });
+    fireEvent.click(trigger);
+    const current = await screen.findByRole("option", { name: "Acme Eng" });
+    expect(current.getAttribute("data-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("option", { name: "Personal" }));
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(onSelect.mock.calls).toEqual([["providers"]]);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("finds a specific same-named Local computer and keeps the current Providers page", async () => {
+    const localRows = ["desk-alpha", "desk-beta"].map((hostId) =>
+      makeLocalRow({
+        hostId,
+        name: "Studio",
+        verb: "move_to_personal",
+        defaultsToLocal: true,
+      }),
+    );
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: { defaultPick: PERSONAL_PICK, localRows },
+    };
+    const onSelect = vi.fn();
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "providers", onSelect }}
+        variant="rail"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
+    const input = await screen.findByPlaceholderText("Find an environment");
+    fireEvent.change(input, { target: { value: "BETA" } });
+    const result = await screen.findByRole("option", { name: /Studio · beta/ });
+    expect(screen.queryByRole("option", { name: /Studio · lpha/ })).toBeNull();
+    fireEvent.click(result);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: "desk-beta",
+      hostName: "Studio",
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("switches environment on explicit Open click, maps returnSection, and restores This Mac via sidebar button", () => {
     const localMacRow = makeLocalRow({
       hostId: "host-mac",
@@ -906,7 +1096,9 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const spies = makeModalApiSpies();
     setSystemTabModalApi(spies.api);
     renderWithProviders(<SidebarAndPage />);
-    fireEvent.click(screen.getByTestId("environment-picker-trigger"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Manage environments" }),
+    );
     expect(useEnvironmentsPageStore.getState().returnSection).toBe("providers");
     expect(screen.queryByTestId("environment-return-this-mac")).toBeNull();
 
@@ -1164,7 +1356,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     renderWithProviders(<RouterProvider router={router} />);
     await act(() => router.load());
     await mounted;
-    const trigger = screen.getByTestId("environment-picker-trigger");
+    const trigger = screen.getByRole("link", { name: "Manage environments" });
     for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
       // Suppress browser navigation after the router handles the click.
       window.addEventListener("click", (event) => event.preventDefault(), {
@@ -1303,6 +1495,13 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     };
     page.rerender(<EnvironmentsPage />);
 
+    expect(screen.queryByTestId("environments-no-matches")).toBeNull();
+    expect(screen.getByText("Searching hosts…")).not.toBeNull();
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([["env-acme", []]]),
+    };
+    page.rerender(<EnvironmentsPage />);
     expect(screen.getByTestId("environments-no-matches")).not.toBeNull();
     expect(screen.queryByTestId("environments-select-result")).toBeNull();
     expect(screen.queryByTestId("environments-open-settings")).toBeNull();
@@ -1310,6 +1509,43 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
+  });
+
+  it("offers Retry for an incomplete search and shows the only match when the team answers", () => {
+    const retryFailed = vi.fn();
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map(),
+      failedEnvironmentIds: new Set(["env-acme"]),
+      retryFailed,
+    };
+    const page = renderWithProviders(<EnvironmentsPage />);
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "Only Runner" },
+    });
+    expect(screen.queryByTestId("environments-no-matches")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retryFailed).toHaveBeenCalledTimes(1);
+    harnessState.hostLists = {
+      hostsByEnvironmentId: new Map([
+        [
+          "env-acme",
+          [
+            makeTeamHostRecord({
+              hostId: "only",
+              hostName: "Only Runner",
+              online: true,
+            }),
+          ],
+        ],
+      ]),
+      failedEnvironmentIds: new Set(),
+      retryFailed,
+    };
+    page.rerender(<EnvironmentsPage />);
+    expect(
+      screen.getByTestId("environments-search-host-only").textContent,
+    ).toContain("Only Runner");
+    expect(screen.queryByText(/Some hosts could not be searched/)).toBeNull();
   });
 
   it("disambiguates duplicate host names with 4-char short IDs including trailing fallback and opens host in env", () => {

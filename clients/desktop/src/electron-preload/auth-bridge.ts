@@ -36,7 +36,7 @@ import {
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
 import type {
   DeregisterHostFetchResult,
-  HostListFetchResult,
+  DesktopHostListFetchResult,
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   MintHostCredentialRequest,
@@ -161,7 +161,7 @@ export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
     bearerToken: string,
@@ -355,7 +355,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
-      ) as Promise<HostListFetchResult>,
+      ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
       invokeRunnerHost(

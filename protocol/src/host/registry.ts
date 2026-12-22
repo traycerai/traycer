@@ -780,13 +780,16 @@ import {
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
+  draftsDeleteCheckedV10,
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
   draftsListV21,
+  draftsListV22,
   draftsListUpgradeV10ToV20,
   draftsListUpgradeV20ToV21,
-  draftsListDowngradeV21ToV10,
+  draftsListUpgradeV21ToV22,
+  draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
@@ -1022,6 +1025,8 @@ import {
   epicUpdateChatProfileV10,
   epicReparentArtifactV10,
   epicReparentChatV10,
+  epicReparentChatV11,
+  epicReparentChatUpgradeV10ToV11,
   epicReplyToCommentThreadV10,
   epicReplyToCommentThreadV11,
   epicReplyToCommentThreadUpgradeV10ToV11,
@@ -1239,6 +1244,7 @@ import {
 } from "@traycer/protocol/host/simulator/stream-contracts";
 import {
   sandboxEgressSubscribeV10,
+  sandboxEgressSubscribeV11,
   sandboxRepairGuestConfigurationV10,
   sandboxRepairGuestConfigurationV11,
   sandboxRepairGuestConfigurationUpgradeV10ToV11,
@@ -10564,11 +10570,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.reparentChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicReparentChatV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicReparentChatV11,
+          upgradeFromPreviousVersion: epicReparentChatUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -14459,8 +14469,8 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
 /**
  * Drafts unary family, split out of the base/tail literals for the same
  * TS7056 declaration-emit reason as `HOST_RPC_PROVIDERS_REGISTRY_DEFINITION`
- * and `HOST_RPC_EDITING_REGISTRY_DEFINITION`. Six brand-new optional
- * methods, none on the released floor.
+ * and `HOST_RPC_EDITING_REGISTRY_DEFINITION`. All are optional
+ * methods outside the released floor.
  */
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   "drafts.mutateWhole": {
@@ -14498,6 +14508,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       },
     },
   },
+  "drafts.deleteChecked": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsDeleteCheckedV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "drafts.delete": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14524,7 +14547,7 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: draftsListV20,
@@ -14534,9 +14557,13 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
           contract: draftsListV21,
           upgradeFromPreviousVersion: draftsListUpgradeV20ToV21,
         },
+        2: {
+          contract: draftsListV22,
+          upgradeFromPreviousVersion: draftsListUpgradeV21ToV22,
+        },
       },
       downgradePathsFromLatest: {
-        1: draftsListDowngradeV21ToV10,
+        1: draftsListDowngradeV22ToV10,
       },
     },
   },
@@ -16786,8 +16813,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // receive one of these event kinds on any stream it already speaks.
   "host.sandbox.egress.subscribe": {
     1: {
-      latestMinor: 0,
-      versions: { 0: { contract: sandboxEgressSubscribeV10 } },
+      latestMinor: 1,
+      versions: {
+        0: { contract: sandboxEgressSubscribeV10 },
+        1: { contract: sandboxEgressSubscribeV11 },
+      },
     },
   },
 } as const;

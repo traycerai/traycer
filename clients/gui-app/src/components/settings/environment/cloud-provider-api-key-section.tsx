@@ -24,6 +24,7 @@ import type { CloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider
 import { recordKeyCustodyLine } from "@/lib/providers/provider-key-custody";
 import { ConfigurationReadFailed } from "./team-read-failed";
 import { useConfigurationSource } from "./configuration-source";
+import { useConfigurationName } from "./team-pick-label";
 
 /**
  * Where a saved key goes, only when the window's computer runs this
@@ -152,6 +153,7 @@ function CloudProviderApiKeyControls(props: {
   readonly custodyLine: string | null;
 }): ReactNode {
   const openLink = useOpenLink();
+  const environmentName = useConfigurationName();
   const dashboardUrl = API_KEY_DASHBOARD_URL[props.providerId];
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
@@ -179,12 +181,12 @@ function CloudProviderApiKeyControls(props: {
           <ExternalLink className="size-3" />
         </button>
       )}
-      <div className="flex items-center gap-2">
+      <div className="flex w-full flex-wrap items-center gap-2">
         <Input
           id={props.inputId}
           type="password"
           autoComplete="off"
-          className="w-full"
+          className="w-full min-w-0 flex-1 basis-48"
           placeholder={
             props.configured
               ? "Replace stored key…"
@@ -203,30 +205,33 @@ function CloudProviderApiKeyControls(props: {
           font="mono"
           size="sm"
         />
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => props.onChange("set")}
-          disabled={
-            props.disabled ||
-            props.draft.trim() === "" ||
-            props.refusal !== null
-          }
-        >
-          {props.pendingAction === "set" ? <MutedAgentSpinner /> : null}
-          Save
-        </Button>
-        {props.configured ? (
+        <div className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2">
           <Button
+            className="max-w-full min-w-0 shrink"
             size="sm"
-            variant="ghost"
-            onClick={() => props.onChange("clear")}
-            disabled={props.disabled}
+            variant="secondary"
+            onClick={() => props.onChange("set")}
+            disabled={
+              props.disabled ||
+              props.draft.trim() === "" ||
+              props.refusal !== null
+            }
           >
-            {props.pendingAction === "clear" ? <MutedAgentSpinner /> : null}
-            Clear
+            {props.pendingAction === "set" ? <MutedAgentSpinner /> : null}
+            <span className="truncate">Save for {environmentName}</span>
           </Button>
-        ) : null}
+          {props.configured ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => props.onChange("clear")}
+              disabled={props.disabled}
+            >
+              {props.pendingAction === "clear" ? <MutedAgentSpinner /> : null}
+              Clear
+            </Button>
+          ) : null}
+        </div>
       </div>
       <p
         id={`${props.inputId}-refusal`}

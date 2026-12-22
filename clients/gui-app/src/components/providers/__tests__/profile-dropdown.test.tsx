@@ -199,6 +199,7 @@ function renderDropdown(
       eligibilityControls={
         input.profileEnablementAvailable
           ? {
+              offered: () => true,
               pending: input.profileEnablementPending,
               disabledReason: (profile) =>
                 input.profileEnablementDisabledReason(profileCommitId(profile)),

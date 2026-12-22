@@ -1,3 +1,4 @@
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
@@ -15,6 +16,7 @@ import type {
   DeleteChatRequest,
   DeleteChatResponse,
   RenameChatRequest,
+  ReparentChatRequest,
   SetChatArchivedRequest,
   SetChatArchivedResponse,
   UpdateChatProfileRequest,
@@ -890,6 +892,52 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
       onSuccess: (_data, _variables, ctx) => {
         invalidateChatRunSettings(queryClient, ctx.hostId);
       },
+    },
+  });
+}
+
+export function useThreadPlacementSupported(hostId: string | null) {
+  const version = useHostMethodSchemaVersion(hostId, "epic.reparentChat");
+  return version?.major === 1 && version.minor >= 1;
+}
+
+export function useThreadPlacement() {
+  const client = useEpicRecordMutationClient();
+  const sessionClient = useEpicSessionHostClient();
+  const queryClient = useQueryClient();
+  return useHostMutation<
+    HostRpcRegistry,
+    "epic.reparentChat",
+    EpicRecordMutationContext,
+    ReparentChatRequest & ChatMutationTarget
+  >({
+    client,
+    method: "epic.reparentChat",
+    // A reconnect while the dialog is open can replace the advertised host.
+    requiredHostMethodVersion: () => ({
+      method: "epic.reparentChat",
+      version: { major: 1, minor: 1 },
+    }),
+    mapVariables: ({ epicId, chatId, newParentId, threadAction }) => ({
+      epicId,
+      chatId,
+      newParentId,
+      threadAction,
+    }),
+    options: {
+      onMutate: ({ hostId }) => ({
+        hostId,
+        viewerHostId: sessionClient?.getActiveHostId() ?? null,
+      }),
+      onSuccess: (_data, variables, ctx) => {
+        for (const host of new Set([
+          ctx.hostId,
+          ctx.viewerHostId,
+          getOpenEpicRegistry().peek(variables.epicId)?.hostId ?? null,
+        ]))
+          invalidateEpicChatRecords(queryClient, host);
+      },
+      onError: (error) => toastFromHostError(error, "Couldn't move thread."),
     },
   });
 }

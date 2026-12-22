@@ -119,8 +119,7 @@ export interface UseMentionItemsParams {
   readonly currentEpicId: string | null;
   /**
    * The chat this composer writes to, or `null` where there is none yet (a
-   * new task or conversation). Its own bot, and the chat itself, are not
-   * offered under Bots or Threads.
+   * new task or conversation). The chat itself is not offered.
    */
   readonly currentChatId: string | null;
 }
@@ -322,6 +321,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     () => (active ? recentMentionPicks(pickBucket) : EMPTY_RECENT_PICKS),
     [active, pickBucket],
   );
+  useEffect(() => {
+    pickerStore.getState().setOwnChatId(currentChatId);
+  }, [currentChatId, pickerStore]);
+
   // Every commit that inserts a mention lands here (keyboard and click both
   // go through `commitActiveItem`), attributed to the composer's target host.
   const pickHostId = readiness.hostId;

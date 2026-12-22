@@ -9,7 +9,7 @@ import {
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { EpicMoveSourceFactsResponse } from "@traycer/protocol/host/epic/task-move";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
@@ -123,7 +123,7 @@ export function useTaskMoveSourceComputers(
   return { sources, isRefetching };
 }
 
-function canQueryTargetAccounts(host: EnvironmentHostRecordV13): boolean {
+function canQueryTargetAccounts(host: EnvironmentHostSummary): boolean {
   if (!host.reachable) return false;
   if (host.kind !== "sandbox") return true;
   return host.sandboxState === null || host.sandboxState === "awake";
@@ -134,7 +134,7 @@ function canQueryTargetAccounts(host: EnvironmentHostRecordV13): boolean {
  * reachable physical computers and awake sandboxes so asleep sandboxes stay asleep.
  */
 export function useTaskMoveTargetComputers(
-  hosts: ReadonlyArray<EnvironmentHostRecordV13>,
+  hosts: ReadonlyArray<EnvironmentHostSummary>,
 ): ReadonlyArray<TargetComputer> {
   const binding = useHostBinding();
   const viewerId = useCloudChatViewerId();

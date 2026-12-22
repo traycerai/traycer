@@ -36,6 +36,7 @@ import {
 import type { HeaderTab } from "@/stores/tabs/types";
 import { SheetJoinBridge, SheetJoinScope } from "../../sheet-join";
 import { SideTabRow, type SideTabRowProps } from "../side-tab-row";
+import { NO_TILE_COUNTS } from "../side-strip-tokens";
 import { NO_LIVE_AGENTS } from "../side-tab-live-agents";
 import {
   joinedAttribute,
@@ -314,6 +315,7 @@ it("does not measure an expanded title when its hover card is unconditional", ()
     titleIcon: null,
     tile: { kind: "monogram", text: "ST" },
     badge: null,
+    counts: NO_TILE_COUNTS,
     agents: NO_LIVE_AGENTS,
     status: null,
     section: null,

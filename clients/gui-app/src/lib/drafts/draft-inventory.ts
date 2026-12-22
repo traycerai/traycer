@@ -11,7 +11,11 @@ import type { PoolDraft } from "./pool-drafts";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { LANDING_DRAFT_TITLE_FALLBACK } from "@/lib/composer/landing-draft-title";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
+import type { DraftDeleteSelection } from "./checked-draft-delete";
+import {
+  listedDeleteWitness,
+  newChatBoundHostId,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import type { DraftState } from "@/stores/composer/composer-draft-store";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -67,6 +71,7 @@ export type DraftInventoryRow =
     })
   | (ChatDraftRowFields & {
       readonly kind: "chat";
+      readonly deleteWitness?: DraftDeleteSelection | null;
       readonly chatId: string;
       readonly chatTitle: string;
     })
@@ -315,6 +320,10 @@ function chatRows(
     rows.push({
       kind: "chat",
       ...commonFields(draftId, draft.content, draft.lastTouchedAt, chatTitle),
+      deleteWitness:
+        draft.origin === "own" && draft.generation === draft.syncedGeneration
+          ? listedDeleteWitness(ownerHostId, draftId, draft.hostRevision)
+          : null,
       open: input.openChatDraftKeys.has(key),
       foreign: draft.origin === "replica",
       chatId: address.chatId,

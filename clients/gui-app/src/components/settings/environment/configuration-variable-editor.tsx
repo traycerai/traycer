@@ -9,6 +9,7 @@ import {
   type EnvOverrideValue,
 } from "@/components/settings/panels/env-override-editor";
 import { useCanEditConfiguration } from "./configuration-source";
+import { useConfigurationName } from "./team-pick-label";
 import {
   configurationItemDraft,
   failureInScope,
@@ -124,6 +125,7 @@ export function ConfigurationVariableEditor(
   props: VariableEditorProps,
 ): ReactNode {
   const canEdit = useCanEditConfiguration();
+  const environmentName = useConfigurationName();
   const cloud = useEnvironmentCloud();
   const scope = textWriteScope(props.kind, props.os, props.providerId);
   const pending = pendingWriteInScope(props.writes, scope);
@@ -187,6 +189,7 @@ export function ConfigurationVariableEditor(
       staleRefusal={null}
       service={{
         canEdit,
+        saveLabel: `Save for ${environmentName}`,
         allowUnset: props.kind === "variable",
         scopeKey: JSON.stringify([
           props.kind,

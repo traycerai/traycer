@@ -722,6 +722,8 @@ export function SaveAndNextButton(props: SaveAndNextButtonProps): ReactNode {
       type="button"
       variant="outline"
       size="sm"
+      // A long next-host name truncates inside a narrow row.
+      className="max-w-full min-w-0 shrink"
       aria-disabled={pressDisabled ? true : undefined}
       aria-keyshortcuts="Alt+ArrowDown"
       aria-label={`Save and next, ${navigation.hostLabel(nextHostId)}, ${altSpokenLabel()} Down`}

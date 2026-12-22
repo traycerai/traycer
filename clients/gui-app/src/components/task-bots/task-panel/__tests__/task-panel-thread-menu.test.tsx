@@ -171,6 +171,7 @@ const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
   archiveMany: vi.fn(),
   rename: vi.fn(),
+  placement: vi.fn(),
   deleteChat: vi.fn(),
   visibility: vi.fn(),
 }));
@@ -189,6 +190,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
     mutateAsync: sends.archiveMany,
     isPending: false,
   }),
+  useThreadPlacement: () => ({ mutate: sends.placement, isPending: false }),
   useEpicRenameChat: () => ({ mutateAsync: sends.rename, isPending: false }),
   useEpicDeleteChat: () => ({
     mutateAsync: sends.deleteChat,
@@ -427,6 +429,7 @@ function showArchived(on: boolean): void {
 }
 
 const MANAGE_METHODS = {
+  "epic.reparentChat": { major: 1, minor: 1 },
   "epic.setChatArchived": { major: 1, minor: 1 },
   "epic.deleteChat": { major: 1, minor: 2 },
   "epic.renameChat": { major: 1, minor: 1 },
@@ -507,12 +510,106 @@ function entryId(kind: MenuKind, entry: string, chatId: string): string {
     : `epic-sidebar-context-${entry}-${chatId}`;
 }
 
-const THREAD_MENU = ["Rename", "Archive", "Share with task", "Delete"];
+const THREAD_MENU = [
+  "Rename",
+  "Archive",
+  "Share with task",
+  "Move thread…",
+  "Make bot…",
+  "Delete",
+];
+
+it("keeps thread moves off hosts that only accept generic parent changes", async () => {
+  recordNegotiatedHostManifest(HOST, {
+    ...MANAGE_METHODS,
+    "epic.reparentChat": { major: 1, minor: 0 },
+  });
+  renderTab("bots", false);
+  await openMore(LIVE);
+  expect(entryLabels()).toEqual([
+    "Rename",
+    "Archive",
+    "Share with task",
+    "Delete",
+  ]);
+});
+
+it("hides promotion if the host reconnects without branch support", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  await screen.findByRole("dialog");
+  act(() => {
+    recordNegotiatedHostManifest(HOST, {
+      ...MANAGE_METHODS,
+      "epic.reparentChat": { major: 1, minor: 0 },
+    });
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
+it("excludes descendants and moves to a thread of another bot", async () => {
+  warmTaskWith([
+    thread("child", "Child", { originThreadId: LIVE }),
+    bot("other", "Engineering", {}),
+    thread("target", "Payments", { threadOf: "other" }),
+  ]);
+  renderTab("bots", false);
+  await openMore(LIVE);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("menuitem", { name: "Move thread…" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.queryByRole("button", { name: /Child/ })).toBeNull();
+  await user.click(
+    dialog.getByRole("button", { name: "Engineering / Payments" }),
+  );
+  await user.click(dialog.getByRole("button", { name: "Move thread" }));
+  expect(sends.placement).toHaveBeenCalledWith(
+    {
+      epicId: EPIC_ID,
+      chatId: LIVE,
+      hostId: HOST,
+      newParentId: "target",
+      threadAction: "move",
+    },
+    expect.anything(),
+  );
+});
+
+it("dismisses promotion when edit permission is lost", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  await screen.findByRole("dialog");
+  setRole(null);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
+it("requires confirmation before promoting a thread on its own host", async () => {
+  renderTab("bots", false);
+  await openMore(LIVE);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("menuitem", { name: "Make bot…" }));
+  expect(sends.placement).not.toHaveBeenCalled();
+  await user.click(await screen.findByRole("button", { name: "Make bot" }));
+  expect(sends.placement).toHaveBeenCalledWith(
+    {
+      epicId: EPIC_ID,
+      chatId: LIVE,
+      hostId: HOST,
+      newParentId: null,
+      threadAction: "promote",
+    },
+    expect.anything(),
+  );
+});
 
 describe.each<MenuKind>(["more", "context"])(
   "an own thread in the Bots tab, from its %s menu",
   (kind) => {
-    it("lists Rename, Archive, Share with task and Delete, in that order, and no New child agent or Copy ID", async () => {
+    it("lists the thread management actions in order", async () => {
       renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
@@ -528,6 +625,8 @@ describe.each<MenuKind>(["more", "context"])(
         "Rename",
         "Archive",
         "Make private",
+        "Move thread…",
+        "Make bot…",
         "Delete",
       ]);
     });
@@ -927,6 +1026,8 @@ describe("Show archived in the Bots tab", () => {
       "Rename",
       "Unarchive",
       "Share with task",
+      "Move thread…",
+      "Make bot…",
       "Delete",
     ]);
     await userEvent
@@ -1354,6 +1455,8 @@ describe("Show archived lists every archived thread, titled or not", () => {
         "Rename",
         "Unarchive",
         "Share with task",
+        "Move thread…",
+        "Make bot…",
         "Delete",
       ]);
 
@@ -1398,6 +1501,8 @@ describe("Show archived lists every archived thread, titled or not", () => {
       "Rename",
       "Unarchive",
       "Share with task",
+      "Move thread…",
+      "Make bot…",
       "Delete",
     ]);
     expect(

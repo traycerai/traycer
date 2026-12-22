@@ -69,6 +69,7 @@ import {
   ProvidersChangedDefaultHostMount,
   ProvidersChangedStreamMount,
 } from "@/providers/providers-changed-stream-mount";
+import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
 import { CloudRecoveryDoorbellMount } from "@/providers/cloud-recovery-doorbell-mount";
 import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -393,6 +394,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               any host, a remote one included, rings that host's
                               own doorbell. */}
                     <CloudRecoveryDoorbellMount />
+                    <OpeningIntentStreams />
                     {/* Outside the default-host gate too: a list read from
                               another computer listens on that computer's
                               own provider changes. */}

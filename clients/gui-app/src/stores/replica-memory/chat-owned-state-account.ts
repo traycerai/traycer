@@ -260,6 +260,8 @@ export interface ChatOwnedStateAccount {
   updateImageWitnessSize(size: RetainedValueSize): boolean;
   /** Range records kept for later asks that the window does not hold. */
   updateRangeRecordCacheSize(size: RetainedValueSize): boolean;
+  /** Unconfirmed cold-write repair maps kept until settlement, pruning or cap exhaustion. */
+  updateUnconfirmedColdWriteSize(size: RetainedValueSize): boolean;
   size(): RetainedValueSize;
 }
 
@@ -293,6 +295,10 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
     estimatedHeapBytes: 0,
   };
   let rangeRecordCacheSize: RetainedValueSize = {
+    rawBytes: 0,
+    estimatedHeapBytes: 0,
+  };
+  let unconfirmedColdWriteSize: RetainedValueSize = {
     rawBytes: 0,
     estimatedHeapBytes: 0,
   };
@@ -411,6 +417,16 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
       rangeRecordCacheSize = size;
       return true;
     },
+    updateUnconfirmedColdWriteSize(size): boolean {
+      if (
+        unconfirmedColdWriteSize.rawBytes === size.rawBytes &&
+        unconfirmedColdWriteSize.estimatedHeapBytes === size.estimatedHeapBytes
+      ) {
+        return false;
+      }
+      unconfirmedColdWriteSize = size;
+      return true;
+    },
     createPrivateStringSet(name, onChange): Set<string> {
       if (privateSetCounts.has(name)) {
         throw new Error(`private string set already registered: ${name}`);
@@ -508,13 +524,15 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         summaryAssemblySize.rawBytes +
         privateSetRawBytes +
         imageWitnessSize.rawBytes +
-        rangeRecordCacheSize.rawBytes,
+        rangeRecordCacheSize.rawBytes +
+        unconfirmedColdWriteSize.rawBytes,
       estimatedHeapBytes:
         estimatedHeapBytes +
         summaryAssemblySize.estimatedHeapBytes +
         privateSetEstimatedHeapBytes +
         imageWitnessSize.estimatedHeapBytes +
-        rangeRecordCacheSize.estimatedHeapBytes,
+        rangeRecordCacheSize.estimatedHeapBytes +
+        unconfirmedColdWriteSize.estimatedHeapBytes,
     }),
   };
 }

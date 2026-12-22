@@ -1,17 +1,12 @@
 /**
- * Quit asks every window for a fresh, fenced answer, and a window that never
- * answers leaves Quit showing the one system box. Sign-in and the onboarding
- * tour render without `AppShell`, so the bridge that answers has to sit above
- * the split between the shells.
- *
- * These cases render the real `RootSurface` and the real bridge over the real
- * registry; only the shells' bodies and the preload's `appLifecycle` are faked.
+ * Sign-in and the onboarding tour render without `AppShell`, so `QuitInterceptBridge`
+ * sits above the split between shells and advertises readiness + replies to fresh
+ * snapshot queries across standalone and app shells.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { RootSurface } from "@/routes/root-route-components";
-import { releaseUnsyncedExitFence } from "@/lib/windows/unsynced-exit-fence";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -60,7 +55,6 @@ function installEdge() {
       respondToQuitRequest: vi.fn(() => Promise.resolve()),
       onQuitRequested: () => ({ dispose: () => undefined }),
       onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
-      onReleaseUnsyncedExitFence: () => ({ dispose: () => undefined }),
       onGetFreshUnsyncedSnapshot: (handler: Handler) => {
         handlers.fresh = handler;
         return { dispose: () => undefined };
@@ -74,16 +68,13 @@ function installEdge() {
   });
   return {
     advertised,
-    /** Main's read for the final check of a Quit. */
-    sealedRead: (requestId: string, fenceId: string) => {
+    reviewRead: (requestId: string) => {
       const reply = Promise.withResolvers<unknown>();
       replies.set(requestId, reply.resolve);
       act(() => {
         handlers.fresh?.({
           requestId,
-          fenceId,
           reviewOnly: true,
-          requireHostAck: true,
         });
       });
       return reply.promise;
@@ -130,23 +121,19 @@ describe("the quit bridge in the standalone shell", () => {
   });
 
   afterEach(() => {
-    for (const id of ["fence-1", "fence-2"]) releaseUnsyncedExitFence(id);
     cleanup();
     __getOpenEpicRegistryForTests().disposeAll();
     Reflect.deleteProperty(window, "runnerHost");
   });
 
-  it("answers a signed-out window's fenced read with an empty answer that holds the fence", async () => {
+  it("advertises readiness and answers a signed-out window's review read with an empty snapshot", async () => {
     const edge = installEdge();
     const view = render(surface(true));
 
     expect(view.queryByTestId("app-shell")).toBeNull();
-    // Advertised as ready, so main asks it instead of treating it as unchecked.
     expect(edge.advertised).toEqual([[]]);
-    expect(await edge.sealedRead("seal-1", "fence-1")).toMatchObject({
-      requestId: "seal-1",
-      supportsExitFence: true,
-      heldFenceId: "fence-1",
+    expect(await edge.reviewRead("review-1")).toEqual({
+      requestId: "review-1",
       snapshot: [],
     });
   });
@@ -156,28 +143,31 @@ describe("the quit bridge in the standalone shell", () => {
     openDirtyEpic("epic-words");
     render(surface(true));
 
-    const answer = await edge.sealedRead("seal-1", "fence-1");
+    const answer = await edge.reviewRead("review-1");
 
-    expect(answer).toMatchObject({ heldFenceId: "fence-1" });
     expect(Reflect.get(answer as object, "snapshot")).toEqual([
       expect.objectContaining({ epicId: "epic-words", isDirty: true }),
     ]);
   });
 
-  it("keeps the fence it holds when the window moves between the shells", async () => {
+  it("keeps answering fresh reads from the live registry after moving between shells", async () => {
     const edge = installEdge();
     const view = render(surface(true));
-    await edge.sealedRead("seal-1", "fence-1");
+    expect(await edge.reviewRead("review-1")).toEqual({
+      requestId: "review-1",
+      snapshot: [],
+    });
 
-    // Sign-in completes: the window moves to the app shell, and words are
-    // typed under the fence the standalone shell took.
     view.rerender(surface(false));
     openDirtyEpic("epic-words");
 
     expect(view.queryByTestId("app-shell")).not.toBeNull();
-    const answer = await edge.sealedRead("seal-2", "fence-1");
-    // The same bridge answers with the work it sealed: a new one would read
-    // the registry afresh and find the words.
-    expect(answer).toMatchObject({ heldFenceId: "fence-1", snapshot: [] });
+    const answer = await edge.reviewRead("review-2");
+    expect(answer).toEqual({
+      requestId: "review-2",
+      snapshot: [
+        expect.objectContaining({ epicId: "epic-words", isDirty: true }),
+      ],
+    });
   });
 });

@@ -140,7 +140,7 @@ export function useProvidersUsePackVersionForClient(
           const pinned = response.result.pinnedVersion;
           toast.success(
             pinned === null
-              ? "Pin cleared — new sessions follow automatic version selection"
+              ? "New sessions will use the latest version"
               : `New sessions will use ${pinned}`,
           );
           // Returned, so a save that changed the pin stays pending until the
@@ -150,8 +150,7 @@ export function useProvidersUsePackVersionForClient(
           return listRead;
         }
         // A typed refusal is a SUCCESSFUL response, so `onError` never sees it.
-        // The panel draws it inline - on the row, or in the header for a
-        // cleared pin - whenever it is still mounted, which is better context
+        // The panel draws it inline on the row that asked whenever it is still mounted, which is better context
         // than a toast. This covers only the case it cannot: the popover that
         // asked closed mid-flight and took the per-call callback with it.
         // Another pack's panel being open is not a substitute - it never made
@@ -164,13 +163,13 @@ export function useProvidersUsePackVersionForClient(
         return undefined;
       },
       onError: (error, variables) => {
-        // One RPC, two user actions: `version: null` is "use latest
-        // automatically". Branching here keeps both sentences the panel used
+        // One RPC, two user actions: `version: null` is the Latest row.
+        // Branching here keeps both sentences the panel used
         // to pass per call.
         toastFromHostError(
           error,
           variables.version === null
-            ? "Couldn't clear the pin."
+            ? "Couldn't switch to the latest version."
             : "Couldn't switch to this version.",
         );
       },

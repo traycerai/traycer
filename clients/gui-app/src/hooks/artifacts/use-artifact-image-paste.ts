@@ -17,11 +17,6 @@ import type {
   ComposerImageInsertion,
   UseComposerPasteResult,
 } from "@/hooks/composer/use-composer-paste";
-import {
-  isUnsyncedExitFenceHeld,
-  rollbackAdmittedBodyWrite,
-  runEpicWrite,
-} from "@/lib/windows/unsynced-exit-fence";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
@@ -284,14 +279,12 @@ function removeArtifactImage(
     return;
   }
   let removed: Y.XmlElement[] = [];
-  rollbackAdmittedBodyWrite(() => {
-    if (presence === "missing" || inserted)
-      removed = removeArtifactImagesAt(
-        fragment,
-        image.src,
-        presence === "forbidden" ? inserted?.position : undefined,
-      );
-  });
+  if (presence === "missing" || inserted)
+    removed = removeArtifactImagesAt(
+      fragment,
+      image.src,
+      presence === "forbidden" ? inserted?.position : undefined,
+    );
   forgetRefusedImages(fragment.doc, inserted, removed);
 }
 
@@ -344,12 +337,9 @@ function removeFromEditor(
     return true;
   });
   if (positions.length === 0) return;
-  rollbackAdmittedBodyWrite(() => {
-    const { tr } = editor.state;
-    for (const position of positions.reverse())
-      tr.delete(position, position + 1);
-    editor.view.dispatch(tr);
-  });
+  const { tr } = editor.state;
+  for (const position of positions.reverse()) tr.delete(position, position + 1);
+  editor.view.dispatch(tr);
 }
 
 /** The editor an image may enter now, or null while it may not. */
@@ -359,7 +349,6 @@ function admittedBody(
 ): Editor | null {
   const { editor } = state;
   if (
-    isUnsyncedExitFenceHeld() ||
     !state.canInsert() ||
     images.some((image) => !image.signedIn(state.client)) ||
     editor === null ||
@@ -681,7 +670,7 @@ export function useArtifactImagePaste(
                   : await holdArtifactBody(handle, artifactId, "linger").catch(
                       () => null,
                     );
-              await runEpicWrite(() => {
+              try {
                 if (stillHere())
                   removeArtifactImage(
                     mounted.current ? live.current.editor : null,
@@ -689,8 +678,9 @@ export function useArtifactImagePaste(
                     body?.fragment ?? null,
                     bytes,
                   );
-                return Promise.resolve();
-              }).finally(() => body?.release());
+              } finally {
+                body?.release();
+              }
             }),
           );
           if (stillHere())
@@ -720,22 +710,20 @@ export function useArtifactImagePaste(
             const body =
               handle && (await holdArtifactBody(handle, artifactId, "linger"));
             try {
-              await runEpicWrite(() =>
-                commitArtifactImageWithRetry((attempt) => {
-                  if (
-                    !image.signedIn(client) ||
-                    client !== currentClient() ||
-                    handle !== registry.peek(epicId)
-                  )
-                    throw new DOMException("Paste interrupted", "AbortError");
-                  return operations.commit(
-                    client,
-                    artifactId,
-                    image.operationId,
-                    attempt,
-                  );
-                }),
-              ).finally(() => body?.release());
+              await commitArtifactImageWithRetry((attempt) => {
+                if (
+                  !image.signedIn(client) ||
+                  client !== currentClient() ||
+                  handle !== registry.peek(epicId)
+                )
+                  throw new DOMException("Paste interrupted", "AbortError");
+                return operations.commit(
+                  client,
+                  artifactId,
+                  image.operationId,
+                  attempt,
+                );
+              }).finally(() => body?.release());
               image.abortPending = false;
             } catch (error) {
               if (

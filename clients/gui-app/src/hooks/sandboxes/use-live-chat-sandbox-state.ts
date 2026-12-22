@@ -7,7 +7,7 @@ import { useChatStreamSyncState } from "@/hooks/chats/use-chat-stream-sync-state
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import {
   sandboxListQueryOptions,
-  useSandboxList,
+  useSandboxHostListed,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
@@ -88,7 +88,7 @@ export function useLiveChatSandboxState(
   hostId: string,
   ownerReachable: boolean,
 ): { readonly state: ChatSandboxState; readonly reachable: boolean } {
-  const list = useSandboxList();
+  const listed = useSandboxHostListed(hostId);
   const serving = useChatServing({ hostId, epicId, chatId });
   const stream = useChatStreamSyncState(epicId, chatId, hostId);
   const atRest =
@@ -100,9 +100,7 @@ export function useLiveChatSandboxState(
     (!ownerReachable || (stream.hasContent && stream.status !== "open"));
   const reachable = !atRest && !disconnected;
   const state = useChatSandboxState(epicId, hostId, reachable);
-  const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
-  const known =
-    state.kind === "none" ? sandbox !== undefined : state.kind !== "destroyed";
+  const known = state.kind === "none" ? listed : state.kind !== "destroyed";
   const servingKey =
     serving === null
       ? null

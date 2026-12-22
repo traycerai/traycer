@@ -1,10 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type {
-  EnvironmentHostRecordV13,
-  EnvironmentListResponseV11,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   useCloudChatList,
@@ -85,7 +83,7 @@ function computeSourceLabels(input: {
   readonly direction: MoveInputs["direction"];
   readonly viewerUserId: string;
   readonly environmentId: string;
-  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV13>;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
   readonly names: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, string> | null {
   if (input.teamHosts === null || !input.known) return null;
@@ -261,12 +259,12 @@ function resolveOwnerHostState(input: {
   readonly collaboratorsError: boolean;
   readonly outsideOwner: boolean;
   readonly source: {
-    readonly hosts: ReadonlyArray<EnvironmentHostRecordV13>;
+    readonly hosts: ReadonlyArray<EnvironmentHostSummary>;
     readonly known: boolean;
     readonly failed: boolean;
   };
 }): {
-  readonly teamHosts: ReadonlyArray<EnvironmentHostRecordV13> | null;
+  readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
   readonly known: boolean;
   readonly failed: boolean;
 } {
@@ -303,8 +301,8 @@ function useTaskMoveOwner(
 ): {
   readonly direction: MoveDirection;
   readonly names: ReadonlyMap<string, string>;
-  readonly teamHosts: ReadonlyArray<EnvironmentHostRecordV13> | null;
-  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV13>;
+  readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
   readonly known: boolean;
   readonly failed: boolean;
   readonly outsideOwner: boolean;
@@ -427,7 +425,7 @@ function sourceLabelsOf(input: {
   readonly chats: ReadonlyArray<CloudChatSummary>;
   readonly direction: MoveDirection;
   readonly destinationOwnerId: string;
-  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostRecordV13>;
+  readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
   readonly names: ReadonlyMap<string, string>;
 }): ReadonlyMap<string, string> {
   const { chats, direction, destinationOwnerId, sourceTeamHosts, names } =
@@ -455,7 +453,7 @@ function sourceHostsOf(
   sourceEnvironmentId: string | null,
   direction: MoveDirection,
 ): {
-  readonly hosts: ReadonlyArray<EnvironmentHostRecordV13>;
+  readonly hosts: ReadonlyArray<EnvironmentHostSummary>;
   readonly known: boolean;
   readonly failed: boolean;
 } {

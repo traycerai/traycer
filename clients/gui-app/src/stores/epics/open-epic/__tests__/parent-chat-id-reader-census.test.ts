@@ -20,6 +20,7 @@ type ParentReaderClass =
   | "pending"
   | "teammate"
   | "exists-only"
+  | "privacy-ancestry"
   | "worker-only"
   | "routed";
 
@@ -32,6 +33,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
     "reads a cloud row using its own facts: its classification, or its stored parent as its display origin",
   "exists-only":
     "checks parent existence; its raw-parent forest has no production caller and would group a thread under its origin, so normalize before reuse",
+  "privacy-ancestry":
+    "walks the cloud privacy hierarchy using parent only for non-thread descendants",
   "worker-only": "reads the parent only to place workers",
   routed: "routes a thread fork under its bot; other chats use session parent",
 };
@@ -45,6 +48,7 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "components/task-bots/task-panel/teammate-task-chats.ts": "teammate",
   "hooks/chats/use-epic-chat-records.ts": "sync",
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
+  "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
   "lib/chats/unified-chat-list.ts": "exists-only",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",
   "stores/epics/open-epic/projection-helpers.ts": "projection",

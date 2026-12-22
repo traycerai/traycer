@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   useEnvironmentPickerModel,
   type LocalEnvironmentPick,
@@ -221,8 +221,7 @@ function LeftConfigurationUpkeep(props: {
         event.query.state.dataUpdateCount <= asked
       )
         return;
-      const answer =
-        cache.get<EnvironmentHostListResponseV12>(entryHash)?.state.data;
+      const answer = cache.get<EnvironmentHostSummaries>(entryHash)?.state.data;
       if (
         answer === undefined ||
         answer.hosts.some((row) => row.hostId === hostId)

@@ -30,6 +30,7 @@ export type CourierBotDoing =
   | "compacting"
   | "retrying"
   | "stopping"
+  | "waiting"
   | "working";
 
 /**
@@ -199,6 +200,7 @@ const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
   compacting: "Compacting",
   retrying: "Retrying",
   stopping: "Stopping",
+  waiting: "Waiting",
   working: "Working",
 };
 

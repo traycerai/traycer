@@ -82,8 +82,6 @@ function Cards(props: {
           <section key={row.id} aria-label={row.id}>
             <LiveSandboxStatusRow
               summary={row}
-              density="card"
-              creatingSince={null}
               readOnly
               className={undefined}
               testId={undefined}

@@ -7,17 +7,17 @@
  * so the frame this budget covers can be the whole enabled set's poll, not the
  * one pack the user pressed the button for. Sized from that worst case:
  *
- *   18 managed packs      `traycer-host/resources/providers/PROVIDERS.json`
+ *   19 managed packs      `traycer-host/resources/providers/PROVIDERS.json`
  *    x 2 signed objects   `readLiveHead` calls `RegistryTransport.getSigned`
  *                         twice - the generation pointer, then the head
  *    x 2 HTTP requests    `HttpRegistryTransport.getSigned` fetches the object
  *                         AND its sibling `<path>.minisig`, sequentially
  *    x 10s per request    each carries its own
  *                         `AbortSignal.timeout(metadataTimeoutMs)`
- *   = 720s, run serially, with every request burning its full timeout
+ *   = 760s, run serially, with every request burning its full timeout
  *   + 60s margin for the deferred keyring load a manual check may kick, which
  *     is itself signed-metadata reads under that same 10s ceiling
- *   = 780s.
+ *   = 820s.
  *
  * FOUR timeout windows per pack, not two. The signature fetch is the one that
  * is easy to miss: it is inside `getSigned`, so it does not appear at the two
@@ -64,4 +64,4 @@
  * A standalone leaf module (no other imports), so the policy table and the
  * mutation hook can share one number without importing each other.
  */
-export const PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS = 780 * 1000;
+export const PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS = 820 * 1000;

@@ -103,11 +103,11 @@ const MIN_CALIBRATION_SAMPLES = 4;
  * The scale factor rejects nonsense, and nothing more. The band is deliberately
  * wide: a pooled ratio over several rows is a real observation about this
  * chat, and a NARROW band would quietly override it with a prior. A ratio far
- * below 1 is entirely ordinary - a folded turn is kilobytes of serialized tool
- * payload and a few lines of pixels - and clipping it there was measured
- * holding a row that draws 8200px at 3200.
+ * below 1 is ordinary - a folded turn or a bot-view reply carries hundreds of
+ * kilobytes of tool payloads behind a ~100px bubble (~3e-4), while
+ * `PLACEHOLDER_MIN_HEIGHT_PX` already floors the final height at 44px.
  */
-const CALIBRATION_MIN_FACTOR = 0.01;
+const CALIBRATION_MIN_FACTOR = 0.0001;
 const CALIBRATION_MAX_FACTOR = 10;
 
 interface RememberedRow {

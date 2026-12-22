@@ -77,12 +77,6 @@
   outline-offset: 2px;
 }
 
-/* Keep "Set for one host" at 0.5 effective opacity inside an inert off-provider
- * pane (never double-dimmed to 0.25 by stacking button:disabled opacity). */
-[data-host-override-inert-body] [data-host-override-set-host] button:disabled {
-  opacity: 1;
-}
-
 /* Cap the host provider picker inside the viewport so 20+ providers scroll cleanly. */
 [data-host-provider-menu-content] {
   max-height: min(360px, var(--radix-dropdown-menu-content-available-height));

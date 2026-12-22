@@ -186,7 +186,7 @@ describe("TabItemIcon for a chat tab", () => {
     expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
   });
 
-  it("shows live working spinner, background clock, approval, done and failure glyphs on a live thread tab", () => {
+  it("keeps the thread mark while live status is rendered after the title", () => {
     const base: HostNotificationsIndicatorState = {
       pendingFork: false,
       pendingApproval: false,
@@ -202,12 +202,10 @@ describe("TabItemIcon for a chat tab", () => {
       "connected",
     );
     const working = renderIcon(chatTile("thread-x"));
+    expect(working.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
     expect(
-      working.querySelector(
-        '[data-testid="chat-tab-spinner-activity-thread-x"]',
-      ),
-    ).not.toBeNull();
-    expect(working.querySelector('[data-testid="thread-mark"]')).toBeNull();
+      working.querySelector('[data-testid^="chat-tab-state-"]'),
+    ).toBeNull();
     cleanup();
     coolAllEpics();
 
@@ -218,9 +216,7 @@ describe("TabItemIcon for a chat tab", () => {
     );
     const background = renderIcon(chatTile("thread-x"));
     expect(
-      background.querySelector(
-        '[data-testid="chat-tab-spinner-background-activity-thread-x"]',
-      ),
+      background.querySelector('[data-testid="thread-mark"]'),
     ).not.toBeNull();
     cleanup();
     coolAllEpics();
@@ -231,9 +227,7 @@ describe("TabItemIcon for a chat tab", () => {
       pendingApproval: true,
     });
     expect(
-      approval.querySelector(
-        '[data-testid="chat-tab-spinner-approval-thread-x"]',
-      ),
+      approval.querySelector('[data-testid="thread-mark"]'),
     ).not.toBeNull();
     cleanup();
     coolAllEpics();
@@ -242,9 +236,7 @@ describe("TabItemIcon for a chat tab", () => {
       ...base,
       unreadDone: true,
     });
-    expect(
-      done.querySelector('[data-testid="chat-tab-spinner-done-thread-x"]'),
-    ).not.toBeNull();
+    expect(done.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
     cleanup();
     coolAllEpics();
 
@@ -252,9 +244,7 @@ describe("TabItemIcon for a chat tab", () => {
       ...base,
       unreadFailure: true,
     });
-    expect(
-      failed.querySelector('[data-testid="chat-tab-spinner-failure-thread-x"]'),
-    ).not.toBeNull();
+    expect(failed.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
   });
 
   it("draws no mascot for a tab of the same chat id on another host than the record's", () => {
@@ -293,18 +283,14 @@ describe("TabItemIcon for an agent", () => {
     ).not.toBeNull();
   });
 
-  it("shows the working spinner in place of the worker mark while the agent runs", () => {
+  it("keeps the worker mark while live status is rendered after the title", () => {
     __setAgentActivityStateForTests(
       { [EPIC_ID]: { working: ["agent-stated"], turn: ["agent-stated"] } },
       "local",
       "connected",
     );
     const icon = renderIcon(chatTile("agent-stated"));
-    expect(
-      icon.querySelector(
-        '[data-testid="chat-tab-spinner-activity-agent-stated"]',
-      ),
-    ).not.toBeNull();
-    expect(icon.querySelector('[data-testid="worker-mark"]')).toBeNull();
+    expect(icon.querySelector('[data-testid="worker-mark"]')).not.toBeNull();
+    expect(icon.querySelector('[data-testid^="chat-tab-state-"]')).toBeNull();
   });
 });

@@ -570,7 +570,7 @@ describe("rereads of the shared items method", () => {
     const { wrapper, queryClient } = mountClient();
     const view = renderHook(
       () => {
-        useConfigurationRevision("env-1");
+        useConfigurationRevision("env-1", "team");
         return useSandboxDefaults(["env-1", "env-2"]);
       },
       { wrapper },

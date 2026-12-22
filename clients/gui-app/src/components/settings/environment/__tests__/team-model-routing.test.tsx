@@ -1330,4 +1330,140 @@ describe("TeamModelRouting", () => {
       },
     });
   });
+
+  it("places disabled ladder steps before notify so they stay movable and save before notify when re-enabled", async () => {
+    const partialLadderPolicy: FallbackPolicy = {
+      ...policyOf(true),
+      ladder: ["tier", "wait", "notify"],
+    };
+    const putReceived = Promise.withResolvers<void>();
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [
+          configurationItem({
+            kind: "fallback_policy",
+            key: "fallback",
+            revision: 9,
+            value: { document: partialLadderPolicy },
+          }),
+        ],
+      }),
+      "environment.host.list": () => ({ hosts: [] }),
+      "environment.list": () => environmentList,
+      "environment.configuration.items.put": () => {
+        putReceived.resolve();
+        return { outcome: "saved", revision: 10 };
+      },
+    });
+    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+
+    const list = await screen.findByRole("list", {
+      name: "Try these in order",
+    });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      expect.stringContaining("An equivalent model on another provider"),
+      expect.stringContaining("Wait for the limit to reset"),
+      expect.stringContaining("Another account on the same provider"),
+      expect.stringContaining("Notify me"),
+    ]);
+
+    const moveProfileUp = screen.getByRole("button", {
+      name: "Move Another account on the same provider up",
+    });
+    expect(moveProfileUp).toHaveProperty("disabled", false);
+    fireEvent.click(moveProfileUp);
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: "Another account on the same provider - run this step",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await putReceived.promise;
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "fallback_policy",
+        key: "fallback",
+        os: null,
+        value: {
+          document: {
+            ...partialLadderPolicy,
+            ladder: ["tier", "profile", "wait", "notify"],
+          },
+        },
+        revision: 9,
+        from: null,
+      },
+    ]);
+  });
+
+  it("promotes a step stored after an early notify above notify when toggled off and back on", async () => {
+    const earlyNotifyPolicy: FallbackPolicy = {
+      ...policyOf(true),
+      ladder: ["profile", "notify", "tier"],
+    };
+    const putReceived = Promise.withResolvers<void>();
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [
+          configurationItem({
+            kind: "fallback_policy",
+            key: "fallback",
+            revision: 9,
+            value: { document: earlyNotifyPolicy },
+          }),
+        ],
+      }),
+      "environment.host.list": () => ({ hosts: [] }),
+      "environment.list": () => environmentList,
+      "environment.configuration.items.put": () => {
+        putReceived.resolve();
+        return { outcome: "saved", revision: 10 };
+      },
+    });
+    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+
+    const tierSwitch = await screen.findByRole("switch", {
+      name: "An equivalent model on another provider - run this step",
+    });
+    fireEvent.click(tierSwitch);
+    fireEvent.click(tierSwitch);
+
+    const list = screen.getByRole("list", { name: "Try these in order" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      expect.stringContaining("Another account on the same provider"),
+      expect.stringContaining("Wait for the limit to reset"),
+      expect.stringContaining("An equivalent model on another provider"),
+      expect.stringContaining("Notify me"),
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await putReceived.promise;
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "fallback_policy",
+        key: "fallback",
+        os: null,
+        value: {
+          document: {
+            ...earlyNotifyPolicy,
+            ladder: ["profile", "tier", "notify"],
+          },
+        },
+        revision: 9,
+        from: null,
+      },
+    ]);
+  });
 });

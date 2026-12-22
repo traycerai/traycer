@@ -39,7 +39,7 @@ interface MobileCurrentTileBarProps {
    */
   readonly inHeader: boolean;
   /**
-   * Opens the task's list for this tile, from the Switch tab control and from
+   * Opens the task's drawer for this tile, from the Switch tab control and from
    * the tile's name. `null` in the phone's `bar` form, where the app header's
    * trigger opens it and the bar is a label.
    */
@@ -62,9 +62,9 @@ interface MobileCurrentTileBarProps {
  * below it; press and hold renames the tile in place, as the task title above
  * it does, for every kind with a name of its own and an editor's permission.
  *
- * Everywhere wider it is the pane's header, and the sheet is opened from here:
- * a Switch tab control past the minimap, and the name itself. Renaming there
- * stays in the sheet row's actions menu.
+ * Everywhere wider it is the pane's header, and the task's drawer is opened
+ * from here for this tile: a Switch tab control past the minimap, and the name
+ * itself. Renaming there stays in the drawer row's actions menu.
  *
  * Its icon and title are the tile's {@link MobileTileLabel}.
  */
@@ -160,6 +160,7 @@ function MobileCurrentTileBarBody(
         <MobileTaskPanelDrawer
           epicId={epicId}
           tabId={tabId}
+          slot="primary"
           frontInstanceId={tile.instanceId}
           frontChat={
             chatId === null

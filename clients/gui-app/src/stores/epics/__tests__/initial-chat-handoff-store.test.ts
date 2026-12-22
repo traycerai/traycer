@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { createEpicRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import {
@@ -52,6 +54,14 @@ function registration(
     createdAt: 1,
     ...overrides,
   };
+}
+
+/** Where the browser keeps one task's record. */
+function recordKeyOf(scope: InitialChatHandoffScope): string {
+  return recordMapStorageKey(
+    persistKey(STORE_KEYS.initialChatHandoff),
+    initialChatHandoffKey(scope),
+  );
 }
 
 function register(): void {
@@ -111,9 +121,7 @@ describe("handoff identity is the epic, not the host", () => {
     const key = initialChatHandoffKey(SCOPE);
     const saved = useInitialChatHandoffStore.getState().handoffs[key];
     expect(saved).toBeDefined();
-    const durableBefore = localStorage.getItem(
-      persistKey(STORE_KEYS.initialChatHandoff),
-    );
+    const durableBefore = localStorage.getItem(recordKeyOf(SCOPE));
     expect(durableBefore).not.toBeNull();
 
     const stop = useInitialChatHandoffStore.subscribe(() => {
@@ -134,9 +142,7 @@ describe("handoff identity is the epic, not the host", () => {
       expect(useInitialChatHandoffStore.getState().handoffs[key]).toEqual(
         saved,
       );
-      expect(
-        localStorage.getItem(persistKey(STORE_KEYS.initialChatHandoff)),
-      ).toBe(durableBefore);
+      expect(localStorage.getItem(recordKeyOf(SCOPE))).toBe(durableBefore);
     } finally {
       stop();
     }
@@ -691,21 +697,23 @@ describe("a rehydrate in a window holding the record of a Send that has not gone
         clientActionId: "cai-other",
       }),
     );
-    const name = persistKey(STORE_KEYS.initialChatHandoff);
-    const raw = localStorage.getItem(name);
-    if (raw === null) throw new Error("expected a stored blob");
-    const blob = JSON.parse(raw) as {
-      state: { handoffs: Record<string, Record<string, unknown>> };
-    };
+    const raw = localStorage.getItem(recordKeyOf(OTHER_SCOPE));
+    if (raw === null) throw new Error("expected a stored record");
     const key = initialChatHandoffKey(SCOPE);
-    blob.state.handoffs[key] = {
-      ...blob.state.handoffs[initialChatHandoffKey(OTHER_SCOPE)],
-      key,
-      epicId: SCOPE.epicId,
-      chatId: "stored-chat",
-      clientActionId: "stored-action",
-    };
-    localStorage.setItem(name, JSON.stringify(blob));
+    // Another writer's record for the same task, saved over the unsent press.
+    const other: unknown = JSON.parse(raw);
+    if (!other || typeof other !== "object")
+      throw new Error("expected a handoff");
+    localStorage.setItem(
+      recordKeyOf(SCOPE),
+      JSON.stringify({
+        ...other,
+        key,
+        epicId: SCOPE.epicId,
+        chatId: "stored-chat",
+        clientActionId: "stored-action",
+      }),
+    );
 
     await useInitialChatHandoffStore.persist.rehydrate();
 
@@ -714,5 +722,155 @@ describe("a rehydrate in a window holding the record of a Send that has not gone
       clientActionId: "stored-action",
     });
     expect(stateOf(key).unsent).toBeUndefined();
+  });
+});
+
+describe("two tabs sharing one stored handoff list", () => {
+  const X = SCOPE;
+  const Y: InitialChatHandoffScope = { ...SCOPE, epicId: "epic-y" };
+  const Z: InitialChatHandoffScope = { ...SCOPE, epicId: "epic-z" };
+  const QUEUED = {
+    text: "queued in tab A",
+    messageId: "f-1",
+    clientActionId: "f-cai-1",
+  };
+
+  /** A tab: its own copy of the store module, hydrated from the shared Local Storage. */
+  async function openTab() {
+    vi.resetModules();
+    return import("../initial-chat-handoff-store");
+  }
+
+  function opening(scope: InitialChatHandoffScope) {
+    return registration({
+      ...scope,
+      opensNewTask: true,
+      opening: {
+        draftId: "draft-x",
+        request: createEpicRequestSchemaV15.parse({
+          epic: {
+            id: scope.epicId,
+            title: "Task",
+            initialUserPrompt: "hello",
+            ticketCount: 0,
+            specCount: 0,
+            storyCount: 0,
+            reviewCount: 0,
+            status: "todo",
+            createdAt: 1,
+            updatedAt: 1,
+            createdBy: scope.userId,
+            version: "2.0.0",
+          },
+          repoIdentifiers: [],
+          workspaces: [],
+        }),
+        intent: null,
+        committed: true,
+      },
+    });
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetUndeliveredSendsForTests();
+  });
+
+  it("reuses a consumed slot across an unrelated save while the old tab stays fenced", async () => {
+    const early = await openTab();
+    const a = await openTab();
+    expect(a.registerInitialChatHandoff(opening(X))).toBe(true);
+    const b = await openTab();
+    a.useInitialChatHandoffStore.getState().consume(X);
+    expect(b.refreshInitialHandoff(X, false)).toBeUndefined();
+    expect(a.registerInitialChatHandoff(opening(Y))).toBe(true);
+    expect(
+      a.registerInitialChatHandoff({
+        ...opening(X),
+        clientActionId: "cai-reused",
+      }),
+    ).toBe(true);
+    expect(b.registerInitialChatHandoff(opening(X))).toBe(false);
+    expect(localStorage.getItem(recordKeyOf(X))).toContain("cai-reused");
+    a.useInitialChatHandoffStore.getState().consume(X);
+    expect(
+      early.registerInitialChatHandoff({
+        ...opening(X),
+        clientActionId: "fresh",
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps a queue saved in one tab, and another tab's deletion, when a stale tab registers an unrelated opening; a frozen opening takes no other", async () => {
+    const a = await openTab();
+    for (const scope of [X, Z]) {
+      expect(a.registerInitialChatHandoff(opening(scope))).toBe(true);
+    }
+    a.useInitialChatHandoffStore.getState().markChatCreated(X, CHAT_ID);
+    a.useInitialChatHandoffStore.getState().markWaitingChat(X);
+    a.useInitialChatHandoffStore
+      .getState()
+      .markSending(X, CHAT_ID, "cai-1", "msg-1");
+
+    // Tab B opens while X holds no queue, and keeps that view.
+    const b = await openTab();
+    expect(
+      a.useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(X, CHAT_ID, "msg-1", [QUEUED]),
+    ).toBe(true);
+
+    expect(b.registerInitialChatHandoff(opening(Y))).toBe(true);
+    b.withdrawInitialChatHandoff(Z, CHAT_ID, "cai-1");
+
+    await a.useInitialChatHandoffStore.persist.rehydrate();
+    const state = a.useInitialChatHandoffStore.getState();
+    expect(a.selectInitialChatHandoff(state, X)?.followUps).toEqual([QUEUED]);
+    expect(a.selectInitialChatHandoff(state, Y)).not.toBeNull();
+    expect(a.selectInitialChatHandoff(state, Z)).toBeNull();
+
+    // A shorter sibling record cannot authorize a partial restore, even twice.
+    const key = recordKeyOf(X);
+    const durable = localStorage.getItem(key);
+    if (durable === null) throw new Error("expected the queued opening");
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...a.selectInitialChatHandoff(state, X),
+        followUps: [],
+      }),
+    );
+    expect(a.freezeWithdrawnOpening(X, CHAT_ID, "msg-1")).toBeUndefined();
+    expect(a.refreshInitialHandoff(X, false)).toBeUndefined();
+    localStorage.setItem(key, durable);
+
+    const frozen = a.freezeWithdrawnOpening(X, CHAT_ID, "msg-1");
+    expect(frozen?.opening?.withdrawn).toBe(true);
+    expect(
+      a.registerInitialChatHandoff(
+        registration({
+          ...X,
+          chatId: "chat-other",
+          messageId: "msg-other",
+          clientActionId: "cai-other",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      a.useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(X, CHAT_ID, "msg-1", [
+          QUEUED,
+          { ...QUEUED, messageId: "f-2" },
+        ]),
+    ).toBe(false);
+    expect(
+      a.selectInitialChatHandoff(a.useInitialChatHandoffStore.getState(), X),
+    ).toBe(frozen);
+    a.useInitialChatHandoffStore.getState().consume(X);
+    expect(b.refreshInitialHandoff(X, true)).toBeNull();
+    expect(
+      b.registerInitialChatHandoff({ ...opening(X), clientActionId: "fresh" }),
+    ).toBe(true);
   });
 });

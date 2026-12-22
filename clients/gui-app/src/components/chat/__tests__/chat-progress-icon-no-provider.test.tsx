@@ -23,6 +23,7 @@ describe("<ChatProgressIcon /> outside an EpicSessionProvider", () => {
         mutedClassName=""
         testId="icon"
         defaultIcon={undefined}
+        presentation="glyph"
       />,
     );
 

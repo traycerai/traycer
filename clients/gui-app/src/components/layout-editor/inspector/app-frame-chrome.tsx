@@ -200,6 +200,7 @@ function AppFrameTaskChip(props: { readonly task: AppFrameTask }): ReactNode {
       tile={{ kind: "monogram", text: props.task.monogram }}
       tint={tabAutoTint(props.task.id)}
       tinted
+      unread={false}
     />
   );
 }
@@ -413,6 +414,7 @@ function AppFrameHomeTile(): ReactNode {
         tile={{ kind: "icon", icon: <House aria-hidden className="size-4" /> }}
         tint={null}
         tinted={false}
+        unread={false}
       />
       <SideTabMeter agents={NO_LIVE_AGENTS} attention={null} size="tile" />
     </span>

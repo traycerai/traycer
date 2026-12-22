@@ -218,7 +218,6 @@ function renderSend(error: string, variant: "card" | "row"): void {
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
-        sandbox={null}
         skillChange={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}

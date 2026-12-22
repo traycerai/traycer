@@ -289,7 +289,7 @@ describe("ProviderRateLimitForProvider", () => {
     );
 
     expect(screen.getByText("Rate limits")).toBeTruthy();
-    expect(screen.getByText(/as reported by Studio/)).toBeTruthy();
+    expect(screen.queryByText(/as reported by/)).toBeNull();
     expect(screen.queryByText(/Use another host/)).toBeNull();
     expect(screen.queryByText("Usage limits")).toBeNull();
   });
@@ -872,7 +872,7 @@ describe("ProviderRateLimitForProvider", () => {
     expect(screen.getByRole("button", { name: "Use reset" })).toBeTruthy();
   });
 
-  it("uses an explicit hostName override instead of PersonalPageContext hostName", () => {
+  it("renders the embedded card without PersonalPageContext hostName or reporting-host suffix", () => {
     mocks.data = envelope(CODEX_RATE_LIMITS);
     render(
       <PersonalPageContext.Provider
@@ -891,14 +891,14 @@ describe("ProviderRateLimitForProvider", () => {
           providerId="codex"
           profileId="work-profile"
           usageUpdatedAt={null}
-          hostName="Studio"
           canResetCredit
           fetchEligible
         />
       </PersonalPageContext.Provider>,
     );
 
-    expect(screen.getByText(/as reported by Studio/)).toBeTruthy();
+    expect(screen.getByText("Rate limits")).toBeTruthy();
+    expect(screen.queryByText(/as reported by/)).toBeNull();
     expect(screen.queryByText(/Window Mac/)).toBeNull();
   });
 });

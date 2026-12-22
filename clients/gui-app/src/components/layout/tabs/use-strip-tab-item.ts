@@ -71,7 +71,8 @@ import {
   leaderDigitFor,
   leaderHint,
 } from "@/components/ui/leader-digit-shortcuts";
-import type { HeaderTabDragGhost } from "@/components/epic-canvas/dnd/dnd-store";
+import type { HeaderTabDragGhostSource } from "@/components/epic-canvas/dnd/dnd-store";
+import type { TaskCounts } from "@/components/layout/tabs/side-strip/count-ping";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { useHeaderTabTitle } from "./header-tab-presentation";
 import { withWaitingIndicator } from "./tab-waiting";
@@ -149,6 +150,11 @@ export interface StripTabItem {
   readonly rootProps: StripTabRootProps;
   readonly dragListeners: DraggableSyntheticListeners;
   readonly isDragging: boolean;
+  /**
+   * Called by a rail tile with the counts it draws, so a drag that starts
+   * carries them.
+   */
+  readonly publishTileCounts: (counts: TaskCounts) => void;
   readonly appearance: HeaderTabAppearance | null;
   /** The notification indicator with the waiting reason merged in. */
   readonly indicatorState: NotificationIndicatorState;
@@ -225,7 +231,14 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     pendingInterview,
     unreadDone,
   } = indicatorState;
-  const dragGhost = useMemo<HeaderTabDragGhost>(
+  // The counts a rail tile draws are read below this hook, under the strip's
+  // per-chat scopes; the tile keeps this box current, and a drag reads it as
+  // it starts.
+  const tileCounts = useRef<TaskCounts | null>(null);
+  const publishTileCounts = useCallback((counts: TaskCounts) => {
+    tileCounts.current = counts;
+  }, []);
+  const dragGhost = useMemo<HeaderTabDragGhostSource>(
     () => ({
       appearance,
       indicatorState: {
@@ -236,6 +249,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
         pendingInterview,
         unreadDone,
       },
+      tileCounts,
     }),
     [
       appearance,
@@ -521,6 +535,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     },
     dragListeners: listeners,
     isDragging,
+    publishTileCounts,
     appearance,
     indicatorState,
     displayName,
@@ -545,10 +560,10 @@ function useHeaderTabDnd(
   tabKind: HeaderTabKind,
   tabId: string,
   config: HeaderTabDndConfig | null,
-  ghost: HeaderTabDragGhost,
+  ghost: HeaderTabDragGhostSource,
 ): UseHeaderTabDndReturn {
   const dragData = useMemo<
-    HeaderTabDragData & { readonly ghost: HeaderTabDragGhost }
+    HeaderTabDragData & { readonly ghost: HeaderTabDragGhostSource }
   >(
     () => ({
       kind: HEADER_TAB_DND_TYPE,

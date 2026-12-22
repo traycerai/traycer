@@ -490,6 +490,34 @@ describe("a listed-offline account computer's away row", () => {
     accountHosts: [{ ...awayComputer("m", "M"), connectable: true }],
   };
 
+  it("keeps a failed online computer visible without picking it or duplicating a Personal member", () => {
+    const host = hostScopeOptionFixture({
+      hostId: "m",
+      name: "Linux",
+      isLocalMachine: false,
+      connectable: true,
+    });
+    const pending = { ...input, accountHosts: [host], leases: [] };
+    expect(environmentPickerModel(pending).localRows).toEqual([]);
+    const failed = { ...pending, failedHostIds: new Set(["m"]) };
+    const model = environmentPickerModel(failed);
+    expect(model.localRows).toMatchObject([
+      {
+        hostId: "m",
+        subtitle: "Can't reach Linux from here",
+        statusUnavailable: true,
+        verb: null,
+      },
+    ]);
+    expect(model.defaultPick).toEqual(PERSONAL_PICK);
+    expect(
+      environmentPickerModel({
+        ...failed,
+        running: { state: "ready", hosts: [{ hostId: "m" }] },
+      }).localRows,
+    ).toEqual([]);
+  });
+
   it("gets no away row while a ready lease shows it serving", () => {
     const model = environmentPickerModel({
       ...input,

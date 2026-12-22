@@ -1,7 +1,9 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Blocks,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   KeyRound,
   Laptop,
@@ -15,10 +17,12 @@ import {
 import {
   AFTER_THE_MOVE,
   PLAN_CHANGED_NOTICE,
-  REPLACED_HEADING,
+  REPLACED_CURRENT_COLUMN,
+  REPLACED_SETTING_COLUMN,
   type MoveReview,
   type MoveReviewDestination,
   type MoveReviewGroup,
+  type MoveReviewName,
   type MoveReviewReplacedRow,
   type MoveReviewSection,
 } from "@/components/settings/move/one-plan/move-review-model";
@@ -90,9 +94,11 @@ export function OnePlanMoveReviewView(props: {
         <div className="flex items-center gap-3">
           <DestinationHeaderTile destination={destination} />
           <div className="min-w-0 flex-1">
-            <DialogTitle>{review.title}</DialogTitle>
+            <DialogTitle className="wrap-anywhere">{review.title}</DialogTitle>
             {review.subtitle === null ? null : (
-              <DialogDescription>{review.subtitle}</DialogDescription>
+              <DialogDescription className="wrap-anywhere">
+                {review.subtitle}
+              </DialogDescription>
             )}
           </div>
         </div>
@@ -212,15 +218,17 @@ function sectionKey(section: MoveReviewSection): string {
     case "replaced":
       return section.kind;
     case "gain":
-    case "stay":
     case "same":
       return `${section.kind}:${section.title}`;
+    case "stay":
     case "move":
     case "keep":
     case "depart":
       return `${section.kind}:${section.heading}`;
   }
 }
+
+const COLLAPSIBLE_LIST_PREVIEW = 5;
 
 function ReviewSectionCard(props: {
   readonly section: MoveReviewSection;
@@ -241,7 +249,7 @@ function ReviewSectionCard(props: {
             />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-ui-sm font-medium text-foreground">
-                Remote access
+                Who can reach this host
               </span>
               <span className="text-ui-xs text-muted-foreground">
                 {section.before}
@@ -265,9 +273,17 @@ function ReviewSectionCard(props: {
           className="shrink-0 overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
           data-testid="one-plan-move-section-replaced"
         >
-          <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 border-b border-border/60 bg-foreground/5 px-3.5 py-2 text-ui-xs font-medium text-muted-foreground">
-            <span>{REPLACED_HEADING}</span>
-            <span>{section.hostColumn}</span>
+          <div className="border-b border-border/60 bg-foreground/5 px-3.5 py-2">
+            <div className="text-ui-xs font-medium text-foreground">
+              {section.heading}
+            </div>
+            <p className="text-ui-xs text-muted-foreground">
+              {section.description}
+            </p>
+          </div>
+          <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 border-b border-border/50 bg-foreground/3 px-3.5 py-1.5 text-ui-xs font-medium text-muted-foreground">
+            <span>{REPLACED_SETTING_COLUMN}</span>
+            <span>{REPLACED_CURRENT_COLUMN}</span>
             <span>{AFTER_THE_MOVE}</span>
           </div>
           <div className="divide-y divide-border/50">
@@ -292,18 +308,26 @@ function ReviewSectionCard(props: {
         />
       );
     case "stay":
+      if (section.groups.length === 0) return null;
       return (
-        <SummaryNamesCard
-          testId="one-plan-move-section-stay"
-          icon={
-            <Laptop
-              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          }
-          title={section.title}
-          names={section.names}
-        />
+        <section
+          className="shrink-0 overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
+          data-testid="one-plan-move-section-stay"
+        >
+          <div className="border-b border-border/60 bg-foreground/5 px-3.5 py-2">
+            <div className="text-ui-xs font-medium text-foreground">
+              {section.heading}
+            </div>
+            <p className="text-ui-xs text-muted-foreground">
+              {section.description}
+            </p>
+          </div>
+          <div className="divide-y divide-border/50">
+            {section.groups.map((group) => (
+              <ReviewGroupRow key={group.id} group={group} />
+            ))}
+          </div>
+        </section>
       );
     case "same":
       return (
@@ -356,7 +380,7 @@ function ReplacedRowView(props: {
 }): ReactNode {
   const { row } = props;
   return (
-    <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 px-3.5 py-2.5 text-ui-xs">
+    <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 px-3.5 py-2.5 text-ui-xs">
       <span className="min-w-0 font-mono break-words text-foreground select-text">
         {row.label}
       </span>
@@ -384,11 +408,79 @@ function ReplacedRowView(props: {
   );
 }
 
+/**
+ * A short list is written out. A longer one is a line of its first names until
+ * it is opened, and then scrolls inside its own card, so a host with a hundred
+ * skills never pushes the rest of the review out of reach.
+ */
+function NameList(props: {
+  readonly names: readonly MoveReviewName[];
+}): ReactNode {
+  const { names } = props;
+  const [expanded, setExpanded] = useState(false);
+  if (names.length <= COLLAPSIBLE_LIST_PREVIEW)
+    return <NameRows names={names} />;
+  const preview = names.slice(0, COLLAPSIBLE_LIST_PREVIEW);
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1.5">
+      {expanded ? (
+        <div className="max-h-[min(35dvh,16rem)] w-full overflow-y-auto">
+          <NameRows names={names} />
+        </div>
+      ) : (
+        <span className="text-ui-xs leading-relaxed text-muted-foreground wrap-anywhere">
+          {preview.map((entry) => entry.name).join(", ")}
+          {` and ${String(names.length - preview.length)} more`}
+        </span>
+      )}
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        {expanded ? "Hide list" : `Show all ${String(names.length)}`}
+        {expanded ? (
+          <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+        )}
+      </Button>
+    </div>
+  );
+}
+
+function NameRows(props: {
+  readonly names: readonly MoveReviewName[];
+}): ReactNode {
+  return (
+    <ul className="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,10.5rem),1fr))] gap-x-4 gap-y-1.5 text-ui-xs">
+      {props.names.map((entry, index) => (
+        // Two accounts can carry one label, so the name alone is no key.
+        <li
+          key={`${String(index)}:${entry.name}`}
+          className="flex min-w-0 flex-col"
+        >
+          <span className="wrap-anywhere text-foreground/80 select-text">
+            {entry.name}
+          </span>
+          {entry.detail === null ? null : (
+            <span className="wrap-anywhere text-muted-foreground">
+              {entry.detail}
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function SummaryNamesCard(props: {
   readonly testId: string;
   readonly icon: ReactNode;
   readonly title: string;
-  readonly names: readonly string[];
+  readonly names: readonly MoveReviewName[];
 }): ReactNode {
   return (
     <section
@@ -397,13 +489,11 @@ function SummaryNamesCard(props: {
     >
       <div className="flex items-start gap-3">
         {props.icon}
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="text-ui-sm font-medium text-foreground">
             {props.title}
           </span>
-          <span className="text-ui-xs leading-relaxed text-muted-foreground">
-            {props.names.join(", ")}
-          </span>
+          <NameList names={props.names} />
         </div>
       </div>
     </section>
@@ -415,15 +505,11 @@ function ReviewGroupRow(props: { readonly group: MoveReviewGroup }): ReactNode {
   return (
     <div className="flex items-start gap-3 px-3.5 py-2.5">
       <GroupIcon id={group.id} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-ui-sm font-medium break-all text-foreground select-text">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="text-ui-sm font-medium wrap-anywhere text-foreground select-text">
           {group.title}
         </span>
-        {group.names.length > 0 ? (
-          <span className="text-ui-xs leading-relaxed text-muted-foreground">
-            {group.names.join(", ")}
-          </span>
-        ) : null}
+        {group.names.length > 0 ? <NameList names={group.names} /> : null}
         {group.detail !== null ? (
           <span className="text-ui-xs text-muted-foreground select-text">
             {group.detail}
