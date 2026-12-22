@@ -1,7 +1,6 @@
 import {
   useEffect,
   useEffectEvent,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -125,7 +124,6 @@ export function SkillsForPick(props: {
     setTab("skills");
   }
   const {
-    open,
     setOpen,
     shown,
     steps,
