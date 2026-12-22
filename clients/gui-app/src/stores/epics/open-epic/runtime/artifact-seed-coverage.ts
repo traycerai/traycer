@@ -1,4 +1,3 @@
-import { replaceEqualDeep } from "@tanstack/react-query";
 import type {
   ArtifactBodyReplaySource,
   ArtifactBodyTakeoverSeed,
@@ -94,14 +93,13 @@ function sameArchiveContent(
   a: ArtifactBodyReplayProof,
   b: ArtifactBodyReplayProof,
 ): boolean {
-  const bodyMatches =
-    a.body === null ? b.body === null : b.body !== null && a.body.eq(b.body);
-  return bodyMatches && replaceEqualDeep(a.canvas, b.canvas) === a.canvas;
+  if (a.body === null || b.body === null) return a.body === b.body;
+  return a.body.eq(b.body);
 }
 
 /**
  * Whether two whole histories of one body hold the same content: nodes,
- * marks, structure and canvas layout, whatever Yjs wrote them. A body no
+ * marks and structure, whatever Yjs wrote them. A body no
  * server has written to yet reads as empty. False when either history is
  * incomplete or holds content this app cannot read.
  */
