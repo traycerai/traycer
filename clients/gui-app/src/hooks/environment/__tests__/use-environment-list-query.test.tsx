@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -9,6 +11,7 @@ import {
   poolSource,
   resetTeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { HostRuntimeContext, useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The hook, host binding, cloud hook and QueryClient stay real.
@@ -328,5 +331,134 @@ describe("useEnvironmentListQuery - the account's teams", () => {
     expect(result.current.isFetching).toBe(false);
 
     expect(fixture.directoryReads()).toBe(2);
+  });
+
+  /** The cache events of one more render that changed nothing. */
+  function optionChangesOf(
+    queryClient: QueryClient,
+    rerender: () => void,
+  ): number {
+    let changes = 0;
+    const stop = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "observerOptionsUpdated") changes += 1;
+    });
+    rerender();
+    stop();
+    return changes;
+  }
+
+  it.each([true, "history", false] as const)(
+    "tells the cache nothing when the list view %s renders again unchanged",
+    async (view) => {
+      const fixture = mountTeamDirectory();
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+      setTeams([acme]);
+      const { result, rerender } = renderHook(
+        () => useEnvironmentListQuery(view),
+        { wrapper: fixture.Wrapper },
+      );
+      await waitFor(() => expect(result.current.isFetching).toBe(false));
+      expect(optionChangesOf(fixture.queryClient, rerender)).toBe(0);
+    },
+  );
+
+  it("tells the cache nothing when the Personal view renders again unchanged", async () => {
+    const fixture = mountTeamDirectory();
+    viewer.current = "user-a";
+    setSignedInViewer("user-a");
+    setTeams([acme]);
+    const { result, rerender } = renderHook(
+      () => useEnvironmentListQuery("personal"),
+      { wrapper: fixture.Wrapper },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(optionChangesOf(fixture.queryClient, rerender)).toBe(0);
+  });
+
+  it("reads through the sign-in service in place at the time, the directory included", async () => {
+    const before = mountTeamDirectory();
+    const after = mountTeamDirectory();
+    viewer.current = "user-a";
+    setSignedInViewer("user-a");
+    setTeams([acme]);
+    let auth = before.auth;
+    function Served(props: { readonly children: ReactNode }): ReactNode {
+      const binding = useHostBinding();
+      return (
+        <HostRuntimeContext.Provider
+          value={binding === null ? null : { ...binding, auth }}
+        >
+          {props.children}
+        </HostRuntimeContext.Provider>
+      );
+    }
+    const { result, rerender } = renderHook(
+      () => useEnvironmentListQuery(true),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <before.Wrapper>
+            <Served>{children}</Served>
+          </before.Wrapper>
+        ),
+      },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const requestsBefore = before.cloudRequests.length;
+    expect(before.directoryReads()).toBe(1);
+
+    auth = after.auth;
+    rerender();
+    await act(async () => {
+      await result.current.refetch();
+    });
+
+    expect(after.directoryReads()).toBe(1);
+    expect(after.cloudRequests.length).toBeGreaterThan(0);
+    expect(before.directoryReads()).toBe(1);
+    expect(before.cloudRequests).toHaveLength(requestsBefore);
+  });
+
+  it("starts the next viewer's own read when the viewer changes in place", async () => {
+    const fixture = mountTeamDirectory();
+    viewer.current = "user-a";
+    setSignedInViewer("user-a");
+    setTeams([acme]);
+    const { result, rerender } = renderHook(
+      () => useEnvironmentListQuery(true),
+      { wrapper: fixture.Wrapper },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    viewer.current = "user-b";
+    rerender();
+    expect(result.current.data).toBeUndefined();
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(fixture.directoryReads()).toBe(2);
+  });
+
+  it("asks a failing directory once for the history view, and again for the full view", async () => {
+    const readsOf = async (view: true | "history"): Promise<number> => {
+      const fixture = mountTeamDirectory();
+      let reads = 0;
+      fixture.auth.listEnvironments = () => {
+        reads += 1;
+        return Promise.resolve({ kind: "no_response" });
+      };
+      fixture.queryClient.setDefaultOptions({
+        queries: { retry: 1, retryDelay: 0, gcTime: Infinity },
+      });
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+      const { result, unmount } = renderHook(
+        () => useEnvironmentListQuery(view),
+        { wrapper: fixture.Wrapper },
+      );
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      unmount();
+      return reads;
+    };
+    expect(await readsOf("history")).toBe(1);
+    expect(await readsOf(true)).toBeGreaterThan(1);
   });
 });

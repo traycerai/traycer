@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -1479,6 +1479,259 @@ describe("useHostQuery fixed cadence wiring", () => {
   });
 });
 
+describe("useHostQuery option identity", () => {
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  /** Every cache subscriber hears each of these, for every query. */
+  function countOptionChanges(queryClient: QueryClient): () => number {
+    let count = 0;
+    const stop = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "observerOptionsUpdated") count += 1;
+    });
+    onTestFinished(stop);
+    return () => count;
+  }
+
+  it("tells the cache nothing when a plain read renders again unchanged", async () => {
+    const fixture = createFixedHostQueryFixture("epic.listCollaborators");
+    const params = { epicId: "epic-identity" };
+    const rendered = renderHook(
+      () =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "epic.listCollaborators",
+          params,
+          options: { staleTime: Infinity },
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+    await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
+
+    const changes = countOptionChanges(fixture.queryClient);
+    rendered.rerender();
+    expect(changes()).toBe(0);
+  });
+
+  it("tells the cache nothing when a task-context read renders again unchanged", async () => {
+    const fixture = createFixedHostQueryFixture("epic.getTaskContexts");
+    const params = { taskIds: ["epic-identity"] };
+    const rendered = renderHook(
+      () =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "epic.getTaskContexts",
+          params,
+          options: { staleTime: Infinity },
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+    await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
+
+    const changes = countOptionChanges(fixture.queryClient);
+    rendered.rerender();
+    expect(changes()).toBe(0);
+  });
+
+  it("still tells the cache, and starts the poll, when a read is switched on", async () => {
+    vi.useFakeTimers();
+    focusManager.setFocused(true);
+    const fixture = createConditionHostQueryFixture();
+    const params = { modelId: null };
+    const rendered = renderHook(
+      ({ enabled }: { readonly enabled: boolean }) =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "speech.getModelStatus",
+          params,
+          options: { enabled },
+        }),
+      { wrapper: fixture.Wrapper, initialProps: { enabled: false } },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(fixture.requestCount.value).toBe(0);
+
+    const changes = countOptionChanges(fixture.queryClient);
+    rendered.rerender({ enabled: true });
+    expect(changes()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fixture.requestCount.value).toBe(1);
+    // The downloading lane's first poll.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(fixture.requestCount.value).toBe(2);
+  });
+
+  it("stops the poll when a read is switched off", async () => {
+    vi.useFakeTimers();
+    focusManager.setFocused(true);
+    const fixture = createConditionHostQueryFixture();
+    const params = { modelId: null };
+    const rendered = renderHook(
+      ({ enabled }: { readonly enabled: boolean }) =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "speech.getModelStatus",
+          params,
+          options: { enabled },
+        }),
+      { wrapper: fixture.Wrapper, initialProps: { enabled: true } },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(fixture.requestCount.value).toBe(2);
+
+    const changes = countOptionChanges(fixture.queryClient);
+    rendered.rerender({ enabled: false });
+    expect(changes()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fixture.requestCount.value).toBe(2);
+  });
+
+  it("asks a function-form `enabled` again on every render", async () => {
+    const fixture = createFixedHostQueryFixture("epic.listCollaborators");
+    const params = { epicId: "epic-identity" };
+    const enabled = vi.fn(() => true);
+    const rendered = renderHook(
+      () =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "epic.listCollaborators",
+          params,
+          options: { enabled, staleTime: Infinity },
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+    await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
+
+    const changes = countOptionChanges(fixture.queryClient);
+    enabled.mockClear();
+    rendered.rerender();
+    expect(changes()).toBe(1);
+    expect(enabled).toHaveBeenCalled();
+  });
+
+  it("refetches through the callbacks of the latest render only", async () => {
+    const fixture = createFixedHostQueryFixture("epic.listCollaborators");
+    const params = { epicId: "epic-identity" };
+    const ran: string[] = [];
+    const callbacksFor = (name: string) => ({
+      preflight: () => {
+        ran.push(`${name} preflight`);
+      },
+      buildRequest: (request: typeof params) => {
+        ran.push(`${name} buildRequest`);
+        return request;
+      },
+      mapResponse: () => {
+        ran.push(`${name} mapResponse`);
+        return name;
+      },
+    });
+    const first = callbacksFor("first");
+    const second = callbacksFor("second");
+    const rendered = renderHook(
+      ({ callbacks }: { readonly callbacks: typeof first }) =>
+        useHostQueryWithResponseMap({
+          ...callbacks,
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "epic.listCollaborators",
+          params,
+          options: { staleTime: Infinity },
+        }),
+      { wrapper: fixture.Wrapper, initialProps: { callbacks: first } },
+    );
+    await waitFor(() => expect(rendered.result.current.data).toBe("first"));
+
+    ran.length = 0;
+    rendered.rerender({ callbacks: second });
+    await act(async () => {
+      await rendered.result.current.refetch();
+    });
+    expect(ran).toEqual([
+      "second preflight",
+      "second buildRequest",
+      "second mapResponse",
+    ]);
+    await waitFor(() => expect(rendered.result.current.data).toBe("second"));
+  });
+
+  it("refetches under the version floor and request context of the latest render", async () => {
+    const fixture = createHostQueryFixture(undefined);
+    fixture.client.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    const client = fixture.client.createRequester(mockLocalHostEntry);
+    const params = {};
+    const floor = {
+      method: "host.status" as const,
+      version: { major: 1, minor: 0 },
+    };
+    const mapResponse = (args: {
+      readonly requestContext: string | undefined;
+    }) => args.requestContext;
+    const callbacks: Record<
+      "first" | "second",
+      {
+        readonly requiredHostMethodVersion: () => typeof floor | null;
+        readonly captureRequestContext: () => string;
+      }
+    > = {
+      first: {
+        requiredHostMethodVersion: () => null,
+        captureRequestContext: () => "first",
+      },
+      second: {
+        requiredHostMethodVersion: () => floor,
+        captureRequestContext: () => "second",
+      },
+    };
+    const rendered = renderHook(
+      ({ current }: { readonly current: "first" | "second" }) =>
+        useHostQueryWithResponseMap({
+          ...callbacks[current],
+          cacheKeyIdentity: undefined,
+          client,
+          method: "host.status",
+          params,
+          mapResponse,
+          options: { staleTime: Infinity },
+        }),
+      {
+        wrapper: fixture.Wrapper,
+        initialProps: { current: "first" },
+      },
+    );
+    await waitFor(() => expect(rendered.result.current.data).toBe("first"));
+
+    rendered.rerender({ current: "second" });
+    await act(async () => {
+      await rendered.result.current.refetch();
+    });
+    await waitFor(() => expect(rendered.result.current.data).toBe("second"));
+    expect(
+      fixture.messenger.calls.map((call) => call.requiredHostMethodVersion),
+    ).toEqual([null, floor]);
+  });
+});
+
 describe("host.status pollers", () => {
   afterEach(() => {
     focusManager.setFocused(undefined);
@@ -1779,7 +2032,11 @@ function createConditionHostQueryFixture(): {
 }
 
 function createFixedHostQueryFixture(
-  method: "epic.listCollaborators" | "host.getRateLimitUsage" | "host.status",
+  method:
+    | "epic.getTaskContexts"
+    | "epic.listCollaborators"
+    | "host.getRateLimitUsage"
+    | "host.status",
 ): {
   readonly client: HostClient<HostRpcRegistry>;
   readonly queryClient: QueryClient;
@@ -1797,6 +2054,12 @@ function createFixedHostQueryFixture(
       registry: hostRpcRegistry,
       requestId: () => "req-fixed-1",
       handlers: {
+        "epic.getTaskContexts": () => {
+          if (method === "epic.getTaskContexts") {
+            requestCount.value += 1;
+          }
+          return { tasks: {} };
+        },
         "epic.listCollaborators": () => {
           if (method === "epic.listCollaborators") {
             requestCount.value += 1;

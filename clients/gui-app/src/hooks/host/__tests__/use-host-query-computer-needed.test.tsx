@@ -74,7 +74,10 @@ import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import { PoolDraftsIngestMount } from "@/hooks/drafts/use-pool-drafts";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  useHostQueryWithResponseMap,
+} from "@/hooks/host/use-host-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 
 class PoolRunnerHost extends MockRunnerHost {
@@ -437,6 +440,12 @@ describe("a build with no pool", () => {
   });
 });
 
+const SCOPE_PARAMS = { taskId: "scp_pool" };
+
+function chatsOf<TResponse>(args: { readonly response: TResponse }): TResponse {
+  return args.response;
+}
+
 describe("the pool's drafts scope", () => {
   beforeEach(() => {
     useAuthStore.setState({
@@ -468,6 +477,64 @@ describe("the pool's drafts scope", () => {
     expect(messenger.calls.map(({ method }) => method)).toEqual([
       "providers.list",
     ]);
+  });
+
+  function useDraftsScopeRead(poolDraftsScopeId: () => string | null) {
+    return useHostQueryWithResponseMap({
+      client: usePoolTierHostClient(useHostClient()),
+      cacheKeyIdentity: undefined,
+      method: "epic.listCloudChats",
+      params: SCOPE_PARAMS,
+      poolDraftsScopeId,
+      mapResponse: chatsOf,
+      options: null,
+    });
+  }
+
+  it("asks for the drafts scope again on every render, through the same function", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    const { messenger, Wrapper } = await mountWorld([]);
+    messenger.setHandlers({ "epic.listCloudChats": () => ({ chats: [] }) });
+    let scope: string | null = null;
+    const readScope = () => scope;
+    const rendered = renderHook(() => useDraftsScopeRead(readScope), {
+      wrapper: Wrapper,
+    });
+    await waitFor(() => expect(rendered.result.current.isError).toBe(true));
+    expect(rendered.result.current.computerNeeded).toBe(true);
+
+    scope = SCOPE_PARAMS.taskId;
+    rendered.rerender();
+    expect(rendered.result.current.computerNeeded).toBe(false);
+    scope = null;
+    rendered.rerender();
+    expect(rendered.result.current.computerNeeded).toBe(true);
+    expect(messenger.calls).toEqual([]);
+  });
+
+  it("checks a queued read against the scope function of the latest render", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    const { messenger, Wrapper } = await mountWorld([]);
+    messenger.setHandlers({ "epic.listCloudChats": () => ({ chats: [] }) });
+    let left = false;
+    const scopes: Record<"first" | "second", () => string | null> = {
+      first: () => SCOPE_PARAMS.taskId,
+      second: () => (left ? null : SCOPE_PARAMS.taskId),
+    };
+    const rendered = renderHook(
+      ({ read }: { readonly read: () => string | null }) =>
+        useDraftsScopeRead(read),
+      { wrapper: Wrapper, initialProps: { read: scopes.first } },
+    );
+    await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
+    expect(messenger.calls).toHaveLength(1);
+
+    rendered.rerender({ read: scopes.second });
+    left = true;
+    await act(async () => {
+      await rendered.result.current.refetch();
+    });
+    expect(messenger.calls).toHaveLength(1);
   });
 
   it("reads only offline computers' heads and their images through the pool and refuses ordinary task lists", async () => {

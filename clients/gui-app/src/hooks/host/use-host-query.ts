@@ -10,6 +10,7 @@ import {
   captureSettingsSaveOrigin,
   type SettingsSaveOrigin,
 } from "@/lib/environment/settings-save-origin";
+import { useCallback, useMemo } from "react";
 import {
   queryOptions,
   replaceEqualDeep,
@@ -18,6 +19,7 @@ import {
   type QueryClient,
   type QueryFunctionContext,
   type QueryKey,
+  type QueryMeta,
   type UseMutationOptions,
   type UseMutationResult,
   type UseQueryOptions,
@@ -295,15 +297,22 @@ function useHostQueryEntry<
   const effectiveHostId = useEffectiveHostId();
   const serving = useAppServingDecision(args.method);
   const computerNeeded = useComputerNeededFor(readiness.hostId, args.method);
+  const { method, params, cacheKeyIdentity } = args;
+  const { hostId } = readiness;
+  const entry = useMemo(
+    () =>
+      hostQueryEntry<Registry, Method>({
+        hostId,
+        effectiveHostId,
+        method,
+        params,
+        cacheKeyIdentity,
+        serving,
+      }),
+    [hostId, effectiveHostId, method, params, cacheKeyIdentity, serving],
+  );
   return {
-    ...hostQueryEntry<Registry, Method>({
-      hostId: readiness.hostId,
-      effectiveHostId,
-      method: args.method,
-      params: args.params,
-      cacheKeyIdentity: args.cacheKeyIdentity,
-      serving,
-    }),
+    ...entry,
     canExecute: readiness.canExecute,
     computerNeeded,
   };
@@ -493,8 +502,253 @@ export function useHostQuery<
     TSelected
   >({
     ...args,
-    mapResponse: (mapArgs) => mapArgs.response,
+    mapResponse: rawResponse,
   });
+}
+
+function rawResponse<TResponse>(args: {
+  readonly response: TResponse;
+}): TResponse {
+  return args.response;
+}
+
+/** Whether this payload is refused for want of a computer. The one read it
+ * still allows is the pool's drafts directory. */
+function payloadNeedsComputer(input: {
+  readonly needsComputer: boolean;
+  readonly method: string;
+  readonly servingHostId: string | null;
+  readonly payload: unknown;
+  readonly poolDraftsScopeId: (() => string | null) | undefined;
+}): boolean {
+  const { needsComputer, method, servingHostId, payload, poolDraftsScopeId } =
+    input;
+  const isPoolDraftsDirectory =
+    needsComputer &&
+    method === "epic.listCloudChats" &&
+    servingHostId === POOL_HOST_ID &&
+    typeof payload === "object" &&
+    payload !== null &&
+    "taskId" in payload &&
+    typeof payload.taskId === "string" &&
+    payload.taskId === poolDraftsScopeId?.();
+  return needsComputer && !isPoolDraftsDirectory;
+}
+
+/**
+ * The boundary normalizes every non-control-flow failure into the declared
+ * `HostRpcError`, including throws from caller-supplied `mapResponse`.
+ * Coordinator control flow deliberately remains TanStack cancellation.
+ *
+ * Stable while its inputs are: TanStack wakes every cache subscriber when an
+ * option's identity changes.
+ */
+function useHostQueryRequest<
+  Registry extends HostRpcRegistry,
+  Method extends keyof Registry & keyof HostRpcRegistry & string,
+  TData,
+  TRequestContext,
+>(
+  args: Pick<
+    UseHostQueryWithResponseMapOptions<
+      Registry,
+      Method,
+      TData,
+      TRequestContext,
+      TData
+    >,
+    | "client"
+    | "method"
+    | "params"
+    | "mapResponse"
+    | "preflight"
+    | "buildRequest"
+    | "requiredHostMethodVersion"
+    | "captureRequestContext"
+    | "poolDraftsScopeId"
+    | "responseTimeoutMs"
+    | "copyReadRetryId"
+  > & {
+    readonly queryKey: QueryKey;
+    readonly servingHostId: string | null;
+    readonly needsComputer: boolean;
+    readonly computerNeeded: boolean;
+    readonly checkAnswerer: boolean;
+    readonly queryClient: QueryClient;
+  },
+): (context: QueryFunctionContext) => Promise<TData> {
+  const {
+    client,
+    method,
+    params,
+    queryKey,
+    servingHostId,
+    needsComputer,
+    computerNeeded,
+    checkAnswerer,
+    queryClient,
+    mapResponse,
+    preflight,
+    buildRequest,
+    requiredHostMethodVersion,
+    captureRequestContext,
+    poolDraftsScopeId,
+    responseTimeoutMs,
+    copyReadRetryId,
+  } = args;
+  return useCallback(
+    ({ signal }: QueryFunctionContext): Promise<TData> => {
+      const cancelCurrentFetch = (): void => {
+        void queryClient.cancelQueries(
+          { queryKey, exact: true },
+          { revert: true, silent: true },
+        );
+      };
+      return withHostQueryErrorBoundary(method, async () => {
+        try {
+          // Refused here as dispatch would refuse it, so nothing is sent.
+          if (computerNeeded) throw computerNeededError(method);
+          if (client === null) {
+            throw hostClientUnavailableError(method);
+          }
+          runHostQueryPreflight(preflight, signal, cancelCurrentFetch);
+          // The payload, which is `params` unless a caller derives one per
+          // dispatch - see `buildRequest`. Read BEFORE the ordering fence below so
+          // that fence remains the last thing captured before the request leaves.
+          const payload =
+            buildRequest === undefined ? params : buildRequest(params);
+          // A queued read can outlive the viewer's drafts scope.
+          if (
+            payloadNeedsComputer({
+              needsComputer,
+              method,
+              servingHostId,
+              payload,
+              poolDraftsScopeId,
+            })
+          )
+            throw computerNeededError(method);
+          const requirement = requiredHostMethodVersion?.() ?? null;
+          const requestContext = captureRequestContext?.(signal);
+          if (
+            checkAnswerer &&
+            readServingTierHostId(
+              method,
+              client.getActiveHostId(),
+              null,
+              payload,
+            ) !== servingHostId
+          ) {
+            // A queued retry can outlive its key's routing decision.
+            cancelCurrentFetch();
+            throw new HostRequestControlFlowError("authority-superseded");
+          }
+          const acceptModelCatalog = beginModelCatalogRead({
+            method,
+            client,
+            hostId: servingHostId,
+            queryClient,
+            queryKey,
+            signal,
+          });
+          let response: ResponseOfMethod<Registry, Method>;
+          if (
+            responseTimeoutMs !== undefined ||
+            copyReadRetryId !== undefined
+          ) {
+            response = await client.requestWithOptions(method, payload, {
+              responseTimeoutMs: responseTimeoutMs ?? null,
+              copyReadRetryId,
+              idempotencyKey: null,
+              requiredHostMethodVersion: requirement,
+              signal,
+            });
+          } else if (requirement !== null) {
+            response = await client.requestWithSignalRequiringHostMethodVersion(
+              method,
+              payload,
+              signal,
+              requirement,
+            );
+          } else {
+            response = await client.requestWithSignal(method, payload, signal);
+          }
+          return await mapResponse({
+            response: acceptModelCatalog(response),
+            queryClient,
+            queryKey,
+            requestContext,
+            signal,
+          });
+        } catch (error) {
+          if (error instanceof HostBelowMinimumError) {
+            // Throwing a silent cancellation alone leaves an initial fetch in
+            // flight, where the recovery sweep deliberately does not reach it.
+            cancelCurrentFetch();
+          }
+          throw error;
+        }
+      });
+    },
+    [
+      method,
+      client,
+      params,
+      queryKey,
+      servingHostId,
+      needsComputer,
+      computerNeeded,
+      checkAnswerer,
+      queryClient,
+      mapResponse,
+      preflight,
+      buildRequest,
+      requiredHostMethodVersion,
+      captureRequestContext,
+      poolDraftsScopeId,
+      responseTimeoutMs,
+      copyReadRetryId,
+    ],
+  );
+}
+
+/** Holds a read back while `blocked`. A caller's function stays a function: it
+ * may read the query's state, so it is asked again on every evaluation. */
+function enabledUnless<TQuery>(
+  blocked: boolean,
+  callerEnabled: boolean | ((query: TQuery) => boolean) | undefined,
+): boolean | ((query: TQuery) => boolean) {
+  return typeof callerEnabled === "function"
+    ? (query) => !blocked && callerEnabled(query)
+    : !blocked && (callerEnabled ?? true);
+}
+
+type StructuralSharing =
+  | boolean
+  | ((previous: unknown, incoming: unknown) => unknown);
+
+function useStampedMeta(
+  meta: QueryMeta | undefined,
+  method: keyof HostRpcRegistry & string,
+): QueryMeta {
+  return useMemo(() => stampHostRpcMethod(meta, method), [meta, method]);
+}
+
+function useTaskContextsSharing(
+  callerSharing: StructuralSharing | undefined,
+  queryKey: QueryKey,
+): (previous: unknown, incoming: unknown) => unknown {
+  return useCallback(
+    (previous: unknown, incoming: unknown) => {
+      let shared: unknown = incoming;
+      if (typeof callerSharing === "function")
+        shared = callerSharing(previous, incoming);
+      else if (callerSharing !== false)
+        shared = replaceEqualDeep(previous, incoming);
+      return admitTaskContextsWrite(queryKey, shared);
+    },
+    [callerSharing, queryKey],
+  );
 }
 
 /**
@@ -518,7 +772,24 @@ export function useHostQueryWithResponseMap<
     TSelected
   >,
 ): SingleHostQueryResult<NoInfer<TSelected>> {
-  const { client, method, params, mapResponse } = args;
+  // Not compiled. A caller's function-form `enabled` and its
+  // `poolDraftsScopeId` read state that no input here names, so both are asked
+  // again on every render; the compiler would keep an old answer for as long
+  // as the functions stay the same. What must stay stable is memoized by hand.
+  "use no memo";
+  const {
+    client,
+    method,
+    params,
+    mapResponse,
+    preflight,
+    buildRequest,
+    requiredHostMethodVersion,
+    captureRequestContext,
+    poolDraftsScopeId,
+    responseTimeoutMs,
+    copyReadRetryId,
+  } = args;
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
     getConditionPollEpisodeCoordinator(queryClient);
@@ -533,17 +804,13 @@ export function useHostQueryWithResponseMap<
     params,
     cacheKeyIdentity: args.cacheKeyIdentity,
   });
-  const poolDraftsDirectory = (payload: unknown): boolean =>
-    method === "epic.listCloudChats" &&
-    servingHostId === POOL_HOST_ID &&
-    typeof payload === "object" &&
-    payload !== null &&
-    "taskId" in payload &&
-    typeof payload.taskId === "string" &&
-    payload.taskId === args.poolDraftsScopeId?.();
-  const requiresComputer = (payload: unknown) =>
-    needsComputer && !poolDraftsDirectory(payload);
-  const computerNeeded = requiresComputer(params);
+  const computerNeeded = payloadNeedsComputer({
+    needsComputer,
+    method,
+    servingHostId,
+    payload: params,
+    poolDraftsScopeId,
+  });
   const checkAnswerer =
     readProcessHostRpcTierPlan().pool !== null &&
     (hostRpcRouteOf(method) === "account-wide" ||
@@ -563,94 +830,35 @@ export function useHostQueryWithResponseMap<
     method,
     poll,
   );
-  const cancelCurrentFetch = (): void => {
-    void queryClient.cancelQueries(
-      { queryKey, exact: true },
-      { revert: true, silent: true },
-    );
-  };
-  // The boundary normalizes every non-control-flow failure into the declared
-  // `HostRpcError`, including throws from caller-supplied `mapResponse`.
-  // Coordinator control flow deliberately remains TanStack cancellation.
-  const request = ({ signal }: QueryFunctionContext): Promise<TData> =>
-    withHostQueryErrorBoundary(method, async () => {
-      try {
-        // Refused here as dispatch would refuse it, so nothing is sent.
-        if (computerNeeded) throw computerNeededError(method);
-        if (client === null) {
-          throw hostClientUnavailableError(method);
-        }
-        runHostQueryPreflight(args.preflight, signal, cancelCurrentFetch);
-        // The payload, which is `params` unless a caller derives one per
-        // dispatch - see `buildRequest`. Read BEFORE the ordering fence below so
-        // that fence remains the last thing captured before the request leaves.
-        const buildRequest = args.buildRequest;
-        const payload =
-          buildRequest === undefined ? params : buildRequest(params);
-        // A queued read can outlive the viewer's drafts scope.
-        if (requiresComputer(payload)) throw computerNeededError(method);
-        const requirement = args.requiredHostMethodVersion?.() ?? null;
-        const requestContext = args.captureRequestContext?.(signal);
-        if (
-          checkAnswerer &&
-          readServingTierHostId(
-            method,
-            client.getActiveHostId(),
-            null,
-            payload,
-          ) !== servingHostId
-        ) {
-          // A queued retry can outlive its key's routing decision.
-          cancelCurrentFetch();
-          throw new HostRequestControlFlowError("authority-superseded");
-        }
-        const responseTimeoutMs = args.responseTimeoutMs;
-        const acceptModelCatalog = beginModelCatalogRead({
-          method,
-          client,
-          hostId: servingHostId,
-          queryClient,
-          queryKey,
-          signal,
-        });
-        let response: ResponseOfMethod<Registry, Method>;
-        if (
-          responseTimeoutMs !== undefined ||
-          args.copyReadRetryId !== undefined
-        ) {
-          response = await client.requestWithOptions(method, payload, {
-            responseTimeoutMs: responseTimeoutMs ?? null,
-            copyReadRetryId: args.copyReadRetryId,
-            idempotencyKey: null,
-            requiredHostMethodVersion: requirement,
-            signal,
-          });
-        } else if (requirement !== null) {
-          response = await client.requestWithSignalRequiringHostMethodVersion(
-            method,
-            payload,
-            signal,
-            requirement,
-          );
-        } else {
-          response = await client.requestWithSignal(method, payload, signal);
-        }
-        return await mapResponse({
-          response: acceptModelCatalog(response),
-          queryClient,
-          queryKey,
-          requestContext,
-          signal,
-        });
-      } catch (error) {
-        if (error instanceof HostBelowMinimumError) {
-          // Throwing a silent cancellation alone leaves an initial fetch in
-          // flight, where the recovery sweep deliberately does not reach it.
-          cancelCurrentFetch();
-        }
-        throw error;
-      }
-    });
+  const request = useHostQueryRequest<Registry, Method, TData, TRequestContext>(
+    {
+      client,
+      method,
+      params,
+      queryKey,
+      servingHostId,
+      needsComputer,
+      computerNeeded,
+      checkAnswerer,
+      queryClient,
+      mapResponse,
+      preflight,
+      buildRequest,
+      requiredHostMethodVersion,
+      captureRequestContext,
+      poolDraftsScopeId,
+      responseTimeoutMs,
+      copyReadRetryId,
+    },
+  );
+  const stampedMeta = useStampedMeta(meta, method);
+  const shareTaskContexts = useTaskContextsSharing(
+    baseOptions.structuralSharing,
+    queryKey,
+  );
+  // A computer-needed read runs, to settle on its refusal at once, rather than
+  // waiting for a host that will not come.
+  const blocked = !computerNeeded && (client === null || !canExecute);
 
   const finalOptions = queryOptions<TData, HostRpcError, TSelected>({
     ...queryOptionsWithoutReservedFields,
@@ -666,16 +874,7 @@ export function useHostQueryWithResponseMap<
     // capability, so it is shared as plain data.
     ...(method === "host.status" ? { structuralSharing: shareHostStatus } : {}),
     ...(method === "epic.getTaskContexts"
-      ? {
-          structuralSharing: (previous: unknown, incoming: unknown) => {
-            const share = baseOptions.structuralSharing;
-            let shared: unknown = incoming;
-            if (typeof share === "function") shared = share(previous, incoming);
-            else if (share !== false)
-              shared = replaceEqualDeep(previous, incoming);
-            return admitTaskContextsWrite(queryKey, shared);
-          },
-        }
+      ? { structuralSharing: shareTaskContexts }
       : {}),
     select:
       select === undefined ? undefined : guardedHostSelect(select, method),
@@ -683,19 +882,11 @@ export function useHostQueryWithResponseMap<
     queryFn: request,
     // The builder's stamp is an identity input to the coordinator. It must
     // be written after caller meta so no observer can replace the method.
-    meta: stampHostRpcMethod(meta, method),
+    meta: stampedMeta,
     // A function-form `enabled` must still be evaluated per-query - not
     // collapsed to a boolean up front - or a caller's dynamic condition is
     // silently replaced by "always true" the moment a client is bound.
-    enabled: (query) => {
-      // A computer-needed read runs, to settle on its refusal at once,
-      // rather than waiting for a host that will not come.
-      if (!computerNeeded && (client === null || !canExecute)) return false;
-      const callerEnabled = args.options?.enabled;
-      return typeof callerEnabled === "function"
-        ? callerEnabled(query)
-        : (callerEnabled ?? true);
-    },
+    enabled: enabledUnless(blocked, baseOptions.enabled),
   });
   const result = useQuery<TData, HostRpcError, TSelected>(finalOptions);
   return withQueryEntryHash(

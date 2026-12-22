@@ -1,3 +1,4 @@
+import { useCallback, useMemo } from "react";
 import {
   queryOptions,
   useQuery,
@@ -121,11 +122,12 @@ export function useEnvironmentListQuery(
     cloud !== null &&
     viewerId.length > 0 &&
     authorized;
-  // The viewer and team identities partition both reads. Auth service objects
-  // may be recreated without a change to the signed-in account.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const directoryOptions = queryOptions<Directory, HostRpcError>({
-    queryKey: [
+  const history = enabled === "history";
+  // Everything below keeps its identity while its inputs keep theirs: a read
+  // whose options changed wakes every subscriber of the query cache, and this
+  // hook is mounted many times over.
+  const directoryKey = useMemo(
+    () => [
       ...hostQueryKeys.method<HostRpcRegistry, typeof METHOD>(
         "authn-directory",
         METHOD,
@@ -134,11 +136,21 @@ export function useEnvironmentListQuery(
       viewerId,
       teamIdentities(teams),
     ],
-    meta: {
+    [viewerId, teams],
+  );
+  const listKey = useMemo(
+    () => settingsEnvironmentListKey(viewerId, teams),
+    [viewerId, teams],
+  );
+  const meta = useMemo(
+    () => ({
       ...stampHostRpcMethod(undefined, METHOD),
       ...signInReadMeta(viewerId, null),
-    },
-    queryFn: () =>
+    }),
+    [viewerId],
+  );
+  const readDirectory = useCallback(
+    () =>
       beginEnvironmentCloudRead(cloud, METHOD, async (operation) => {
         if (auth === null) throw hostClientUnavailableError(METHOD);
         const environments = environmentDirectoryRows(
@@ -147,9 +159,42 @@ export function useEnvironmentListQuery(
         requireCurrentViewer(operation);
         return environments;
       }),
-    ...(enabled === "history" ? { retry: false } : {}),
-    refetchOnWindowFocus: false,
-  });
+    [auth, cloud],
+  );
+  const directoryOptions = useMemo(
+    () =>
+      // The viewer and team identities partition both reads. Auth service
+      // objects may be recreated without a change to the signed-in account.
+      // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      queryOptions<Directory, HostRpcError>({
+        queryKey: directoryKey,
+        meta,
+        queryFn: readDirectory,
+        ...(history ? { retry: false } : {}),
+        refetchOnWindowFocus: false,
+      }),
+    [directoryKey, meta, readDirectory, history],
+  );
+  const readList = useCallback(
+    () =>
+      beginEnvironmentCloudRead(cloud, METHOD, async (operation) => {
+        const directory = await client.fetchQuery(directoryOptions);
+        requireCurrentViewer(operation);
+        const environments = await readSettingsEnvironmentList(
+          operation,
+          directory,
+          teams.map((team) => ({ id: team.teamId, slug: team.slug })),
+          (_environmentId, facts, error) =>
+            appLogger.warn("[environment-list] row facts unread", {
+              facts,
+              error: describeLogErrorSummary(error),
+            }),
+        );
+        requireCurrentViewer(operation);
+        return { environments };
+      }),
+    [client, cloud, directoryOptions, teams],
+  );
   // Disabled queries can still rerender their observers. Subscribe only to
   // the requested view, keeping false as a passive reader of the full list.
   const personal = useQuery({
@@ -162,27 +207,11 @@ export function useEnvironmentListQuery(
     // The directory uses the same viewer and team identities as the full list.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<SettingsList, HostRpcError>({
-      queryKey: settingsEnvironmentListKey(viewerId, teams),
-      meta: directoryOptions.meta,
-      queryFn: () =>
-        beginEnvironmentCloudRead(cloud, METHOD, async (operation) => {
-          const directory = await client.fetchQuery(directoryOptions);
-          requireCurrentViewer(operation);
-          const environments = await readSettingsEnvironmentList(
-            operation,
-            directory,
-            teams.map((team) => ({ id: team.teamId, slug: team.slug })),
-            (_environmentId, facts, error) =>
-              appLogger.warn("[environment-list] row facts unread", {
-                facts,
-                error: describeLogErrorSummary(error),
-              }),
-          );
-          requireCurrentViewer(operation);
-          return { environments };
-        }),
-      enabled: active && (enabled === true || enabled === "history"),
-      ...(enabled === "history"
+      queryKey: listKey,
+      meta,
+      queryFn: readList,
+      enabled: active && (enabled === true || history),
+      ...(history
         ? { retry: false, refetchOnMount: false, refetchOnReconnect: false }
         : {}),
       subscribed: enabled !== "personal",
