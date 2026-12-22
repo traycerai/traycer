@@ -85,10 +85,6 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import {
-  readNewBotsDetailedView,
-  startNewBotInView,
-} from "@/stores/courier/courier-detailed-view-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
@@ -172,7 +168,6 @@ function ConfirmedDraft({
       useAuthStore.getState().profile?.userId !== draft.userId
     )
       return;
-    if (!draft.thread) startNewBotInView(chatId, readNewBotsDetailedView());
     void adoptChat(draft, chatId, row.title, row.userId);
   }, [row, chatId, draft]);
   if (

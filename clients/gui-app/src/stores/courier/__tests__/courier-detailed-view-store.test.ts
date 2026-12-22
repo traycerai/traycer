@@ -1,7 +1,10 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { refuseChatViewStorage } from "./refuse-view-storage";
+import {
+  refuseChatViewStorage,
+  refuseViewStorage,
+} from "./refuse-view-storage";
 
 /**
  * The bot chats this device shows in Detailed view or Focused conversation
@@ -110,15 +113,101 @@ function storedNewBotsDefault(): unknown {
     : null;
 }
 
-describe("courier detailed view store: the view new bots start in", () => {
+describe("courier detailed view store: the device default", () => {
+  it("applies the default to an unchosen chat, preserves a Focused choice, and stores no chat choice for the default", async () => {
+    const store = await loadStore();
+    store.setDefaultDetailedView(true);
+    store.setCourierDetailedView("focused-chat", false);
+
+    const { result } = renderHook(() => ({
+      neverSwitched: store.useCourierDetailedView("never-switched"),
+      focused: store.useCourierDetailedView("focused-chat"),
+    }));
+
+    expect(result.current).toEqual({ neverSwitched: true, focused: false });
+    expect(stored()?.detailedChatIds ?? {}).toEqual({});
+    expect(stored()?.conversationChatIds).toEqual({ "focused-chat": true });
+
+    act(() => store.setDefaultDetailedView(false));
+    expect(result.current.neverSwitched).toBe(false);
+    expect(result.current.focused).toBe(false);
+  });
+
+  it("keeps a prior build's per-chat Detailed choice when the default is Focused", async () => {
+    seed({ detailedChatIds: { "legacy-chat": true } });
+    const store = await loadStore();
+    store.setDefaultDetailedView(false);
+
+    const { result } = renderHook(() =>
+      store.useCourierDetailedView("legacy-chat"),
+    );
+
+    expect(result.current).toBe(true);
+  });
+
+  it("loads the older new-bots key as the default before the first render", async () => {
+    localStorage.setItem(
+      NEW_BOTS_KEY,
+      JSON.stringify({ state: { detailed: true }, version: 1 }),
+    );
+    const store = await loadStore();
+
+    const { result } = renderHook(() =>
+      store.useCourierDetailedView("first-frame"),
+    );
+
+    expect(result.current).toBe(true);
+  });
+
+  it("applies another window's default live only to chats with no per-chat choice", async () => {
+    const store = await loadStore();
+    store.setCourierDetailedView("switched-chat", false);
+    const { result } = renderHook(() => ({
+      neverSwitched: store.useCourierDetailedView("never-switched"),
+      switched: store.useCourierDetailedView("switched-chat"),
+    }));
+
+    const before = localStorage.getItem(NEW_BOTS_KEY);
+    localStorage.setItem(
+      NEW_BOTS_KEY,
+      JSON.stringify({ state: { detailed: true }, version: 1 }),
+    );
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: NEW_BOTS_KEY,
+          oldValue: before,
+          newValue: localStorage.getItem(NEW_BOTS_KEY),
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(result.current).toEqual({ neverSwitched: true, switched: false });
+  });
+
+  it("applies a default in this window when storage refuses the write", async () => {
+    const store = await loadStore();
+    const allowWrites = refuseViewStorage();
+    try {
+      store.setDefaultDetailedView(true);
+    } finally {
+      allowWrites();
+    }
+
+    expect(
+      renderHook(() => store.useDefaultDetailedView()).result.current,
+    ).toBe(true);
+  });
+
   it("keeps a Detailed default across a reload, in its own record", async () => {
     const store = await loadStore();
-    store.setNewBotsDetailedView(true);
+    store.setDefaultDetailedView(true);
     expect(storedNewBotsDefault()).toBe(true);
     expect(stored()).toBeNull();
 
     const reloaded = await loadStore();
-    const { result } = renderHook(() => reloaded.useNewBotsDetailedView());
+    const { result } = renderHook(() => reloaded.useDefaultDetailedView());
 
     expect(result.current).toBe(true);
   });
@@ -130,25 +219,27 @@ describe("courier detailed view store: the view new bots start in", () => {
     );
 
     const store = await loadStore();
-    const { result } = renderHook(() => store.useNewBotsDetailedView());
+    const { result } = renderHook(() => store.useDefaultDetailedView());
 
     expect(result.current).toBe(false);
   });
 
-  it("starts a new bot in Detailed only when asked to, writes nothing for Focused, and keeps a chat's own choice", async () => {
+  it("writes a later per-chat choice without changing the default", async () => {
     const store = await loadStore();
 
-    store.startNewBotInView("focused-bot", false);
-    expect(stored()?.detailedChatIds ?? {}).toEqual({});
-    expect(stored()?.conversationChatIds ?? {}).toEqual({});
+    store.setCourierDetailedView("focused-bot", false);
+    expect(stored()?.conversationChatIds).toEqual({ "focused-bot": true });
 
-    store.startNewBotInView("detailed-bot", true);
+    store.setCourierDetailedView("detailed-bot", true);
     expect(stored()?.detailedChatIds).toEqual({ "detailed-bot": true });
 
     store.setCourierDetailedView("chosen-bot", false);
-    store.startNewBotInView("chosen-bot", true);
-    expect(stored()?.detailedChatIds).toEqual({ "detailed-bot": true });
-    expect(stored()?.conversationChatIds).toEqual({ "chosen-bot": true });
+    store.setCourierDetailedView("chosen-bot", true);
+    expect(stored()?.detailedChatIds).toEqual({
+      "detailed-bot": true,
+      "chosen-bot": true,
+    });
+    expect(stored()?.conversationChatIds).toEqual({ "focused-bot": true });
   });
 
   it("sets the chat and the default together from a bot nothing has been written in", async () => {
@@ -180,12 +271,12 @@ describe("courier detailed view store: two windows writing before they hear of e
     const { a, b } = await twoWindows();
 
     a.setCourierDetailedView("already-open", true);
-    b.setNewBotsDetailedView(true);
+    b.setDefaultDetailedView(true);
 
     const reloaded = await loadStore();
     const { result } = renderHook(() => ({
       chat: reloaded.useCourierDetailedView("already-open"),
-      newBots: reloaded.useNewBotsDetailedView(),
+      newBots: reloaded.useDefaultDetailedView(),
     }));
     expect(result.current).toEqual({ chat: true, newBots: true });
   });
@@ -193,13 +284,13 @@ describe("courier detailed view store: two windows writing before they hear of e
   it("keeps the new-bots default set in one window when the other writes a chat's choice", async () => {
     const { a, b } = await twoWindows();
 
-    b.setNewBotsDetailedView(true);
+    b.setDefaultDetailedView(true);
     a.setCourierDetailedView("already-open", true);
 
     const reloaded = await loadStore();
     const { result } = renderHook(() => ({
       chat: reloaded.useCourierDetailedView("already-open"),
-      newBots: reloaded.useNewBotsDetailedView(),
+      newBots: reloaded.useDefaultDetailedView(),
     }));
     expect(result.current).toEqual({ chat: true, newBots: true });
   });
@@ -236,7 +327,7 @@ describe("courier detailed view store: a view pick storage refused", () => {
   it("stays Focused when a new bot is started in Detailed while storage still refuses", async () => {
     const { store, allowWrites } = await focusedWhileRefused();
     try {
-      store.startNewBotInView("chat-b", true);
+      store.setCourierDetailedView("chat-b", true);
     } finally {
       allowWrites();
     }
@@ -249,7 +340,7 @@ describe("courier detailed view store: a view pick storage refused", () => {
     const { store, allowWrites } = await focusedWhileRefused();
     allowWrites();
 
-    store.startNewBotInView("chat-b", true);
+    store.setCourierDetailedView("chat-b", true);
 
     expect(viewOf(store, "chat-a")).toBe(false);
     expect(stored()?.conversationChatIds).toEqual({ "chat-a": true });
@@ -286,7 +377,7 @@ describe("courier detailed view store: a view pick storage refused", () => {
     await anotherWindowWrote({
       conversationChatIds: { "chat-x": true },
     });
-    store.startNewBotInView("chat-y", true);
+    store.setCourierDetailedView("chat-y", true);
 
     expect(stored()?.conversationChatIds).toEqual({ "chat-x": true });
     expect(viewOf(store, "chat-x")).toBe(false);

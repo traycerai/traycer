@@ -630,7 +630,7 @@ interface ActiveChatTile {
  * Detailed view, as the eye in the chat does; none for any other chat, nor
  * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
  * thread nothing has been written in yet. In a bot nothing has been written
- * in, the pick is also the view the bots made after it start in.
+ * in, the pick is also this device's default view.
  * `onSwitched` runs after the switch, for the menu drawn over the chat to get
  * out of its way. A separator heads it, drawn only with the item, since it
  * opens a group of its own. Its eye is the chat's: open in Detailed view,

@@ -41,7 +41,7 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
-import { NewBotsDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { ComposerRowLead } from "@/components/home/composer/composer-workspace-mode-row";
 import { cn } from "@/lib/utils";
 import { LandingVisibleDraftImagePrefetch } from "./visible-draft-image-prefetch";
@@ -477,7 +477,7 @@ function renderLandingWorkspaceControls(
 ) {
   // The eye that picks the view new bots start in, at the row's right end.
   return (
-    <ComposerRowLead eye={<NewBotsDetailedViewToggle />}>
+    <ComposerRowLead eye={<DefaultViewToggle />}>
       <HostWorkspaceSelector surface={surface} disabled={disabled} />
     </ComposerRowLead>
   );

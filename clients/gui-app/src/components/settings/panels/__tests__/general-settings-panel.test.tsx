@@ -1,7 +1,9 @@
 import {
   cleanup,
+  act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -19,6 +21,11 @@ import {
 } from "vitest";
 import { assertSettingsSearchTargets } from "@/components/settings/__tests__/settings-search-targets";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
+import { DefaultViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  setDefaultDetailedView,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -285,8 +292,35 @@ describe("GeneralSettingsPanel", () => {
     });
   });
 
+  it("sets the default chat view and stays in sync with the New task eye", () => {
+    const defaultView = renderHook(() => useDefaultDetailedView());
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DefaultViewToggle />
+        <GeneralSettingsPanel />
+      </QueryClientProvider>,
+    );
+
+    choose("Default chat view", "Detailed view");
+    expect(defaultView.result.current).toBe(true);
+    expect(
+      screen.getByRole("combobox", { name: "Default chat view" }).textContent,
+    ).toContain("Detailed view");
+
+    fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
+    expect(
+      screen.getByRole("combobox", { name: "Default chat view" }).textContent,
+    ).toContain("Focused view");
+
+    act(() => setDefaultDetailedView(true));
+    expect(
+      screen.getByRole("combobox", { name: "Default chat view" }).textContent,
+    ).toContain("Detailed view");
+  });
+
   afterEach(() => {
     cleanup();
+    setDefaultDetailedView(false);
     vi.restoreAllMocks();
     setMobileApp(false);
     useAuthStore.getState().setSignedOut();
@@ -852,6 +886,15 @@ describe("GeneralSettingsPanel", () => {
     });
   });
 });
+
+function choose(control: string, option: string): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: control }), {
+    key: "ArrowDown",
+  });
+  const item = screen.getByRole("option", { name: option });
+  fireEvent.focus(item);
+  fireEvent.keyDown(item, { key: "Enter" });
+}
 
 function documentPosition(
   earlier: HTMLElement,

@@ -410,6 +410,7 @@ export type AnalyticsSetting =
   | "codeFontFamily"
   | "codeFontSize"
   | "contextIndicatorStyle"
+  | "defaultChatView"
   | "defaultEditor"
   | "defaultPermission"
   | "defaultReasoning"
@@ -1557,6 +1558,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     codeFontFamily: true,
     codeFontSize: true,
     contextIndicatorStyle: true,
+    defaultChatView: true,
     defaultEditor: true,
     defaultPermission: true,
     defaultReasoning: true,
