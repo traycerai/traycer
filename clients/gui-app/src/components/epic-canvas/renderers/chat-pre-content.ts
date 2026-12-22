@@ -43,7 +43,8 @@ import { chatNoun } from "@/lib/display-title";
  *
  * The rules it encodes:
  *
- * - Name the host, and say only what is true.
+ * - Say only what is true, and name the host once a load is slow, waiting on
+ *   the host, offline, or stalled.
  * - Escalate on evidence. Time alone only adds a line saying the load is taking
  *   longer. The buttons come at the deadline, after three refusals from a host
  *   that is up, or at once when nothing is retrying.
@@ -199,8 +200,8 @@ export type ChatPreContentFatal = "none" | "verdict" | "host-update";
  *
  * `unknown` is a real answer: no lease (this window's kernel has not
  * attached), or a lease that says the host is up while the strip on screen
- * says it is offline. Presenting that pair as up would put "Loading from X"
- * under a banner saying X is offline.
+ * says it is offline. Presenting that pair as up would put "Loading
+ * conversation…" under a banner saying X is offline.
  */
 export type ChatPreContentHost =
   | "dead"
@@ -248,7 +249,7 @@ export interface ChatPreContentSession {
 }
 
 export interface ChatPreContentInput {
-  /** The chat's kind, which the body names it by ("Loading this bot …"). */
+  /** The chat's kind, used when a headline names it ("This bot …"). */
   readonly chatKind: ChatTitleKind;
   /** `null` while the tile has no session handle: no store, no stream. */
   readonly session: ChatPreContentSession | null;
@@ -489,7 +490,7 @@ export function describeChatPreContent(
     case "loading":
       return {
         kind,
-        headline: `Loading this ${chatNoun(input.chatKind)} from ${host}…`,
+        headline: "Loading conversation…",
         detail:
           axes.elapsed === "early" ? null : loadingDetail(axes.evidence, host),
         settled: false,
@@ -765,13 +766,13 @@ function loadingDetail(evidence: ChatPreContentEvidence, host: string): string {
       return `Still connecting to ${host}. ${KEEPS_RETRYING}`;
     case "reconnecting":
       return `Reconnecting to ${host}. ${KEEPS_RETRYING}`;
-    // No handle yet: there is no connection to describe, only the wait.
-    // `refused` and `stalled-closed` never reach this arm; both escalate
+    // No handle yet: there is no connection to describe, only the wait on the
+    // host. `refused` and `stalled-closed` never reach this arm; both escalate
     // while the host is up.
     case "no-handle":
     case "refused":
     case "stalled-closed":
-      return "Taking longer than usual.";
+      return `Taking longer than usual. Waiting for ${host}.`;
   }
 }
 

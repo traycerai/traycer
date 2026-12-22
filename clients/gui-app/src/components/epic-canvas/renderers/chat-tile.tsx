@@ -1423,9 +1423,9 @@ function LiveChatTile(props: ChatTileProps) {
   // tab's host client is null so every `useHostQuery` disabled itself,
   // the subscription is live but nothing has arrived, or the
   // directory has not answered at all (`checking`). The reader cannot act
-  // on the difference, so all three get one sentence naming the host - and an
-  // end. The wait is recorded here, above the branch, so the handle arriving
-  // restarts none of its deadlines.
+  // on the difference, so all three share the same bounded load body and
+  // deadline. The wait is recorded here, above the branch, so the handle
+  // arriving restarts none of its deadlines.
   const { wait, restartWait } = useChatTileLoadWait({
     identity: {
       epicId,
