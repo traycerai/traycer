@@ -16,7 +16,7 @@ import type {
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
   mountTeamPage,
   poolSource,
@@ -73,7 +73,6 @@ export type Author = {
     readonly chatId?: string | null;
     readonly appearance?: ChatAppearance | null;
   } | null;
-  readonly traycer?: boolean;
   /** Repository source (`owner/repo`) on an update recorded from a branch source. */
   readonly source?: string | null;
   /** Absent from a server that predates agents being recorded, read as null. */
@@ -156,16 +155,6 @@ export type ListedSkill = {
   readonly source?: SkillSource | null;
   readonly reviewer: boolean;
   readonly shared: string | null;
-  /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
-  readonly builtIn?: {
-    readonly id?: string;
-    readonly name: string;
-    readonly settled: string;
-    /** Where the copy applies here; a server from before it was sent leaves it out. */
-    readonly places?: readonly Place[];
-  } | null;
-  /** Set on a copy derived from a built-in under any name, to that built-in's id; a server that predates followed copies leaves it out. */
-  readonly followsBuiltIn?: string | null;
   readonly inUse: {
     readonly version: string;
     readonly name: string;
@@ -189,8 +178,6 @@ export type DeletedSkill = {
     readonly at: number;
   };
   readonly restore: string | null;
-  readonly builtIn?: boolean;
-  readonly builtInId?: string | null;
 };
 
 export type HistoryVersion = {
@@ -225,11 +212,7 @@ export type SkillDerivation =
       readonly version: string;
       readonly name: string | null;
     }
-  | {
-      readonly kind: "built_in";
-      readonly name: string;
-      readonly release: string;
-    };
+  | { readonly kind: "traycer_skill"; readonly name: string };
 
 export type VersionAnswer = {
   readonly version: string;
@@ -333,15 +316,15 @@ export function minutesAgo(minutes: number): number {
 
 export const WHOLE_ENVIRONMENT: Place = { kind: "environment" };
 
-export const NOBODY: Author = { person: null, bot: null, traycer: false };
+export const NOBODY: Author = { person: null, bot: null };
 
 export function byPerson(person: string): Author {
-  return { person, bot: null, traycer: false };
+  return { person, bot: null };
 }
 
 /** A bot as a server from before its chat and look were sent names it. */
 export function byBot(name: string | null): Author {
-  return { person: null, bot: { name }, traycer: false };
+  return { person: null, bot: { name } };
 }
 
 /** A bot as the server names it now: by its chat, with its saved look (null for none). */
@@ -350,7 +333,7 @@ export function byBotChat(
   name: string | null,
   appearance: ChatAppearance | null,
 ): Author {
-  return { person: null, bot: { chatId, name, appearance }, traycer: false };
+  return { person: null, bot: { chatId, name, appearance } };
 }
 
 /** One change that took effect, as `activity` sends it. */
@@ -443,17 +426,13 @@ export function byAgent(fields: Partial<SavedByAgent>): Author {
   return {
     person: null,
     bot: agent.botChatId === null ? null : { name: agent.botName },
-    traycer: false,
     agent,
   };
 }
 
-/** Traycer's own text of a built-in. */
-export const BY_TRAYCER: Author = { person: null, bot: null, traycer: true };
-
 /** An update recorded from a GitHub repository branch source (`owner/repo`). */
 export function bySource(source: string): Author {
-  return { person: null, bot: null, traycer: false, source };
+  return { person: null, bot: null, source };
 }
 
 /** A skill with a copy in use here; override only what a case is about. */
@@ -468,8 +447,6 @@ export function listedSkill(
     frozen,
     reviewer: true,
     shared: `${fields.skillId}-v1`,
-    builtIn: null,
-    followsBuiltIn: null,
     inUse: {
       version: `${fields.skillId}-v1`,
       name: fields.skillId,
@@ -508,8 +485,20 @@ export function deletedSkill(
       at: minutesAgo(60),
     },
     restore: `${fields.skillId}-v1`,
-    builtIn: false,
-    builtInId: null,
+    ...fields,
+  };
+}
+
+/** One of Traycer's skills as the list sends it, on unless a case says who turned it off. */
+export function traycerSkill(
+  fields: Partial<TraycerSkill> & { readonly name: string },
+): TraycerSkill {
+  return {
+    description: `What ${fields.name} does.`,
+    files: [
+      { path: "SKILL.md", sha256: fingerprintOf(`${fields.name}'s text.`) },
+    ],
+    off: null,
     ...fields,
   };
 }
@@ -579,6 +568,8 @@ export class SkillStoreShell {
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
   newSkillsFrozen = false;
+  /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
+  traycerSkills: TraycerSkill[] = [];
   /**
    * What the picker's search finds, in the order the server answers it. The
    * query and the filter narrow it and the page size cuts it into pages,
@@ -800,11 +791,30 @@ export class SkillStoreShell {
       this.newSkillsFrozen = body.frozen === true;
       return answered({ frozen: this.newSkillsFrozen });
     }
+    if (route === "traycer-skill") return this.traycerSkillAnswer(body);
     return this.personReadAnswer(route, body);
   }
 
+  /** A removal is recorded as the person signed in; a restore clears it. */
+  private traycerSkillAnswer(body: Record<string, unknown>): ShellAnswer {
+    const enabled = body.enabled === true;
+    this.traycerSkills = this.traycerSkills.map((skill) =>
+      skill.name === body.name
+        ? { ...skill, off: enabled ? null : { by: "Me", at: Date.now() } }
+        : skill,
+    );
+    return answered({ enabled });
+  }
+
   private personReadAnswer(
-    route: "list" | "deleted" | "history" | "version" | "files" | "activity",
+    route:
+      | "list"
+      | "deleted"
+      | "history"
+      | "version"
+      | "files"
+      | "traycer-files"
+      | "activity",
     body: Record<string, unknown>,
   ): ShellAnswer {
     switch (route) {
@@ -815,6 +825,7 @@ export class SkillStoreShell {
             this.skills,
           reviewer: this.reviewer,
           newSkillsFrozen: this.newSkillsFrozen,
+          traycerSkills: this.traycerSkills,
         });
       case "deleted":
         return answered({ skills: this.deleted });
@@ -832,7 +843,8 @@ export class SkillStoreShell {
           ? { status: 404, body: { code: "skill_version_not_found" } }
           : answered(found);
       }
-      case "files": {
+      case "files":
+      case "traycer-files": {
         const wanted = Array.isArray(body.sha256) ? body.sha256 : [];
         return answered({
           files: wanted.map((sha) => ({
@@ -1016,8 +1028,7 @@ export function mountSkillsPageWithHandlers(
 
 /**
  * Mounts the real Skills page opened on `pick` (an environment, task or bot),
- * with `handlers` answering the host reads (such as `environment.host.list` and
- * `environment.builtInSkills.list`).
+ * with `handlers` answering the host reads (such as `environment.host.list`).
  */
 export function mountSkillsPageForPick(
   shell: SkillStoreShell,
@@ -1052,29 +1063,6 @@ export function mountSkillsPageForPick(
     </harness.Wrapper>,
   );
   return { shell, harness };
-}
-
-/** Viewing-host handlers that answer `shipped` as the app's built-in skills. */
-export function shippedSkillsHandlers(
-  shipped: readonly {
-    readonly id?: string;
-    readonly name: string;
-    readonly description: string;
-  }[],
-): Parameters<typeof mountTeamPage>[1] {
-  return {
-    "environment.host.list": () => ({
-      hosts: [{ ...reachableHost, hostId: "mock-remote" }],
-    }),
-    "environment.builtInSkills.list": () => ({
-      outcome: "listed",
-      release: "app-v1",
-      skills: shipped.map((skill) => ({
-        ...skill,
-        id: skill.id ?? skill.name,
-      })),
-    }),
-  };
 }
 
 function fileTransferItem(file: File) {

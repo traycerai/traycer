@@ -1,12 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { QueryClient, queryOptions, useQuery } from "@tanstack/react-query";
-import {
-  listRows,
-  pickList,
-  waitingRowsFor,
-} from "@/components/settings/skill-store/skill-list-model";
+import { pickListing } from "@/components/settings/skill-store/skill-list-model";
 import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
-import type { PickListing } from "@/components/settings/skill-store/use-pick-listing";
 import {
   skillListSchema,
   type SkillList,
@@ -104,7 +99,6 @@ const SKILLS: SkillList = skillListSchema.parse({
               name: LONG_BOT_NAME,
               appearance: null,
             },
-            traycer: false,
             agent: null,
           },
           reason: "Added release gate checks.",
@@ -114,15 +108,15 @@ const SKILLS: SkillList = skillListSchema.parse({
       ],
     },
     {
-      skillId: "copy-review",
+      skillId: "review-rules",
       owner: { kind: "team", name: "Acme", environmentId: null },
       frozen: true,
       reviewer: true,
-      builtIn: { id: "traycer-review", name: "traycer-review", settled: "s1" },
+      source: { kind: "repo", label: "acme/kit", customized: true },
       shared: "review-ours",
       inUse: {
         version: "review-ours",
-        name: "traycer-review",
+        name: "review-rules",
         description: "Team review rules with compliance gates.",
         places: [{ kind: "environment" }],
         changedAt: NOW - 2 * HOUR,
@@ -133,7 +127,7 @@ const SKILLS: SkillList = skillListSchema.parse({
           version: "review-bot-w1",
           environment: { kind: "team", name: "Acme", environmentId: null },
           gone: false,
-          name: "traycer-review",
+          name: "review-rules",
           description: "Team review rules with compliance gates.",
           places: [{ kind: "environment" }],
           by: {
@@ -143,7 +137,6 @@ const SKILLS: SkillList = skillListSchema.parse({
               name: LONG_BOT_NAME,
               appearance: null,
             },
-            traycer: false,
             agent: null,
           },
           reason: "Added extra check.",
@@ -151,17 +144,17 @@ const SKILLS: SkillList = skillListSchema.parse({
           changes: { text: true, places: false },
         },
         {
-          version: "review-traycer-w2",
+          version: "review-source-w2",
           environment: { kind: "team", name: "Acme", environmentId: null },
           gone: false,
-          name: "traycer-review",
-          description: "Traycer updated review rules.",
+          name: "review-rules",
+          description: "Upstream updated review rules.",
           places: [{ kind: "environment" }],
           by: {
             person: null,
             bot: null,
-            traycer: true,
             agent: null,
+            source: "acme/kit",
           },
           reason: "",
           at: NOW - 40 * MINUTE,
@@ -170,15 +163,15 @@ const SKILLS: SkillList = skillListSchema.parse({
       ],
     },
     {
-      skillId: "copy-format",
+      skillId: "format-rules",
       owner: { kind: "team", name: "Acme", environmentId: null },
       frozen: true,
       reviewer: true,
-      builtIn: { id: "traycer-format", name: "traycer-format", settled: "f1" },
+      source: { kind: "repo", label: "acme/kit", customized: true },
       shared: "format-ours",
       inUse: {
         version: "format-ours",
-        name: "traycer-format",
+        name: "format-rules",
         description: "Consistent code formatting guidance.",
         places: [{ kind: "environment" }],
         changedAt: NOW - 3 * HOUR,
@@ -186,17 +179,17 @@ const SKILLS: SkillList = skillListSchema.parse({
       },
       waiting: [
         {
-          version: "format-traycer-w1",
+          version: "format-source-w1",
           environment: { kind: "team", name: "Acme", environmentId: null },
           gone: false,
-          name: "traycer-format",
-          description: "Traycer updated formatting guidance.",
+          name: "format-rules",
+          description: "Upstream updated formatting guidance.",
           places: [{ kind: "environment" }],
           by: {
             person: null,
             bot: null,
-            traycer: true,
             agent: null,
+            source: "acme/kit",
           },
           reason: "",
           at: NOW - 15 * MINUTE,
@@ -206,27 +199,6 @@ const SKILLS: SkillList = skillListSchema.parse({
     },
   ],
 });
-
-function listingOf(skills: SkillList | null | undefined): PickListing {
-  if (skills === null || skills === undefined)
-    return {
-      list: undefined,
-      shipped: { kind: "listed" },
-      noComputer: false,
-      client: null,
-    };
-  const rows = listRows(ENVIRONMENT, skills.skills, [], []);
-  const groups = pickList(PICK, rows, false);
-  return {
-    list: {
-      groups,
-      waiting: waitingRowsFor(PICK, rows, groups, skills.skills),
-    },
-    shipped: { kind: "listed" },
-    noComputer: false,
-    client: null,
-  };
-}
 
 function noop(): void {
   // The list is only looked at.
@@ -240,7 +212,13 @@ const SKILL_LIST_QUERY = queryOptions({
 
 export function SkillListPage(): ReactNode {
   const list = useQuery(SKILL_LIST_QUERY);
-  const listing = useMemo(() => listingOf(list.data), [list.data]);
+  const listing = useMemo(
+    () =>
+      list.data === undefined || list.data === null
+        ? undefined
+        : pickListing(PICK, list.data),
+    [list.data],
+  );
   return (
     <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
       <SkillListTab

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  deletedSkillsSchema,
   skillIsCustomized,
   skillListSchema,
   skillSourceOf,
@@ -56,64 +55,37 @@ function nameOfOnly(skill: Record<string, unknown>): string {
   return skillName(listed);
 }
 
-describe("the list answer's built-in fields", () => {
-  it("keeps the list's reviewer, a built-in's name and settled version, and a Traycer author", () => {
+describe("the list answer", () => {
+  it("keeps the list's reviewer and Traycer's skills, on and off", () => {
+    const skill = { name: "traycer-review", description: "d", files: [] };
+    const traycerSkills = [
+      { ...skill, off: null },
+      { ...skill, name: "traycer-debate", off: { by: "Dana", at: 1 } },
+      { ...skill, name: "traycer-execute", off: { by: null, at: null } },
+    ];
+
     const parsed = skillListSchema.parse({
       reviewer: true,
       newSkillsFrozen: false,
-      skills: [
-        wireSkill({
-          inUse: { ...IN_USE, name: "bundled" },
-          builtIn: { name: "bundled", settled: "app-1" },
-          waiting: [
-            wireChange("w1", "bundled", 2, {
-              person: null,
-              bot: null,
-              traycer: true,
-            }),
-          ],
-        }),
-      ],
+      traycerSkills,
+      skills: [],
     });
 
-    const [skill] = parsed.skills;
     expect(parsed.reviewer).toBe(true);
-    expect(skill.builtIn?.name).toBe("bundled");
-    expect(skill.builtIn?.settled).toBe("app-1");
-    expect(skill.waiting[0]?.by.traycer).toBe(true);
+    expect(parsed.traycerSkills).toEqual(traycerSkills);
   });
 
-  it("reads an answer from a server that sends none of them as an ordinary list", () => {
-    const parsed = skillListSchema.parse({
-      newSkillsFrozen: false,
-      skills: [
-        wireSkill({
-          inUse: IN_USE,
-          waiting: [wireChange("w1", "x", 2, AUTHOR)],
-        }),
-      ],
-    });
+  it("reads an answer from a server that names no reviewer and none of Traycer's skills", () => {
+    const parsed = skillListSchema.parse({ skills: [] });
 
-    const [skill] = parsed.skills;
     expect(parsed.reviewer).toBe(false);
-    expect(skill.builtIn).toBeNull();
-    expect(skill.followsBuiltIn).toBeNull();
-    expect(skill.waiting[0]?.by.traycer).toBe(false);
+    expect(parsed.traycerSkills).toEqual([]);
   });
 
-  it("keeps the built-in a copy under another name follows", () => {
-    const [skill] = skillListSchema.parse({
-      newSkillsFrozen: false,
-      skills: [
-        wireSkill({
-          inUse: IN_USE,
-          followsBuiltIn: "built-in-id",
-        }),
-      ],
-    }).skills;
-
-    expect(skill.followsBuiltIn).toBe("built-in-id");
-    expect(skill.builtIn).toBeNull();
+  it("refuses a skill with nothing in use and nothing waiting", () => {
+    expect(skillListSchema.safeParse({ skills: [wireSkill({})] }).success).toBe(
+      false,
+    );
   });
 
   it("normalizes an older server's inUse.usedInstead onto the listed skill and omits it from inUse", () => {
@@ -146,37 +118,7 @@ describe("the list answer's built-in fields", () => {
   });
 });
 
-describe("the deleted answer's built-in flag", () => {
-  const removed = {
-    skillId: "d1",
-    name: "gone",
-    deleted: { version: "v2", by: AUTHOR, at: 1 },
-    restore: "v1",
-  };
-
-  it("keeps a removed built-in's flag, and reads it as false when the server leaves it out", () => {
-    const parsed = deletedSkillsSchema.parse({
-      skills: [
-        { ...removed, skillId: "d2", name: "bundled", builtIn: true },
-        removed,
-      ],
-    });
-
-    expect(parsed.skills.map((skill) => skill.builtIn)).toEqual([true, false]);
-  });
-});
-
 describe("the write answer", () => {
-  it("names the environment's copy and the version a change builds on when a built-in was adopted", () => {
-    expect(
-      skillWrittenSchema.parse({
-        outcome: "adopted",
-        skillId: "copy-1",
-        version: "v1",
-      }),
-    ).toEqual({ outcome: "adopted", skillId: "copy-1", version: "v1" });
-  });
-
   it("parses mode_set answers and rejects retired frozen/unfrozen outcomes", () => {
     expect(
       skillWrittenSchema.parse({
@@ -298,7 +240,7 @@ describe("the three-value mode and update source", () => {
     expect(skillIsCustomized(plain)).toBe(false);
   });
 
-  it("infers mode from frozen, builtIn and inUse when an older server omits mode", () => {
+  it("infers mode from frozen when an older server omits mode", () => {
     const parsed = skillListSchema.parse({
       skills: [
         wireSkill({
@@ -311,78 +253,19 @@ describe("the three-value mode and update source", () => {
           inUse: IN_USE,
           frozen: false,
         }),
-        wireSkill({
-          skillId: "built-in-following",
-          builtIn: { name: "bundled", settled: "app-1" },
-          inUse: null,
-          frozen: true,
-        }),
-        wireSkill({
-          skillId: "built-in-self",
-          builtIn: { name: "bundled-self", settled: "app-1" },
-          inUse: null,
-          frozen: false,
-        }),
-        wireSkill({
-          skillId: "built-in-customized-frozen",
-          builtIn: { name: "bundled-custom", settled: "app-1" },
-          inUse: IN_USE,
-          frozen: true,
-        }),
       ],
     });
 
     expect(parsed.skills.map((skill) => [skill.skillId, skill.mode])).toEqual([
       ["ordinary-frozen", "frozen"],
       ["ordinary-self", "self_evolving"],
-      ["built-in-following", "follows"],
-      ["built-in-self", "self_evolving"],
-      ["built-in-customized-frozen", "frozen"],
     ]);
-  });
-
-  it("returns built_in for built-ins, null for derived copies, and reports skillIsCustomized for built-in vs derived copies", () => {
-    const parsed = skillListSchema.parse({
-      skills: [
-        wireSkill({
-          skillId: "built-in-untouched",
-          builtIn: { name: "bundled", settled: "app-1" },
-          inUse: null,
-          mode: "follows",
-        }),
-        wireSkill({
-          skillId: "built-in-customized",
-          builtIn: { name: "bundled-custom", settled: "app-1" },
-          inUse: IN_USE,
-          mode: "frozen",
-        }),
-        wireSkill({
-          skillId: "derived-copy",
-          followsBuiltIn: "bundled",
-          inUse: IN_USE,
-          mode: "frozen",
-        }),
-      ],
-    });
-
-    expect(skillSourceOf(parsed.skills[0])).toEqual({ kind: "built_in" });
-    expect(skillIsCustomized(parsed.skills[0])).toBe(false);
-    expect(skillSourceOf(parsed.skills[1])).toEqual({ kind: "built_in" });
-    expect(skillIsCustomized(parsed.skills[1])).toBe(true);
-    expect(skillSourceOf(parsed.skills[2])).toBeNull();
-    expect(skillIsCustomized(parsed.skills[2])).toBe(false);
   });
 });
 
 describe("skillName", () => {
   it("is the copy in use's name when one is in use", () => {
     expect(nameOfOnly(wireSkill({ inUse: IN_USE }))).toBe("in-use-name");
-  });
-
-  it("is the built-in's name for its copy with nothing in use", () => {
-    const builtIn = { name: "built-in-name", settled: "app-1" };
-
-    expect(nameOfOnly(wireSkill({ builtIn }))).toBe("built-in-name");
   });
 
   it("is the first waiting change's name for a new skill that only waits", () => {

@@ -12,7 +12,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import {
-  BY_TRAYCER,
+  bySource,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   byBot,
@@ -26,6 +26,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type SkillSource,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -181,6 +182,18 @@ function seedMixedFleet(options: {
   rememberFolderOn("personal-backup");
 }
 
+/** A skill imported from acme/skills and edited here since `settled`, the repository's own text. */
+function importedFrom(settled: string): SkillSource {
+  return {
+    label: "acme/skills",
+    refKind: "branch",
+    ref: "main",
+    commitSha: "4f2a9c1000000000000000000000000000000000",
+    subpath: "",
+    settled,
+  };
+}
+
 function waitingSkillsSet(): ListedSkill[] {
   return [
     listedSkill({
@@ -222,12 +235,13 @@ function waitingSkillsSet(): ListedSkill[] {
     }),
     listedSkill({
       skillId: "copy-review",
-      builtIn: { name: "traycer-review", settled: "review-settled" },
+      customized: true,
+      source: importedFrom("review-settled"),
       shared: "review-ours",
       frozen: true,
       inUse: {
         version: "review-ours",
-        name: "traycer-review",
+        name: "review-rules",
         description: "Team review rules.",
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(180),
@@ -235,14 +249,14 @@ function waitingSkillsSet(): ListedSkill[] {
       waiting: [
         waitingChange({
           version: "review-agent-w1",
-          name: "traycer-review",
+          name: "review-rules",
           by: byBot("Release bot"),
           at: minutesAgo(25),
         }),
         waitingChange({
-          version: "review-traycer-w2",
-          name: "traycer-review",
-          by: BY_TRAYCER,
+          version: "review-source-w2",
+          name: "review-rules",
+          by: bySource("acme/skills"),
           reason: "",
           at: minutesAgo(40),
         }),
@@ -250,21 +264,22 @@ function waitingSkillsSet(): ListedSkill[] {
     }),
     listedSkill({
       skillId: "copy-changed",
-      builtIn: { name: "traycer-changed", settled: "changed-settled" },
+      customized: true,
+      source: importedFrom("changed-settled"),
       shared: "changed-ours",
       frozen: true,
       inUse: {
         version: "changed-ours",
-        name: "traycer-changed",
-        description: "Customized built-in copy.",
+        name: "imported-notes",
+        description: "Edited imported copy.",
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(180),
       },
       waiting: [
         waitingChange({
-          version: "changed-traycer-v2",
-          name: "traycer-changed",
-          by: BY_TRAYCER,
+          version: "changed-source-v2",
+          name: "imported-notes",
+          by: bySource("acme/skills"),
           reason: "",
           at: minutesAgo(15),
         }),
@@ -363,7 +378,7 @@ describe("Review with an agent and Merge with an agent", () => {
 
     await tickSkill(user, strip, "deploy");
     await tickSkill(user, strip, "triage");
-    await tickSkill(user, strip, "traycer-review");
+    await tickSkill(user, strip, "review-rules");
     await user.click(
       within(strip).getByRole("button", { name: "Review with an agent" }),
     );
@@ -373,7 +388,7 @@ describe("Review with an agent and Merge with an agent", () => {
     );
     expectFolderlessDraft(
       "personal-backup",
-      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and traycer-review (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
     );
   });
 
@@ -388,7 +403,7 @@ describe("Review with an agent and Merge with an agent", () => {
 
     await tickSkill(user, strip, "deploy");
     await tickSkill(user, strip, "triage");
-    await tickSkill(user, strip, "traycer-review");
+    await tickSkill(user, strip, "review-rules");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
 
     const confirm = await screen.findByRole("dialog", {
@@ -401,7 +416,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and traycer-review (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
     );
   });
 
@@ -437,9 +452,9 @@ describe("Review with an agent and Merge with an agent", () => {
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     await within(dialog).findByTestId("diff-patch");
     await user.click(
@@ -449,11 +464,11 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Go through these skill changes waiting in Acme with me: traycer-review (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      "Go through these skill changes waiting in Acme with me: review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
     );
   });
 
-  it("opens a folderless chat with the customized built-in merge prompt from Merge with an agent", async () => {
+  it("opens a folderless chat with the merge prompt for a repository's update from Merge with an agent", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -462,9 +477,9 @@ describe("Review with an agent and Merge with an agent", () => {
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-changed", false));
+    await user.click(needsApprovalRowButton(strip, "imported-notes", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-changed",
+      name: "imported-notes",
     });
     await within(dialog).findByTestId("diff-patch");
     const merge = within(dialog).getByRole("button", {
@@ -476,7 +491,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Traycer updated traycer-changed, which we changed. Merge Traycer's update into ours and show me the result before you save it.",
+      "acme/skills updated imported-notes, which we changed. Merge acme/skills's update into ours and show me the result before you save it.",
     );
   });
 
@@ -516,9 +531,9 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // 2 changes dialog Merge with an agent button.
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const competingDialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     await within(competingDialog).findByTestId("diff-patch");
     const competingMerge = within(competingDialog).getByRole("button", {
@@ -547,7 +562,7 @@ describe("Review with an agent and Merge with an agent", () => {
 
     // Bulk confirmation dialog hides it too.
     await tickSkill(user, strip, "triage");
-    await tickSkill(user, strip, "traycer-review");
+    await tickSkill(user, strip, "review-rules");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByRole("dialog", {
       name: "Accept selected changes?",
@@ -573,9 +588,9 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // 2 changes dialog footer hides Merge with an agent.
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const competingDialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     await within(competingDialog).findByTestId("diff-patch");
     expect(

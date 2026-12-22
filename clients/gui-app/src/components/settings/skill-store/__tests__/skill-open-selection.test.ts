@@ -3,11 +3,9 @@ import {
   skillListSchema,
   type ListedSkill as AnsweredSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { listRows, pickList, waitingRowsFor } from "../skill-list-model";
+import { pickListing, type WaitingRow } from "../skill-list-model";
 import { reviewPositionOf, reviewSteps } from "../skill-open-selection";
 import {
-  SHIPPED,
-  TEAM_ENVIRONMENT,
   TEAM_OWNER,
   TEAM_PICK,
   WHOLE_ENVIRONMENT,
@@ -23,6 +21,18 @@ import {
 /** The environment's skills as the app reads them, once parsed. */
 function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
   return skillListSchema.parse({ reviewer: true, skills }).skills;
+}
+
+/** Needs approval's rows for the team's environment, of these already-read skills. */
+function needsApproval(
+  skills: readonly AnsweredSkill[],
+): readonly WaitingRow[] {
+  return pickListing(TEAM_PICK, {
+    reviewer: true,
+    newSkillsFrozen: false,
+    traycerSkills: [],
+    skills: [...skills],
+  }).waiting;
 }
 
 describe("reviewSteps", () => {
@@ -46,13 +56,7 @@ describe("reviewSteps", () => {
     ]);
     // Beta has just been decided, so the list no longer holds it.
     const stillListed = [alpha, gamma];
-    const rows = listRows(TEAM_ENVIRONMENT, stillListed, SHIPPED, []);
-    const waitingRows = waitingRowsFor(
-      TEAM_PICK,
-      rows,
-      pickList(TEAM_PICK, rows, false),
-      stillListed,
-    );
+    const waitingRows = needsApproval(stillListed);
 
     expect(
       reviewSteps(reviewPositionOf(beta, beta.waiting[0].at), waitingRows),
@@ -79,14 +83,7 @@ describe("reviewSteps", () => {
         45,
       ),
     ]);
-    const listed = [alpha, beta];
-    const rows = listRows(TEAM_ENVIRONMENT, listed, SHIPPED, []);
-    const waitingRows = waitingRowsFor(
-      TEAM_PICK,
-      rows,
-      pickList(TEAM_PICK, rows, false),
-      listed,
-    );
+    const waitingRows = needsApproval([alpha, beta]);
 
     expect(
       reviewSteps(reviewPositionOf(beta, beta.waiting[0].at), waitingRows),
@@ -113,14 +110,7 @@ describe("reviewSteps", () => {
         waiting: [waitingChange({ version: "c-w1", name: "c", at: 300 })],
       },
     ]);
-    const listed = [a, b, c];
-    const rows = listRows(TEAM_ENVIRONMENT, listed, SHIPPED, []);
-    const waitingRows = waitingRowsFor(
-      TEAM_PICK,
-      rows,
-      pickList(TEAM_PICK, rows, false),
-      listed,
-    );
+    const waitingRows = needsApproval([a, b, c]);
 
     expect(reviewSteps({ skill: a, oldestAt: 100 }, waitingRows)).toEqual({
       position: 2,
@@ -129,13 +119,8 @@ describe("reviewSteps", () => {
       next: { kind: "review", skillId: "c", version: "c-w1" },
     });
 
-    const onlyARows = listRows(TEAM_ENVIRONMENT, [a], SHIPPED, []);
-    const onlyAWaiting = waitingRowsFor(
-      TEAM_PICK,
-      onlyARows,
-      pickList(TEAM_PICK, onlyARows, false),
-      [a],
-    );
-    expect(reviewSteps({ skill: a, oldestAt: 100 }, onlyAWaiting)).toBeNull();
+    expect(
+      reviewSteps({ skill: a, oldestAt: 100 }, needsApproval([a])),
+    ).toBeNull();
   });
 });

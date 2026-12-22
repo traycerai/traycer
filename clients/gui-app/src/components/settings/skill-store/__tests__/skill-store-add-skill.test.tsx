@@ -9,8 +9,6 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -34,16 +32,11 @@ import {
   mountSkillsPage,
   mountSkillsPageInApp,
   mountSkillsPageWithHandlers,
+  traycerSkill,
   unmountSkillsPage,
 } from "./skill-store-test-support";
 
 const encoder = new TextEncoder();
-const VIEWING_HOST = { ...reachableHost, hostId: "mock-remote" };
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -188,23 +181,13 @@ describe("Add skill dialog", () => {
     ]);
   });
 
-  it("blocks adding a name the environment already uses, including a built-in", async () => {
+  it("blocks adding a name the environment already uses, one of Traycer's skills removed here included", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "existing-skill" })];
-    mountSkillsPageWithHandlers(shell, "team", "admin", {
-      "environment.host.list": () => ({ hosts: [VIEWING_HOST] }),
-      "environment.builtInSkills.list": () => ({
-        outcome: "listed",
-        release: "app-v1",
-        skills: [
-          {
-            id: "traycer-plan",
-            name: "traycer-plan",
-            description: "Built-in.",
-          },
-        ],
-      }),
-    });
+    shell.traycerSkills = [
+      traycerSkill({ name: "traycer-plan", off: { by: "Dana", at: 1 } }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await openAddDialog(user);
@@ -228,7 +211,7 @@ describe("Add skill dialog", () => {
     dropFiles(dialog, [
       makeFile(
         "SKILL.md",
-        encoder.encode(skillMarkdown("traycer-plan", "Duplicate built-in.")),
+        encoder.encode(skillMarkdown("traycer-plan", "Duplicate Traycer's.")),
       ),
     ]);
 

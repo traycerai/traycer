@@ -4,16 +4,13 @@ import { Toaster } from "sonner";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
-  reachableHost,
-  teamEnvironments,
-} from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import {
-  requireViewingHostClient,
   mountTeamPage,
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
 import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -36,6 +33,7 @@ import {
   mountSkillsPage,
   needsApprovalRowButton,
   noticeIsShown,
+  traycerSkill,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -48,11 +46,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
     DiffContentPrimitive: DiffStandIn,
   };
 });
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
 
 afterEach(unmountSkillsPage);
 
@@ -103,49 +96,21 @@ async function askToRemove(
   return screen.findByRole("dialog", { name: "Remove notes?" });
 }
 
-/** The Skills page opened on Acme, whose environment list names `role`. */
-function mountSkillsPageAs(
+/** The Skills page opened on Acme, whose environment list names the person a viewer. */
+function mountSkillsPageAsViewer(
   shell: SkillStoreShell,
-  role: "viewer" | "editor",
   failed: { current: boolean },
 ) {
-  const harness = mountTeamPage(poolSource(role), {
+  const harness = mountTeamPage(poolSource("viewer"), {
     "environment.list": () => {
       if (failed.current) throw new Error("down");
       return {
         environments: teamEnvironments.environments.map((environment) => ({
           ...environment,
-          effectiveRole: role,
+          effectiveRole: "viewer" as const,
         })),
       };
     },
-    "environment.host.list": () => ({
-      hosts: [{ ...reachableHost, hostId: "mock-remote" }],
-    }),
-    "environment.builtInSkills.list": () => ({
-      outcome: "listed",
-      release: "app-v1",
-      skills: [
-        {
-          id: "traycer-notes",
-          name: "traycer-notes",
-          description: "Shipped team instructions.",
-        },
-      ],
-    }),
-    "environment.builtInSkills.read": ({ name }) => ({
-      outcome: "read",
-      id: name,
-      release: "app-v1",
-      files: [
-        {
-          path: "SKILL.md",
-          content: btoa(
-            `---\nname: ${name}\ndescription: Shipped team instructions.\n---\nShipped instructions.\n`,
-          ),
-        },
-      ],
-    }),
   });
   vi.spyOn(harness.auth, "skillsRequest").mockImplementation(shell.request);
   useAuthStore.setState({
@@ -173,26 +138,10 @@ function mountSkillsPageAs(
   return harness;
 }
 
-function shellWithChangedBuiltIn(): SkillStoreShell {
+function shellWithTraycersSkill(): SkillStoreShell {
   const shell = new SkillStoreShell();
   shell.reviewer = false;
-  shell.skills = [
-    listedSkill({
-      skillId: "copy-notes",
-      builtIn: { name: "traycer-notes", settled: "marker-v1" },
-      reviewer: false,
-      shared: "copy-v2",
-      frozen: false,
-      inUse: {
-        version: "copy-v2",
-        name: "traycer-notes",
-        description: "Changed team instructions.",
-        places: [{ kind: "environment" }],
-        changedAt: minutesAgo(10),
-      },
-      waiting: [],
-    }),
-  ];
+  shell.traycerSkills = [traycerSkill({ name: "traycer-notes" })];
   return shell;
 }
 
@@ -262,6 +211,25 @@ describe("what Remove tells a member, and what the store's answer says afterward
     const review = await screen.findByRole("dialog");
     expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
     expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
+  });
+
+  it("re-words an open removal question when reviewer access is lost, and sends nothing", async () => {
+    const shell = shellOf(everywhere({ reviewer: true, frozen: true }));
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const question = await askToRemove(user, await openNotes(user));
+    expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
+
+    shell.reviewer = false;
+    shell.skills = [everywhere({ frozen: true })];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    expect(await within(question).findByText(FROZEN_REMOVAL)).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
   });
 
   it("stops an Everywhere skill here and says both, and Deleted does not list it", async () => {
@@ -470,45 +438,39 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
   });
 });
 
-describe("Built-in controls follow the store on the Skills page", () => {
-  it("shows a configuration viewer the real Built-in row and its store-offered actions", async () => {
-    const shell = shellWithChangedBuiltIn();
-    mountSkillsPageAs(shell, "viewer", { current: false });
+describe("Traycer's skills for a configuration viewer", () => {
+  it("lets them remove one, and says nothing about only being able to see", async () => {
+    const shell = shellWithTraycersSkill();
+    mountSkillsPageAsViewer(shell, { current: false });
     const user = userEvent.setup();
-
-    expect(
-      await screen.findByRole("button", { name: /^traycer-notes/ }),
-    ).toBeTruthy();
-    expect(screen.getByText("Changed team instructions.")).toBeTruthy();
+    await user.click(await findListRow("traycer-notes"));
     expect(screen.queryByText(SEE_LINE)).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: /^traycer-notes/ }));
     const dialog = await screen.findByRole("dialog", { name: "traycer-notes" });
+
     await user.click(within(dialog).getByRole("button", { name: "More" }));
-    expect(
-      await screen.findByRole("menuitem", { name: "Remove" }),
-    ).toBeTruthy();
-  });
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    await user.click(
+      within(
+        await screen.findByRole("dialog", { name: "Remove traycer-notes?" }),
+      ).getByRole("button", { name: "Remove" }),
+    );
 
-  it("says nothing to an editor, who can change Built-in", async () => {
-    const shell = shellWithChangedBuiltIn();
-    mountSkillsPageAs(shell, "editor", { current: false });
-
-    expect(
-      await screen.findByRole("button", { name: /^traycer-notes/ }),
-    ).toBeTruthy();
-    expect(screen.getByText("Changed team instructions.")).toBeTruthy();
-    expect(screen.queryByText(SEE_LINE)).toBeNull();
+    await findNotice("Removed");
+    expect(shell.callsTo("traycer-skill").map((call) => call.body)).toEqual([
+      {
+        caller: { as: "person", environmentId: ENVIRONMENT_ID },
+        name: "traycer-notes",
+        enabled: false,
+      },
+    ]);
   });
 
   it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
     const failed = { current: false };
-    const shell = shellWithChangedBuiltIn();
-    const harness = mountSkillsPageAs(shell, "viewer", failed);
+    const shell = shellWithTraycersSkill();
+    const harness = mountSkillsPageAsViewer(shell, failed);
     const user = userEvent.setup();
-    expect(
-      await screen.findByRole("button", { name: /^traycer-notes/ }),
-    ).toBeTruthy();
+    expect(await findListRow("traycer-notes")).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
     const { queryClient } = harness;
     failed.current = true;

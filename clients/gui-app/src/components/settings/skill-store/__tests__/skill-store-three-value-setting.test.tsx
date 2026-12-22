@@ -1,17 +1,7 @@
-import {
-  FILED_BY_TRAYCER,
-  changedSkill,
-  confirmFollowAgain,
-  mountBuiltInPage,
-  mountBuiltInPageWithOptions,
-  openShippedSkill,
-  setAdoptedCopy,
-  shellWith,
-} from "./skill-store-built-in-test-support";
+import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   ENVIRONMENT_ID,
@@ -25,16 +15,33 @@ import {
   listedSkill,
   minutesAgo,
   modeLabelOf,
-  modeSelectOf,
+  mountSkillsPage,
   openModeSelect,
+  SkillStoreShell,
   tooltipOf,
+  unmountSkillsPage,
   waitingChange,
   type ListedSkill,
   type SkillMode,
-  type SkillStoreShell,
 } from "./skill-store-test-support";
 
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(unmountSkillsPage);
+
 const PERSONAL_OWNER = { kind: "user", name: null } as const;
+
+function shellWith(...skills: ListedSkill[]): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = skills;
+  return shell;
+}
 
 function expectModeOptions(
   listbox: HTMLElement,
@@ -56,7 +63,7 @@ function expectModeOptions(
   }
 }
 
-describe("ordinary and derived skills offer two setting choices", () => {
+describe("ordinary skills offer two setting choices", () => {
   it("shows only Self-evolving and Frozen on an ordinary skill in a team and updates the row lock on change", async () => {
     const skill = listedSkill({
       skillId: "style-guide",
@@ -88,7 +95,7 @@ describe("ordinary and derived skills offer two setting choices", () => {
         released: [],
       });
     };
-    mountBuiltInPage(shell, true, "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const rowBefore = await findListRow("style-guide");
     expect(within(rowBefore).queryByLabelText("Frozen")).toBeNull();
@@ -130,7 +137,7 @@ describe("ordinary and derived skills offer two setting choices", () => {
     ).toBeNull();
   });
 
-  it("uses Personal wording on an ordinary skill and offers only two choices on a derived copy of a built-in", async () => {
+  it("uses Personal wording on an ordinary skill in Personal", async () => {
     const personalOrdinary = listedSkill({
       skillId: "personal-notes",
       owner: PERSONAL_OWNER,
@@ -143,34 +150,13 @@ describe("ordinary and derived skills offer two setting choices", () => {
         changedAt: minutesAgo(10),
       },
     });
-    const derivedCopy = listedSkill({
-      skillId: "our-review",
-      owner: PERSONAL_OWNER,
-      builtIn: null,
-      followsBuiltIn: "traycer-new",
-      mode: "frozen",
-      inUse: {
-        version: "our-review-v1",
-        name: "our-review",
-        description: "Copied from traycer-new.",
-        places: [{ kind: "environment" }],
-        changedAt: minutesAgo(10),
-      },
-    });
-    const shell = shellWith(personalOrdinary, derivedCopy);
+    const shell = shellWith(personalOrdinary);
     shell.addVersion(
       "personal-notes-v1",
       { "SKILL.md": "Notes.\n" },
       { name: "personal-notes" },
     );
-    shell.addVersion(
-      "our-review-v1",
-      { "SKILL.md": "Derived copy.\n" },
-      { name: "our-review" },
-    );
-    mountBuiltInPageWithOptions(shell, true, "owner", {
-      environment: "personal",
-    });
+    mountSkillsPage(shell, "personal", "owner");
     const user = userEvent.setup();
 
     await user.click(await findListRow("personal-notes"));
@@ -191,351 +177,87 @@ describe("ordinary and derived skills offer two setting choices", () => {
       },
     ]);
     closeModeSelect();
-    await user.click(
-      within(ordinaryDialog).getByRole("button", { name: "Close" }),
-    );
-
-    await user.click(await findListRow("our-review"));
-    const derivedDialog = await screen.findByRole("dialog", {
-      name: "our-review",
-    });
-    const derivedListbox = openModeSelect(derivedDialog);
-    expect(
-      within(derivedListbox).queryByTestId("skill-mode-option-follows"),
-    ).toBeNull();
-    expectModeOptions(derivedListbox, [
-      {
-        mode: "self_evolving",
-        label: "Self-evolving",
-        description: "Agents change it at once.",
-      },
-      {
-        mode: "frozen",
-        label: "Frozen",
-        description: "Nothing changes until you accept it.",
-      },
-    ]);
-    closeModeSelect();
   });
 });
 
-describe("built-in skills start on Follows Traycer and support all three settings", () => {
-  it("shows Built-in with no lock icon on an untouched built-in and uses Personal wording in Personal", async () => {
-    const personalShell = shellWith();
-    mountBuiltInPageWithOptions(personalShell, true, "owner", {
-      environment: "personal",
-    });
-    const user = userEvent.setup();
-    const untouchedRow = await findListRow("traycer-new");
-    expect(within(untouchedRow).getByText("Built-in")).toBeTruthy();
-    expect(within(untouchedRow).queryByLabelText("Frozen")).toBeNull();
+describe("restoring an earlier version from History onto a Follows skill", () => {
+  const WHOLE_ENVIRONMENT = [{ kind: "environment" }] as const;
 
-    await user.click(untouchedRow);
-    const dialog = await screen.findByRole("dialog", { name: "traycer-new" });
-    await waitFor(() =>
-      expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false),
-    );
-    expect(modeLabelOf(dialog)).toBe("Follows Traycer");
-
-    const listbox = openModeSelect(dialog);
-    expectModeOptions(listbox, [
-      {
-        mode: "follows",
-        label: "Follows Traycer",
-        description:
-          "Always Traycer's version. An agent's change waits for you.",
+  /** A skill that follows its repository, in use at `version`; `settled` is the repository's own. */
+  function following(
+    owner: ListedSkill["owner"],
+    version: string,
+    settled: string,
+  ): ListedSkill {
+    return listedSkill({
+      skillId: "deploy",
+      owner,
+      mode: "follows",
+      source: {
+        label: "acme/skills",
+        refKind: "branch",
+        ref: "main",
+        commitSha: "4f2a9c1000000000000000000000000000000000",
+        subpath: "",
+        settled,
       },
-      {
-        mode: "self_evolving",
-        label: "Self-evolving",
-        description:
-          "Agents change it at once. Updates from Traycer apply until it is changed here.",
+      shared: version,
+      inUse: {
+        version,
+        name: "deploy",
+        description: "Deploy steps.",
+        places: WHOLE_ENVIRONMENT,
+        changedAt: minutesAgo(30),
       },
-      {
-        mode: "frozen",
-        label: "Frozen",
-        description:
-          "Nothing changes until you accept it, an update from Traycer included.",
-      },
-    ]);
-    closeModeSelect();
-  });
-
-  it("shows a disabled Follows Traycer dropdown with the admin-only tooltip to a team member", async () => {
-    mountBuiltInPage(shellWith(), false, "editor");
-    const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-new");
-    await within(dialog).findByText("Shipped copy.");
-
-    const select = modeSelectOf(dialog);
-    expect(modeLabelOf(dialog)).toBe("Follows Traycer");
-    expect(select.hasAttribute("disabled")).toBe(true);
-    expect(tooltipTextNear(select)).toBe("Only admins change this.");
-  });
-
-  it("pins an untouched built-in when switched to Frozen, adds the lock icon on the row, and renders its pinned stored files instead of newer host files", async () => {
-    const shell = shellWith();
-    shell.onWrite = (operation) => {
-      if (operation.kind === "adopt") {
-        setAdoptedCopy(shell, {
-          name: "traycer-new",
-          skillId: "copy-new",
-          version: "pinned-v1",
-          waiting: [],
-          frozen: true,
-          mode: "follows",
-        });
-        shell.addVersion(
-          "pinned-v1",
-          { "SKILL.md": "Pinned stored version.\n" },
-          { name: "traycer-new" },
-        );
-        return answered({
-          outcome: "adopted",
-          skillId: "copy-new",
-          version: "pinned-v1",
-        });
-      }
-      shell.skills = shell.skills.map((skill) => ({
-        ...skill,
-        frozen: true,
-        mode: "frozen",
-      }));
-      return answered({
-        outcome: "mode_set",
-        skillId: "copy-new",
-        mode: "frozen",
-        held: [],
-        released: [],
-      });
-    };
-    mountBuiltInPageWithOptions(shell, true, "admin", {
-      readFiles: () => [
-        {
-          path: "SKILL.md",
-          content: btoa(
-            "---\nname: traycer-new\ndescription: Newer description.\n---\nNewer host folder copy.\n",
-          ),
-        },
-      ],
     });
-    const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-new");
-    await within(dialog).findByText("Newer host folder copy.");
-    await waitFor(() =>
-      expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false),
-    );
+  }
 
-    chooseSkillMode(dialog, "frozen");
-
-    await findNotice("Set to Frozen.");
-    expect(shell.writes()).toEqual([
-      expect.objectContaining({ kind: "adopt", builtInId: "traycer-new" }),
-      {
-        kind: "set_mode",
-        skillId: "copy-new",
-        mode: "frozen",
-        reason: "Set to Frozen",
-      },
-    ]);
-    await waitFor(() => expect(modeLabelOf(dialog)).toBe("Frozen"));
-    expect(
-      await within(dialog).findByText("Pinned stored version."),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText("Newer host folder copy.")).toBeNull();
-    const row = await findListRow("traycer-new");
-    expect(await tooltipOf(within(row).getByLabelText("Frozen"))).toBe(
-      "Frozen. Nothing changes until an admin accepts it.",
-    );
-  });
-});
-
-describe("switching back to Follows Traycer", () => {
-  it("asks once with Personal wording on a Customized built-in, cancels cleanly, and confirms to switch back with no Reset menu item", async () => {
-    const customPersonal = changedSkill({
-      owner: PERSONAL_OWNER,
-      mode: "frozen",
-      frozen: true,
-    });
-    const shell = shellWith(customPersonal);
-    shell.onWrite = () => {
-      shell.skills = [
-        listedSkill({
-          skillId: "copy-changed",
-          owner: PERSONAL_OWNER,
-          builtIn: { name: "traycer-changed", settled: "settled-v1" },
-          shared: "settled-v1",
-          mode: "follows",
-          inUse: null,
-          waiting: [],
-        }),
-      ];
-      return answered({
-        outcome: "mode_set",
-        skillId: "copy-changed",
-        mode: "follows",
-        held: [],
-        released: [],
-      });
-    };
-    mountBuiltInPageWithOptions(shell, true, "owner", {
-      environment: "personal",
-    });
-    const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-changed");
-
-    await user.click(within(dialog).getByRole("button", { name: "More" }));
-    expect(
-      screen.queryByRole("menuitem", { name: "Reset to Traycer's" }),
-    ).toBeNull();
-    await user.keyboard("{Escape}");
-
-    chooseSkillMode(dialog, "follows");
-    const confirm = await screen.findByRole("dialog", {
-      name: "Follow Traycer again?",
-    });
-    expect(
-      within(confirm).getByText(
-        "Agents will use the latest version from Traycer, replacing your edits. Your earlier version stays in History if you want to restore it.",
-      ),
-    ).toBeTruthy();
-    await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "Follow Traycer again?" }),
-      ).toBeNull(),
-    );
-    expect(shell.writes()).toEqual([]);
-
-    chooseSkillMode(dialog, "follows");
-    await confirmFollowAgain(user, "Traycer");
-
-    await findNotice("Set to Follows Traycer.");
-    expect(shell.writes()).toEqual([
-      {
-        kind: "set_mode",
-        skillId: "copy-changed",
-        mode: "follows",
-        reason: "Switched to Follows Traycer",
-      },
-    ]);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const row = await findListRow("traycer-changed");
-    expect(within(row).queryByText("Customized")).toBeNull();
-    expect(within(row).queryByLabelText("Frozen")).toBeNull();
-  });
-
-  it.each([
-    {
-      label: "an uncustomized Frozen built-in with a waiting Traycer update",
-      initialMode: "frozen" as const,
-      waiting: [
-        waitingChange({
-          version: "traycer-v2",
-          name: "traycer-new",
-          by: FILED_BY_TRAYCER,
-          reason: "",
-        }),
-      ],
-    },
-    {
-      label: "an uncustomized Self-evolving built-in",
-      initialMode: "self_evolving" as const,
-      waiting: [],
-    },
-  ])(
-    "switches $label to Follows Traycer immediately with no confirmation dialog",
-    async ({ initialMode, waiting }) => {
-      const copy = listedSkill({
-        skillId: "copy-new",
-        builtIn: { name: "traycer-new", settled: "pinned-v1" },
-        shared: "pinned-v1",
-        mode: initialMode,
-        inUse: null,
-        waiting,
-      });
-      const shell = shellWith(copy);
-      shell.addVersion(
-        "pinned-v1",
-        { "SKILL.md": "Pinned copy.\n" },
-        { name: "traycer-new" },
-      );
-      shell.onWrite = () => {
-        shell.skills = [
-          { ...copy, mode: "follows", frozen: true, waiting: [] },
-        ];
-        return answered({
-          outcome: "mode_set",
-          skillId: "copy-new",
-          mode: "follows",
-          held: [],
-          released: [],
-        });
-      };
-      mountBuiltInPage(shell, true, "admin");
-      const user = userEvent.setup();
-      await user.click(await findListRow("traycer-new"));
-      const dialog = await screen.findByRole("dialog", { name: "traycer-new" });
-
-      chooseSkillMode(dialog, "follows");
-
-      expect(
-        screen.queryByRole("dialog", { name: "Follow Traycer again?" }),
-      ).toBeNull();
-      await findNotice("Set to Follows Traycer.");
-      expect(shell.writes()).toEqual([
-        {
-          kind: "set_mode",
-          skillId: "copy-new",
-          mode: "follows",
-          reason: "Switched to Follows Traycer",
-        },
-      ]);
-      await waitFor(() => expect(modeLabelOf(dialog)).toBe("Follows Traycer"));
-      expect(
-        within(await findListRow("traycer-new")).queryByLabelText("Frozen"),
-      ).toBeNull();
-    },
-  );
-});
-
-describe("restoring an earlier customized version from History onto a Follows skill", () => {
   function followingWithCustomHistory(
     owner: ListedSkill["owner"],
   ): SkillStoreShell {
-    const shell = shellWith(
-      listedSkill({
-        skillId: "copy-new",
-        owner,
-        builtIn: { name: "traycer-new", settled: "traycer-v2" },
-        shared: "traycer-v2",
-        mode: "follows",
-        inUse: null,
-      }),
-    );
-    shell.histories.set("copy-new", [
+    const shell = shellWith(following(owner, "upstream-v2", "upstream-v2"));
+    shell.histories.set("deploy", [
       historyVersion({
         version: "custom-v1",
         reason: "Earlier team edits",
         at: minutesAgo(120),
       }),
       historyVersion({
-        version: "traycer-v2",
-        reason: "Switched to Follows Traycer",
+        version: "upstream-v2",
+        reason: "Switched to Follows acme/skills",
         at: minutesAgo(30),
       }),
     ]);
     shell.addVersion(
       "custom-v1",
       { "SKILL.md": "Earlier custom instructions.\n" },
-      { name: "traycer-new" },
+      { name: "deploy" },
     );
     shell.addVersion(
-      "traycer-v2",
-      { "SKILL.md": "Shipped copy.\n" },
-      { name: "traycer-new" },
+      "upstream-v2",
+      { "SKILL.md": "Upstream steps.\n" },
+      { name: "deploy" },
     );
     return shell;
+  }
+
+  /** Opens the skill on History, chooses the entry and presses its Restore. */
+  async function pressRestore(
+    user: UserEvent,
+    entry: RegExp,
+  ): Promise<HTMLElement> {
+    await user.click(await findListRow("deploy"));
+    const dialog = await screen.findByRole("dialog", { name: "deploy" });
+    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+    await user.click(
+      await within(dialog).findByRole("button", { name: entry }),
+    );
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Restore this version",
+      }),
+    );
+    return dialog;
   }
 
   it.each([
@@ -557,21 +279,10 @@ describe("restoring an earlier customized version from History onto a Follows sk
     "opens the Restore this version? confirmation ($label copy), cancels without writing, and restores on confirm",
     async ({ environment, role, owner, body }) => {
       const shell = followingWithCustomHistory(owner);
-      mountBuiltInPageWithOptions(shell, true, role, { environment });
+      mountSkillsPage(shell, environment, role);
       const user = userEvent.setup();
-      const dialog = await openShippedSkill(user, "traycer-new");
-      await user.click(within(dialog).getByRole("tab", { name: "History" }));
-      await user.click(
-        await within(dialog).findByRole("button", {
-          name: /Earlier team edits/,
-        }),
-      );
 
-      const restore = await within(dialog).findByRole("button", {
-        name: "Restore this version",
-      });
-      await waitFor(() => expect(restore.hasAttribute("disabled")).toBe(false));
-      await user.click(restore);
+      const dialog = await pressRestore(user, /Earlier team edits/);
       const confirm = await screen.findByRole("dialog", {
         name: "Restore this version?",
       });
@@ -599,8 +310,8 @@ describe("restoring an earlier customized version from History onto a Follows sk
       expect(shell.writes()).toEqual([
         {
           kind: "restore",
-          skillId: "copy-new",
-          base: "traycer-v2",
+          skillId: "deploy",
+          base: "upstream-v2",
           version: "custom-v1",
           reason: "Restored",
         },
@@ -608,24 +319,14 @@ describe("restoring an earlier customized version from History onto a Follows sk
     },
   );
 
-  it("restores builtIn.settled directly from History onto a Follows built-in without opening the moves-to-Frozen dialog", async () => {
+  it("restores the repository's own version straight from History, without the moves-to-Frozen dialog", async () => {
     const shell = shellWith(
-      listedSkill({
-        skillId: "copy-new",
-        builtIn: {
-          name: "traycer-new",
-          settled: "traycer-v1",
-          places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
-        },
-        shared: "reach-v2",
-        mode: "follows",
-        inUse: null,
-      }),
+      following({ kind: "team", name: "Acme" }, "reach-v2", "upstream-v1"),
     );
-    shell.histories.set("copy-new", [
+    shell.histories.set("deploy", [
       historyVersion({
-        version: "traycer-v1",
-        reason: "Adopted from Traycer",
+        version: "upstream-v1",
+        reason: "Imported",
         at: minutesAgo(120),
       }),
       historyVersion({
@@ -634,34 +335,16 @@ describe("restoring an earlier customized version from History onto a Follows sk
         at: minutesAgo(30),
       }),
     ]);
-    shell.addVersion(
-      "traycer-v1",
-      { "SKILL.md": "Shipped copy.\n" },
-      { name: "traycer-new" },
-    );
-    shell.addVersion(
-      "reach-v2",
-      { "SKILL.md": "Shipped copy.\n" },
-      {
-        name: "traycer-new",
-        places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
-      },
-    );
-    mountBuiltInPage(shell, true, "admin");
+    for (const version of ["upstream-v1", "reach-v2"])
+      shell.addVersion(
+        version,
+        { "SKILL.md": "Upstream steps.\n" },
+        { name: "deploy" },
+      );
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-new");
-    await user.click(within(dialog).getByRole("tab", { name: "History" }));
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: /Adopted from Traycer/,
-      }),
-    );
 
-    const restore = await within(dialog).findByRole("button", {
-      name: "Restore this version",
-    });
-    await waitFor(() => expect(restore.hasAttribute("disabled")).toBe(false));
-    await user.click(restore);
+    await pressRestore(user, /Imported/);
 
     expect(
       screen.queryByRole("dialog", { name: "Restore this version?" }),
@@ -670,9 +353,9 @@ describe("restoring an earlier customized version from History onto a Follows sk
     expect(shell.writes()).toEqual([
       {
         kind: "restore",
-        skillId: "copy-new",
+        skillId: "deploy",
         base: "reach-v2",
-        version: "traycer-v1",
+        version: "upstream-v1",
         reason: "Restored",
       },
     ]);
@@ -681,30 +364,16 @@ describe("restoring an earlier customized version from History onto a Follows sk
   it("closes an open Restore this version? confirmation when a waiting change arrives", async () => {
     const owner = { kind: "team" as const, name: "Acme" };
     const shell = followingWithCustomHistory(owner);
-    const harness = mountBuiltInPage(shell, true, "admin");
+    const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-new");
-    await user.click(within(dialog).getByRole("tab", { name: "History" }));
-    await user.click(
-      await within(dialog).findByRole("button", { name: /Earlier team edits/ }),
-    );
-    const restore = await within(dialog).findByRole("button", {
-      name: "Restore this version",
-    });
-    await waitFor(() => expect(restore.hasAttribute("disabled")).toBe(false));
-    await user.click(restore);
+    await pressRestore(user, /Earlier team edits/);
     await screen.findByRole("dialog", { name: "Restore this version?" });
 
     shell.skills = [
-      listedSkill({
-        skillId: "copy-new",
-        owner,
-        builtIn: { name: "traycer-new", settled: "traycer-v2" },
-        shared: "traycer-v2",
-        mode: "follows",
-        inUse: null,
-        waiting: [waitingChange({ version: "agent-w1", name: "traycer-new" })],
-      }),
+      {
+        ...following(owner, "upstream-v2", "upstream-v2"),
+        waiting: [waitingChange({ version: "agent-w1", name: "deploy" })],
+      },
     ];
     await act(async () => {
       await harness.queryClient.invalidateQueries({
@@ -720,72 +389,26 @@ describe("restoring an earlier customized version from History onto a Follows sk
     expect(shell.writes()).toEqual([]);
   });
 
-  it("keeps the Restore this version? confirmation open with Restore disabled during a list refresh, then quotes the original base even if shared advances", async () => {
+  it("restores on top of the version the question was asked about, though the skill moves on while it is open", async () => {
     const owner = { kind: "team" as const, name: "Acme" };
     const shell = followingWithCustomHistory(owner);
-    const harness = mountBuiltInPage(shell, true, "admin");
+    const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const dialog = await openShippedSkill(user, "traycer-new");
-    await user.click(within(dialog).getByRole("tab", { name: "History" }));
-    await user.click(
-      await within(dialog).findByRole("button", { name: /Earlier team edits/ }),
-    );
-    const restore = await within(dialog).findByRole("button", {
-      name: "Restore this version",
-    });
-    await waitFor(() => expect(restore.hasAttribute("disabled")).toBe(false));
-    await user.click(restore);
+    await pressRestore(user, /Earlier team edits/);
     const confirm = await screen.findByRole("dialog", {
       name: "Restore this version?",
     });
 
     shell.addVersion(
-      "traycer-v3",
-      { "SKILL.md": "Newer shipped copy.\n" },
-      { name: "traycer-new" },
+      "upstream-v3",
+      { "SKILL.md": "Newer upstream steps.\n" },
+      { name: "deploy" },
     );
-    shell.skills = [
-      listedSkill({
-        skillId: "copy-new",
-        owner,
-        builtIn: { name: "traycer-new", settled: "traycer-v3" },
-        shared: "traycer-v3",
-        mode: "follows",
-        inUse: null,
-      }),
-    ];
-    const releaseList = shell.hold("list");
-    try {
-      act(() => {
-        void harness.queryClient.invalidateQueries({
-          queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
-        });
+    shell.skills = [following(owner, "upstream-v3", "upstream-v3")];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
       });
-
-      await waitFor(() => {
-        expect(
-          screen.getByRole("dialog", { name: "Restore this version?" }),
-        ).toBe(confirm);
-        expect(
-          within(confirm)
-            .getByRole("button", { name: "Restore" })
-            .hasAttribute("disabled"),
-        ).toBe(true);
-      });
-    } finally {
-      releaseList();
-    }
-
-    await waitFor(() => {
-      const data = harness.queryClient.getQueryData<{
-        readonly skills: readonly { readonly shared: string | null }[];
-      } | null>(skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID));
-      expect(data?.skills[0]?.shared).toBe("traycer-v3");
-      expect(
-        within(confirm)
-          .getByRole("button", { name: "Restore" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
     });
 
     await user.click(within(confirm).getByRole("button", { name: "Restore" }));
@@ -794,8 +417,8 @@ describe("restoring an earlier customized version from History onto a Follows sk
     expect(shell.writes()).toEqual([
       {
         kind: "restore",
-        skillId: "copy-new",
-        base: "traycer-v2",
+        skillId: "deploy",
+        base: "upstream-v2",
         version: "custom-v1",
         reason: "Restored",
       },
@@ -845,7 +468,7 @@ describe("sourced repository skills", () => {
         released: [],
       });
     };
-    mountBuiltInPage(shell, true, "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const row = await findListRow("repo-deploy");
@@ -947,7 +570,7 @@ describe("sourced repository skills", () => {
           released: [],
         });
       };
-      mountBuiltInPage(shell, true, "admin");
+      mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
       const row = await findListRow("repo-untouched");
@@ -1013,7 +636,8 @@ describe("sourced repository skills", () => {
     ]);
     shell.onWrite = () =>
       answered({ outcome: "waiting", skillId: "repo-deploy", version: "w1" });
-    mountBuiltInPage(shell, false, "editor");
+    shell.reviewer = false;
+    mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
     await user.click(await findListRow("repo-deploy"));

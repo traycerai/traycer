@@ -10,7 +10,7 @@ import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads"
 import {
   ENVIRONMENT_ID,
   SkillStoreShell,
-  BY_TRAYCER,
+  bySource,
   answered,
   byAgent,
   byBot,
@@ -194,8 +194,8 @@ describe("who made each entry", () => {
       }),
       historyVersion({
         version: "v2",
-        reason: "Traycer's text",
-        by: BY_TRAYCER,
+        reason: "The repository's text",
+        by: bySource("acme/skills"),
         at: minutesAgo(40 * 60),
       }),
       historyVersion({
@@ -222,7 +222,7 @@ describe("who made each entry", () => {
     return shell;
   }
 
-  it("names an agent with the bot mark and its age, a person and Traycer without the mark, and an agent the viewer cannot open as A bot", async () => {
+  it("names an agent with the bot mark and its age, a person and a repository without the mark, and an agent the viewer cannot open as A bot", async () => {
     mountSkillsPage(shellWithEntriesBy(), "team", "admin");
     const user = userEvent.setup();
 
@@ -241,9 +241,9 @@ describe("who made each entry", () => {
     const person = entryNamed(dialog, "A person's draft");
     expect(within(person).getByText("Dana")).toBeTruthy();
     expect(person.querySelector("svg.lucide-bot")).toBeNull();
-    const traycer = entryNamed(dialog, "Traycer's text");
-    expect(within(traycer).getByText("Traycer")).toBeTruthy();
-    expect(traycer.querySelector("svg.lucide-bot")).toBeNull();
+    const repository = entryNamed(dialog, "The repository's text");
+    expect(within(repository).getByText("acme/skills")).toBeTruthy();
+    expect(repository.querySelector("svg.lucide-bot")).toBeNull();
   });
 
   it("offers Open in chat on an entry saved by an agent the viewer can open, and on no other", async () => {
@@ -319,11 +319,7 @@ describe("what a copied skill's first entry says", () => {
       line: "Derived from base-skill",
     },
     {
-      derivedFrom: {
-        kind: "built_in",
-        name: "traycer-review",
-        release: "app-1",
-      },
+      derivedFrom: { kind: "traycer_skill", name: "traycer-review" },
       line: "Derived from traycer-review",
     },
   ])(
@@ -617,68 +613,6 @@ describe("what a chosen version shows", () => {
   });
 });
 
-describe("what History says of a built-in's own copy that moved", () => {
-  it("says no move for an entry that changed the text with the places, as a Reset back to Traycer's does, and still says it for places alone", async () => {
-    const shell = new SkillStoreShell();
-    const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
-    shell.histories.set("notes", [
-      historyVersion({ version: "v1", reason: "Traycer's version" }),
-      historyVersion({ version: "v2", reason: "Changed for Scribe" }),
-      historyVersion({ version: "v3", reason: "Reset to Traycer's version" }),
-      historyVersion({ version: "v4", reason: "Narrowed to Scribe" }),
-    ]);
-    shell.skills = [
-      skillInUse("v4", {
-        shared: "v4",
-        builtIn: { name: "notes", settled: "v1" },
-      }),
-    ];
-    shell.addVersion(
-      "v1",
-      { "SKILL.md": "Traycer's text\n" },
-      { name: "notes" },
-    );
-    shell.addVersion(
-      "v2",
-      { "SKILL.md": "our change\n" },
-      { name: "notes", places: [bot] },
-    );
-    shell.addVersion(
-      "v3",
-      { "SKILL.md": "Traycer's text\n" },
-      { name: "notes" },
-    );
-    shell.addVersion(
-      "v4",
-      { "SKILL.md": "Traycer's text\n" },
-      { name: "notes", places: [bot] },
-    );
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    const dialog = await openHistory(user);
-
-    await user.click(
-      await within(dialog).findByRole("button", { name: /Reset to Traycer/ }),
-    );
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["our change"],
-        added: ["Traycer's text"],
-      });
-    });
-    expect(within(dialog).queryByText(/Moves it from/)).toBeNull();
-    await user.click(
-      within(dialog).getByRole("button", { name: /Narrowed to Scribe/ }),
-    );
-    expect(
-      await within(dialog).findByText(
-        "Moves it from All of Acme to Only Scribe.",
-      ),
-    ).toBeTruthy();
-  });
-});
-
 describe("Restore this version", () => {
   it("adds a new version on top with the old content: sends the restore, says Restored, and the page shows the new version as Current", async () => {
     const shell = new SkillStoreShell();
@@ -918,7 +852,7 @@ describe("what the History read keeps of a copy", () => {
   it.each<SkillDerivation>([
     { kind: "skill", skillId: "notes", version: "v2", name: "notes" },
     { kind: "skill", skillId: "gone", version: "v4", name: null },
-    { kind: "built_in", name: "traycer-review", release: "app-v1" },
+    { kind: "traycer_skill", name: "traycer-review" },
   ])(
     "carries what a copied skill was drafted from: %j",
     async (derivedFrom) => {

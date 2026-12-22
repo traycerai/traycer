@@ -391,6 +391,29 @@ describe("removing and restoring", () => {
     ).toBeNull();
   });
 
+  it("restores a removed skill though the Skills read fails", async () => {
+    const shell = new SkillStoreShell();
+    shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+    shell.failing.set("list", { kind: "no_response" });
+    shell.onWrite = () => {
+      shell.deleted = [];
+      return answered({ outcome: "live", skillId: "notes", version: "v3" });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+
+    await user.click(await screen.findByRole("button", { name: "Restore" }));
+
+    await findNotice("Restored");
+    expect(shell.writes()).toMatchObject([
+      { kind: "restore", skillId: "notes", version: "v1" },
+    ]);
+  });
+
   it("says nothing is deleted when nothing is", async () => {
     mountSkillsPage(new SkillStoreShell(), "team", "admin");
     const user = userEvent.setup();
@@ -738,7 +761,41 @@ describe("the page keeps itself true", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
+
+    // Someone restored it: its dialog does not come back by itself.
+    shell.skills = [notes({})];
+    refocus();
+    expect(await findListRow("notes")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it.each(["list", "deleted"] as const)(
+    "drops what Deleted listed when the %s read is refused, and shows it again after Retry",
+    async (route) => {
+      const shell = new SkillStoreShell();
+      shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+      const panel = within(screen.getByRole("tabpanel", { name: /^Deleted/ }));
+      expect(await panel.findByText("notes")).toBeTruthy();
+
+      shell.failing.set(route, {
+        kind: "answered",
+        status: 403,
+        text: JSON.stringify({ code: "environment_action_forbidden" }),
+      });
+      refocus();
+
+      expect(
+        await panel.findByText("Couldn't read Acme's skills."),
+      ).toBeTruthy();
+      expect(panel.queryByText("notes")).toBeNull();
+      shell.failing.delete(route);
+      await user.click(panel.getByRole("button", { name: "Retry" }));
+      expect(await panel.findByText("notes")).toBeTruthy();
+    },
+  );
 
   it("closes an open review whose change was settled elsewhere, and says so", async () => {
     const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));

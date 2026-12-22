@@ -20,7 +20,7 @@ import {
   skillOn,
 } from "./skill-list-world";
 import {
-  BY_TRAYCER,
+  bySource,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -640,14 +640,13 @@ describe("the Needs approval explanation for new skills", () => {
         ],
       }),
       listedSkill({
-        skillId: "copy-traycer-update",
-        builtIn: { name: "traycer-update", settled: "s1" },
-        inUse: null,
+        skillId: "imported-one",
+        source: { kind: "repo", label: "acme/skills" },
         waiting: [
           waitingChange({
             version: "w-update",
-            name: "traycer-update",
-            by: BY_TRAYCER,
+            name: "imported-one",
+            by: bySource("acme/skills"),
             places: [WHOLE_ENVIRONMENT],
             at: minutesAgo(10),
           }),
