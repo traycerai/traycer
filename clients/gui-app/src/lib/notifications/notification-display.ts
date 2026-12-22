@@ -86,10 +86,96 @@ interface NativeNotificationDisplayOptions {
 // changes. Account + origin identity prevents unrelated feeds colliding.
 const feedDisplayReceipts = new NotificationDeliveryReceipts(5_000);
 const pendingFeedOccurrences = new Map<string, Promise<void>>();
+const REQUEST_OPENED_ENTRY_ID_PREFIX = "request.opened:";
+/**
+ * Tracks which active in-app toast slot (`replaceKey`) currently displays a
+ * `request.opened` notification by its `requestId`. Any later toast reusing
+ * the same `replaceKey` (such as `agent.stopped` or a newer request on that
+ * chat) overwrites or clears the entry so resolving an older request never
+ * dismisses a newer toast.
+ */
+const activeRequestToastByReplaceKey = new Map<string, string>();
 
 export function resetNotificationFeedDisplayReceiptsForTests(): void {
   feedDisplayReceipts.clear();
   pendingFeedOccurrences.clear();
+  activeRequestToastByReplaceKey.clear();
+}
+
+export function requestIdFromNotificationEntryId(
+  entryId: string,
+): string | null {
+  if (!entryId.startsWith(REQUEST_OPENED_ENTRY_ID_PREFIX)) return null;
+  const requestId = entryId.slice(REQUEST_OPENED_ENTRY_ID_PREFIX.length);
+  return requestId.length > 0 ? requestId : null;
+}
+
+export function resolvedRequestOpenedId(
+  entry: HostNotificationCloudEntryV212,
+): string | null {
+  if (
+    entry.kind !== "request.opened" ||
+    entry.resolvedAt === null ||
+    entry.sourceRef === null
+  ) {
+    return null;
+  }
+  return entry.sourceRef;
+}
+
+export function dismissResolvedRequestNotificationToasts(
+  requestIds: ReadonlyArray<string>,
+): void {
+  if (requestIds.length === 0 || activeRequestToastByReplaceKey.size === 0) {
+    return;
+  }
+  const resolved = new Set(requestIds);
+  for (const [replaceKey, requestId] of [...activeRequestToastByReplaceKey]) {
+    if (!resolved.has(requestId)) continue;
+    activeRequestToastByReplaceKey.delete(replaceKey);
+    toast.dismiss(replaceKey);
+  }
+}
+
+function recordDisplayedToast(
+  replaceKey: string,
+  requestId: string | null,
+): void {
+  if (requestId !== null) {
+    activeRequestToastByReplaceKey.set(replaceKey, requestId);
+    return;
+  }
+  activeRequestToastByReplaceKey.delete(replaceKey);
+}
+
+function requestIdFromFeedOccurrenceKey(key: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(key);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed[0] !== "feed-occurrence-v1") {
+    return null;
+  }
+  const coalesceKey: unknown = parsed[3];
+  const sourceRef: unknown = parsed[5];
+  if (
+    typeof coalesceKey !== "string" ||
+    !coalesceKey.startsWith(REQUEST_OPENED_ENTRY_ID_PREFIX) ||
+    typeof sourceRef !== "string" ||
+    sourceRef.length === 0
+  ) {
+    return null;
+  }
+  return sourceRef;
+}
+
+function singleRelayedRequestOpenedId(
+  display: NotificationForegroundDisplay,
+): string | null {
+  if (display.feedOccurrences?.length !== 1) return null;
+  return requestIdFromFeedOccurrenceKey(display.feedOccurrences[0].key);
 }
 
 function feedOccurrenceKey(
@@ -176,6 +262,12 @@ export function displayForwardedForegroundNotification(
         ),
       )
     : eligible.title;
+  if (eligible.replaceKey !== null) {
+    recordDisplayedToast(
+      eligible.replaceKey,
+      singleRelayedRequestOpenedId(eligible),
+    );
+  }
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
@@ -506,6 +598,12 @@ function renderNotificationToast(
         ),
       )
     : content.title;
+  recordDisplayedToast(
+    content.replaceKey,
+    content.single && content.row.hostKind === "request.opened"
+      ? content.row.sourceRef
+      : null,
+  );
   toast(toastTitle, {
     description: isActionable ? undefined : content.body,
     id: content.replaceKey,
@@ -601,7 +699,11 @@ export async function displayHostChannelEmission(
   for (const entry of entries) {
     if (!isLiveAnnouncedNotification(entry, null)) continue;
     const key = feedOccurrenceKey(originHostId, entry.id, entry);
-    if (feedDisplayReceipts.has(key) || entry.readAt !== null) {
+    if (
+      feedDisplayReceipts.has(key) ||
+      entry.readAt !== null ||
+      resolvedRequestOpenedId(entry) !== null
+    ) {
       continue;
     }
     const entity = notificationEntityFromHostEntry(entry);
@@ -668,7 +770,11 @@ export async function displayCloudSnapshotArrivals(
       entry.coalesceKey,
       entry.entry,
     );
-    if (feedDisplayReceipts.has(key) || entry.entry.readAt !== null) {
+    if (
+      feedDisplayReceipts.has(key) ||
+      entry.entry.readAt !== null ||
+      resolvedRequestOpenedId(entry.entry) !== null
+    ) {
       continue;
     }
     const entity = notificationEntityFromHostEntry(entry.entry);

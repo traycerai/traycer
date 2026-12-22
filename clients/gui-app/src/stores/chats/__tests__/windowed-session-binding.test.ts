@@ -5857,6 +5857,205 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
+  function seedDeferredRequestTurn(harness: DeferredFlushHarness): {
+    readonly openRow: OpenMessage;
+    readonly settledRow: OpenMessage;
+    readonly requestId: string;
+  } {
+    const started = {
+      type: "tool_call.started",
+      blockId: "req-tool-1",
+      timestamp: 5,
+      toolName: "traycer_request_input",
+      input: { title: "Pick one" },
+      agentMessageSend: null,
+    } as const;
+    const openedStamp = {
+      requestId: "req-1",
+      input: { title: "Pick one", fields: [] },
+      secret: null,
+      settlement: null,
+    };
+    const settledStamp = {
+      ...openedStamp,
+      settlement: {
+        outcome: "answered" as const,
+        at: 7,
+        by: "owner" as const,
+        answers: [],
+        note: null,
+      },
+    };
+    const atOpen = accumulateTurnContent(
+      accumulateTurnContent({ blocks: [], blocksVersion: 0 }, started),
+      {
+        type: "request.stamped",
+        blockId: "req-tool-1",
+        timestamp: 6,
+        blockType: "tool_call",
+        request: openedStamp,
+      },
+    );
+    const atSettled = accumulateTurnContent(atOpen, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 7,
+      blockType: "tool_call",
+      request: settledStamp,
+    });
+    const baseOpen = assistantWithBlocks(
+      "assistant-10",
+      10,
+      "t-9",
+      atOpen.blocks,
+    );
+    const openRow =
+      baseOpen.role === "assistant"
+        ? { ...baseOpen, blocksVersion: atOpen.blocksVersion }
+        : baseOpen;
+    const baseSettled = assistantWithBlocks(
+      "assistant-10",
+      10,
+      "t-9",
+      atSettled.blocks,
+    );
+    const settledRow =
+      baseSettled.role === "assistant"
+        ? { ...baseSettled, blocksVersion: atSettled.blocksVersion }
+        : baseSettled;
+
+    const initial = windowedSnapshot({
+      epoch: 1,
+      rowCount: 2,
+      tailFromOrdinal: 0,
+      tailMessages: [userMessage("u-0", 1), openRow],
+      accumulatedFileChangeCount: 0,
+    });
+    harness.callbacks().onWindowedSnapshot({
+      ...initial,
+      snapshot: {
+        ...initial.snapshot,
+        runStatus: "running",
+        activeTurn: runningTurn("t-9"),
+      },
+    });
+
+    // A same-epoch snapshot whose tail is unhydrated enters deferral while
+    // the store still holds `openRow` in its retained span.
+    const deferred = windowedSnapshot({
+      epoch: 1,
+      rowCount: 3,
+      tailFromOrdinal: 3,
+      tailMessages: [],
+      accumulatedFileChangeCount: 0,
+    });
+    harness.callbacks().onWindowedSnapshot({
+      ...deferred,
+      snapshot: {
+        ...deferred.snapshot,
+        runStatus: "running",
+        activeTurn: runningTurn("t-9"),
+      },
+    });
+    expect(
+      isTailHydrated(harness.handle.store.getState().transcriptWindow),
+    ).toBe(false);
+
+    const requestId = harness.lastRangeRequestId();
+    // Live settlement delta arrives while deferred and stays buffered.
+    harness.callbacks().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      event: {
+        type: "request.stamped",
+        blockId: "req-tool-1",
+        timestamp: 7,
+        blockType: "tool_call",
+        request: settledStamp,
+      },
+    });
+    return { openRow, settledRow, requestId };
+  }
+
+  function requestRowSummary(harness: DeferredFlushHarness): {
+    readonly blocksVersion: number | undefined;
+    readonly outcome: string | null;
+  } | null {
+    const row = harness.handle.store
+      .getState()
+      .messages.find((message) => message.messageId === "assistant-10");
+    const block = blockOf(row, "req-tool-1");
+    return row?.role === "assistant" && block?.type === "tool_call"
+      ? {
+          blocksVersion: row.blocksVersion,
+          outcome: block.request?.settlement?.outcome ?? null,
+        }
+      : null;
+  }
+
+  it.each(["overtaken", "current"] as const)(
+    "drains buffered deltas before seating a %s range answer while a snapshot is deferred",
+    (slice) => {
+      const harness = createDeferredFlushHarness();
+      try {
+        const { openRow, settledRow, requestId } =
+          seedDeferredRequestTurn(harness);
+        harness.callbacks().onRange(
+          rangeFrame({
+            requestId,
+            epoch: 1,
+            fromOrdinal: 1,
+            rowIds: [assistantRowId("t-9"), "row-2"],
+            messages: [
+              slice === "overtaken" ? openRow : settledRow,
+              userMessage("u-2", 12),
+            ],
+          }),
+        );
+        harness.flushDeltas();
+
+        expect(requestRowSummary(harness)).toEqual({
+          blocksVersion: 3,
+          outcome: "answered",
+        });
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it("drains buffered deltas before seating a windowed snapshot that replaces a deferred snapshot", () => {
+    const harness = createDeferredFlushHarness();
+    try {
+      const { openRow } = seedDeferredRequestTurn(harness);
+      const replacement = windowedSnapshot({
+        epoch: 1,
+        rowCount: 3,
+        tailFromOrdinal: 1,
+        tailMessages: [openRow, userMessage("u-2", 12)],
+        accumulatedFileChangeCount: 0,
+      });
+      harness.callbacks().onWindowedSnapshot({
+        ...replacement,
+        snapshot: {
+          ...replacement.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-9"),
+        },
+      });
+      harness.flushDeltas();
+
+      expect(requestRowSummary(harness)).toEqual({
+        blocksVersion: 3,
+        outcome: "answered",
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("scrolling through history does not spend the streaming row's repair budget", () => {
     // The reader scrolls away between a demotion and its re-plan, so the request
     // the planner mints next is for scrollback - which owes nothing and repairs

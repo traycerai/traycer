@@ -6,6 +6,7 @@ import type {
   HostNotificationsCloudFeedRow,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  dismissResolvedRequestNotificationToasts,
   displayAppLocalNotification,
   displayCloudSnapshotArrivals,
   displayForwardedForegroundNotification,
@@ -13,6 +14,7 @@ import {
   displayNotificationRows,
   notificationReplaceKey,
   resetNotificationFeedDisplayReceiptsForTests,
+  type NotificationDisplayTarget,
 } from "@/lib/notifications/notification-display";
 import type {
   NotificationForegroundDisplay,
@@ -49,12 +51,22 @@ interface CapturedToast {
 }
 
 const toastCalls = vi.hoisted((): CapturedToast[] => []);
+const toastDismissCalls = vi.hoisted(
+  (): Array<string | number | undefined> => [],
+);
 
 vi.mock("sonner", () => ({
-  toast: (title: ReactNode, options: CapturedToast["options"]): string => {
-    toastCalls.push({ title, options });
-    return options.id;
-  },
+  toast: Object.assign(
+    (title: ReactNode, options: CapturedToast["options"]): string => {
+      toastCalls.push({ title, options });
+      return options.id;
+    },
+    {
+      dismiss: (id: string | number | undefined): void => {
+        toastDismissCalls.push(id);
+      },
+    },
+  ),
 }));
 
 function row(title: string): MergedNotificationRow {
@@ -82,6 +94,8 @@ function row(title: string): MergedNotificationRow {
 describe("notification display", () => {
   beforeEach(() => {
     toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    resetNotificationFeedDisplayReceiptsForTests();
     // The in-app toast only renders in a focused window; jsdom reports
     // unfocused by default.
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -2199,6 +2213,119 @@ describe("forwarded foreground display gate", () => {
 
     expect(toastCalls).toHaveLength(1);
     expect(playChime).toHaveBeenCalledOnce();
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+});
+
+describe("dismissing resolved request.opened toasts", () => {
+  beforeEach(() => {
+    toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    resetNotificationFeedDisplayReceiptsForTests();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  function requestRow(
+    requestId: string,
+    chatId: string,
+  ): MergedNotificationRow {
+    return {
+      ...row("Question needs you"),
+      feedId: `host:request.opened:${requestId}`,
+      sourceId: `request.opened:${requestId}`,
+      payload: { kind: "chat", epicId: "epic-1", chatId },
+      hostKind: "request.opened",
+      severity: "needs_action",
+      outcome: null,
+      sourceRef: requestId,
+    };
+  }
+
+  function displayTarget(): NotificationDisplayTarget {
+    return {
+      showNotification: () =>
+        Promise.resolve<NotificationShowOutcome>("presented"),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+  }
+
+  it("dismisses an active request.opened toast once when its request resolves", () => {
+    const request = requestRow("req-1", "chat-1");
+    displayNotificationRows([request], displayTarget(), "origin-host-1");
+
+    const replaceKey = notificationReplaceKey(request);
+    expect(toastCalls[0]?.options.id).toBe(replaceKey);
+
+    dismissResolvedRequestNotificationToasts(["req-1"]);
+    dismissResolvedRequestNotificationToasts(["req-1"]);
+
+    expect(toastDismissCalls).toEqual([replaceKey]);
+  });
+
+  it("does not dismiss a newer toast that replaced the same chat replaceKey", () => {
+    const request = requestRow("req-1", "chat-1");
+    const target = displayTarget();
+    displayNotificationRows([request], target, "origin-host-1");
+    displayNotificationRows([row("Agent finished")], target, "origin-host-1");
+
+    dismissResolvedRequestNotificationToasts(["req-1"]);
+
+    expect(toastDismissCalls).toEqual([]);
+  });
+
+  it("dismisses a relayed request.opened toast when its request resolves", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const replaceKey = 'host:chat:["epic-1","chat-1"]';
+    displayForwardedForegroundNotification(
+      {
+        title: "Question needs you",
+        body: "Chat • Needs you",
+        payload: null,
+        replaceKey,
+        deliveryKey: null,
+        feedSource: "host",
+        foregroundAppLocal: null,
+        feedOccurrences: [
+          {
+            key: JSON.stringify([
+              "feed-occurrence-v1",
+              "user-1",
+              "origin-host-1",
+              "request.opened:req-relayed",
+              10,
+              "req-relayed",
+            ]),
+            userId: "user-1",
+            chimeEventType: "needs_action",
+            title: "Question needs you",
+            body: "Chat • Needs you",
+            payload: null,
+            replaceKey,
+            feedSource: "host",
+            originHostId: "origin-host-1",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            senderMark: null,
+          },
+        ],
+      },
+      { playChime: vi.fn(), onToastClick: vi.fn(), notifies: () => true },
+    );
+
+    expect(toastCalls).toHaveLength(1);
+    dismissResolvedRequestNotificationToasts(["req-relayed"]);
+
+    expect(toastDismissCalls).toEqual([replaceKey]);
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
 });

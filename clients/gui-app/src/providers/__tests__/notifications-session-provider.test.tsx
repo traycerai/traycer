@@ -2817,6 +2817,156 @@ describe("<NotificationsSessionProvider />", () => {
     expect(showNotificationMock).toHaveBeenCalledTimes(1);
   });
 
+  it("dismisses an active request.opened toast when resolved on either the host or cloud feed", async () => {
+    const {
+      displayNotificationRows,
+      notificationReplaceKey,
+      resetNotificationFeedDisplayReceiptsForTests,
+    } = await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+
+    streamState.cloudFeedSupport = "supported";
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    const hostRequestRow = {
+      feedId: "host:request.opened:req-host-1",
+      source: "host" as const,
+      sourceId: "request.opened:req-host-1",
+      originHostId: mockLocalHostEntry.hostId,
+      createdAt: 10,
+      readAt: null,
+      title: "Needs you",
+      body: "Question waiting",
+      payload: { kind: "chat" as const, epicId: "epic-a", chatId: "chat-a" },
+      hostKind: "request.opened" as const,
+      appLocalKind: null,
+      globalEntry: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      sourceRef: "req-host-1",
+      category: "task" as const,
+    };
+    const cloudRequestRow = {
+      ...hostRequestRow,
+      feedId: "cloud:entry-req-cloud-1",
+      source: "cloud" as const,
+      sourceId: "entry-req-cloud-1",
+      payload: {
+        kind: "chat" as const,
+        epicId: "epic-cloud",
+        chatId: "chat-cloud",
+      },
+      sourceRef: "req-cloud-1",
+    };
+    const target = {
+      showNotification: vi.fn(() =>
+        Promise.resolve<NotificationShowOutcome>("presented"),
+      ),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+    displayNotificationRows(
+      [hostRequestRow],
+      target,
+      mockLocalHostEntry.hostId,
+    );
+    displayNotificationRows(
+      [cloudRequestRow],
+      target,
+      mockLocalHostEntry.hostId,
+    );
+
+    act(() => {
+      streamClient.session.emitServerFrame({
+        kind: "readStateChanged",
+        hasBinaryPayload: false,
+        ids: ["request.opened:req-host-1"],
+        entityRefs: [{ epicId: "epic-a", chatId: "chat-a" }],
+        readAt: 20,
+        resolvedAt: 20,
+        removedIds: [],
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    expect(dismissSpy).toHaveBeenCalledWith(
+      notificationReplaceKey(hostRequestRow),
+    );
+
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const unresolvedCloudEntry = {
+      entryId: "entry-req-cloud-1",
+      originHostId: mockLocalHostEntry.hostId,
+      coalesceKey: "request.opened:req-cloud-1",
+      entry: {
+        id: "request.opened:req-cloud-1",
+        updatedAt: 10,
+        readAt: null,
+        kind: "request.opened" as const,
+        sourceRef: "req-cloud-1",
+        severity: "needs_action" as const,
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-cloud",
+        chatId: "chat-cloud",
+        payload: {
+          kind: "agent_request" as const,
+          epicId: "epic-cloud",
+          chatId: "chat-cloud",
+          chatTitle: "Cloud chat",
+          taskTitle: "Cloud epic",
+          requestId: "req-cloud-1",
+          requestKind: "input" as const,
+        },
+      },
+      presentation: { epicTitle: "Cloud epic", chatTitle: "Cloud chat" },
+    };
+    act(() => {
+      cloudSession.emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 1,
+        rows: [unresolvedCloudEntry],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      });
+    });
+    expect(dismissSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      cloudSession.emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 2,
+        rows: [
+          {
+            ...unresolvedCloudEntry,
+            entry: {
+              ...unresolvedCloudEntry.entry,
+              readAt: 30,
+              resolvedAt: 30,
+            },
+          },
+        ],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    expect(dismissSpy).toHaveBeenCalledWith(
+      notificationReplaceKey(cloudRequestRow),
+    );
+  });
+
   it("never lets an independently arriving cloud completion consume a local failure", async () => {
     // `sessionFor`, not `.session`: mixed mode opens the host feed stream
     // AFTER the cloud one, so the bare accessor - which answers with the

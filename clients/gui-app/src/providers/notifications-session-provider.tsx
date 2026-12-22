@@ -85,9 +85,12 @@ import { useNotificationMarkEntityRead } from "@/hooks/notifications/use-notific
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
+  dismissResolvedRequestNotificationToasts,
   displayCloudSnapshotArrivals,
   displayHostChannelEmission,
   playNotificationChime,
+  requestIdFromNotificationEntryId,
+  resolvedRequestOpenedId,
 } from "@/lib/notifications/notification-display";
 import {
   useAuthIdentityTransition,
@@ -110,6 +113,7 @@ import {
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
   HostNotificationCloudEntryV212,
+  HostNotificationsCloudFeedRowV112,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -559,6 +563,9 @@ function NotificationsSessionBody(
     useNotificationMarkEntityRead(servingHostClient);
   const markEntityRead = markEntityReadMutation.mutate;
   const activeEntityRef = useRef<FocusedNotificationScope | null>(null);
+  const previousUnresolvedCloudRequestIdsRef = useRef<ReadonlySet<string>>(
+    new Set(),
+  );
   // Notification-feed delivery is independent from the live chat stream. A
   // newly observed row may describe an older turn that replicated late, so it
   // cannot causally consume a renderer-local transport failure. Seed every
@@ -726,6 +733,9 @@ function NotificationsSessionBody(
   const onFeedFrame = useCallback(
     (frame: HostNotificationsFeedFrame, hostId: string): void => {
       if (servingHostId !== hostId) return;
+      dismissResolvedRequestNotificationToasts(
+        resolvedRequestIdsFromHostFeedFrame(frame),
+      );
       // `partitionSnapshot` is a `snapshot` for every purpose here: `@1.3`
       // defines it by extending the frozen `@1.2` snapshot, so it carries the
       // same `attention` / `recent` pages and only narrows WHICH rows they
@@ -1061,6 +1071,7 @@ function NotificationsSessionBody(
   // that would otherwise outlive the snapshot they were derived from and fire
   // against the next session's feed.
   const resetCloudRelaySession = useCallback((): void => {
+    previousUnresolvedCloudRequestIdsRef.current = new Set();
     useCloudNotificationsStore.getState().reset();
     resetCloudEntityReadDriver();
   }, []);
@@ -1331,6 +1342,15 @@ function NotificationsSessionBody(
           const currentAccountId =
             useAuthStore.getState().contextMetadata?.userId ?? null;
           if (currentAccountId !== accountId) return;
+          const cloudRequestResolution = reconcileCloudResolvedRequestIds(
+            rows,
+            previousUnresolvedCloudRequestIdsRef.current,
+          );
+          previousUnresolvedCloudRequestIdsRef.current =
+            cloudRequestResolution.nextUnresolved;
+          dismissResolvedRequestNotificationToasts(
+            cloudRequestResolution.resolvedIds,
+          );
           const accepted = useCloudNotificationsStore.getState();
           if (accepted.summary !== null && accepted.version !== null) {
             rememberNotificationFeed({
@@ -1964,4 +1984,112 @@ function createFallbackNotificationsWindowId(): string {
     return `browser:${cryptoApi.randomUUID()}`;
   }
   return `browser:${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function requestIdsFromNotificationIds(
+  ids: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const requestIds: string[] = [];
+  for (const id of ids) {
+    const requestId = requestIdFromNotificationEntryId(id);
+    if (requestId !== null) requestIds.push(requestId);
+  }
+  return requestIds;
+}
+
+function requestIdFromCloudRowId(entryId: string): string | null {
+  const row = useCloudNotificationsStore.getState().rows[entryId];
+  if (
+    row === undefined ||
+    row.entry.kind !== "request.opened" ||
+    row.entry.sourceRef === null
+  ) {
+    return null;
+  }
+  return row.entry.sourceRef;
+}
+
+function resolvedRequestIdsFromEntries(
+  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
+): ReadonlyArray<string> {
+  const requestIds: string[] = [];
+  for (const entry of entries) {
+    const requestId = resolvedRequestOpenedId(entry);
+    if (requestId !== null) requestIds.push(requestId);
+  }
+  return requestIds;
+}
+
+function resolvedRequestIdsFromCopyDelta(
+  frame: Extract<HostNotificationsFeedFrame, { readonly kind: "copyDelta" }>,
+): ReadonlyArray<string> {
+  const requestIds = [...resolvedRequestIdsFromEntries(frame.rows)];
+  const cloudIds = [
+    ...frame.patches.flatMap((patch) =>
+      patch.resolvedAt === null ? [] : [patch.entryId],
+    ),
+    ...frame.hiddenIds,
+  ];
+  for (const entryId of cloudIds) {
+    const requestId = requestIdFromCloudRowId(entryId);
+    if (requestId !== null) requestIds.push(requestId);
+  }
+  return requestIds;
+}
+
+function resolvedRequestIdsFromHostFeedFrame(
+  frame: HostNotificationsFeedFrame,
+): ReadonlyArray<string> {
+  switch (frame.kind) {
+    case "snapshot":
+    case "partitionSnapshot":
+      return resolvedRequestIdsFromEntries([
+        ...frame.attention.entries,
+        ...frame.recent.entries,
+      ]);
+    case "copyDelta":
+      return resolvedRequestIdsFromCopyDelta(frame);
+    case "readStateChanged":
+      return [
+        ...(frame.resolvedAt === null
+          ? []
+          : requestIdsFromNotificationIds(frame.ids)),
+        ...requestIdsFromNotificationIds(frame.removedIds),
+      ];
+    case "removed":
+    case "cleared":
+      return requestIdsFromNotificationIds(frame.removedIds);
+    case "upserted": {
+      const resolvedId = resolvedRequestOpenedId(frame.entry);
+      const removed = requestIdsFromNotificationIds(frame.removedIds);
+      return resolvedId === null ? removed : [resolvedId, ...removed];
+    }
+  }
+}
+
+function reconcileCloudResolvedRequestIds(
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+  previousUnresolved: ReadonlySet<string>,
+): {
+  readonly resolvedIds: ReadonlyArray<string>;
+  readonly nextUnresolved: ReadonlySet<string>;
+} {
+  const nextUnresolved = new Set<string>();
+  const resolvedIds: string[] = [];
+  for (const row of rows) {
+    if (row.entry.kind !== "request.opened" || row.entry.sourceRef === null) {
+      continue;
+    }
+    if (row.entry.resolvedAt === null) {
+      nextUnresolved.add(row.entry.sourceRef);
+    } else {
+      resolvedIds.push(row.entry.sourceRef);
+    }
+  }
+  for (const previousId of previousUnresolved) {
+    if (!nextUnresolved.has(previousId)) {
+      resolvedIds.push(previousId);
+    }
+  }
+  return { resolvedIds, nextUnresolved };
 }

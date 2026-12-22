@@ -5986,28 +5986,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       options.onProviderAuthError();
     };
 
-    const applyBufferedDeltas = (): void => {
+    const drainBufferedDeltas = (): void => {
       if (bufferedDeltas.length === 0) return;
-      // HELD, not dropped, while a windowed snapshot waits for its tail.
-      //
-      // The deferral publishes the snapshot's `aux` but deliberately not its
-      // `activeTurn`, and no assistant row is seated yet - so a delta folded
-      // now has nothing to attach to and `applyBlockDelta` discards it. That
-      // is a permanent loss for the one delta that cannot be recovered from
-      // anywhere else: the oversized tail travels on the BULK lane, so a delta
-      // can overtake a range response that was sliced BEFORE the delta
-      // existed, leaving it absent from the live stream and from the
-      // hydration. The reader then sees a live turn missing a span of its own
-      // output until the next turn boundary rewrites the row.
-      //
-      // Nothing here bounds the buffer, and that is the existing contract: it
-      // is drained by the flush coordinator's tick on every non-deferred beat,
-      // and a deferral resolves on the next range response that hydrates the
-      // tail. On a live chat the streaming row IS the tail, so a catch-up
-      // demotion of that row can re-open the deferral for one more answer;
-      // that is bounded by `MAX_PROVISIONAL_CATCH_UP_ROUNDS`, and the range
-      // seat drains this buffer itself before it looks at the served body.
-      if (deferredWindowedSnapshot !== null) return;
       const batch = bufferedDeltas;
       bufferedDeltas = [];
       if (disposed) return;
@@ -6056,6 +6036,18 @@ export function createChatSessionStoreWithNotificationDependencies(
       // writes recency. Neither reads what the other writes. The eviction runs
       // first only so the stamp describes a settled window.
       recencyStamp = memory.stampChatRecency();
+    };
+
+    // Coordinator ticks and non-seating consuming frames hold deltas while a
+    // windowed snapshot waits for its tail; seating paths (`seatRangeAnswer`,
+    // `onWindowedSnapshot`) call `drainBufferedDeltas` directly so buffered
+    // pre-seat deltas are always folded before a served copy is compared and
+    // can never be replayed on top of a freshly seated body.
+    const applyBufferedDeltas = (): void => {
+      if (bufferedDeltas.length === 0 || deferredWindowedSnapshot !== null) {
+        return;
+      }
+      drainBufferedDeltas();
     };
 
     /**
@@ -9943,10 +9935,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       // one is behind it and kept out by the held-copy rules. The mark cannot
       // see the gap either, since it counts a write when the frame arrives.
       //
-      // A deferred snapshot drains the buffer against the previous state
-      // before publishing its own records. Only a current repair may replace
-      // the held copy while the buffer is still waiting.
-      applyBufferedDeltas();
+      // Always drain BEFORE seating, even while a snapshot is deferred, so
+      // `before` reflects every received delta and no pre-seat delta can
+      // survive to replay on top of the served body. Only a current repair may
+      // replace the held copy while a deferred snapshot waits for its tail.
+      drainBufferedDeltas();
       const before = get().transcriptWindow;
       const activeTurnId = get().activeTurn?.turnId ?? null;
       const servedInterviewProgress = interviewProgressForServe(
@@ -12973,10 +12966,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // one resnapshot per approval or queue change while the real answer
         // is still streaming.
         //
-        // Before the fold, exactly as the legacy path flushes: a queued delta
-        // applied after an authoritative snapshot would re-add a block the
-        // snapshot already carries.
-        flushBlockDeltas();
+        // Before the fold, unconditionally (including while a prior snapshot
+        // is deferred): a queued delta applied after an authoritative snapshot
+        // would re-add a block the snapshot already carries, and skipping the
+        // drain here would compare `windowBeforeSnapshot` without deltas that
+        // already arrived.
+        drainBufferedDeltas();
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
@@ -13459,12 +13454,6 @@ export function createChatSessionStoreWithNotificationDependencies(
               deferredWindowedSnapshotProof,
               { transcriptWindow: window, ...hydrated },
             );
-            // Whatever arrived while the snapshot was held. Only once it is
-            // actually seated - `applyOrDeferWindowedSnapshot` can defer AGAIN if
-            // this response was not the tail it was waiting for, and flushing
-            // then would fold the deltas into the same empty state the hold
-            // exists to keep them out of.
-            if (deferredWindowedSnapshot === null) flushBlockDeltas();
             commitChatWindowBudget(window);
           }
           keepServedRecords(frame.range);

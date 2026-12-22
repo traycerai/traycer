@@ -4505,6 +4505,94 @@ describe("accumulateEvent - blocks of different types sharing one blockId", () =
     expect(approvalBlocksIn(blocks)[0].request).toEqual(settled);
   });
 
+  it("request.stamped is idempotent and monotonic so replays and regressions leave blocks and blocksVersion unchanged", () => {
+    const started = accumulateTurnContent(createTurnContentState(), {
+      type: "tool_call.started",
+      blockId: "req-tool-1",
+      timestamp: 1,
+      toolName: "traycer_request_input",
+      input: { title: "Pick one" },
+      agentMessageSend: null,
+    });
+    const opened = {
+      requestId: "r-1",
+      input: null,
+      secret: null,
+      settlement: null,
+    };
+    const withOpen = accumulateTurnContent(started, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 2,
+      blockType: "tool_call",
+      request: opened,
+    });
+    expect(withOpen.blocksVersion).toBe(started.blocksVersion + 1);
+    expect(toolCallBlocksIn(withOpen.blocks)[0].request).toEqual(opened);
+
+    // Replaying the open stamp is a no-op and does not inflate blocksVersion.
+    const replayedOpen = accumulateTurnContent(withOpen, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 3,
+      blockType: "tool_call",
+      request: { ...opened },
+    });
+    expect(replayedOpen).toBe(withOpen);
+
+    const settled = {
+      ...opened,
+      settlement: {
+        outcome: "answered" as const,
+        at: 4,
+        by: "owner" as const,
+        answers: [],
+        note: null,
+      },
+    };
+    const withSettled = accumulateTurnContent(withOpen, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 4,
+      blockType: "tool_call",
+      request: settled,
+    });
+    expect(withSettled.blocksVersion).toBe(withOpen.blocksVersion + 1);
+    expect(toolCallBlocksIn(withSettled.blocks)[0].request).toEqual(settled);
+
+    // Neither a stale open stamp, a duplicate settlement, nor a foreign request
+    // id may overwrite a settled stamp or bump blocksVersion.
+    const regressed = accumulateTurnContent(withSettled, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 5,
+      blockType: "tool_call",
+      request: opened,
+    });
+    const replayedSettled = accumulateTurnContent(withSettled, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 6,
+      blockType: "tool_call",
+      request: { ...settled },
+    });
+    const foreign = accumulateTurnContent(withSettled, {
+      type: "request.stamped",
+      blockId: "req-tool-1",
+      timestamp: 7,
+      blockType: "tool_call",
+      request: {
+        requestId: "r-2",
+        input: null,
+        secret: null,
+        settlement: settled.settlement,
+      },
+    });
+    expect(regressed).toBe(withSettled);
+    expect(replayedSettled).toBe(withSettled);
+    expect(foreign).toBe(withSettled);
+  });
+
   it("Codex order (approval.requested -> approval.resolved -> command.started -> command.completed) keeps one approval block and one command block", () => {
     let blocks = makeBlocks();
     blocks = accumulateEvent(blocks, {
