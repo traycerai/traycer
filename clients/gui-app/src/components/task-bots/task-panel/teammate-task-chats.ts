@@ -28,15 +28,29 @@ export interface TeammateTaskBot {
 }
 
 /**
- * Whether the task's records list the chat as the viewer's own. A team's
- * computer that serves the task records every member's chats, which the cloud
- * list still gives to the member who started each.
+ * A chat by the computer that holds it, which mints its chat ids. It names a
+ * chat created on a team's computer before its record says who owns it.
+ */
+export function chatOnHostKey(hostId: string, chatId: string): string {
+  return `host:${hostId}:${chatId}`;
+}
+
+/**
+ * Whether the viewer's own list shows the chat. A team's computer that serves
+ * the task records every member's chats, which the cloud list still gives to
+ * the member who started each. A team's chat the viewer started is in that
+ * list only once it is recorded, which can be long after the cloud has it.
  */
 function inOwnList(
   chat: CloudChatSummaryV14,
   recorded: ReadonlySet<string>,
 ): boolean {
-  return chat.isOwnedByViewer || recorded.has(cloudChatRowKey(chat.identity));
+  const { chatId, ownerUserId } = chat.identity;
+  return (
+    recorded.has(cloudChatRowKey(chat.identity)) ||
+    recorded.has(chatOnHostKey(chat.ownerHostId, chatId)) ||
+    (chat.isOwnedByViewer && !ownerUserId.startsWith("env_"))
+  );
 }
 
 /**
@@ -104,7 +118,7 @@ export function teammateTaskBots(
     /** The task's artifacts, deleted ones included; `null` until known. */
     readonly artifactIds: ReadonlyArray<string> | null;
   },
-  /** The task's records, by {@link cloudChatRowKey}. */
+  /** The task's records, by {@link cloudChatRowKey} and {@link chatOnHostKey}. */
   recorded: ReadonlySet<string>,
 ): ReadonlyArray<TeammateTaskBot> {
   const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });

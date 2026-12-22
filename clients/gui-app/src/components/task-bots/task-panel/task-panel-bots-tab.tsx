@@ -465,14 +465,19 @@ function TaskBotsList(
   // This mounted list: the reorder line is drawn in the list under the
   // pointer only, though one task's list can be drawn twice in a view tab.
   const listId = useId();
+  // The person's own among them are new ones the records do not have yet.
   const ownBlocks = useMemo(
     () =>
-      filter !== null || threadFilter !== "all" || threadsOfOwnBots.size === 0
+      filter !== null || threadsOfOwnBots.size === 0
         ? live.blocks
         : live.blocks.map((block, index) => {
             const botId = props.bots[index].chat.id;
-            const threads = threadsOfOwnBots.get(botId);
-            return threads === undefined
+            const threads = threadsOfOwnBots
+              .get(botId)
+              ?.filter(
+                (thread) => threadFilter === "all" || thread.isOwnedByViewer,
+              );
+            return threads === undefined || threads.length === 0
               ? block
               : {
                   ...block,
