@@ -386,7 +386,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
       controlDisabled(within(service).getByRole("button", { name: "Edit" })),
     ).toBe(true);
     expect(
-      within(service).queryByRole("textbox", { name: "branch" }),
+      within(service).queryByRole("textbox", { name: "Branch" }),
     ).toBeNull();
     expect(
       within(service).queryByRole("button", { name: "Remove" }),
@@ -722,7 +722,7 @@ describe("Triggers page, save, and conflict races", () => {
 
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
-      expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+      expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     });
     server.state.bindings = [MAIN_ONLY];
     server.state.writeFailure = null;
@@ -1066,7 +1066,7 @@ describe("Triggers page, save, and conflict races", () => {
         { kind: "push", parameters: { branch: "old" } },
       ]);
     });
-    const [first] = screen.getAllByRole("textbox", { name: "branch" });
+    const [first] = screen.getAllByRole("textbox", { name: "Branch" });
     fireEvent.change(first, { target: { value: "again" } });
     const [firstSave] = screen.getAllByRole("button", { name: "Save" });
     await waitFor(() => {

@@ -619,7 +619,7 @@ describe("unified connector return broker", () => {
       "POST prepare",
       "POST start",
     ]);
-    expect(test.writes).toEqual([`open:${LAUNCH_NONCE}`]);
+    expect(test.writes).toEqual([`open:${LAUNCH_NONCE}`, "refresh:false"]);
     expect(test.store.records.size).toBe(1);
     const saved = [...test.store.records.values()].at(0);
     expect(saved).toMatchObject({
@@ -1467,9 +1467,14 @@ describe("unified connector return broker", () => {
     expect(toolsAttempt.attemptId).not.toBe(ATTEMPT_ID);
     refreshConnectorReturns();
     await vi.waitFor(() =>
-      expect(
-        test.writes.filter((write) => write.startsWith("open:")),
-      ).toHaveLength(2),
+      expect(test.writes).toEqual([
+        `open:${LAUNCH_NONCE}`,
+        "refresh:false",
+        "hand-over",
+        "refresh:true",
+        `open:${LAUNCH_NONCE}`,
+        "refresh:false",
+      ]),
     );
     const steps = test.requests
       .map(({ path }) => path.split("/").slice(-2).join("/"))
@@ -1484,12 +1489,6 @@ describe("unified connector return broker", () => {
       `${toolsAttempt.attemptId}/status`,
       "jira/prepare",
       "jira/start",
-    ]);
-    expect(test.writes).toEqual([
-      `open:${LAUNCH_NONCE}`,
-      "hand-over",
-      "refresh:true",
-      `open:${LAUNCH_NONCE}`,
     ]);
     const prepares = test.requests.filter(({ path }) =>
       path.endsWith("/prepare"),

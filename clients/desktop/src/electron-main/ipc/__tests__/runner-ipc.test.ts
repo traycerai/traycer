@@ -13,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -982,6 +983,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
           RunnerHostInvoke.botConnectorSettings,
+          RunnerHostInvoke.taskMove,
           RunnerHostInvoke.skillsRequest,
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,
@@ -2649,6 +2651,14 @@ describe("RunnerIpcBridge", () => {
   it("opens the native folder picker with multi-select directory support", async () => {
     const mod = await import("../register-runner-ipc");
     const electron = await import("electron");
+    // The picked folder is remembered in user data, which the next run would
+    // otherwise open the picker at.
+    const userData = await mkdtemp(join(tmpdir(), "traycer-folder-picker-"));
+    const getPath = vi.spyOn(electron.app, "getPath").mockReturnValue(userData);
+    onTestFinished(async () => {
+      getPath.mockRestore();
+      await rm(userData, { recursive: true, force: true });
+    });
     const showOpenDialog = vi.mocked(electron.dialog.showOpenDialog);
     showOpenDialog.mockResolvedValue({
       canceled: false,
@@ -2680,6 +2690,7 @@ describe("RunnerIpcBridge", () => {
     ]);
     expect(showOpenDialog).toHaveBeenCalledWith({
       properties: ["openDirectory", "multiSelections", "createDirectory"],
+      defaultPath: userData,
     });
     bridge.dispose();
   });

@@ -6,7 +6,7 @@ import { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import { yCursorPluginKey } from "@tiptap/y-tiptap";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   Awareness,
@@ -18,9 +18,21 @@ import { buildArtifactExtensions } from "../extensions/build-artifact-extensions
 const REMOTE = "remote";
 
 const cleanups: (() => void)[] = [];
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  // The caret library shares one queue between editors; a dropped timer would
+  // leave it stuck for the next test.
+  vi.runOnlyPendingTimers();
+  vi.useRealTimers();
 });
+
+/** The caret library draws changed carets in a timeout. */
+function drawCarets(): void {
+  vi.advanceTimersByTime(1);
+}
 
 function paragraph(text: string): Y.XmlElement {
   const element = new Y.XmlElement("paragraph");
@@ -128,21 +140,21 @@ const TEXT = ["Alpha words", "Bravo words", "Charlie words"];
 const IN_BRAVO = 16;
 
 describe("a caret on a separately seeded copy", () => {
-  it("stands inside the same word in both directions, with the person's name", async () => {
+  it("stands inside the same word in both directions, with the person's name", () => {
     const { ada, bo } = pair(TEXT);
     ada.select(IN_BRAVO, IN_BRAVO);
     bo.select(4, 4);
 
-    await vi.waitFor(() => {
-      expect(bo.caretOf(ada)).toBe(IN_BRAVO);
-      expect(ada.caretOf(bo)).toBe(4);
-    });
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(IN_BRAVO);
+    expect(ada.caretOf(bo)).toBe(4);
     expect(
       bo.editor.view.dom.querySelector(".collaboration-carets__label")
         ?.textContent,
     ).toBe("Ada");
     ada.select(IN_BRAVO + 2, IN_BRAVO + 2);
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(IN_BRAVO + 2));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(IN_BRAVO + 2);
   });
 
   it.each([
@@ -151,16 +163,18 @@ describe("a caret on a separately seeded copy", () => {
     ["the start of a later block", TEXT, 14],
     ["the end of a block", TEXT, 12],
     ["the end of the document", TEXT, 40],
-  ])("stands at %s", async (_place, paragraphs, position) => {
+  ])("stands at %s", (_place, paragraphs, position) => {
     const { ada, bo } = pair(paragraphs);
     ada.select(position, position);
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(position));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(position);
   });
 
-  it("shows both ends of a selection", async () => {
+  it("shows both ends of a selection", () => {
     const { ada, bo } = pair(TEXT);
     ada.select(3, IN_BRAVO);
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(IN_BRAVO));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(IN_BRAVO);
     const drawn = drawnIn(bo.editor);
     expect(
       drawn.find().some(({ from, to }) => from === 3 && to === IN_BRAVO),
@@ -183,27 +197,30 @@ describe("a caret on a separately seeded copy", () => {
 
   it.each(["sender", "receiver"] as const)(
     "follows an edit above it that reaches the %s first",
-    async (first) => {
+    (first) => {
       const { ada, bo } = pair(TEXT);
       ada.select(IN_BRAVO, IN_BRAVO);
-      await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(IN_BRAVO));
+      drawCarets();
+      expect(bo.caretOf(ada)).toBe(IN_BRAVO);
       const above = (body: Y.XmlFragment) =>
         body.insert(0, [paragraph("Newer")]);
 
       for (const reached of first === "sender" ? [ada, bo] : [bo, ada])
         reached.receive(above);
 
-      await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(IN_BRAVO + 7));
+      drawCarets();
+      expect(bo.caretOf(ada)).toBe(IN_BRAVO + 7);
       expect(ada.editor.state.selection.head).toBe(IN_BRAVO + 7);
     },
   );
 
-  it("corrects itself when the typed text arrives, without another message", async () => {
+  it("corrects itself when the typed text arrives, without another message", () => {
     const { ada, bo, fromAda } = pair(TEXT);
     ada.select(12, 12);
     ada.editor.view.dispatch(ada.editor.state.tr.insertText(" more"));
     // The text is not there yet: the caret waits at the end of the block.
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(12));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(12);
     const { sent } = fromAda;
 
     bo.receive((body) => {
@@ -214,33 +231,39 @@ describe("a caret on a separately seeded copy", () => {
       text.insert(text.length, " more");
     });
 
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(17));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(17);
     expect(fromAda.sent).toBe(sent);
   });
 
-  it("draws nothing in a block the other computer lacks, until it has it", async () => {
+  it("draws nothing in a block the other computer lacks, until it has it", () => {
     const ada = computer("Ada", [...TEXT, "Delta"]);
     const bo = computer("Bo", TEXT);
     pass(ada, bo);
     ada.select(3, 3);
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(3));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(3);
 
     ada.select(45, 45);
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBeNull());
+    drawCarets();
+    expect(bo.caretOf(ada)).toBeNull();
 
     bo.receive((body) => body.insert(3, [paragraph("Delta")]));
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(45));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(45);
   });
 
-  it("goes when the person closes the document", async () => {
+  it("goes when the person closes the document", () => {
     const { ada, bo } = pair(TEXT);
     ada.select(IN_BRAVO, IN_BRAVO);
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(IN_BRAVO));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(IN_BRAVO);
     ada.editor.destroy();
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBeNull());
+    drawCarets();
+    expect(bo.caretOf(ada)).toBeNull();
   });
 
-  it("draws nothing for a place that is not one, and still draws the others", async () => {
+  it("draws nothing for a place that is not one, and still draws the others", () => {
     const { ada, bo } = pair(TEXT);
     const stranger = computer("Cy", TEXT);
     stranger.select(3, 3);
@@ -254,7 +277,8 @@ describe("a caret on a separately seeded copy", () => {
       REMOTE,
     );
     ada.select(3, 3);
-    await vi.waitFor(() => expect(bo.caretOf(ada)).toBe(3));
+    drawCarets();
+    expect(bo.caretOf(ada)).toBe(3);
     expect(bo.awareness.getStates().get(stranger.awareness.clientID)).toEqual(
       expect.objectContaining({ user: { name: "Cy", color: "#112233" } }),
     );

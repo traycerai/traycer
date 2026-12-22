@@ -1,3 +1,10 @@
+import { BotAttentionBell } from "./bot-attention-bell";
+import {
+  AttentionContext,
+  nextAttention,
+  matchesAttention,
+  type AttentionItem,
+} from "./task-attention";
 import {
   SidebarChatSharingContext,
   useChatSharingValue,
@@ -32,7 +39,10 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
-import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import {
+  READ_NAME_TONE_CLASS,
+  UNREAD_NAME_CLASS,
+} from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { DONE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -237,7 +247,7 @@ const FrontBotContext = createContext<string | null>(null);
 const PendingRestoresContext = createContext<ReadonlySet<string>>(new Set());
 
 /**
- * Each bot with the threads the person started nested under it, and removed
+ * Each bot with the person’s threads and those needing attention, and removed
  * bots while the task's archive view asks for them, under a search box whose
  * results take the list's place while it holds a query.
  */
@@ -333,8 +343,10 @@ function TaskBotsList(
     (state) => state.reportIssueAvailable,
   );
   const pendingRestores = usePendingRestores(epicId);
+  const { chats, filter } = use(AttentionContext);
   const showArchived =
-    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
+    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
+    filter === null;
   const archived = useArchivedTaskBots(showArchived);
   const teammateBots = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
@@ -348,7 +360,8 @@ function TaskBotsList(
   // it: an order that arrives meanwhile is drawn once the drag ends, and a
   // drop is saved against the order shown when it began.
   const dragging = useTaskBotRowDragActive(tabId, epicId);
-  const liveEdit = useTaskBotOrderEdit(epicId);
+  const orderEdit = useTaskBotOrderEdit(epicId);
+  const liveEdit = filter === null ? orderEdit : null;
   const { order, edit } = useHeldWhile(dragging, {
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
@@ -357,11 +370,26 @@ function TaskBotsList(
     useTaskPanelDrawerClose() === null
       ? DESKTOP_THREAD_LEVELS
       : DRAWER_THREAD_LEVELS;
+  const visibleBots = useMemo(() => {
+    if (filter === null) return props.bots;
+    return props.bots.flatMap((bot) => {
+      const threads = bot.threads.filter((thread) =>
+        matchesAttention(chats.get(thread.chat.id), filter),
+      );
+      if (
+        threads.length === 0 &&
+        !matchesAttention(chats.get(bot.chat.id), filter)
+      )
+        return [];
+      return [{ ...bot, threads }];
+    });
+  }, [chats, filter, props.bots]);
   const live = liveBotSection({
+    chats,
     epicId,
     tabId,
     sessionHostId: props.sessionHostId,
-    bots: props.bots,
+    bots: visibleBots,
     viewerId,
     threadFilter,
     showArchived,
@@ -439,7 +467,7 @@ function TaskBotsList(
   const listId = useId();
   const ownBlocks = useMemo(
     () =>
-      threadFilter !== "all" || threadsOfOwnBots.size === 0
+      filter !== null || threadFilter !== "all" || threadsOfOwnBots.size === 0
         ? live.blocks
         : live.blocks.map((block, index) => {
             const botId = props.bots[index].chat.id;
@@ -460,15 +488,55 @@ function TaskBotsList(
                   ],
                 };
           }),
-    [epicId, levels, live, open, props.bots, threadFilter, threadsOfOwnBots],
+    [
+      epicId,
+      filter,
+      levels,
+      live,
+      open,
+      props.bots,
+      threadFilter,
+      threadsOfOwnBots,
+    ],
   );
   const bots = useMemo(
-    () => botRowsInOrder(ownBlocks, teammateBlocks, order, listId),
-    [listId, order, ownBlocks, teammateBlocks],
+    () =>
+      botRowsInOrder(
+        ownBlocks,
+        filter === null ? teammateBlocks : [],
+        order,
+        listId,
+      ),
+    [filter, listId, order, ownBlocks, teammateBlocks],
   );
+  const hidden = useMemo(() => {
+    if (chats.size === 0) return [];
+    const listed = new Set(bots.rows.map((row) => row.nodeId));
+    if (filter === null) {
+      for (const bot of archived) listed.add(bot.chat.id);
+      for (const chat of removed.focusChats.values()) listed.add(chat.id);
+      for (const chat of live.focusChats.values()) listed.add(chat.id);
+    }
+    return Array.from(chats.values()).filter(
+      (item) =>
+        (filter === null || matchesAttention(item, filter)) &&
+        !listed.has(item.id),
+    );
+  }, [archived, bots.rows, chats, filter, live, removed]);
   const rows = useMemo(
-    () => [...(empty ? [EMPTY_BOTS_ROW] : []), ...bots.rows, ...removed.rows],
-    [bots, empty, removed],
+    () =>
+      filter === null
+        ? [...(empty ? [EMPTY_BOTS_ROW] : []), ...bots.rows, ...removed.rows]
+        : [
+            ...bots.rows,
+            ...hidden.map((item): PanelVirtualRow => ({
+              key: `attention:${item.id}`,
+              nodeId: item.id,
+              estimate: 34,
+              content: <HiddenChatLink item={item} count={1} onOpen={null} />,
+            })),
+          ],
+    [bots, empty, removed, hidden, filter],
   );
   const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   // A bot being moved to another computer, or set aside, is not moved here.
@@ -532,6 +600,9 @@ function TaskBotsList(
           />
         </RowPressMenuContext>
       </BotOrderListContext>
+      {filter === null && hidden.length > 0 && (
+        <HiddenChatAttention hidden={hidden} />
+      )}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>
@@ -576,6 +647,55 @@ function teammateThreadPanelRows(input: {
       ),
     };
   });
+}
+
+function HiddenChatAttention({ hidden }: { hidden: readonly AttentionItem[] }) {
+  const [last, setLast] = useState<AttentionItem | null>(null);
+  const next = nextAttention(hidden, last, 1);
+  return next ? (
+    <HiddenChatLink item={next} count={hidden.length} onOpen={setLast} />
+  ) : null;
+}
+function HiddenChatLink({
+  item,
+  count,
+  onOpen,
+}: {
+  item: AttentionItem;
+  count: number;
+  onOpen: ((item: AttentionItem) => void) | null;
+}) {
+  const { open } = use(AttentionContext);
+  const chat = useEpicStore((state) =>
+    Object.hasOwn(state.chats.byId, item.id) ? state.chats.byId[item.id] : null,
+  );
+  const parentId = chat?.threadOf ?? chat?.parentId;
+  const parentTitle = useEpicStore((state) =>
+    parentId && Object.hasOwn(state.chats.byId, parentId)
+      ? state.chats.byId[parentId].title
+      : null,
+  );
+  if (!chat) return null;
+  let source = "Other chat";
+  if (chat.archivedAt !== null) source = "Archived";
+  else if (chat.chatKind === "agent") source = "Worker";
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      className="w-full"
+      onClick={() => {
+        onOpen?.(item);
+        open(item);
+      }}
+    >
+      <span className="truncate">
+        {source} · {chat.title || "Untitled"}
+        {parentTitle ? ` in ${parentTitle}` : ""}
+      </span>
+      <span>Open{count > 1 ? ` (${String(count)})` : ""}</span>
+    </Button>
+  );
 }
 
 /**
@@ -792,9 +912,9 @@ function pushArchivedThreads(
 }
 
 /**
- * The task's bots, each with its threads under it: those the person started
- * under My threads, every one under All threads. Every bot is listed either
- * way, since its row is where a thread is started. A thread is drawn under the
+ * My threads keeps the person’s own threads and those needing attention.
+ * A status filter limits the input to matching chats and their parent bots.
+ * A thread is drawn under the
  * thread it was started from while that one is listed too
  * (`threadDisplayRows`), indented at most `levels - 1` levels.
  */
@@ -802,6 +922,7 @@ function liveBotSection(
   input: RowPlace & {
     readonly bots: ReadonlyArray<TaskBotSummary>;
     readonly viewerId: string | null;
+    readonly chats: ReadonlyMap<string, unknown>;
     readonly threadFilter: TaskThreadFilter;
     readonly showArchived: boolean;
     readonly levels: number;
@@ -816,6 +937,7 @@ function liveBotSection(
       input.tabId,
       input.sessionHostId,
       viewerId,
+      input.chats,
       threadFilter,
       showArchived,
       levels,
@@ -829,7 +951,11 @@ function liveBotSection(
         const threads = newestStartedFirst(
           threadFilter === "all"
             ? bot.threads
-            : bot.threads.filter((thread) => inMyThreads(thread, viewerId)),
+            : bot.threads.filter(
+                (thread) =>
+                  inMyThreads(thread, viewerId) ||
+                  input.chats.has(thread.chat.id),
+              ),
         );
         const shown = threads.map((thread) =>
           taskChatIdentity(thread.chat, input.sessionHostId),
@@ -1061,6 +1187,7 @@ function TaskBotsHeading(props: {
       count={props.count + teammates.length}
       add={
         <>
+          <BotAttentionBell />
           <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
           {addBot === null ? null : (
             <PanelIconButton
@@ -1410,6 +1537,13 @@ function TaskBotRow(props: {
   readonly startsThreads: boolean;
   readonly revealed: boolean;
 }): ReactNode {
+  const preview = useFilteredPreview(props.bot.chat.id);
+  const nameTone = props.unread
+    ? UNREAD_NAME_CLASS
+    : cn(
+        READ_NAME_TONE_CLASS,
+        "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
+      );
   const { epicId, bot, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
@@ -1493,6 +1627,12 @@ function TaskBotRow(props: {
             isDragging && "opacity-60",
           )}
         >
+          {props.unread ? (
+            <span
+              aria-hidden
+              className="absolute start-0 inset-y-1 w-0.5 rounded-full bg-info"
+            />
+          ) : null}
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
@@ -1511,7 +1651,7 @@ function TaskBotRow(props: {
                 <span
                   className={cn(
                     "min-w-0 truncate text-ui-sm text-foreground",
-                    props.unread && UNREAD_NAME_CLASS,
+                    nameTone,
                   )}
                 >
                   {title}
@@ -1527,16 +1667,17 @@ function TaskBotRow(props: {
                     data-slot="task-panel-bot-open"
                     className={cn(
                       "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-                      props.unread && UNREAD_NAME_CLASS,
+                      nameTone,
                       cursorClass,
                     )}
                     onClick={() => {
-                      openBotTab(
-                        epicId,
-                        bot.chat,
-                        props.sessionHostId,
-                        mobileTarget,
-                      );
+                      if (!preview())
+                        openBotTab(
+                          epicId,
+                          bot.chat,
+                          props.sessionHostId,
+                          mobileTarget,
+                        );
                     }}
                   >
                     {title}
@@ -1546,7 +1687,12 @@ function TaskBotRow(props: {
               )}
               <PrivateChatMark chatId={bot.chat.id} rowKind="bot" />
             </div>
-            <TaskBotRowLine epicId={epicId} bot={bot} powers={powers} />
+            <TaskBotRowLine
+              unread={props.unread}
+              epicId={epicId}
+              bot={bot}
+              powers={powers}
+            />
           </div>
           <BotRowControl
             target={menuTarget}
@@ -1743,6 +1889,7 @@ function TaskThreadRow(props: {
 }): ReactNode {
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
+  const preview = useFilteredPreview(thread.chat.id);
   const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread.chat, props.sessionHostId),
@@ -1835,7 +1982,8 @@ function TaskThreadRow(props: {
           isDragging && "opacity-60",
         )}
         onClick={() => {
-          openThread(props.epicId, thread.chat.id, mobileTarget);
+          if (!preview())
+            openThread(props.epicId, thread.chat.id, mobileTarget);
         }}
       >
         <ThreadMark className="size-3.5" />
@@ -2187,6 +2335,7 @@ function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
  * so a press anywhere on it opens the bot as the row does.
  */
 function TaskBotRowLine(props: {
+  readonly unread: boolean;
   readonly bot: TaskBotSummary;
   readonly epicId: string;
   readonly powers: ChatPowers;
@@ -2194,7 +2343,7 @@ function TaskBotRowLine(props: {
   const { bot, powers } = props;
   const state = useBotRowState(props.epicId, bot);
   const now = useSampledNow();
-  const byChatId = useThreadReadStore((store) => store.byChatId);
+
   if (
     powers !== "full" &&
     !(powers === "unknown" && bot.opening === true) &&
@@ -2204,7 +2353,7 @@ function TaskBotRowLine(props: {
   return (
     <BotStateMarks
       state={state}
-      activity={botActivityParts(state, bot.chat, { byChatId }, now)}
+      activity={botActivityParts(state, bot.chat, props.unread, now)}
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.
@@ -2267,4 +2416,14 @@ function ChatPowersLine(props: {
       <span className="truncate">{CHAT_POWERS_ROW_LINE[props.powers]}</span>
     </span>
   );
+}
+
+function useFilteredPreview(chatId: string) {
+  const { chats, filter, open } = use(AttentionContext);
+  return () => {
+    const item = chats.get(chatId);
+    if (!item || !matchesAttention(item, filter)) return false;
+    open(item);
+    return true;
+  };
 }

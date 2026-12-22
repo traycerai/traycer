@@ -6,7 +6,7 @@ import type { MergedNotificationSource } from "@/stores/notifications/merged-not
 
 /**
  * Attention's classes, in order: prompts that block, failures, then a task
- * another person shared with them. An invitation is attention-grade without
+ * another person shared with them or a team asks them to take. An invitation is attention-grade without
  * an agent waiting behind it, which is why it is not `blocking`: the
  * surfaces that say "an agent is waiting" read that tier alone.
  */
@@ -27,7 +27,8 @@ export type NotificationLifecycleClassification =
  * The single lifecycle classifier: every feed row belongs to Attention or
  * Recent, never both. Attention membership is unread host prompts,
  * unread host failures, unread app-local failures and unread bot answers, as
- * the hosts’ summaries count them, and unread invitations to a task.
+ * the hosts’ summaries count them, unread invitations to a task and requests to
+ * take a team's task (`task.move.requested`).
  * Other collaboration rows stay in Recent.
  */
 export function classifyNotificationLifecycle(
@@ -37,7 +38,11 @@ export function classifyNotificationLifecycle(
     if (row.readAt !== null) return { section: "recent" };
     return {
       section: "attention",
-      tier: row.hostKind === "collab.invited" ? "invitation" : "blocking",
+      tier:
+        row.hostKind === "collab.invited" ||
+        row.hostKind === "task.move.requested"
+          ? "invitation"
+          : "blocking",
     };
   }
   if (row.severity === "failure") {

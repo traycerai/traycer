@@ -219,50 +219,50 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
           collapse to toggle (L-157), so it is a plain row rather than a button
           announcing an action it cannot perform. A stacked section's title
           toggles the collapse its chevron owns. */}
-      {collapsible ? (
-        <button
-          type="button"
-          {...listeners}
-          aria-expanded={!collapsed}
-          // Named by its CONTENTS, which is the panel's own title: the chevron
-          // beside it already carries "Collapse <panel>", and two controls
-          // reading out the same name is one more thing for a screen reader to
-          // disambiguate than the row actually has.
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
-          onClick={(event) => {
-            event.stopPropagation();
-            toggleCollapsed(props.panel.id);
-          }}
-        >
-          <LeftPanelSectionTitle
-            icon={Icon}
-            title={props.panel.title}
-            epicId={props.epicId}
-            tabId={props.tabId}
-            Count={Count}
-            Subtitle={collapsed ? null : Subtitle}
-          />
-        </button>
-      ) : (
-        <div
-          {...listeners}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left active:cursor-grabbing"
-        >
-          <LeftPanelSectionTitle
-            icon={Icon}
-            title={props.panel.title}
-            epicId={props.epicId}
-            tabId={props.tabId}
-            Count={Count}
-            Subtitle={Subtitle}
-          />
-        </div>
-      )}
-      {Add === null ? null : (
-        <PanelSectionFoldedContext value={collapsed}>
+      <PanelSectionFoldedContext value={collapsed}>
+        {collapsible ? (
+          <button
+            type="button"
+            {...listeners}
+            aria-expanded={!collapsed}
+            // Named by its CONTENTS, which is the panel's own title: the chevron
+            // beside it already carries "Collapse <panel>", and two controls
+            // reading out the same name is one more thing for a screen reader to
+            // disambiguate than the row actually has.
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleCollapsed(props.panel.id);
+            }}
+          >
+            <LeftPanelSectionTitle
+              icon={Icon}
+              title={props.panel.title}
+              epicId={props.epicId}
+              tabId={props.tabId}
+              Count={Count}
+              Subtitle={collapsed ? null : Subtitle}
+            />
+          </button>
+        ) : (
+          <div
+            {...listeners}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left active:cursor-grabbing"
+          >
+            <LeftPanelSectionTitle
+              icon={Icon}
+              title={props.panel.title}
+              epicId={props.epicId}
+              tabId={props.tabId}
+              Count={Count}
+              Subtitle={Subtitle}
+            />
+          </div>
+        )}
+        {Add === null ? null : (
           <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
-        </PanelSectionFoldedContext>
-      )}
+        )}
+      </PanelSectionFoldedContext>
       {Actions === null ? null : (
         <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />
       )}

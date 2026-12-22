@@ -2366,11 +2366,13 @@ export default tseslint.config(
     },
   },
   {
-    // Two more raw-primitive consumers, restated here minus `overlayPortal`
-    // rather than folded into the block above so neither file inherits the
-    // shadcn-only rule turn-offs by accident.
+    // More raw-primitive consumers, restated here minus `overlayPortal`
+    // rather than folded into the block above so no file inherits the
+    // shadcn-only rule turn-offs by accident. The two task-surface modals
+    // (schema migration, task move) cover the task only, not the window.
     files: [
       "src/components/epic-canvas/dialogs/epic-migration-modal.tsx",
+      "src/components/task-move/task-move-moving.tsx",
       "src/components/command-palette/palette-item-row.tsx",
     ],
     rules: {
@@ -3152,11 +3154,16 @@ export default tseslint.config(
     // Inlining these helpers at 34 call sites to satisfy it would be a worse
     // codebase, so the rule is off where the helper is used and stays on
     // everywhere else in those files' directories.
+    // `browser-touch-selection.tsx` and `browser-touch-menu.tsx` place the
+    // touch UI in `containBox`'s painted frame, at percentages of the host's
+    // frame coordinates (`browser-touch-placement.ts`).
     // `simulator-surface.tsx` reads `deviceMediaStyle(frame, rotation)` and
     // `deviceFrameStyle(frame)` (`lib/simulator-view/simulator-input-encoding`),
     // a measured box plus the rotation that turns a sideways device's
     // portrait framebuffer - width, height, left, top and transform only.
     files: [
+      "src/components/browser-tile/browser-touch-menu.tsx",
+      "src/components/browser-tile/browser-touch-selection.tsx",
       "src/components/browser-tile/browser-viewport-frame.tsx",
       "src/components/chat/chat-progress-icon.tsx",
       "src/components/chat/context-usage-chip.tsx",

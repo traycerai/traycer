@@ -275,3 +275,12 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^protocol/src/environment/__tests__/connector-returns\.test\.ts$''']
 regexes = ['''^7c9e6679-7425-40de-944b-e07fc1f90ae7$''']
+
+[[rules.allowlists]]
+description = "Made-up install UUID in the computer Connectors suite: `installKey` `660e8400-e29b-41d4-a716-446655440023` is one of a run of fixture ids (…0021, …0023, …0024) that count up from the RFC 4122 example UUID. It names no real installation; the generic-api-key rule fires on the constant name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`connectors/not-connected-word`, #7068), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/settings/hosts/tabs/__tests__/host-extension-segments\.test\.tsx$''',
+]
+regexes = ['''^660e8400-e29b-41d4-a716-446655440023$''']

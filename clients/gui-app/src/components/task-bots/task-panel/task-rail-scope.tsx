@@ -11,6 +11,7 @@ import {
   railPanelForTaskPanelView,
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
+import { TaskAttentionScope } from "./task-attention-scope";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import { useAddFolderAction } from "./use-add-folder-action";
 import {
@@ -46,11 +47,13 @@ export function TaskRailScope(props: {
   const chats = useOpenTaskChatRows();
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <TaskPanelCanvasScreenProvider>
-        <TaskRailBotsScope epicId={props.epicId} tabId={props.tabId}>
-          {props.children}
-        </TaskRailBotsScope>
-      </TaskPanelCanvasScreenProvider>
+      <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
+        <TaskPanelCanvasScreenProvider>
+          <TaskRailBotsScope epicId={props.epicId} tabId={props.tabId}>
+            {props.children}
+          </TaskRailBotsScope>
+        </TaskPanelCanvasScreenProvider>
+      </TaskAttentionScope>
     </TaskChatIndicatorScope>
   );
 }

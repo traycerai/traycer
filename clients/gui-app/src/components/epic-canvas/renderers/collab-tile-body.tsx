@@ -1,4 +1,5 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { useStore } from "zustand";
@@ -634,7 +635,34 @@ function useOwnedDraftForBody(args: {
   };
 }
 
+/**
+ * The body's permissions; a moving task's body is read-only and takes no
+ * new comment, while the server's refusal stays the real guard.
+ */
 function useArtifactBodyPermissions(
+  artifactId: string,
+  artifactKind: EpicNodeRef["type"],
+  commentsSupported: boolean,
+  bodyHandle: OpenEpicStoreHandle,
+) {
+  const permissions = useHeldArtifactBodyPermissions(
+    artifactId,
+    artifactKind,
+    commentsSupported,
+    bodyHandle,
+  );
+  const taskMoving = useTaskMoveFreeze(useOpenEpicHandle().epicId) !== null;
+  return taskMoving
+    ? {
+        ...permissions,
+        editable: false,
+        serverEditable: false,
+        canDraftComment: false,
+      }
+    : permissions;
+}
+
+function useHeldArtifactBodyPermissions(
   artifactId: string,
   artifactKind: EpicNodeRef["type"],
   commentsSupported: boolean,

@@ -1,4 +1,5 @@
 import { useConnectorReturn } from "./use-connector-return";
+import { selectConnectorReturn } from "./connector-return-broker";
 import { ConnectorReturnControls } from "./connector-return-controls";
 import { useState, type ReactNode } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -84,18 +85,28 @@ export function ConnectorCatalogueRow(
     readonly environmentId: string | null;
     readonly name: string;
     readonly catalogueId: string;
+    readonly serverId: string | null;
+    readonly canEdit: boolean;
     readonly connected: boolean;
     readonly subtitle?: string | null;
     readonly actions: ReactNode;
   },
 ): ReactNode {
-  const attempt = useConnectorReturn(
+  const byService = useConnectorReturn(
     props.environmentId,
     props.catalogueId,
     null,
   );
+  const byServer = useConnectorReturn(
+    props.environmentId,
+    null,
+    props.serverId,
+  );
+  const attempt = selectConnectorReturn(byService, byServer);
   const connection =
-    attempt?.state.kind === "failed" && props.connected ? null : attempt;
+    !props.canEdit || (attempt?.state.kind === "failed" && props.connected)
+      ? null
+      : attempt;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border/60 p-3">
       <span className="flex min-w-0 grow items-center gap-3">

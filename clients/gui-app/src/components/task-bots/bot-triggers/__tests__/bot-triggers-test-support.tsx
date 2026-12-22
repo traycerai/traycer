@@ -898,7 +898,7 @@ export function namedInput(name: string): HTMLInputElement {
 }
 
 export function branchInput(): HTMLInputElement {
-  return namedInput("branch");
+  return namedInput("Branch");
 }
 
 export function nth(list: readonly HTMLElement[], index: number): HTMLElement {

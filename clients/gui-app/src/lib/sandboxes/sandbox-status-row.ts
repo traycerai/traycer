@@ -82,7 +82,7 @@ const STATE_LOOK: Record<
 };
 
 /** The pill of a destroyed sandbox. */
-const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
+export const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
   word: sandboxRowStateWord({ state: "destroyed", updating: false }),
   ...STATE_LOOK.destroyed,
 };
@@ -147,6 +147,13 @@ export function sandboxStatePill(
     : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
 }
 
+/** The pill beside the state of a sandbox that is out of credits. */
+export const SANDBOX_FROZEN_PILL: SandboxStatusPill = {
+  word: HOST_FROZEN_WORD,
+  tone: "warning",
+  dot: "solid",
+};
+
 /**
  * The state's pill, and `Out of credits` beside it on a frozen sandbox:
  * frozen is a condition shown next to the state, never a state of its own.
@@ -158,9 +165,7 @@ export function sandboxStatusPills(
   >,
 ): readonly SandboxStatusPill[] {
   const state = sandboxStatePill(summary);
-  return summary.frozen
-    ? [state, { word: HOST_FROZEN_WORD, tone: "warning", dot: "solid" }]
-    : [state];
+  return summary.frozen ? [state, SANDBOX_FROZEN_PILL] : [state];
 }
 
 /**

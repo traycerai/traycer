@@ -1,0 +1,137 @@
+---
+title: "Move a Task"
+description: "Give a Task to a team, or from a team to one of its members: the new owner pays for it and its bots carry on on their computer."
+keywords: ['move', 'move a task', 'move to team', 'transfer', 'transfer ownership', 'change owner', 'take over', 'teams', 'personal', 'setup']
+---
+
+Moving a Task changes who owns it. The Task keeps its bots, their conversation history, its artifacts, and its comments. Local folders stay untouched on the original computer—moving never packages code or wakes a suspended or stopped sandbox.
+
+Moving is not the same as [sharing](/panels/sharing). Sharing a Task with a team lets the team work in it while you keep owning it. Moving it makes the team the owner:
+
+- The team pays for the Task from the moment the move completes.
+- Everyone in the team can read moved chats.
+- People outside the team—such as people you invited directly or other teams—lose access when the move completes, and any share link stops working. The review lists who loses access before you move.
+- A move cannot be undone. Only an Admin of the team can move the Task out again.
+
+## Who Can Move What
+
+| Move | Who can start it |
+| --- | --- |
+| Your Task to a team | You, if you own the Task and have an Admin or Editor seat in the team. |
+| A team's Task to another team | An Admin of the team that owns it, with an Admin or Editor seat in the other team. |
+| A team's Task to one of its members | An Admin of the team that owns it. The member has to accept. See [Move a Task Out of a Team](#move-a-task-out-of-a-team). |
+
+A move is refused while:
+
+- A co-owner of the Task is not in the team. Add them to the team or remove them as owner first.
+- The team has no paid plan. See [Pricing](/account/pricing).
+- The Task isn't in Traycer cloud yet. Open it once, then move it.
+- The Task has more than 1,000 chats. A Task this large can't be moved yet.
+
+## Start a Move
+
+Start from any of these:
+
+- **Sharing panel.** Under **Teams**, click **Move here** on the team's row. See [Sharing](/panels/sharing#teams).
+- **Task menu.** On the home page, right-click the Task under **Current tasks** or in **History** (on a phone, tap its **⋯** in History), choose **Move to…**, then the team.
+- **A Task that runs on a team's computers.** If you own a Task that already runs on a team's computers, its team row in the Sharing panel reads "You still own this task." Click **Make it _team_'s task**.
+
+Traycer checks the Task and opens the review.
+
+## The Review
+
+Everything you need to decide fits on one review screen before anything changes:
+
+- **Computer**: pick which computer or sandbox in the destination receives the moved bots. You can choose an offline computer or a suspended or stopped sandbox freely—moving does not wake it. Bots arrive on a computer when it is next online and wake a sandbox only when you send a message.
+- **Access**: who loses access, whether a share link will stop working, who can read moved chats, and who can move the Task out later.
+- **Local Git**: shown when a moving bot's local folder has uncommitted files or unpushed commits, or when a source computer could not be checked. Local folders never travel with a move; commit and push first if you want that code available elsewhere, then click **Check again**, or move anyway.
+- **Bots**: how many bots and worker chats move. If a Personal bot is on an offline computer, choose **Move last synced copy** or **Leave with me** (kept private on that computer). When moving out of a team, bots on offline computers move from their last synced copy automatically.
+- **Private**: your private bots stay with you unless you click **Share some** and tick the ones you want to move. A private sub-bot under a shared bot moves with its parent and becomes visible to the destination team; the review warns you before you move. Other people's private bots stay with them.
+- **Setup**: a read-only check comparing the secrets, MCP connectors, and external channel or trigger bindings your moving bots use against the destination environment. Click **Details** to inspect each item without leaving the review.
+
+### Integrations & Secrets Check
+
+The **Integrations & secrets** view is read-only so cancelling a move never leaves unexpected changes behind:
+
+- **Secrets** are matched by name only—values are never copied between environments. On a sandbox target, missing secrets can be added in the destination's **Settings › Secrets** after moving. On a physical computer target, verify credentials directly on that computer.
+- **MCP connectors** show which tools are already connected in the destination and which to connect after moving.
+- **External triggers and channels**:
+  - A **Slack** channel binding can stay active if the destination already connects the same Slack workspace and channel. When connecting Slack beforehand would prevent a pause and you can edit the destination's settings, **Open Connectors ↗** takes you straight to the destination's Connectors page and returns you to the review with your choices kept.
+  - Triggers for other services (such as Linear or Jira) pause when a Task changes owner and can be recreated in **Bot Settings** after the move.
+
+### When a Move Can't Start
+
+The review tells you what to fix before moving:
+
+- **A bot's history is too large to move.** Delete it or make it private, then move.
+- **The destination has no computers or sandboxes yet.** Add a computer or sandbox to the destination environment, then move.
+- **A bot has never been synced.** Turn its computer on, or leave it with you.
+- **A bot hasn't finished syncing from its computer.** Keep that computer on, then try again.
+- **The destination already has one of these bots.** The move can't start.
+- **A bot already runs on the computer you picked.** Pick another computer.
+- **The Task already has a move or a request in progress.** Cancel it first, or wait for it to end.
+
+## While the Task Moves
+
+The Task is read-only until the move is done. You can keep working in your other Tasks.
+
+- A bot that is mid-turn finishes its turn first, or you can click **Stop now** to stop it.
+- Click **Hide** to work elsewhere in the app. A slim bar above the Task's tabs shows progress; click **Show** to bring the dialog back.
+- Until ownership changes, **Cancel move** puts everything back as it was. Once the dialog reads **Finishing the move**, it can no longer be cancelled.
+
+## After the Move
+
+When the move finishes, Traycer swaps your open tabs to the destination computer and shows a **Moved to _destination_** confirmation.
+
+- **Local folders**: moved bots start without local folders on the destination computer. Pick a folder or repository from the bot's header when you are ready.
+- **Post-move setup strip**: if moving bots still need destination secrets, MCP connectors, or paused triggers re-enabled, a dismissible strip appears at the top of the Task—even if you hid the move or reopen the Task later. Click **Review setup** to jump directly to:
+  - **Open Secrets ↗** for missing sandbox secrets (or ask a team Admin or Editor if you have a Viewer seat).
+  - **Open bot** to verify local environment credentials on a physical computer.
+  - **Open Connectors ↗** for missing MCP tool connections.
+  - **Open bot settings** to reconnect or recreate paused triggers and channels.
+- Items clear automatically from the strip as you configure them, or you can dismiss the strip at any time.
+
+## Move a Task Out of a Team
+
+An Admin of the team that owns a Task can give it to one of the team's members, or to themselves.
+
+<Steps>
+  <Step title="Send a request">
+    Open the Task's menu, choose **Move to…**, then **A person…**. Pick the member and click **Send request**. Requesting yourself opens your Personal review right away.
+  </Step>
+  <Step title="The member reviews and decides">
+    The member receives a notification and sees a bar at the top of the Task while the request is open. The Task stays editable until accepted, and the request expires after 7 days.
+  </Step>
+  <Step title="Accept or decline">
+    Opening the request shows one **Take over** screen where the member can **Decline** immediately, or pick their Personal computer, review any setup items, and click **Accept and move**.
+  </Step>
+</Steps>
+
+While the request waits, an Admin of the team can click **Cancel request** before asking someone else. When the move completes, the member owns the Task and pays for it, and the team loses access.
+
+## What Does Not Move
+
+- **Local folders and uncommitted Git changes.** Folders stay on the original computer.
+- **Environment secrets, OAuth grants, and connector credentials.** Re-add or connect them in the destination's Settings.
+- **The provider's own session.** A bot starts a new session with its provider on its next message.
+- **File-edit undo history.** Turns made before the move can't be undone after it. See [Undo a turn](/panels/agents/undo-a-turn).
+- **A bot whose history is too large to move.** A shared one blocks the move; a private one can't be ticked.
+
+## If Something Goes Wrong
+
+<AccordionGroup>
+  <Accordion title="A bot has not arrived yet">
+    The move is done, but the bot is still catching up on the destination computer. Turn that computer on and keep Traycer open, or send a message if the destination is a suspended sandbox.
+  </Accordion>
+
+  <Accordion title="The move cancelled itself">
+    A move that makes no progress for 24 hours stops and puts everything back as it was. Start the move again when the computers involved are available.
+  </Accordion>
+</AccordionGroup>
+
+## Related
+
+- [Sharing](/panels/sharing)
+- [Teams](/account/teams)
+- [Hosts](/concepts/hosts)
+- [Sync and offline](/concepts/sync-and-offline)

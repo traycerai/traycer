@@ -1,5 +1,6 @@
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { TaskMoveLayer } from "@/components/task-move/task-move-moving";
 import { EpicPlainTerminalCreateOwner } from "@/components/epic-canvas/epic-plain-terminal-create-owner";
 import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/epic-plain-terminal-tombstone-reconciler";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
@@ -38,6 +39,7 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
       />
       <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
       <EpicPlainTerminalCreateOwner epicId={props.epicId} />
+      <TaskMoveLayer epicId={props.epicId} active={props.active} />
       <EpicSessionGate fallback={null}>
         <EpicRouteSessionEffects {...props} />
       </EpicSessionGate>

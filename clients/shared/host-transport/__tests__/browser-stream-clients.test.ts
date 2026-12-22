@@ -10,6 +10,7 @@ import {
   identityFromAuthenticatedUser,
 } from "@traycer/protocol/auth/request-context";
 import type {
+  BrowserScreencastClientFrame,
   BrowserScreencastServerFrame,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
@@ -453,6 +454,45 @@ describe("BrowserScreencastStreamClient", () => {
     },
   );
 
+  it("reports channel touch only from screencast 2.9, and not before a version is negotiated", () => {
+    const makeStream = () => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      return { socket: sockets[0], stream };
+    };
+
+    const pending = makeStream();
+    pending.socket.fireOpen();
+    expect(pending.stream.servesChannelTouch()).toBe(false);
+    pending.stream.close();
+
+    for (const [minor, serves] of [
+      [8, false],
+      [9, true],
+    ] as const) {
+      const { socket, stream } = makeStream();
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      expect(stream.servesChannelTouch()).toBe(serves);
+      stream.close();
+    }
+  });
+
   it("projects resumeField only after screencast 2.6 negotiation", () => {
     const arm = {
       kind: "arm",
@@ -756,6 +796,85 @@ describe("BrowserScreencastStreamClient", () => {
     expect(received).toEqual(delivered);
     stream.close();
   });
+
+  it.each([7, 8])(
+    "at screencast 2.%s, carries touch selection, menu and clipboard frames only from 2.8",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const received: BrowserScreencastServerFrame[] = [];
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: (frame) => {
+            received.push(frame);
+          },
+          onConnectionStatus: () => undefined,
+        },
+      });
+      const socket = sockets[0];
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      const beforeInput = socket.textSent.length;
+      const selection = {
+        kind: "touchSelection",
+        hasBinaryPayload: false,
+        viewportEpoch: 4,
+        documentRevision: 1,
+        selection: {
+          start: { x: 10, y: 20, width: 2, height: 16 },
+          end: { x: 90, y: 20, width: 2, height: 16 },
+          editable: false,
+        },
+      } as const satisfies BrowserScreencastServerFrame;
+      const clipboard = {
+        kind: "clipboardText",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 1,
+        text: "copied",
+      } as const satisfies BrowserScreencastServerFrame;
+      const handle = {
+        kind: "touchSelectionHandle",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 2,
+        which: "start",
+        phase: "move",
+        castSequence: null,
+        viewportEpoch: 4,
+        normalizedX: 0.1,
+        normalizedY: 0.3,
+      } as const satisfies BrowserScreencastClientFrame;
+      const paste = {
+        kind: "touchMenuAction",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 3,
+        action: "paste",
+        text: "pasted",
+      } as const;
+
+      socket.fireText(selection);
+      socket.fireText(clipboard);
+      stream.sendClientFrame(handle);
+      stream.sendClientFrame(paste);
+
+      expect(received).toEqual(minor === 8 ? [selection, clipboard] : []);
+      expect(socket.textSent.slice(beforeInput).map(parseSent)).toEqual(
+        minor === 8 ? [handle, paste] : [],
+      );
+      stream.close();
+    },
+  );
 });
 
 describe("browser.sessions / browser.screencast with independent scope", () => {

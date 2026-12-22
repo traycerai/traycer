@@ -748,6 +748,10 @@ export function useConnectorServices(
     authzEpoch,
     authorized,
   });
+  const refetchQuery = result.refetch;
+  const refetch = useCallback(async () => {
+    await refetchQuery();
+  }, [refetchQuery]);
   return {
     viewKey: JSON.stringify([
       environmentId,
@@ -766,8 +770,6 @@ export function useConnectorServices(
     accessRefused,
     isViewAllowed,
     fetchStatus: result.fetchStatus,
-    refetch: async () => {
-      await result.refetch();
-    },
+    refetch,
   };
 }

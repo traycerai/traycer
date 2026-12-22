@@ -6,26 +6,12 @@ import {
 import type {
   SandboxStatusPill,
   SandboxStatusTimer,
-  SandboxStatusTone,
 } from "@/lib/sandboxes/sandbox-status-row";
+import {
+  SANDBOX_DOT_TONE,
+  SANDBOX_WORD_TONE,
+} from "@/components/sandboxes/sandbox-tone";
 import { cn } from "@/lib/utils";
-
-const DOT_TONE: Record<SandboxStatusTone, string> = {
-  success: "text-success-foreground",
-  info: "text-info-foreground",
-  warning: "text-warning-foreground",
-  destructive: "text-destructive",
-  muted: "text-muted-foreground",
-};
-
-/** The states that need the person; every other one reads as plain text. */
-const WORD_TONE: Record<SandboxStatusTone, string | null> = {
-  success: null,
-  info: null,
-  muted: null,
-  warning: "text-warning-foreground",
-  destructive: "text-destructive",
-};
 
 /**
  * One sandbox as a tile of the chat's sandbox card: its name, the worker on
@@ -37,7 +23,7 @@ export function SandboxTile(props: {
   /** The state, and any condition beside it; empty where the state is not known. */
   readonly pills: readonly SandboxStatusPill[];
   readonly timer: SandboxStatusTimer | null;
-  /** The worker on the sandbox, or what stands in its line. */
+  /** The worker on the sandbox; its line goes when it draws nothing. */
   readonly worker: ReactNode;
   /** The size, where the card's tiles do not share one. */
   readonly shape: string | null;
@@ -68,16 +54,21 @@ export function SandboxTile(props: {
           onClick={props.onSelect}
         />
       )}
-      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2">
+      <div className="flex min-w-0 flex-wrap items-start gap-x-2">
         {state === undefined ? null : (
-          <span className={cn("flex shrink-0", DOT_TONE[state.tone])}>
+          <span
+            className={cn(
+              "flex h-6 shrink-0 items-center",
+              SANDBOX_DOT_TONE[state.tone],
+            )}
+          >
             <SandboxStateDot dot={state.dot} />
           </span>
         )}
         <span
           data-testid="sandbox-status-row-name"
           className={cn(
-            "min-w-0 flex-1 basis-24 text-ui-sm wrap-anywhere",
+            "min-w-0 flex-1 basis-24 py-0.5 text-ui-sm wrap-anywhere",
             quiet
               ? "font-medium text-muted-foreground"
               : "font-semibold text-foreground",
@@ -91,17 +82,17 @@ export function SandboxTile(props: {
           </div>
         )}
       </div>
-      <div className="flex min-h-5 min-w-0 items-center text-ui-sm">
+      <div className="flex min-h-5 min-w-0 items-center text-ui-sm empty:hidden">
         {props.worker}
       </div>
-      <div className="flex min-h-4 min-w-0 items-baseline justify-between gap-2 pr-1 text-ui-xs text-muted-foreground">
+      <div className="mt-auto flex min-h-4 min-w-0 items-baseline justify-between gap-2 pr-1 text-ui-xs text-muted-foreground">
         <span className="min-w-0">
           {pills.map((pill, index) => (
             <Fragment key={pill.word}>
               {index === 0 ? null : " · "}
               <span
                 data-testid="sandbox-status-row-state"
-                className={cn(WORD_TONE[pill.tone])}
+                className={cn(SANDBOX_WORD_TONE[pill.tone])}
               >
                 {pill.word}
               </span>
