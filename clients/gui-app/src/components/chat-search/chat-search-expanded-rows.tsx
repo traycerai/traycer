@@ -164,14 +164,27 @@ export function ChatSearchExpandedRows(
 function usePagedRows(
   request: Omit<Parameters<typeof useChatSearchMessageRows>[0], "cursors">,
 ) {
-  const [cursors, setCursors] = useState<ReadonlyArray<string>>([]);
+  // A cursor belongs to the request it came back for, and a row can stay open
+  // while the query around it changes.
+  const { base, chatId, epicId } = request;
+  const key = JSON.stringify([base, epicId, chatId]);
+  const [paging, setPaging] = useState<{
+    readonly key: string;
+    readonly cursors: ReadonlyArray<string>;
+  }>({ key, cursors: [] });
+  const cursors = paging.key === key ? paging.cursors : [];
   const status = useChatSearchMessageRows({ ...request, cursors });
   // React's "adjust state during render" idiom, as `useChatSearchResults`.
   const follow = status.kind === "ready" ? status.follow : null;
-  if (follow !== null) setCursors([...cursors, follow]);
+  if (follow !== null) setPaging({ key, cursors: [...cursors, follow] });
   return {
     status,
-    showMore: (cursor: string) => setCursors((current) => [...current, cursor]),
+    showMore: (cursor: string) =>
+      setPaging((previous) => ({
+        key,
+        cursors:
+          previous.key === key ? [...previous.cursors, cursor] : [cursor],
+      })),
   };
 }
 

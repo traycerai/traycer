@@ -276,7 +276,11 @@ function answerOf(
       recheck:
         exhausted && first.data.indexState === "partial"
           ? () => {
-              for (const result of results) void result.refetch();
+              // A search that finds nothing can outlast the interval, and must
+              // not be cut off by the next one.
+              for (const result of results) {
+                void result.refetch({ cancelRefetch: false });
+              }
             }
           : null,
     },
@@ -316,7 +320,8 @@ function loadMoreErrorOf(
   const failed = index === -1 ? undefined : rest[index];
   if (failed === undefined || !failed.isError) return null;
   return {
-    section: steps[index].chatCursor === null ? "messages" : "chats",
+    // A step for both sections reports once, where every surface shows it.
+    section: steps[index].messageCursor === null ? "chats" : "messages",
     message: failed.error.message,
     retry: () => {
       redialRequesterHost(client);

@@ -202,3 +202,46 @@ describe("ChatSearchExpandedRows: an empty page that still has a cursor", () => 
     expect(screen.getByText(`text of ${CHAT_ID}-m2`)).toBeTruthy();
   });
 });
+
+describe("ChatSearchExpandedRows: an open row under another query", () => {
+  it("starts the new query at its first page, without the old query's cursor", async () => {
+    const requests: ChatSearchRequest[] = [];
+    const { Wrapper, client } = fixture((request) => {
+      requests.push(request);
+      if (request.query === "haystack") {
+        return answer([
+          { ...group(EPIC_ID, CHAT_ID, 1), messages: [hit("haystack-hit")] },
+        ]);
+      }
+      return request.messageCursor === null
+        ? { ...answer([]), messageNextCursor: "page-2" }
+        : answer([group(EPIC_ID, CHAT_ID, 2)]);
+    });
+    const rows = (query: string): ReactNode => (
+      <ChatSearchExpandedRows
+        client={client}
+        base={{ ...BASE, query }}
+        epicId={EPIC_ID}
+        chatId={CHAT_ID}
+        chatTitle="title"
+        best={null}
+        matchCount={2}
+        expanded
+        variant="full"
+        lead="chat"
+        onOpenMessage={() => {}}
+      />
+    );
+    const { rerender } = render(rows("needle"), { wrapper: Wrapper });
+    await screen.findByText(`text of ${CHAT_ID}-m1`);
+
+    rerender(rows("haystack"));
+    await screen.findByText("text of haystack-hit");
+
+    expect(
+      requests
+        .filter((request) => request.query === "haystack")
+        .map((request) => request.messageCursor),
+    ).toEqual([null]);
+  });
+});

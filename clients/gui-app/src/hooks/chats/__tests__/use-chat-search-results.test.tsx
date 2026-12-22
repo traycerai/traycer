@@ -249,6 +249,38 @@ describe("useChatSearchResults: a search that is not over", () => {
   });
 });
 
+describe("useChatSearchResults: a follow-up the host refuses", () => {
+  it("reports a step for both sections under messages", async () => {
+    vi.useFakeTimers();
+    const { result, requests } = renderSearch((request) => {
+      if (request.chatCursor === null) {
+        return page({
+          chatNextCursor: "chats-2",
+          messageNextCursor: "messages-2",
+        });
+      }
+      throw new HostRpcError({
+        code: "FORBIDDEN",
+        message: "Not allowed",
+        requestId: "req-1",
+        method: "chat.search",
+        fatalDetails: null,
+      });
+    });
+    // Past the follow-up, so its refusal has reached the hook.
+    await advance(1_000);
+
+    expect(cursorsOf(requests)).toEqual([
+      [null, null],
+      ["chats-2", "messages-2"],
+    ]);
+    expect(readyOf(result.current.status).loadMoreError).toMatchObject({
+      section: "messages",
+      message: "Not allowed",
+    });
+  });
+});
+
 describe("useChatSearchResults: show more", () => {
   it("pages only the section that was pressed", async () => {
     vi.useFakeTimers();
@@ -369,6 +401,30 @@ describe("useChatSearchResults: a host still indexing", () => {
 
     expect(requests).toHaveLength(2);
     expect(listed(result.current.status).chats).toEqual(["title-1"]);
+  });
+
+  it("lets a recheck slower than the interval finish, with no second one beside it", async () => {
+    vi.useFakeTimers();
+    let asked = 0;
+    const { result, requests } = renderSearch(() => {
+      asked += 1;
+      if (asked === 1) return page({ indexState: "partial" });
+      return new Promise<ChatSearchResponse>((resolve) => {
+        window.setTimeout(
+          () => resolve(page({ chatMatches: [titled("title-1")] })),
+          15_000,
+        );
+      });
+    });
+    await advance(0);
+
+    // The recheck goes out at 10 s and answers at 25 s, past the next tick.
+    await advance(24_000);
+    expect(requests).toHaveLength(2);
+    await advance(2_000);
+
+    expect(listed(result.current.status).chats).toEqual(["title-1"]);
+    expect(requests).toHaveLength(2);
   });
 
   it("does not ask again once the index is complete", async () => {
