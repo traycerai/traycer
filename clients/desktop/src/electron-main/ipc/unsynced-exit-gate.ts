@@ -28,7 +28,41 @@ type CustomScope = {
 
 export type CloseWindowOutcome = "proceed" | "native-close" | "cancelled";
 
+// The prompt combines tasks, but discard only covers the contributing
+// windows. A zero queue can still hold text that has nowhere to sync.
+interface UnsavedRow {
+  readonly window: IpcManagedWindow;
+  readonly row: UnsyncedEditsSnapshot[number];
+}
+
+function includesRow(
+  rows: readonly UnsavedRow[],
+  { window, row }: UnsavedRow,
+): boolean {
+  return rows.some(
+    ({ window: source, row: seen }) =>
+      source === window &&
+      seen.epicId === row.epicId &&
+      seen.queueSize === row.queueSize &&
+      seen.title === row.title,
+  );
+}
+
+function currentUnsaved(bridge: RunnerIpcBridge): UnsavedRow[] {
+  return bridge.windowRegistry
+    .records()
+    .flatMap(({ windowId, window }) =>
+      window.isDestroyed()
+        ? []
+        : (bridge.unsyncedEditsSnapshots.get(windowId) ?? [])
+            .filter((row) => row.isDirty && row.unsyncable)
+            .map((row) => ({ window, row })),
+    );
+}
+
 export interface QuitExitAttempt {
+  allowsCommit(): boolean;
+  dispose(): void;
   check(): Promise<boolean>;
   restorePresentation(): void;
 }
@@ -101,6 +135,15 @@ export class UnsyncedExitGate {
 
   private createQuitAttempt(scope: QuitScope): QuitExitAttempt {
     const restorePresentation = capturePresentation(this.bridge, null);
+    let shown: UnsavedRow[] = [];
+    let discarded = false;
+    let stop: (() => void) | undefined;
+    // Once a row clears or changes, a later edit cannot inherit its consent.
+    // Identical uninterrupted rows carry no edit revision on this wire.
+    const narrow = () => {
+      const live = currentUnsaved(this.bridge);
+      shown = shown.filter((entry) => includesRow(live, entry));
+    };
     return {
       check: () =>
         this.runSerialized(
@@ -138,6 +181,12 @@ export class UnsyncedExitGate {
               mruDirty ??
               (mruId === null ? undefined : dirtyById.get(mruId)) ??
               dirtyWindows[0];
+            shown = dirtyWindows.flatMap(({ record, rows }) =>
+              rows
+                .filter((row) => row.unsyncable)
+                .map((row) => ({ window: record.window, row })),
+            );
+            stop = this.bridge.onUnsyncedSnapshotsChanged(narrow);
             const aggregatedRows = aggregateUnsyncedSnapshots(
               dirtyWindows.map(({ rows }) => rows),
             );
@@ -171,13 +220,18 @@ export class UnsyncedExitGate {
                 previousDirtyEpicIds = new Set(
                   currentDirty.map((row) => row.epicId),
                 );
-                if (addedEpic) {
+                const updated = currentUnsaved(this.bridge);
+                if (
+                  addedEpic ||
+                  updated.some((entry) => !includesRow(shown, entry))
+                ) {
                   this.bridge.quitDecisions.setRequiredSnapshotRevision(
                     target.record.windowId,
                     requestId,
                     snapshotRevision,
                   );
                 }
+                shown = updated;
                 this.bridge.safeSendToWindow(
                   target.record.windowId,
                   RunnerHostEvent.quitRequested,
@@ -198,6 +252,9 @@ export class UnsyncedExitGate {
                 target.record,
                 aggregatedRows,
                 true,
+                () => {
+                  discarded = true;
+                },
               );
             } finally {
               unsubscribe();
@@ -205,6 +262,13 @@ export class UnsyncedExitGate {
           },
           false,
         ),
+      // The existing final drain records each window before aggregating.
+      // Read those rows at commit, including pushes during browser capture.
+      allowsCommit: () =>
+        currentUnsaved(this.bridge).every(
+          (entry) => discarded && includesRow(shown, entry),
+        ),
+      dispose: () => stop?.(),
       restorePresentation,
     };
   }
@@ -277,6 +341,7 @@ export class UnsyncedExitGate {
     record: IpcWindowRecord,
     rows: UnsyncedEditsSnapshot,
     aggregated: boolean,
+    confirmDiscard: () => void,
   ): Promise<boolean> {
     try {
       const decision = await this.bridge.requestQuitDecision(
@@ -288,6 +353,7 @@ export class UnsyncedExitGate {
       if (decision === "proceed" && this.bridge.hasUnsyncedEdits()) {
         return false;
       }
+      if (decision === "userConfirmedDiscard") confirmDiscard();
       let proceed = false;
       applyQuitDecision(decision, {
         authorizeQuitAfterFlush: () => {
@@ -301,7 +367,9 @@ export class UnsyncedExitGate {
     } catch {
       if (this.bridge.isDisposed()) return false;
       if (!this.bridge.hasUnsyncedEdits()) return true;
-      return this.askQuitNatively();
+      const accepted = await this.askQuitNatively();
+      if (accepted) confirmDiscard();
+      return accepted;
     }
   }
 
