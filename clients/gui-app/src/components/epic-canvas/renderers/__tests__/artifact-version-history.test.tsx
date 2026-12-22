@@ -86,7 +86,6 @@ const state = vi.hoisted(() => ({
   hostLabels: new Map<string, string | null>(),
   historyRefetchCalls: 0,
   olderEntries: [] as ArtifactVersionObservationEntry[],
-  settingsEnabled: true,
   blobByObservationId: new Map<
     string,
     { readonly contentHash: string; readonly markdown: string }
@@ -189,20 +188,6 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         },
       };
     }
-    if (args.method === "epic.artifactVersionSettings.get") {
-      return {
-        data: {
-          settings: {
-            enabled: state.settingsEnabled,
-            retentionDays: 30,
-            maxVersionsPerArtifact: 100,
-            maxBytesPerArtifact: 16 * 1024 * 1024,
-          },
-        },
-        isLoading: false,
-        isError: false,
-      };
-    }
     const observationId = args.params.observationId;
     const blobFailed =
       typeof observationId === "string" &&
@@ -287,7 +272,6 @@ const HISTORY_METHODS = [
   "epic.artifactVersions.list",
   "epic.artifactVersions.getBlob",
   "epic.artifactVersions.restore",
-  "epic.artifactVersionSettings.get",
 ] as const;
 
 function observation(
@@ -406,7 +390,6 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.hostLabels.clear();
     state.historyRefetchCalls = 0;
     state.olderEntries = [];
-    state.settingsEnabled = true;
     state.blobByObservationId.clear();
     state.blobErrorObservationIds.clear();
     state.blobRefetchCalls = [];
@@ -456,12 +439,14 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
         fireEvent.click(
           screen.getByTestId("artifact-version-history-maximize"),
         );
+      state.queryCalls = [];
       result.rerender(historyTree(epicHandle, true));
       const panel = screen.getByTestId("artifact-version-history-panel");
       expect(panel.hasAttribute("inert")).toBe(false);
-      expect(
-        state.queryCalls.slice(-4).every((query) => !query.options.enabled),
-      ).toBe(true);
+      expect(state.queryCalls.length).toBeGreaterThan(0);
+      expect(state.queryCalls.every((query) => !query.options.enabled)).toBe(
+        true,
+      );
       expect(
         screen
           .getByRole("button", { name: "Load older versions" })
@@ -581,9 +566,8 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.queryByTestId("artifact-version-history-entry")).toBeNull();
   });
 
-  it("keeps read-only history available without restore or settings RPCs", () => {
+  it("keeps read-only history available without the restore RPC", () => {
     state.supportedMethods.delete("epic.artifactVersions.restore");
-    state.supportedMethods.delete("epic.artifactVersionSettings.get");
     state.historyEntries = [observation("observation-a", "Read-only history")];
 
     openHistory();
@@ -591,11 +575,6 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(new Set(state.supportCalls)).toEqual(new Set(HISTORY_METHODS));
     expect(screen.getByText("Read-only history")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-    expect(
-      state.queryCalls.find(
-        (call) => call.method === "epic.artifactVersionSettings.get",
-      )?.options.enabled,
-    ).toBe(false);
   });
 
   it("preserves capture order while using observation identity for duplicate content", () => {
@@ -999,34 +978,6 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(historyText).not.toContain("private-user-value");
     expect(historyText).not.toContain("named-host");
     expect(historyText).not.toContain("unnamed-host");
-  });
-
-  it("keeps frozen versions browsable below the off-state explanation", () => {
-    state.settingsEnabled = false;
-    state.historyEntries = [
-      observation("observation-frozen", "Frozen snapshot"),
-    ];
-    state.blobByObservationId.set("observation-frozen", {
-      contentHash: HASH_A,
-      markdown: "frozen body",
-    });
-
-    openHistory();
-
-    const explanation = screen.getByText(
-      "Version history is off — turn it on in Settings.",
-    );
-    const frozen = screen.getByText("Frozen snapshot");
-    expect(
-      explanation.compareDocumentPosition(frozen) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    fireEvent.click(
-      screen.getByTestId("artifact-version-observation-observation-frozen"),
-    );
-    expect(
-      screen.getByRole("button", { name: "Restore this version" }),
-    ).toBeTruthy();
   });
 
   it("keeps version history browsable but disables restore without a role", () => {

@@ -39,8 +39,7 @@ import { cn } from "@/lib/utils";
  * A null body omits the tab on both desktop and phone. Resolve the selection
  * here too, so a host change can never leave the page on a missing tab.
  *
- * A VISITED tab stays mounted, hidden while inactive - the Permissions Rules
- * tab's rule - so a half-typed retention limit survives a look at Updates.
+ * A visited tab stays mounted while hidden so it keeps its local state.
  * Never before its first visit, so opening the page starts no read a tab the
  * reader never opens would make. Visited tabs live with this component, below
  * the per-host remount, so they reset when the page closes or the host

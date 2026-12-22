@@ -208,7 +208,6 @@ import {
 } from "@/hooks/environment/environment-host-list-key";
 import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { hostQueryKeys } from "@/lib/query-keys";
-import type { ArtifactVersionSettingsGetResponse } from "@traycer/protocol/host/epic/artifact-versions";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   RetryableTransportError,
@@ -255,22 +254,6 @@ const ALL_OVERVIEW_METHODS = [
   "host.update.install",
   "diagnostics.logs.tail",
 ] as const;
-
-const ARTIFACT_VERSION_METHODS = [
-  "epic.artifactVersionSettings.get",
-  "epic.artifactVersionSettings.setEnabled",
-  "epic.artifactVersionSettings.setRetentionPolicy",
-  "epic.artifactVersionSettings.clearHistory",
-] as const;
-
-const ARTIFACT_VERSION_SNAPSHOT: ArtifactVersionSettingsGetResponse = {
-  settings: {
-    enabled: true,
-    retentionDays: 30,
-    maxVersionsPerArtifact: 100,
-    maxBytesPerArtifact: 16 * 1024 * 1024,
-  },
-};
 
 const LONG_NAME = "build-worker-with-a-very-long-name-that-cannot-fit-a-phone";
 
@@ -374,9 +357,6 @@ function buildFixture(hostId: string): OverviewHostFixture {
   return buildOverviewHostFixture({
     hostId,
     isLocalMachine: true,
-    overrideHandlers: {
-      "epic.artifactVersionSettings.get": () => ARTIFACT_VERSION_SNAPSHOT,
-    },
   });
 }
 
@@ -869,25 +849,29 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     });
   });
 
-  it("keeps a typed value on a visited tab across a switch away and back", async () => {
+  it("keeps the snapshots section mounted after following a Data search link and switching tabs", async () => {
     const fixture = buildFixture("host-a");
-    recordNegotiatedHostMethods("host-a", [
-      ...ALL_OVERVIEW_METHODS,
-      ...ARTIFACT_VERSION_METHODS,
-    ]);
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
+    useSettingsSearchStore.setState({
+      pendingReveal: {
+        section: "host",
+        anchor: "host-overview-tab-data",
+        requestedAt: 1,
+      },
+    });
     renderPanel();
 
+    const snapshots = screen.getByTestId("host-file-edit-snapshots");
+    expect(activeTabTestId()).toBe("host-overview-tab-data");
+    expect(snapshots.closest("[hidden]")).toBeNull();
+    expect(snapshots.textContent).toContain("File edit snapshots");
+    expect(screen.queryByText("Version history")).toBeNull();
+    await selectHostOverviewTab("overview");
+    expect(screen.getByTestId("host-file-edit-snapshots")).toBe(snapshots);
     await selectHostOverviewTab("data");
-    const retentionInput = await screen.findByLabelText("Days");
-    fireEvent.change(retentionInput, { target: { value: "45" } });
-    expect(retentionInput).toHaveProperty("value", "45");
-
-    await selectHostOverviewTab("installation");
-    await selectHostOverviewTab("data");
-
-    expect(screen.getByLabelText("Days")).toHaveProperty("value", "45");
+    expect(screen.getByTestId("host-file-edit-snapshots")).toBe(snapshots);
   });
 
   it("a host switch keeps the selected tab and closes an open confirmation", async () => {
