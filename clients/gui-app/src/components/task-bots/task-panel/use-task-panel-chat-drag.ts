@@ -5,14 +5,22 @@ import {
   type PointerEvent as ReactPointerEvent,
   type PointerEventHandler,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   SIDEBAR_NODE_DND_TYPE,
   getPaneScopedDndId,
   getTaskPanelChatDragId,
+  type ChatNameJump,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { taskChatIdentity } from "@/components/task-bots/chat-authority";
+import { taskChatRole } from "@/components/task-bots/chat-rows";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a draggable panel row puts on its element. */
@@ -86,6 +94,79 @@ export function useTaskPanelChatDrag(input: {
   });
   useVirtualRowPin(`${rowKind}:${chat.id}`, isDragging);
   return rowDrag(listeners, setNodeRef, isDragging, dragDisabled);
+}
+
+/**
+ * A chat of the open task as a drag from its name outside the task panel's
+ * lists: a worker list, an agent named in a message. It lands as a bot or
+ * thread row's drag does ({@link useTaskPanelChatDrag}), on the chat a click on
+ * the name opens, at `jump` when that click goes to a message in it.
+ *
+ * No drag while a drop would open nothing: no `chatId`, a chat this task does
+ * not hold as the person's own or that does not open yet, or one on another
+ * computer than `hostId` where the name knows it (`null` where it does not).
+ */
+export function useTaskChatNameDrag(input: {
+  readonly chatId: string | null;
+  readonly hostId: string | null;
+  readonly jump: ChatNameJump | null;
+}): TaskPanelChatDrag {
+  const { chatId } = input;
+  const viewTabId = useEpicViewTabId();
+  const epicId = useMaybeOpenEpicId();
+  const sessionHostId = useEpicSessionHostId();
+  const chat = useMaybeEpicStore(
+    useShallow((state) =>
+      chatId === null || taskChatRole(state, chatId) === null
+        ? null
+        : taskChatIdentity(state.chats.byId[chatId], sessionHostId),
+    ),
+    null,
+  );
+  const hostId = chat?.hostId ?? null;
+  const ownerUserId = chat?.userId ?? null;
+  // From the fields, not the caller's object, which is new every render.
+  const jumpKind = input.jump?.kind;
+  const jumpMessageId = input.jump?.messageId;
+  const data = useMemo<EpicCanvasSidebarNodeDragData | undefined>(() => {
+    if (
+      epicId === null ||
+      viewTabId === null ||
+      chatId === null ||
+      hostId === null
+    ) {
+      return undefined;
+    }
+    return {
+      kind: SIDEBAR_NODE_DND_TYPE,
+      epicId,
+      viewTabId,
+      hostId,
+      nodeId: chatId,
+      ownerUserId,
+      chatRow: true,
+      mentionOnly: false,
+      rowKind: null,
+      title: null,
+      jump:
+        jumpKind === undefined || jumpMessageId === undefined
+          ? undefined
+          : { kind: jumpKind, messageId: jumpMessageId },
+    };
+  }, [chatId, epicId, hostId, jumpKind, jumpMessageId, ownerUserId, viewTabId]);
+  const touchPointer = useDragSourceDisabled();
+  const disabled =
+    touchPointer ||
+    data === undefined ||
+    (input.hostId !== null && input.hostId !== hostId);
+  const occurrenceId = useId();
+  const { listeners, setNodeRef, isDragging } = useDraggable({
+    id: getTaskPanelChatDragId(occurrenceId),
+    disabled,
+    data,
+  });
+  useVirtualRowPin(chatId ?? "", isDragging);
+  return rowDrag(listeners, setNodeRef, isDragging, disabled);
 }
 
 /**

@@ -180,6 +180,33 @@ describe("epic canvas dnd-kit data guards", () => {
     ).toMatchObject({ rowKind: null, title: "Published bot" });
   });
 
+  it.each([
+    {
+      jump: { kind: "message", messageId: "m-1" },
+      read: { kind: "message", messageId: "m-1" },
+    },
+    {
+      jump: { kind: "receipt", messageId: "m-1" },
+      read: { kind: "receipt", messageId: "m-1" },
+    },
+    { jump: { kind: "first-message" }, read: undefined },
+    { jump: { kind: "block", messageId: "m-1" }, read: undefined },
+    { jump: { kind: "message", messageId: "" }, read: undefined },
+    { jump: { kind: "receipt" }, read: undefined },
+    { jump: "m-1", read: undefined },
+  ])("reads where a dragged name goes in its chat: $jump", ({ jump, read }) => {
+    expect(
+      readEpicCanvasDragSourceData({
+        kind: "sidebar-node",
+        epicId: "epic-1",
+        viewTabId: "view-1",
+        hostId: "host-1",
+        nodeId: "node-1",
+        jump,
+      }),
+    ).toMatchObject({ jump: read });
+  });
+
   it("reads a sidebar node's mention-only flag, and takes anything but true as false", () => {
     const base = {
       kind: "sidebar-node",

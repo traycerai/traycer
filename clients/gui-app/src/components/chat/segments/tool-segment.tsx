@@ -1,7 +1,4 @@
-import type {
-  AgentMessagePeer,
-  AgentMessagePeerOrigin,
-} from "@traycer/protocol/host/agent/message-peer";
+import type { AgentMessagePeerOrigin } from "@traycer/protocol/host/agent/message-peer";
 import { CourierPersonReactionLines } from "@/components/courier/courier-reaction-marks";
 import { useCourierSendReactions } from "@/components/courier/courier-reactions-context";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -20,7 +17,6 @@ import type {
   ToolCallSkillChange,
   ToolCallArtifactStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
@@ -38,11 +34,11 @@ import {
   resolveToolInputDetail,
   type ToolInputDetail,
 } from "@traycer/protocol/host/agent/gui/tool-input-detail";
-import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import { cn } from "@/lib/utils";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { A2APeerPicture } from "./a2a-peer-picture";
+import { A2APeerLink } from "./a2a-peer-link";
 import { AgentHeaderLink } from "./agent-header-link";
 import { a2aSendRefusalSentence } from "./a2a-send-refusal";
 import { AgentMessageBody } from "./agent-message-body";
@@ -860,63 +856,38 @@ function EpicA2ASendReceiverLink(props: {
   readonly receipt: AgentMessageReceipt | null;
   readonly glyphClassName: string;
 }): ReactNode {
-  const { name, peer, onOpen } = useA2ASendReceiver(props.send, props.receipt);
+  const { send, receipt } = props;
+  /** The chat the receiver resolved to, `null` when it resolved none. */
+  const receiver = useA2AMessagePeer(
+    receipt?.receiverAgentId ?? send.receiverAgentId,
+    sentMessageOrigin(receipt),
+  );
+  // The receipt is the receiver's own transcript message id, so the link lands
+  // on the exact row the message was delivered as. A send without one (a
+  // terminal receiver, or a block persisted before the host carried receipts)
+  // just opens the tile.
+  const landsOnMessage =
+    receipt !== null &&
+    receiver?.surface === "gui" &&
+    receipt.receiverAgentId === receiver.agentId;
   return (
     <>
-      <A2APeerPicture peer={peer} glyphClassName={props.glyphClassName} />
-      <AgentHeaderLink name={name} onOpen={onOpen} />
+      <A2APeerPicture peer={receiver} glyphClassName={props.glyphClassName} />
+      <A2APeerLink
+        peer={receiver}
+        name={receiver?.title ?? shortAgentName(send.receiverAgentId)}
+        jump={
+          landsOnMessage
+            ? { kind: "message", messageId: receipt.messageId }
+            : null
+        }
+      />
     </>
   );
 }
 
 function shortAgentName(agentId: string): string {
   return `${agentId.slice(0, 8)}...`;
-}
-
-function useA2ASendReceiver(
-  send: AgentMessageSend,
-  receipt: AgentMessageReceipt | null,
-): {
-  readonly name: string;
-  /** The chat the receiver resolved to, `null` when it resolved none. */
-  readonly peer: AgentMessagePeer | null;
-  readonly onOpen: (() => void) | null;
-} {
-  const receiver = useA2AMessagePeer(
-    receipt?.receiverAgentId ?? send.receiverAgentId,
-    sentMessageOrigin(receipt),
-  );
-  const openPeer = useOpenA2AMessagePeer();
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
-  const receiverName = receiver?.title ?? shortAgentName(send.receiverAgentId);
-  const openReceiverTab = () => {
-    if (receiver === null) return;
-    openPeer(receiver, receiverName);
-    // Same mechanism the communication graph uses for its receiver-side
-    // anchor: park a jump for the receiver's tile, which picks it up whether
-    // it is already mounted or is being opened by the call above. The receipt
-    // is the receiver's own transcript message id, so this lands on the exact
-    // row the message was delivered as. A send without one (a terminal receiver, or
-    // a block persisted before the host carried receipts) just opens the tile.
-    if (
-      receipt === null ||
-      receiver.surface !== "gui" ||
-      receipt.receiverAgentId !== receiver.agentId
-    ) {
-      return;
-    }
-    requestJump(receiver.hostId, receiver.agentId, {
-      kind: "message",
-      messageId: receipt.messageId,
-    });
-  };
-
-  return {
-    name: receiverName,
-    peer: receiver,
-    // A bot's session belongs to no task, so it has nothing to open.
-    onOpen: receiver === null || receiver.bot !== null ? null : openReceiverTab,
-  };
 }
 
 function A2ASendToolSegment(

@@ -71,7 +71,6 @@ import {
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import {
   composerClipboardPlainText,
   copyComposerContentToClipboard,
@@ -84,7 +83,7 @@ import {
   omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
@@ -167,7 +166,7 @@ import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
-import { AgentHeaderLink } from "./segments/agent-header-link";
+import { A2APeerLink } from "./segments/a2a-peer-link";
 import { AgentMessageBody } from "./segments/agent-message-body";
 import {
   ReplyExpectedIcon,
@@ -751,7 +750,6 @@ function AgentMessageDisplayView({
     [collapsibleKey, messageId, setFindForcedOpen, setOpen],
   );
 
-  const openPeer = useOpenA2AMessagePeer();
   const sender = useA2AMessagePeer(agentSenderInfo.agentId, {
     direction: "received",
     messageId,
@@ -768,22 +766,13 @@ function AgentMessageDisplayView({
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
-  const openSenderTab = useCallback(() => {
-    if (sender === null) return;
-    openPeer(sender, senderName);
-    // Mirror of the sent card's receiver link: park a jump for the sender's
-    // tile, which picks it up whether it is already mounted or is being
-    // opened by the call above. This row's own id IS the receipt the sender's
-    // harness stamped on its send block, so the landing is the exact "Sent
-    // message" card. A sender reported as a terminal has no transcript, and a send
-    // persisted before receipts existed just leaves the tile open at rest.
-    if (sender.surface !== "gui") return;
-    requestJump(sender.hostId, sender.agentId, {
-      kind: "receipt",
-      messageId,
-    });
-  }, [messageId, sender, openPeer, requestJump, senderName]);
+  // Mirror of the sent card's receiver link. This row's own id IS the receipt
+  // the sender's harness stamped on its send block, so the landing is the
+  // exact "Sent message" card. A sender reported as a terminal has no
+  // transcript, and a send persisted before receipts existed just leaves the
+  // tile open at rest.
+  const senderJump: ChatNameJump | null =
+    sender?.surface === "gui" ? { kind: "receipt", messageId } : null;
 
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
@@ -800,11 +789,7 @@ function AgentMessageDisplayView({
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
         <A2APeerPicture peer={sender} glyphClassName="text-primary" />
-        <AgentHeaderLink
-          name={senderName}
-          // A bot's session belongs to no task, so it has nothing to open.
-          onOpen={sender !== null && sender.bot === null ? openSenderTab : null}
-        />
+        <A2APeerLink peer={sender} name={senderName} jump={senderJump} />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>
       <ReceivedHeaderStamp
