@@ -3833,13 +3833,19 @@ function rejectionRestoration(input: {
 }
 
 /**
- * A snapshot's delivery view. A host older than the view sends none, which is
- * the same answer as a view with nothing to say.
+ * A delayed frame cannot withdraw an opening already known to have started.
+ * Revisions are comparable only for the same message.
  */
-function snapshotMessageDelivery(
-  snapshot: ChatSnapshotFrame["snapshot"],
+function latestMessageDelivery(
+  current: ChatMessageDeliveryV142 | null,
+  next: ChatMessageDeliveryV142 | null | undefined,
 ): ChatMessageDeliveryV142 | null {
-  return snapshot.messageDelivery ?? null;
+  return current &&
+    next &&
+    current.messageId === next.messageId &&
+    current.revision > next.revision
+    ? current
+    : (next ?? null);
 }
 
 /** The message a delivery view names, or `null` without one. */
@@ -5747,17 +5753,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     "handledMessageDeliveryIds",
     settlePrivateStringSetCharge,
   );
-  /**
-   * The acknowledgement an earlier store for this chat on this device still
-   * owed when it went away - a reload between the restore and the host's
-   * answer. The composer draft it restored into is persisted, so the prompt is
-   * already there: this store answers that message by resending the
-   * acknowledgement, never by taking the prompt again.
-   */
-  const inheritedDeliveryRestoreAck = readPersistedDeliveryRestoreAck({
-    epicId: options.epicId,
-    chatId: options.chatId,
-  });
+  // Replay only a receipt for this account, host, task and chat. Older
+  // task/chat markers named neither owner nor host and could precede a
+  // failed draft write. Trusting one could discard the only restore copy.
+  const inheritedDeliveryRestoreAck =
+    readPersistedDeliveryRestoreAck(chatDraftScope);
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
@@ -5792,13 +5792,15 @@ export function createChatSessionStoreWithNotificationDependencies(
     ) {
       return null;
     }
-    if (state.messageDelivery === null) return null;
+    if (
+      state.messageDelivery === null ||
+      state.access?.role !== "owner" ||
+      state.access.ownerUserId !== options.userId
+    )
+      return null;
     if (!deliveryAwaitsRestoreAck(state.messageDelivery, marker.messageId)) {
       set(() => ({ unacknowledgedDeliveryRestore: null }));
-      writePersistedDeliveryRestoreAck(
-        { epicId: options.epicId, chatId: options.chatId },
-        null,
-      );
+      writePersistedDeliveryRestoreAck(chatDraftScope, null);
       acknowledgeDeliveryRestoreClaim(marker.messageId);
       return null;
     }
@@ -5838,10 +5840,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const marker = get().unacknowledgedDeliveryRestore;
     if (marker === null || marker.clientActionId !== clientActionId) return;
     set(() => ({ unacknowledgedDeliveryRestore: null }));
-    writePersistedDeliveryRestoreAck(
-      { epicId: options.epicId, chatId: options.chatId },
-      null,
-    );
+    writePersistedDeliveryRestoreAck(chatDraftScope, null);
     acknowledgeDeliveryRestoreClaim(marker.messageId);
   };
 
@@ -7434,7 +7433,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The delivery view this snapshot seats. Both reconcile passes read the
       // message it names - that message is the view's to restore - and a
       // withdrawal drops every local copy in the same update.
-      const snapshotDelivery = snapshotMessageDelivery(frame.snapshot);
+      const snapshotDelivery = latestMessageDelivery(
+        get().messageDelivery,
+        frame.snapshot.messageDelivery,
+      );
       const deliveryViewMessageId = deliveryMessageIdOf(snapshotDelivery);
       noteMessageDelivery(snapshotDelivery);
       // An auxiliary update may have overtaken the accepted transcript
@@ -12134,7 +12136,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // it is a fact about one message rather than about the transcript
         // the tail gates, and a withdrawal it carries must take its row off
         // screen now rather than when the tail arrives.
-        const heldDelivery = seatedAux.messageDelivery ?? null;
+        const heldDelivery = latestMessageDelivery(
+          get().messageDelivery,
+          seatedAux.messageDelivery,
+        );
         noteMessageDelivery(heldDelivery);
         set((state) => ({
           ...aux,
@@ -15070,6 +15075,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       onMessageDeliveryChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
           return;
+        if (
+          latestMessageDelivery(get().messageDelivery, frame.delivery) !==
+          frame.delivery
+        )
+          return;
         noteMessageDelivery(frame.delivery);
         set((state) => ({
           messageDelivery: frame.delivery,
@@ -17696,13 +17706,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Kept beside the persisted draft the prompt just went into, so a
           // reload before the host answers resends this rather than restoring
           // the prompt a second time.
-          writePersistedDeliveryRestoreAck(
-            { epicId: options.epicId, chatId: options.chatId },
-            {
-              messageId: input.messageId,
-              expectedRevision: input.expectedRevision,
-            },
-          );
+          writePersistedDeliveryRestoreAck(chatDraftScope, {
+            messageId: input.messageId,
+            expectedRevision: input.expectedRevision,
+          });
         }
         return flushUnacknowledgedDeliveryRestore(set, get);
       },
@@ -18639,22 +18646,22 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (withdrawn.phase !== "withdrawn") return null;
         const messageId = delivery.messageId;
         if (handledMessageDeliveryIds.has(messageId)) return null;
+        if (
+          state.access?.role !== "owner" ||
+          state.access.ownerUserId !== options.userId
+        )
+          return null;
         // Another store on this device already put this prompt back in this
         // chat's composer - a window that also watched it, or this window
         // before a reload - and the host has not answered yet. Taking it again
         // would merge it into that composer a second time.
         if (
-          readPersistedDeliveryRestoreAck({
-            epicId: options.epicId,
-            chatId: options.chatId,
-          })?.messageId === messageId
+          readPersistedDeliveryRestoreAck(chatDraftScope)?.messageId ===
+          messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
           return null;
         }
-        // The owner's prompt, for the owner's composer. A viewer is shown the
-        // same view and must never pick it up - nor answer it for the owner.
-        if (state.access?.role !== "owner") return null;
         if (withdrawn.restore === null) {
           handledMessageDeliveryIds.add(messageId);
           return null;

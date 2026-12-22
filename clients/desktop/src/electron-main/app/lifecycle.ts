@@ -69,9 +69,21 @@ export function trimUnusedChromiumFeatures(): void {
  * cached host state - the default ~2GB cap is close enough for some
  * users to hit OOM on large epics. 4GB is conservative; bump if telemetry
  * shows actual usage approaching this. Must run pre-ready.
+ *
+ * On macOS, V8's pool of freed heap pages is also turned off. V8 cannot give
+ * back a page the system compressed while it waited in the pool, so the app
+ * keeps being charged for heap it has freed. Check whether this is still
+ * needed on each Electron upgrade. V8 stops reading this string at the first
+ * flag it does not know, so the heap ceiling stays first.
  */
 export function configureV8HeapSize(): void {
-  app.commandLine.appendSwitch("js-flags", "--max-old-space-size=4096");
+  const heapCeiling = "--max-old-space-size=4096";
+  app.commandLine.appendSwitch(
+    "js-flags",
+    process.platform === "darwin"
+      ? `${heapCeiling} --no-memory-pool`
+      : heapCeiling,
+  );
 }
 
 /**

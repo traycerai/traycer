@@ -485,7 +485,7 @@ function OwnedForwardRow(props: {
   const shown = presentOwnedForward(forward, props.machine, props.thisHostId);
   return (
     <li
-      className="flex min-w-0 flex-wrap items-start gap-3 px-3 py-2"
+      className="flex min-w-0 flex-wrap items-start gap-3 px-5 py-3"
       data-testid={`host-port-forward-owned-${forward.forwardId}`}
       data-state={forward.state}
     >
@@ -548,7 +548,7 @@ function HeldLeaseRow(props: {
   const { lease, machine } = props;
   return (
     <li
-      className="flex min-w-0 flex-wrap items-start gap-3 px-3 py-2"
+      className="flex min-w-0 flex-wrap items-start gap-3 px-5 py-3"
       data-testid={`host-port-forward-held-${lease.leaseId}`}
     >
       <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">

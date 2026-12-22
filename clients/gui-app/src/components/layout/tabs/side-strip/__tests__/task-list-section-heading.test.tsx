@@ -165,7 +165,7 @@ describe("TaskListSectionHeading", () => {
     );
 
     expect(screen.getByText("3")).toBeTruthy();
-    expect(screen.getByText("Personal, 3 open")).toBeTruthy();
+    expect(screen.getByText("Personal, 3")).toBeTruthy();
   });
 
   it("names a computer's group the host cannot answer for as one phrase: its name, its count, then why", () => {
@@ -180,7 +180,7 @@ describe("TaskListSectionHeading", () => {
       />,
     );
 
-    expect(screen.getByText("My Mac, 2 open, Unavailable")).toBeTruthy();
+    expect(screen.getByText("My Mac, 2, Unavailable")).toBeTruthy();
   });
 
   it("names a computer's group that answers as its name and count alone", () => {
@@ -195,7 +195,7 @@ describe("TaskListSectionHeading", () => {
       />,
     );
 
-    expect(screen.getByText("My Mac, 2 open")).toBeTruthy();
+    expect(screen.getByText("My Mac, 2")).toBeTruthy();
   });
 
   it("says nothing for a group that is no computer's, whatever the leases say", () => {
@@ -230,17 +230,19 @@ describe("TaskListSectionHeading", () => {
     expect(word()).toBeNull();
   });
 
-  it("reads the Pinned heading count without 'open'", () => {
+  it.each([
+    { title: "Factories", kind: "factories" as const },
+    { title: "Tasks", kind: "tasks" as const },
+  ])("uses the $kind section heading and spoken count", ({ title, kind }) => {
     render(
       <TaskListSectionHeading
-        heading={{ title: "Pinned", kind: "pinned", hostId: null }}
+        heading={{ title, kind, hostId: null }}
         count={4}
       />,
     );
 
-    expect(screen.getByText("Pinned")).toBeTruthy();
+    expect(screen.getByText(title)).toBeTruthy();
     expect(screen.getByText("4")).toBeTruthy();
-    expect(screen.getByText("Pinned, 4")).toBeTruthy();
-    expect(screen.queryByText("Pinned, 4 open")).toBeNull();
+    expect(screen.getByText(`${title}, 4`)).toBeTruthy();
   });
 });

@@ -19,6 +19,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "../task-environment-attachment";
 import {
+  taskMoveViaHttp,
+  type TaskMoveCall,
+  type TaskMoveResult,
+} from "../task-move";
+import {
   skillsRequestViaHttp,
   type SkillsRequestResult,
   type SkillsRoute,
@@ -865,6 +870,16 @@ export class MockRunnerHost implements IRunnerHost {
       null,
       fetchEnvironmentTransport,
       request,
+    );
+  }
+
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult> {
+    return taskMoveViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      call,
     );
   }
 

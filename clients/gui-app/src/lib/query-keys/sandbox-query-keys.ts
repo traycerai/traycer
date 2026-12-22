@@ -59,7 +59,6 @@ export const sandboxQueryKeys = {
     userId,
     sandboxId,
   ],
-  endMissing: (): readonly unknown[] => ["auth", "sandbox", "end", "missing"],
   detail: (
     authService: object | null,
     userId: string | null,

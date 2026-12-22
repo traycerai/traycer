@@ -46,6 +46,7 @@ import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-sco
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 export type NotificationPayloadKind =
@@ -59,7 +60,8 @@ export type NotificationPayloadKind =
   | "terminal"
   | "browserSession"
   | "hostSurface"
-  | "a2aReviewQueue";
+  | "a2aReviewQueue"
+  | "taskMoveRequest";
 
 export interface SessionNotificationPayload {
   readonly kind: "session";
@@ -139,6 +141,16 @@ export interface A2aReviewQueueNotificationPayload {
   readonly environmentId: string;
 }
 
+/**
+ * A team asks the person to take one of its tasks: opens the task with the
+ * request over it, for the person to accept or decline.
+ */
+export interface TaskMoveRequestNotificationPayload {
+  readonly kind: "taskMoveRequest";
+  readonly epicId: string;
+  readonly moveId: string;
+}
+
 export interface TerminalNotificationPayload {
   readonly kind: "terminal";
   readonly epicId: string;
@@ -216,7 +228,8 @@ export type NotificationPayload =
   | TerminalNotificationPayload
   | BrowserSessionNotificationPayload
   | HostSurfaceNotificationPayload
-  | A2aReviewQueueNotificationPayload;
+  | A2aReviewQueueNotificationPayload
+  | TaskMoveRequestNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -328,6 +341,16 @@ function parseA2aReviewQueuePayload(
   return environmentId === null
     ? null
     : { kind: "a2aReviewQueue", environmentId };
+}
+
+function parseTaskMoveRequestPayload(
+  value: Record<string, unknown>,
+): TaskMoveRequestNotificationPayload | null {
+  const epicId = readString(value.epicId);
+  const moveId = readString(value.moveId);
+  return epicId === null || moveId === null
+    ? null
+    : { kind: "taskMoveRequest", epicId, moveId };
 }
 
 function parseTerminalPayload(
@@ -525,6 +548,8 @@ export function parseNotificationPayload(
       return parseFeedbackDraftPayload(value);
     case "a2aReviewQueue":
       return parseA2aReviewQueuePayload(value);
+    case "taskMoveRequest":
+      return parseTaskMoveRequestPayload(value);
     default:
       return null;
   }
@@ -580,6 +605,7 @@ export function isNotificationPayloadRoutable(
     case "browserSession":
     case "hostSurface":
     case "a2aReviewQueue":
+    case "taskMoveRequest":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -725,6 +751,20 @@ export function routeNotificationForHost(
     }
     case "hostSurface":
       routeHostSurfaceNotification(navigate, payload);
+      return true;
+    // The task opens with the request over it.
+    case "taskMoveRequest":
+      routeNotificationForHost(
+        navigate,
+        { kind: "epic", epicId: payload.epicId },
+        receivedAt,
+        context,
+      );
+      useTaskMoveDialogStore.getState().openAccept({
+        taskId: payload.epicId,
+        moveId: payload.moveId,
+        taskTitle: null,
+      });
       return true;
     // Opens over whatever the window shows; it navigates nowhere.
     case "a2aReviewQueue":

@@ -16,13 +16,22 @@ import {
 } from "@/lib/drafts/draft-local-edits";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
 const DOC = {
   type: "doc" as const,
   content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
 };
 
-beforeEach(() => {
+let locks: ComposerWebLocks;
+
+beforeEach(async () => {
+  locks = installComposerWebLocks();
+  window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-1", username: "user-1" },
@@ -32,6 +41,7 @@ beforeEach(() => {
       email: "user-1@example.test",
     },
   });
+  await useComposerDraftStore.persist.rehydrate();
 });
 
 afterEach(() => {
@@ -40,6 +50,8 @@ afterEach(() => {
     contextMetadata: null,
     profile: null,
   });
+  removeComposerWebLocks();
+  window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -180,7 +192,10 @@ describe("composer draft store: fenceAndDetachSubmittedDraft clears supersedes s
 
     useComposerDraftStore
       .getState()
-      .fenceAndDetachSubmittedDraft(epic1Chat(chatId), freshId, "host-a");
+      .fenceAndDetachSubmittedDraft(epic1Chat(chatId), freshId, {
+        hostId: "host-a",
+        retract: false,
+      });
 
     const fenced =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
@@ -304,7 +319,7 @@ describe("composer draft store: applyComposerHostDocument re-mint echo", () => {
 });
 
 describe("composer draft store: setSelection on a replica row", () => {
-  it("updates selection without bumping generation or notifying, and stays out of dirty writes until forked", () => {
+  it("updates selection without bumping generation or notifying, and stays out of dirty writes until forked", async () => {
     const chatId = "chat-replica-selection";
     seedReplicaRow(chatId);
 
@@ -327,6 +342,7 @@ describe("composer draft store: setSelection on a replica row", () => {
     expect(afterSelection?.generation).toBe(generationBefore);
     expect(notified).toEqual([]);
 
+    await locks.idle();
     const dirtyBeforeFork = collectComposerDirtyWrites().map(
       (entry) => entry.address.chatId,
     );
@@ -334,6 +350,7 @@ describe("composer draft store: setSelection on a replica row", () => {
 
     useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(chatId));
 
+    await locks.idle();
     const dirtyAfterFork = collectComposerDirtyWrites().map(
       (entry) => entry.address.chatId,
     );
@@ -371,7 +388,7 @@ function seedOwnRowAdoptedElsewhere(chatId: string): void {
 }
 
 describe("composer draft store: setSelection on an own row adopted by another host", () => {
-  it("keeps the caret write local when the tab's host does not own the row", () => {
+  it("keeps the caret write local when the tab's host does not own the row", async () => {
     const chatId = "chat-own-adopted-elsewhere";
     seedOwnRowAdoptedElsewhere(chatId);
 
@@ -401,13 +418,14 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     expect(after.lastTouchedAt).toBe(before.lastTouchedAt);
     expect(after.generation).toBe(before.generation);
     expect(notified).toEqual([]);
+    await locks.idle();
     expect(
       collectComposerDirtyWrites().map((entry) => entry.address.chatId),
     ).not.toContain(chatId);
     expect(after.draftId).toBe(draftIdBefore);
   });
 
-  it("counts the caret move as a touch, and never a local edit, when the tab's host is the row's own host", () => {
+  it("counts the caret move as a touch, and never a local edit, when the tab's host is the row's own host", async () => {
     const chatId = "chat-own-adopted-elsewhere-own-host";
     seedOwnRowAdoptedElsewhere(chatId);
 
@@ -432,6 +450,7 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     expect(after.lastTouchedAt).toBe(touchedAt);
     expect(after.generation).toBe(before.generation);
     expect(notified).toEqual([]);
+    await locks.idle();
     expect(
       collectComposerDirtyWrites().map((entry) => entry.address.chatId),
     ).not.toContain(chatId);

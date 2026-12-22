@@ -105,6 +105,8 @@ import {
   type ChatPinnedStackTopSpacing,
 } from "@/components/chat/chat-pinned-stack";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import {
   useAgentStopControls,
   type AgentRow,
@@ -1144,10 +1146,10 @@ function drawnDockFrame(
 }
 
 /**
- * One sandbox in the dock's Sandboxes panel: the status row its chat card
- * draws, at row density. No creation start to count from here, so a sandbox
- * still coming up shows its state without an elapsed. A viewer can open the
- * information for a sandbox in their list and changes nothing from the chat.
+ * One sandbox in the dock's Sandboxes panel. No creation start to count from
+ * here, so a sandbox still coming up shows its state without an elapsed. A
+ * viewer can open the information for a sandbox in their list and changes
+ * nothing from the chat.
  */
 function useChatSandboxRow(
   readOnly: boolean,
@@ -1156,8 +1158,6 @@ function useChatSandboxRow(
     (sandbox: SandboxSummary) => (
       <LiveSandboxStatusRow
         summary={sandbox}
-        density="row"
-        creatingSince={null}
         readOnly={readOnly}
         className={CHAT_SANDBOXES_ROW_CLASS}
         testId="chat-sandboxes-row"
@@ -1913,7 +1913,12 @@ function AgentChatNotice(props: {
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   const chatKind = useTileChatTitleKind();
-  const notice = readOnlyChatNotice(migrationReason, chatKind);
+  const notice =
+    migrationReason === "task-moving" ? (
+      <TaskMovingNotice epicId={props.chat.epicId} />
+    ) : (
+      readOnlyChatNotice(migrationReason, chatKind)
+    );
   const olderHostId = olderNoticeHostId(migrationReason);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
@@ -1990,6 +1995,7 @@ function AgentChatReasonActions(props: {
     case "unchecked-elsewhere":
       return <UncheckedChatReport />;
     case "updating":
+    case "task-moving":
       return null;
     case "set-aside":
       return (
@@ -2086,7 +2092,15 @@ function readOnlyChatNotice(
   if (reason === "conflict") return conflictChatNotice(chatKind);
   if (reason === "access-unconfirmed") return unconfirmedAccessNotice(chatKind);
   if (reason === "access-unavailable") return unavailableAccessNotice(chatKind);
+  if (reason === "task-moving") return TASK_MOVING_MESSAGE;
   return <OlderComputerNotice hostId={reason.hostId} />;
+}
+
+/** A moving task's chat, naming where the task goes. */
+function TaskMovingNotice(props: { readonly epicId: string }): ReactNode {
+  const toName = useTaskMoveFreeze(props.epicId)?.toName ?? null;
+  if (toName === null) return TASK_MOVING_MESSAGE;
+  return `This task is moving to ${toName}. You can message its bots when it is done.`;
 }
 
 /**

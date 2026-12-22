@@ -142,7 +142,6 @@ function sendElement(options: SendOptions): ReactNode {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
-      sandbox={null}
       skillChange={null}
       agentMessageReceipt={null}
       agentMessageDelivery={options.delivery ?? null}

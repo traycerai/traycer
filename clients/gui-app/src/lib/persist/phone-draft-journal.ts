@@ -1,11 +1,18 @@
+import type { ReplacedDraftStore } from "@/lib/drafts/checked-draft-delete";
+import {
+  draftsDeleteCheckedRequestSchema,
+  type DraftsDeleteCheckedRequest,
+} from "@traycer/protocol/host/drafts/schemas";
 import { v4 as uuid } from "uuid";
 import { z } from "zod";
+import { queueEditDraftFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
   type ChatDraftAddress,
 } from "@traycer-clients/shared/chat-draft-address";
 import {
+  LEGACY_COMPOSER_DRAFT_ID_PREFIX,
   persistedComposerDraftId,
   migratedLegacyComposerDraftId,
 } from "@traycer-clients/shared/legacy-composer-draft-id";
@@ -24,6 +31,7 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "./keys";
+import { supportsExclusiveDraftWrites } from "./account-storage-lock";
 import { isConcurrentTyping, rebasePhoneDraft } from "./phone-draft-edits";
 import {
   phoneDraftLifetime,
@@ -79,6 +87,24 @@ export function phoneDraftRowKey(
  * restoration is conditional. Following edits are ordinary user changes. */
 let installingReturn: string | null = null;
 const returnedChanges = new WeakSet<Change>();
+// Only the resolved row operations go on disk. A replay never has to
+// infer permission to clear a document from a retirement receipt.
+type ComposerWrite = "host" | "undo" | { readonly clearAndRetire: string };
+const composerWrites = new WeakMap<Change, ComposerWrite>();
+let composerWrite: ComposerWrite | undefined;
+
+export function withPhoneComposerWrite(
+  intent: ComposerWrite,
+  apply: () => void,
+): void {
+  const previous = composerWrite;
+  composerWrite = intent;
+  try {
+    apply();
+  } finally {
+    composerWrite = previous;
+  }
+}
 
 export function installPhoneDraftReturn(
   draftId: string,
@@ -149,11 +175,105 @@ function storedReturnLocation(
   return isFieldRecord(held) && held.draftId === draftId ? "conflict" : null;
 }
 
+// Not a chat address. Keeping receipts in the drafts field lets an older
+// journal finish an interrupted batch without ever projecting its receipt.
+function receiptKey(owner: string, scope: readonly string[]): string {
+  return stampDraftKey(owner, ":restore:" + JSON.stringify(scope));
+}
+
+function receiptChange(key: string, restoredId: string): Change {
+  return phoneDraftChange(
+    { field: DRAFTS, key },
+    encode(DRAFTS, key, { restored: true, restoredId }),
+    null,
+    null,
+  );
+}
+
+// Use the existing non-chat receipt namespace. Earlier clients replay
+// these batches but cannot mistake them for a pending ID-only delete.
+function listedKey(owner: string, id: string): string {
+  return receiptKey(owner, ["delete", id]);
+}
+
+function listedReceipt(local: Storage, owner: string, id: string) {
+  const key = listedKey(owner, id);
+  const raw = local.getItem(
+    phoneDraftRowKey(COMPOSER_DRAFTS_KEY, owner, DRAFTS, key),
+  );
+  return entry(raw, DRAFTS, key);
+}
+
+export function phoneReplacedSelection(
+  owner: string,
+  key: string,
+  storeId: string,
+  row: unknown,
+): boolean {
+  if (!isFieldRecord(row) || typeof row.draftId !== "string") return false;
+  const local = window.localStorage;
+  const marker = listedReceipt(local, owner, row.draftId);
+  if (
+    marker?.settled !== true ||
+    marker.replacementStoreId !== storeId ||
+    marker.location !== key ||
+    marker.lifetime !== phoneDraftLifetime(local)
+  )
+    return false;
+  const prior = draftsDeleteCheckedRequestSchema.safeParse(marker.previous);
+  return (
+    prior.success &&
+    prior.data.storeId !== storeId &&
+    prior.data.draftId === row.draftId &&
+    prior.data.hostId === row.ownerHostId &&
+    prior.data.expectedRevision === row.hostRevision &&
+    marker.document === listedDocument(encode(DRAFTS, key, row), key)
+  );
+}
+
+// Called under the same account grant that owns a checked receipt.
+// A changed source or a newer selection cannot be acknowledged here.
+export function confirmPhoneReplacement(
+  owner: string,
+  key: string,
+  storeId: string,
+  id: string,
+): boolean {
+  const local = window.localStorage;
+  const source = listedSource({ owner, local, name: COMPOSER_DRAFTS_KEY }, key);
+  const row = entry(source, DRAFTS, key);
+  if (
+    row?.draftId !== id ||
+    row.origin !== "own" ||
+    row.generation !== row.syncedGeneration ||
+    !phoneReplacedSelection(owner, key, storeId, row)
+  )
+    return false;
+  local.removeItem(
+    phoneDraftRowKey(COMPOSER_DRAFTS_KEY, owner, DRAFTS, listedKey(owner, id)),
+  );
+  return true;
+}
+
+export function listedReceiptId(
+  owner: string,
+  key: string,
+  value: unknown,
+): string | null {
+  if (!isFieldRecord(value) || !isFieldRecord(value.listed)) return null;
+  const id = value.listed.id;
+  return typeof id === "string" && key === listedKey(owner, id) ? id : null;
+}
+
+function sandboxReceipt(owner: string, key: string, draftId: string): string {
+  return receiptKey(owner, ["sandbox-return", key, draftId]);
+}
+
 export function phoneDraftReturnStatus(
   owner: string,
   address: string | ChatDraftAddress,
   draftId: string,
-): "visible" | "conflict" | "absent" | "pending" {
+): "visible" | "conflict" | "absent" | "pending" | "consumed" {
   const modal = typeof address === "string";
   const name = modal ? NEW_CONVERSATION_DRAFTS_KEY : COMPOSER_DRAFTS_KEY;
   const field = modal ? MODAL : DRAFTS;
@@ -169,8 +289,14 @@ export function phoneDraftReturnStatus(
       read("conflict", key),
       draftId,
     );
+    if (read("pending", "active") !== null) return "pending";
     if (location !== null) return location;
-    return read("pending", "active") === null ? "absent" : "pending";
+    if (!modal) {
+      const marker = sandboxReceipt(owner, key, draftId);
+      if (entry(read(DRAFTS, marker), DRAFTS, marker)?.restored === true)
+        return "consumed";
+    }
+    return "absent";
   } catch {
     return "pending";
   }
@@ -181,6 +307,289 @@ function retiredKey(owner: string, id: string): string {
     recordMapStorageKey(persistKey("composer-retired"), owner),
     migratedLegacyComposerDraftId(id),
   );
+}
+
+interface PhoneDeleteClaim {
+  readonly command: DraftsDeleteCheckedRequest;
+  readonly attempt: string;
+  readonly finish: (
+    result: "deleted" | "absent" | "conflict" | ReplacedDraftStore,
+  ) => boolean;
+}
+
+// Capture the attempted issue before asking its document. A different
+// claim must win if two documents simultaneously observe a dead sender.
+export function priorDeleteAttempt(owner: string, id: string): string | null {
+  const row = listedReceipt(window.localStorage, owner, id);
+  if (
+    !row ||
+    !isFieldRecord(row.checked) ||
+    typeof row.dispatching !== "string"
+  )
+    return null;
+  if (row.conflict === true) return null;
+  return row.dispatching;
+}
+
+// A second tab can see the delete receipt before the first tab gets its
+// answer. Only positive evidence can retire an issued delete. A live
+// listing does not prove the original request was never dispatched.
+export function claimPhoneDraftDelete(
+  owner: string,
+  id: string,
+  hostId: string,
+  {
+    takeover,
+    expectedOperation,
+    receiptId,
+  }: {
+    receiptId: string | undefined;
+    takeover: string | null;
+    expectedOperation: DraftsDeleteCheckedRequest | null;
+  },
+): "settled" | "conflict" | "held" | "legacy" | PhoneDeleteClaim {
+  if (!id || id.trim() !== id || id.startsWith(LEGACY_COMPOSER_DRAFT_ID_PREFIX))
+    return "held";
+  const local = window.localStorage;
+  const retired = retiredKey(owner, id);
+  const proof = local.getItem(retired);
+  const checkedKey = listedKey(owner, id);
+  const receipt = listedReceipt(local, owner, id);
+  if (receipt && receipt.settled !== true) {
+    if (
+      receipt.hostId !== hostId ||
+      listedReceiptId(owner, checkedKey, receipt) !== id
+    )
+      return "held";
+    if (takeover !== null && receipt.dispatching !== takeover) return "held";
+    const slot = phoneDraftRowKey(
+      COMPOSER_DRAFTS_KEY,
+      owner,
+      DRAFTS,
+      checkedKey,
+    );
+    return checkedClaim(
+      { owner, id, hostId, local, slot, key: checkedKey, retired, proof },
+      receipt,
+      expectedOperation,
+      takeover,
+    );
+  }
+  if (expectedOperation || takeover !== null) return "held";
+  return ordinaryClaim(local, { owner, id, hostId, receiptId }, proof);
+}
+
+type ClaimTarget = {
+  owner: string;
+  local: Storage;
+  slot: string;
+  key: string;
+  retired: string;
+  proof: string | null;
+};
+
+// Submitted messages use the released retry lifecycle. Without an operation
+// witness they cannot recover a new dispatch marker after sender death.
+function ordinaryClaim(
+  local: Storage,
+  {
+    owner,
+    id,
+    hostId,
+    receiptId,
+  }: {
+    owner: string;
+    id: string;
+    hostId: string;
+    receiptId: string | undefined;
+  },
+  proof: string | null,
+): "held" | "settled" | "legacy" {
+  if (proof !== null) return "settled";
+  const key = stampDraftKey(owner, id);
+  const row = entry(
+    storedRow({ local, owner, name: COMPOSER_DRAFTS_KEY }, FENCES, key),
+    FENCES,
+    key,
+  );
+  if (
+    !row ||
+    row.hostId !== hostId ||
+    row.retract === true ||
+    row.receiptId !== receiptId ||
+    receiptStatus(row) !== "ordinary"
+  )
+    return "held";
+  if (
+    typeof row.location === "string" &&
+    parseStampedDraftKey(row.location)?.owner !== owner
+  )
+    return "held";
+  return "legacy";
+}
+
+function currentListing(
+  row: PreferenceFieldRecord,
+  owner: string,
+  local: Storage,
+): boolean {
+  if (!isFieldRecord(row.listed) || typeof row.location !== "string")
+    return false;
+  if (
+    row.listed.location !== row.location ||
+    row.listed.lifetime !== phoneDraftLifetime(local) ||
+    parseStampedDraftKey(row.location)?.owner !== owner
+  )
+    return false;
+  return true;
+}
+function checkedClaim(
+  {
+    owner,
+    id,
+    hostId,
+    local,
+    slot,
+    key,
+    retired,
+    proof,
+  }: ClaimTarget & { id: string; hostId: string },
+  row: PreferenceFieldRecord,
+  expectedOperation: DraftsDeleteCheckedRequest | null,
+  takeover: string | null,
+): "held" | "conflict" | "settled" | PhoneDeleteClaim {
+  // An old, ambiguous receipt never acquires a fresh operation key.
+  if (!currentListing(row, owner, local)) return "held";
+  const parsed = draftsDeleteCheckedRequestSchema.safeParse(row.checked);
+  if (
+    !parsed.success ||
+    parsed.data.hostId !== hostId ||
+    !expectedOperation ||
+    !sameCheckedDraftDelete(parsed.data, expectedOperation) ||
+    parsed.data.draftId !== id ||
+    row.retract !== false
+  )
+    return "held";
+  if (proof !== null) return checkedProof(proof, row) ? "settled" : "held";
+  if (row.conflict === true) return "conflict";
+  if (row.dispatching && takeover === null) return "held";
+  return issueDelete(local, { retired, slot, key }, row, parsed.data);
+}
+
+export function sameCheckedDraftDelete(
+  command: DraftsDeleteCheckedRequest,
+  expected: DraftsDeleteCheckedRequest,
+): boolean {
+  return (
+    command.operationId === expected.operationId &&
+    command.storeId === expected.storeId &&
+    command.hostId === expected.hostId &&
+    command.draftId === expected.draftId &&
+    command.expectedRevision === expected.expectedRevision
+  );
+}
+
+function checkedProof(
+  proof: string | null,
+  receipt: PreferenceFieldRecord,
+): boolean {
+  const command = draftsDeleteCheckedRequestSchema.safeParse(receipt.checked);
+  return (
+    command.success &&
+    isFieldRecord(receipt.listed) &&
+    proof ===
+      retirementValue({
+        ...receipt.listed,
+        operationId: command.data.operationId,
+      })
+  );
+}
+
+function issueDelete(
+  local: Storage,
+  { retired, slot, key }: { retired: string; slot: string; key: string },
+  row: PreferenceFieldRecord,
+  command: DraftsDeleteCheckedRequest,
+): PhoneDeleteClaim {
+  const lifetime = phoneDraftLifetime(local);
+  const attempt = uuid();
+  const issued = encode(DRAFTS, key, { ...row, dispatching: attempt });
+  local.setItem(slot, issued);
+  return {
+    command,
+    attempt,
+    finish: (result) => {
+      if (
+        phoneDraftLifetime(local) !== lifetime ||
+        local.getItem(slot) !== issued
+      )
+        return false;
+      if (
+        !isFieldRecord(row.listed) ||
+        result === "absent" ||
+        local.getItem(retired) !== null
+      )
+        return false;
+      if (result === "conflict" || typeof result === "object") {
+        // This exact operation changed nothing. A crash here must release
+        // the selection on recovery without recording a retirement.
+        local.setItem(
+          slot,
+          encode(DRAFTS, key, {
+            ...row,
+            dispatching: attempt,
+            conflict: true,
+            ...(typeof result === "object" ? result : {}),
+          }),
+        );
+      } else {
+        local.setItem(
+          retired,
+          retirementValue({
+            ...row.listed,
+            operationId: command.operationId,
+          }),
+        );
+      }
+      return true;
+    },
+  };
+}
+
+// The next document may have Web Locks even though the one that
+// journaled the delete did not. Its receipt still controls dispatch.
+export function phoneDeleteStatus(
+  owner: string,
+  id: string,
+): "ordinary" | "listed" | "issued" | "retired" {
+  const key = stampDraftKey(owner, id);
+  try {
+    const local = window.localStorage;
+    if (local.getItem(retiredKey(owner, id)) !== null) return "retired";
+    const raw = readPhoneRow(
+      { local, owner, name: COMPOSER_DRAFTS_KEY },
+      FENCES,
+      key,
+    );
+    const receipt = entry(raw, FENCES, key);
+    return receiptStatus(receipt);
+  } catch {
+    // Failure to read the receipt cannot authorize a resend.
+    return "issued";
+  }
+}
+
+function receiptStatus(
+  receipt: PreferenceFieldRecord | null,
+): "ordinary" | "listed" | "issued" {
+  if (typeof receipt?.dispatching === "string") return "issued";
+  return receipt && ("listed" in receipt || "checked" in receipt)
+    ? "listed"
+    : "ordinary";
+}
+
+function retirementValue(listed: unknown): string {
+  return isFieldRecord(listed) ? JSON.stringify(listed) : "1";
 }
 
 function record(raw: string | null): PreferenceFieldRecord | null {
@@ -218,7 +627,7 @@ function checkedId(raw: string | null, key: string): string | null {
 }
 
 function differentDocument(
-  row: PreferenceFieldRecord,
+  row: Readonly<Record<string, unknown>>,
   prior: PreferenceFieldRecord | null,
 ): boolean {
   return (
@@ -253,8 +662,16 @@ function freshDraft(
 function affectedIds(batch: Batch): Set<string> {
   const ids = new Set<string>();
   for (const change of batch.changes) {
-    if (change.field === FENCES) {
-      const stamp = parseStampedDraftKey(change.key);
+    const stamp = parseStampedDraftKey(change.key);
+    const listed =
+      stamp &&
+      listedReceiptId(
+        stamp.owner,
+        change.key,
+        entry(change.value, change.field, change.key),
+      );
+    if (listed !== null) ids.add(listed);
+    else if (change.field === FENCES) {
       if (stamp !== null) ids.add(stamp.key);
     } else {
       for (const bytes of [change.value, change.before]) {
@@ -266,7 +683,7 @@ function affectedIds(batch: Batch): Set<string> {
   return ids;
 }
 
-function readPhoneRow(
+function storedRow(
   { local, name, owner }: Pick<JournalOptions, "local" | "name" | "owner">,
   field: string,
   key: string,
@@ -277,6 +694,163 @@ function readPhoneRow(
   return legacy === null ? null : encode(field, key, legacy);
 }
 
+// Undo is conditional on the physical row a browser actually observed.
+// Another writer may not share its lock. Keep one recovery entry per
+// address so neither Undo nor a delayed save reply can overwrite that row.
+function undoProjection(
+  local: Storage,
+  owner: string,
+  key: string,
+  source: string,
+) {
+  const location = receiptKey(owner, ["undo", key]);
+  const stored = local.getItem(
+    phoneDraftRowKey(COMPOSER_DRAFTS_KEY, owner, DRAFTS, location),
+  );
+  const row = entry(stored, DRAFTS, location);
+  if (
+    row === null ||
+    row.lifetime !== phoneDraftLifetime(local) ||
+    row.source !== queueEditDraftFingerprint(source) ||
+    typeof row.value !== "string" ||
+    entry(row.value, DRAFTS, key) === null
+  )
+    return null;
+  return row.value;
+}
+
+function listedSource(
+  options: Pick<JournalOptions, "local" | "name" | "owner">,
+  key: string,
+) {
+  const raw = storedRow(options, DRAFTS, key);
+  if (raw === null) return null;
+  return undoProjection(options.local, options.owner, key, raw) ?? raw;
+}
+
+// The grant compares the complete listing. After it commits, a stale
+// caret or metadata-only echo is not a new document.
+function listedDocument(raw: string, key: string): string {
+  const row = entry(raw, DRAFTS, key);
+  return queueEditDraftFingerprint(
+    JSON.stringify([row?.content, row?.browserAnnotations ?? []]),
+  );
+}
+
+// An older tab can write between a localStorage read and removeItem.
+// Delete only the listed version, leaving the writer's slot alone. Once
+// acknowledged, the same condition lives on the existing retirement key.
+export function visibleComposerRow(
+  local: Storage,
+  owner: string,
+  key: string,
+  raw: string,
+): string {
+  const restored = undoProjection(local, owner, key, raw);
+  return applyListing(local, owner, key, restored ?? raw);
+}
+
+function applyListing(
+  local: Storage,
+  owner: string,
+  key: string,
+  raw: string,
+): string {
+  const id = checkedId(raw, key);
+  if (id === null) return raw;
+  const selected = listedReceipt(local, owner, id);
+  const marker = validateMarker(
+    selected?.listed ?? priorListing(local, owner, id),
+    key,
+    id,
+    local,
+  );
+  if (!marker) return raw;
+  if (selected?.retract === true) {
+    const replica = entry(raw, DRAFTS, key);
+    if (
+      replica?.origin !== "replica" ||
+      replica.ownerHostId !== selected.hostId ||
+      replica.hostRevision !== marker.replicaRevision
+    )
+      return raw;
+  }
+  if (listedDocument(raw, key) === marker.document)
+    return encode(DRAFTS, key, marker.cleared);
+  const row = entry(raw, DRAFTS, key);
+  return row === null
+    ? raw
+    : encode(DRAFTS, key, freshDraft(row, marker.successor));
+}
+
+// A delayed host echo must agree with what a reload would show. Only the
+// exact replica that was retracted is hidden, never the next revision.
+export function phoneReplicaHidden(
+  local: Storage,
+  owner: string,
+  key: string,
+  row: unknown,
+): boolean {
+  if (!isFieldRecord(row) || row.origin !== "replica") return false;
+  const raw = encode(DRAFTS, key, row);
+  const projected = applyListing(local, owner, key, raw);
+  return projected !== raw && checkedId(projected, key) === null;
+}
+
+function priorListing(local: Storage, owner: string, id: string) {
+  const fence = stampDraftKey(owner, id);
+  const pending = local.getItem(
+    phoneDraftRowKey(COMPOSER_DRAFTS_KEY, owner, FENCES, fence),
+  );
+  const marker =
+    entry(pending, FENCES, fence)?.listed ??
+    record(local.getItem(retiredKey(owner, id)));
+  return marker;
+}
+
+function validateMarker(
+  marker: unknown,
+  key: string,
+  id: string,
+  local: Storage,
+) {
+  if (
+    !isFieldRecord(marker) ||
+    marker.location !== key ||
+    marker.lifetime !== phoneDraftLifetime(local) ||
+    typeof marker.document !== "string" ||
+    typeof marker.successor !== "string" ||
+    marker.successor === id ||
+    !isFieldRecord(marker.cleared) ||
+    marker.cleared.draftId !== null
+  )
+    return null;
+  return {
+    document: marker.document,
+    successor: marker.successor,
+    cleared: marker.cleared,
+    replicaRevision: marker.replicaRevision,
+  };
+}
+
+function readPhoneRow(
+  options: Pick<JournalOptions, "local" | "name" | "owner">,
+  field: string,
+  key: string,
+): string | null {
+  if (field === FENCES && options.name === COMPOSER_DRAFTS_KEY) {
+    const id = parseStampedDraftKey(key)?.key;
+    const receipt = id && listedReceipt(options.local, options.owner, id);
+    if (receipt && receipt.settled !== true) return encode(field, key, receipt);
+  }
+  const raw = storedRow(options, field, key);
+  return raw !== null &&
+    field === DRAFTS &&
+    options.name === COMPOSER_DRAFTS_KEY
+    ? visibleComposerRow(options.local, options.owner, key, raw)
+    : raw;
+}
+
 export function legacyPhoneComposerDraftId(
   owner: string,
   address: string,
@@ -285,6 +859,38 @@ export function legacyPhoneComposerDraftId(
     window.localStorage.getItem(COMPOSER_DRAFTS_KEY),
     stampDraftKey(owner, address),
   );
+}
+
+// A tab can still show the writer's newer edit under the old id while the
+// journal already projects it under the successor. Never clear or publish
+// a divergent in-memory edit on the strength of the old tombstone.
+export function conditionalComposerSuccessor(
+  owner: string,
+  address: string,
+  deletedId: string,
+  {
+    content,
+    browserAnnotations,
+  }: { readonly content: unknown; readonly browserAnnotations: unknown },
+): string | null | undefined {
+  try {
+    const key = stampDraftKey(owner, address);
+    const local = window.localStorage;
+    const raw = storedRow(
+      { local, name: COMPOSER_DRAFTS_KEY, owner },
+      DRAFTS,
+      key,
+    );
+    if (raw === null || checkedId(raw, key) !== deletedId) return null;
+    const projected = visibleComposerRow(local, owner, key, raw);
+    if (projected === raw) return null;
+    const saved = entry(raw, DRAFTS, key);
+    if (differentDocument({ content, browserAnnotations }, saved))
+      return undefined;
+    return checkedId(projected, key);
+  } catch {
+    return undefined;
+  }
 }
 
 export function storedPhoneComposerDraftId(
@@ -298,6 +904,91 @@ export function storedPhoneComposerDraftId(
     key,
   );
   return checkedId(raw, key);
+}
+
+export interface PhoneDeleteSettlement {
+  readonly receiptId?: string;
+  readonly checked?: DraftsDeleteCheckedRequest;
+  readonly hostId: string;
+  readonly retract: boolean;
+  readonly unsupported: boolean;
+}
+
+function listedSelection(
+  prior: string,
+  key: string,
+  id: string,
+  own: object | undefined,
+): "ordinary" | "checked" | "replica" | "local" | "invalid" {
+  if (!isFieldRecord(own))
+    return entry(prior, DRAFTS, key)?.ownerHostId === null
+      ? "local"
+      : "invalid";
+  if (own.retract === true) {
+    const row = entry(prior, DRAFTS, key);
+    return row?.draftId === id &&
+      row.origin === "replica" &&
+      row.ownerHostId === own.hostId
+      ? "replica"
+      : "invalid";
+  }
+  if (!("checked" in own)) return "ordinary";
+  return checkedSelection(entry(prior, DRAFTS, key), id, own);
+}
+
+function checkedSelection(
+  source: PreferenceFieldRecord | null,
+  id: string,
+  own: PreferenceFieldRecord,
+): "checked" | "invalid" {
+  if (own.retract !== false) return "invalid";
+  // Hydration may have derived or migrated an ID. Only the exact
+  // canonical row that was listed can authorize this mutation.
+  const command = draftsDeleteCheckedRequestSchema.safeParse(own.checked);
+  if (
+    !command.success ||
+    command.data.draftId !== id ||
+    command.data.hostId !== own.hostId ||
+    id !== id.trim() ||
+    id.startsWith(LEGACY_COMPOSER_DRAFT_ID_PREFIX) ||
+    source?.draftId !== id ||
+    source.ownerHostId !== own.hostId ||
+    source.origin !== "own" ||
+    source.hostRevision !== command.data.expectedRevision
+  )
+    return "invalid";
+  return "checked";
+}
+
+function settlementEvidence(
+  fence: PreferenceFieldRecord,
+  {
+    checked,
+    unsupported,
+    retract,
+    aliases,
+  }: {
+    checked: DraftsDeleteCheckedRequest | undefined;
+    unsupported: boolean;
+    retract: boolean;
+    aliases: number;
+  },
+  proof: () => string | null,
+): "invalid" | "conflict" | "accepted" {
+  if (checked) {
+    const durable = draftsDeleteCheckedRequestSchema.safeParse(fence.checked);
+    if (!durable.success || !sameCheckedDraftDelete(durable.data, checked))
+      return "invalid";
+  }
+  if ("checked" in fence) {
+    // An ordinary tombstone and an unsupported result prove nothing
+    // about the selected version. Never retire an alias in its place.
+    if (unsupported || aliases !== 0 || retract || !isFieldRecord(fence.listed))
+      return "invalid";
+    if (fence.conflict === true) return "conflict";
+    if (!checkedProof(proof(), fence)) return "invalid";
+  }
+  return "accepted";
 }
 
 interface JournalOptions {
@@ -324,15 +1015,17 @@ export class PhoneDraftJournal {
   projectionInstalled(pending: ReadonlySet<string>): void {
     this.heldPastes = pending;
   }
+  private holdsPaste(key: string): boolean {
+    const location = parseStampedDraftKey(key);
+    return location !== null && this.heldPastes.has(location.key);
+  }
   private readonly commits = new PhoneDraftCommits(
     () => this.current(),
     () => {
       if (!this.refreshDue) return;
       if (this.current()) this.options.refresh();
       for (const key of this.divergent.keys()) {
-        const location = parseStampedDraftKey(key);
-        if (location === null || !this.heldPastes.has(location.key))
-          this.divergent.delete(key);
+        if (!this.holdsPaste(key)) this.divergent.delete(key);
       }
       this.refreshDue = false;
     },
@@ -390,6 +1083,9 @@ export class PhoneDraftJournal {
     const pending = entry(this.raw(FENCES, key), FENCES, key);
     return (
       (pending !== null && pending.retract !== true) ||
+      (this.options.name === COMPOSER_DRAFTS_KEY &&
+        listedReceipt(this.options.local, this.options.owner, canonical)
+          ?.localOnly === true) ||
       this.parseBatch(this.options.local.getItem(this.activeKey))?.changes.some(
         (change) =>
           change.field === FENCES &&
@@ -431,6 +1127,66 @@ export class PhoneDraftJournal {
     }
     return batch;
   }
+  // An older writer may have saved after the inventory check. Until
+  // the first receipt lands we can refuse the entire delete. Afterwards
+  // replay must keep the decision and the newer document's successor.
+  private displacedListing(change: Change): boolean {
+    if (change.field !== DRAFTS || change.value === null) return false;
+    const row = entry(change.value, DRAFTS, change.key);
+    const listed = row?.listed;
+    if (
+      !isFieldRecord(listed) ||
+      listedReceiptId(this.options.owner, change.key, row) === null
+    )
+      return false;
+    const existing = entry(this.raw(DRAFTS, change.key), DRAFTS, change.key);
+    if (existing && existing.settled !== true) return false;
+    const location = listed.location;
+    if (
+      typeof location !== "string" ||
+      parseStampedDraftKey(location)?.owner !== this.options.owner
+    )
+      return true;
+    const current = listedSource(this.options, location);
+    return (
+      current === null ||
+      queueEditDraftFingerprint(current) !== listed.fingerprint
+    );
+  }
+
+  // The newest store can eventually reach the previous revision with the
+  // same content. Consume the exception during drain, after the actual row
+  // has advanced, so even a replay of this batch closes it.
+  private retireReplacement(change: Change): void {
+    const { local, owner, name } = this.options;
+    if (change.field !== DRAFTS || name !== COMPOSER_DRAFTS_KEY) return;
+    const id =
+      checkedId(change.before, change.key) ??
+      entry(change.value, DRAFTS, change.key)?.sourceDraftId;
+    if (typeof id !== "string") return;
+    const marker = listedReceipt(local, owner, id);
+    if (
+      marker?.settled !== true ||
+      typeof marker.replacementStoreId !== "string" ||
+      typeof marker.location !== "string" ||
+      parseStampedDraftKey(marker.location)?.owner !== owner
+    )
+      return;
+    const source = listedSource(this.options, marker.location);
+    const saved = entry(source, DRAFTS, marker.location);
+    if (
+      saved?.draftId === id &&
+      phoneReplacedSelection(
+        owner,
+        marker.location,
+        marker.replacementStoreId,
+        saved,
+      )
+    )
+      return;
+    this.erase(DRAFTS, listedKey(owner, id));
+  }
+
   // One active operation per account and record. Every holder finishes the
   // predecessor first, even a tab that was open before a crash. No later edit
   // can be committed between applying a batch and retiring its replay key.
@@ -438,9 +1194,13 @@ export class PhoneDraftJournal {
     const { local } = this.options;
     const batch = this.parseBatch(this.options.local.getItem(this.activeKey));
     if (batch === null) return;
-    if (batch.lifetime === this.lifetime) {
-      for (const change of batch.changes) {
-        this.write(change);
+    if (
+      batch.lifetime === this.lifetime &&
+      !batch.changes.some((change) => this.displacedListing(change))
+    ) {
+      for (const [index, change] of batch.changes.entries()) {
+        this.write(change, batch.changes[index - 1]);
+        this.retireReplacement(change);
         if (
           change.field !== DRAFTS ||
           checkedId(change.before, change.key) !== null
@@ -549,11 +1309,73 @@ export class PhoneDraftJournal {
     if (field === MODAL && (current !== before || this.restoreConflict(key)))
       this.refreshDue = true;
   }
-  private write(change: Change): void {
+  private preserveListedEdit(
+    change: Change,
+    previous: Change | undefined,
+    current: string | null,
+  ): boolean {
+    const { key, value } = change;
+    // A listed delete journals a conditional removal followed by an
+    // empty row. If a writer outside the grant saved over the observed
+    // row, the removal left that edit in place. Carry it past retirement
+    // using the same successor even if this batch is replayed.
+    if (
+      current !== null &&
+      change.before === null &&
+      checkedId(value, key) === null &&
+      previous?.field === DRAFTS &&
+      previous.key === key &&
+      previous.value === null
+    ) {
+      const prior = checkedId(previous.before, key);
+      if (
+        prior !== null &&
+        checkedId(current, key) === prior &&
+        this.blocked(prior)
+      ) {
+        const saved = entry(current, DRAFTS, key);
+        if (saved !== null)
+          this.options.local.setItem(
+            this.key(DRAFTS, key),
+            encode(DRAFTS, key, freshDraft(saved, change.fresh)),
+          );
+      }
+      return true;
+    }
+    return false;
+  }
+  private writeListing(
+    { field, key, value }: Change,
+    current: string | null,
+  ): boolean {
+    const { local, owner } = this.options;
+    if (
+      field === DRAFTS &&
+      value !== null &&
+      listedReceiptId(owner, key, entry(value, field, key)) !== null
+    ) {
+      const prior = entry(current, field, key);
+      if (prior === null || prior.settled === true)
+        local.setItem(this.key(field, key), value);
+      return true;
+    }
+    // A delayed submit or replay only knows the projected receipt.
+    // Only settlement may remove a listing or its dispatch claim.
+    if (
+      field === FENCES &&
+      receiptStatus(entry(current, field, key)) !== "ordinary"
+    ) {
+      this.refreshDue = true;
+      return true;
+    }
+    return false;
+  }
+  private write(change: Change, previous: Change | undefined): void {
     const { local, owner } = this.options;
     const { field, key, value } = change;
     const id = this.key(field, key);
     const current = this.raw(field, key);
+    if (this.writeListing(change, current)) return;
     if (value === null) {
       this.remove(change, current);
       return;
@@ -569,6 +1391,7 @@ export class PhoneDraftJournal {
       return;
     }
     if (field === DRAFTS) {
+      if (this.preserveListedEdit(change, previous, current)) return;
       const next = this.compose(change, row, current);
       if (next !== null) local.setItem(id, encode(field, key, next));
     } else if (field === MODAL) {
@@ -617,27 +1440,71 @@ export class PhoneDraftJournal {
       !this.blocked(live)
     );
   }
+  private draftIds(change: Change, current: string | null) {
+    const { key, before } = change;
+    const incoming = checkedId(change.value, key);
+    const prior = checkedId(before, key);
+    const live = checkedId(current, key);
+    // A listed replica retract or a local-only delete leaves no permanent
+    // fence. A queued edit based on the displaced document still needs a
+    // fresh identity, even if the receipt has already settled.
+    const displaced =
+      incoming !== null &&
+      incoming === prior &&
+      live !== prior &&
+      (!supportsExclusiveDraftWrites() ||
+        listedReceipt(this.options.local, this.options.owner, incoming)
+          ?.retract === true) &&
+      // A held paste advances an existing conflict. Its identity is still
+      // present even when another row occupies the editor's shared slot.
+      storedReturnLocation(
+        change,
+        current,
+        this.options.local.getItem(this.key("conflict", key)),
+        incoming,
+      ) !== "conflict";
+    // A peer may have issued the delete after this window hydrated.
+    // Include that receipt in the next host listing even though the new
+    // edit already has its own identity.
+    if (
+      change.authored &&
+      prior !== null &&
+      prior !== incoming &&
+      this.blocked(prior)
+    )
+      this.refreshDue = true;
+    return { incoming, prior, live, displaced };
+  }
+  private preserveCompetingEdit(
+    { key, fresh, authored }: Change,
+    row: PreferenceFieldRecord,
+    incoming: string | null,
+    stale: boolean,
+  ): void {
+    // A stale caret must not make the next edit from that editor
+    // look like typing into the sibling's newer document.
+    if (!authored) return;
+    // Hash settlement still belongs to the returned draft held in this
+    // editor. Save its conflict without switching to the sibling's row.
+    if (this.divergent.get(key) !== incoming || !this.holdsPaste(key))
+      this.refreshDue = true;
+    this.saveConflict(key, row, stale || incoming === null ? fresh : incoming);
+  }
   private compose(
     change: Change,
     row: PreferenceFieldRecord,
     current: string | null,
   ): PreferenceFieldRecord | null {
     const { key, before, authored, fresh } = change;
-    const incoming = checkedId(change.value, key);
-    const prior = checkedId(before, key);
-    const live = checkedId(current, key);
+    const { incoming, prior, live, displaced } = this.draftIds(change, current);
     const saved = entry(current, DRAFTS, key);
-    const stale = incoming !== null && this.blocked(incoming);
+    if (displaced && !authored) return null;
+    const stale = displaced || (incoming !== null && this.blocked(incoming));
     if (incoming === null && prior !== null && this.blocked(prior)) {
       return this.detach(change, row, current, prior);
     }
     if (this.hasOtherLiveRow(live, incoming, prior, fresh)) {
-      if (authored)
-        this.saveConflict(
-          key,
-          row,
-          stale || incoming === null ? fresh : incoming,
-        );
+      this.preserveCompetingEdit(change, row, incoming, stale);
       return null;
     }
     // A caret captured before recovery carries the old document. It can
@@ -645,7 +1512,10 @@ export class PhoneDraftJournal {
     if (!authored && !stale && current !== before)
       return this.caret(row, saved, true);
     if (!stale) return row;
-    if (authored) return freshDraft(row, fresh);
+    if (authored) {
+      if (displaced) this.refreshDue = true;
+      return freshDraft(row, fresh);
+    }
     return this.caret(row, saved, live === fresh);
   }
   private caret(
@@ -863,6 +1733,307 @@ export class PhoneDraftJournal {
     };
   }
 
+  stillObserved(key: string, prior: string): boolean {
+    return (
+      this.current() &&
+      parseStampedDraftKey(key)?.owner === this.options.owner &&
+      this.options.local.getItem(this.activeKey) === null &&
+      this.raw(DRAFTS, key) === prior
+    );
+  }
+
+  deleteListed(
+    { key, id, prior }: { key: string; id: string; prior: string },
+    cleared: object,
+    receipts: Record<string, object>,
+    current: () => boolean,
+  ): false | { completion: Promise<boolean> } {
+    const { owner } = this.options;
+    if (
+      !this.current() ||
+      this.unsaved ||
+      parseStampedDraftKey(key)?.owner !== owner
+    )
+      return false;
+    this.drain();
+    if (checkedId(prior, key) !== id || this.blocked(id)) return false;
+    const selection = listedSelection(prior, key, id, receipts[id]);
+    if (selection === "invalid") return false;
+    const conditional = selection !== "ordinary";
+    // A local selection has no remote receipt. Its settled mask protects
+    // the shared slot from exactly the same older writers as a retract.
+    if (selection === "local")
+      receipts[id] = { settled: true, localOnly: true };
+    const changes = this.listedReceipts(
+      { key, id, prior },
+      cleared,
+      receipts,
+      conditional,
+    );
+    if (!changes) return false;
+    if (!conditional) {
+      const location = { field: DRAFTS, key };
+      changes.push(
+        phoneDraftChange(location, null, prior, prior),
+        phoneDraftChange(
+          location,
+          encode(DRAFTS, key, { ...cleared }),
+          null,
+          null,
+        ),
+      );
+    }
+    if (!this.canInstall(key, prior, current)) return false;
+    // A recovered successor that has not yet acquired a slot cannot
+    // safely be deleted by a second conditional removal.
+    if (conditional && listedSource(this.options, key) !== prior) return false;
+    let installed = false;
+    this.append(changes);
+    const completion = this.commits.finishAppended(
+      () => {
+        this.drain();
+        installed =
+          selection === "local"
+            ? listedReceipt(this.options.local, owner, id)?.localOnly === true
+            : !conditional ||
+              this.raw(FENCES, stampDraftKey(owner, id)) !== null;
+        this.refreshDue = true;
+      },
+      new Set([id, ...Object.keys(receipts)]),
+    );
+    return { completion: completion.then((saved) => saved && installed) };
+  }
+
+  private listedReceipts(
+    { key, id, prior }: { key: string; id: string; prior: string },
+    cleared: object,
+    receipts: Record<string, object>,
+    conditional: boolean,
+  ): Change[] | null {
+    const { owner } = this.options;
+    const changes: Change[] = [];
+    for (const [draftId, receipt] of Object.entries(receipts)) {
+      const fence = stampDraftKey(owner, draftId);
+      if (this.raw(FENCES, fence) !== null) return null;
+      const listed =
+        conditional && draftId === id
+          ? {
+              id,
+              replicaRevision: entry(prior, DRAFTS, key)?.hostRevision ?? null,
+              location: key,
+              lifetime: this.lifetime,
+              fingerprint: queueEditDraftFingerprint(prior),
+              document: listedDocument(prior, key),
+              successor: uuid(),
+              // The retirement key outlives the editor's display snapshots.
+              cleared: {
+                ...cleared,
+                chatTitle: null,
+                epicTitle: null,
+                draftEditId: null,
+              },
+            }
+          : null;
+      const location =
+        listed === null
+          ? { field: FENCES, key: fence }
+          : { field: DRAFTS, key: listedKey(owner, id) };
+      const value = encode(location.field, location.key, {
+        ...receipt,
+        location: key,
+        ...(listed === null ? {} : { listed }),
+      });
+      changes.push(phoneDraftChange(location, value, null, null));
+    }
+    return changes;
+  }
+
+  // The account grant is already held. Finish earlier work (including
+  // edits made while waiting for the grant) before looking for a receipt.
+  restore(
+    address: string,
+    scope: readonly string[],
+    build: () => {
+      row: PreferenceFieldRecord;
+      undo: (() => void) | undefined;
+    } | null,
+    { current, retry }: { current: () => boolean; retry: () => void },
+  ):
+    | { status: "restored" | "unacknowledged"; draftId: string | null }
+    | "refused" {
+    const { owner, name, refresh } = this.options;
+    if (name !== COMPOSER_DRAFTS_KEY || !this.current() || !current())
+      return "refused";
+    const key = stampDraftKey(owner, address);
+    const marker = receiptKey(owner, scope);
+    const ids = new Set<string>();
+    try {
+      this.commits.commitGranted();
+      this.drain();
+      refresh();
+      if (!this.current() || !current() || this.unsaved) return "refused";
+      const receipt = entry(this.raw(DRAFTS, marker), DRAFTS, marker);
+      const before = this.raw(DRAFTS, key);
+      const id = checkedId(before, key);
+      if (receipt?.restored === true) {
+        return {
+          status: "unacknowledged",
+          draftId: receipt.restoredId === id ? id : null,
+        };
+      }
+      if (id !== null) ids.add(id);
+      const built = build();
+      if (!built || typeof built.row.draftId !== "string") return "refused";
+      const fresh = built.row.draftId;
+      ids.add(fresh);
+      const change = phoneDraftChange(
+        { field: DRAFTS, key },
+        encode(DRAFTS, key, built.row),
+        before,
+        before,
+      );
+      if (
+        !this.appendRestore(
+          change,
+          receiptChange(marker, fresh),
+          current,
+          built.undo,
+        )
+      )
+        return "refused";
+      this.drain();
+      refresh();
+      if (!this.canInstall(key, change.value, current)) return "refused";
+      return { status: "restored", draftId: fresh };
+    } catch {
+      this.retryRestore(ids, retry);
+      return "refused";
+    }
+  }
+
+  private retryRestore(ids: ReadonlySet<string>, retry: () => void): void {
+    if (!this.current()) return;
+    // A failed predecessor already has a Retry action. Otherwise the
+    // active batch may be durable, so recover it before waking the driver.
+    if (!this.unsaved) {
+      this.commits.deferRecovery(() => {
+        this.drain();
+        this.refreshDue = true;
+      }, ids);
+    }
+    void this.commits.afterRetry().then((saved) => {
+      if (saved && this.current()) retry();
+    });
+  }
+
+  private appendRestore(
+    change: Change,
+    receipt: Change,
+    current: () => boolean,
+    undo: (() => void) | undefined,
+  ): boolean {
+    let staged = false;
+    try {
+      if (!this.canInstall(change.key, change.before, current)) return false;
+      this.append([change, receipt]);
+      staged = true;
+      return true;
+    } finally {
+      if (!staged && this.options.local.getItem(this.activeKey) === null)
+        undo?.();
+    }
+  }
+
+  private canInstall(
+    key: string,
+    before: string | null,
+    current: () => boolean,
+  ) {
+    return (
+      current() &&
+      this.current() &&
+      !this.unsaved &&
+      before === this.raw(DRAFTS, key)
+    );
+  }
+
+  private guardedWrite(change: Change, undo: boolean): Change | Change[] {
+    const { owner, local } = this.options;
+    const { key, value, before } = change;
+    const physical = storedRow(this.options, DRAFTS, key);
+    const restored =
+      physical === null ? null : undoProjection(local, owner, key, physical);
+    const source = restored ?? physical;
+    const current =
+      source === null ? null : applyListing(local, owner, key, source);
+    if (
+      (current !== before && current !== value) ||
+      (!undo &&
+        phoneReplicaHidden(local, owner, key, entry(value, DRAFTS, key)))
+    ) {
+      this.refreshDue = true;
+      return [];
+    }
+    if (!undo && restored === null) return this.resolve(change);
+    if (physical === null || value === null) {
+      this.refreshDue = true;
+      return [];
+    }
+    const slot = receiptKey(owner, ["undo", key]);
+    const projected = encode(DRAFTS, slot, {
+      source: queueEditDraftFingerprint(physical),
+      sourceDraftId: checkedId(before, key),
+      lifetime: this.lifetime,
+      value,
+    });
+    this.refreshDue = true;
+    return [
+      phoneDraftChange(
+        { field: DRAFTS, key: slot },
+        projected,
+        this.raw(DRAFTS, slot),
+        null,
+      ),
+    ];
+  }
+
+  // Materialize a routed submission under the grant. Even an older reader
+  // can replay this exact remove and install without re-deciding the edit.
+  private resolveBatch(batch: Batch): Change[] {
+    return batch.changes.flatMap((change) => {
+      const { field, key, before, value } = change;
+      const intent = composerWrites.get(change);
+      if (field !== DRAFTS || !intent) return this.resolve(change);
+      if (intent === "host" || intent === "undo")
+        return this.guardedWrite(change, intent === "undo");
+      const current = this.raw(field, key);
+      const prior = intent.clearAndRetire;
+      if (checkedId(before, key) !== prior || checkedId(value, key) !== null)
+        return this.resolve(change);
+      const saved = entry(current, field, key);
+      if (saved === null || checkedId(current, key) !== prior) {
+        this.refreshDue = true;
+        return [];
+      }
+      const changed = differentDocument(saved, entry(before, field, key));
+      if (changed) this.refreshDue = true;
+      const replacement = changed
+        ? encode(field, key, freshDraft(saved, this.replacement(prior)))
+        : value;
+      return [
+        phoneDraftChange({ field, key }, null, current, current),
+        phoneDraftChange({ field, key }, replacement, null, null),
+      ];
+    });
+  }
+
+  private append(changes: Change[]): void {
+    this.options.local.setItem(
+      this.activeKey,
+      JSON.stringify({ lifetime: this.lifetime, changes }),
+    );
+  }
+
   flush(): void {
     for (const batch of this.deferred.splice(0)) {
       const ids = affectedIds(batch);
@@ -874,11 +2045,20 @@ export class PhoneDraftJournal {
             this.drain();
             for (const change of batch.changes) promotions.get(change)?.();
             this.assignReplacements(batch.changes);
-            const changes = batch.changes.map((change) => this.resolve(change));
-            this.options.local.setItem(
-              this.activeKey,
-              JSON.stringify({ ...batch, changes }),
-            );
+            const changes = this.resolveBatch(batch);
+            for (const change of batch.changes) {
+              if (change.field !== DRAFTS || !returnedChanges.has(change))
+                continue;
+              const id = checkedId(change.value, change.key);
+              if (id !== null)
+                changes.push(
+                  receiptChange(
+                    sandboxReceipt(this.options.owner, change.key, id),
+                    id,
+                  ),
+                );
+            }
+            this.append(changes);
             durable = true;
           }
           this.drain();
@@ -900,9 +2080,83 @@ export class PhoneDraftJournal {
       }
     }
   }
+  private admitSettlement(
+    draftId: string,
+    originals: readonly string[],
+    { hostId, retract, unsupported, checked, receiptId }: PhoneDeleteSettlement,
+  ): Map<string, PreferenceFieldRecord> | null {
+    // A peer can issue while an unsupported answer waits for the writer.
+    // Validate every alias before retiring or removing any of them.
+    const { owner, local } = this.options;
+    const fences = new Map<string, PreferenceFieldRecord>();
+    let rejected = false;
+    for (const id of [draftId, ...originals]) {
+      const key = stampDraftKey(owner, id);
+      const fence = entry(this.raw(FENCES, key), FENCES, key);
+      if (fence === null) continue;
+      const evidence = settlementEvidence(
+        fence,
+        { checked, unsupported, retract, aliases: originals.length },
+        () => local.getItem(retiredKey(owner, id)),
+      );
+      if (evidence === "invalid") return null;
+      if (evidence === "conflict") rejected = true;
+      if (
+        fence.hostId !== hostId ||
+        fence.receiptId !== receiptId ||
+        (fence.retract === true) !== retract ||
+        (unsupported && receiptStatus(fence) === "issued")
+      )
+        return null;
+      fences.set(key, fence);
+    }
+    if (rejected) {
+      this.refreshDue = true;
+      return fences;
+    }
+    if (fences.size > 0 && !retract && !this.retired(draftId)) {
+      const listed = fences.get(stampDraftKey(owner, draftId))?.listed;
+      local.setItem(retiredKey(owner, draftId), retirementValue(listed));
+    }
+    return fences;
+  }
+  private settleListing(
+    key: string,
+    fence: PreferenceFieldRecord,
+    retract: boolean,
+  ) {
+    const { local } = this.options;
+    const slot = this.key(DRAFTS, key);
+    if (retract) {
+      // Suppress only the retracted replica, never its next revision.
+      local.setItem(slot, encode(DRAFTS, key, { ...fence, settled: true }));
+      return;
+    }
+    if (
+      fence.conflict === true &&
+      typeof fence.replacementStoreId === "string" &&
+      isFieldRecord(fence.listed)
+    ) {
+      // Replace the receipt atomically. This no longer masks a row or
+      // authorizes dispatch. Only the exact predecessor can use it.
+      local.setItem(
+        slot,
+        encode(DRAFTS, key, {
+          settled: true,
+          replacementStoreId: fence.replacementStoreId,
+          previous: fence.checked,
+          location: fence.location,
+          lifetime: this.lifetime,
+          document: fence.listed.document,
+        }),
+      );
+      return;
+    }
+    this.erase(DRAFTS, key);
+  }
   settle(
     draftId: string,
-    retract: boolean,
+    settlement: PhoneDeleteSettlement,
     originals: readonly string[],
     done: () => void,
   ): void {
@@ -911,14 +2165,28 @@ export class PhoneDraftJournal {
       () => {
         if (!this.current()) return;
         this.drain();
-        const key = stampDraftKey(owner, draftId);
-        const keys = [key, ...originals.map((id) => stampDraftKey(owner, id))];
-        if (!retract && !this.retired(draftId))
-          local.setItem(retiredKey(owner, draftId), "1");
+        const fences = this.admitSettlement(draftId, originals, settlement);
+        if (fences === null) return;
+        const { retract } = settlement;
         let restored = false;
-        for (const original of keys) {
-          const fence = entry(this.raw(FENCES, original), FENCES, original);
-          if (fence === null) continue;
+        for (const [original, fence] of fences) {
+          if (isFieldRecord(fence.listed)) {
+            // A conflict releases only this selection. A committed delete
+            // projects through its retirement marker. Neither owns the
+            // original slot, where an older writer may have saved text.
+            const selectedId = listedReceiptId(
+              owner,
+              listedKey(owner, draftId),
+              fence,
+            );
+            if (selectedId === null) {
+              this.erase(FENCES, original);
+            } else {
+              const key = listedKey(owner, selectedId);
+              this.settleListing(key, fence, retract);
+            }
+            continue;
+          }
           if (
             typeof fence.location === "string" &&
             parseStampedDraftKey(fence.location)?.owner === owner
@@ -963,6 +2231,7 @@ export function phoneDraftChange(
         (row.draftId !== previous?.draftId ||
           row.generation !== previous.generation)));
   const change = { field, key, value, before, authored, fresh: uuid() };
+  if (composerWrite) composerWrites.set(change, composerWrite);
   if (field === DRAFTS && promotion && row?.draftId === promotion.draftId)
     promotions.set(change, promotion.prepare);
   if (

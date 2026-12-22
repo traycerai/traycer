@@ -26,6 +26,7 @@ import {
 import { checkoutCommit } from "./scripts/checkout-commit";
 import { iapKeyAsset, shippedIapFromEnv } from "./scripts/iap-key-asset";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
+import { pageCsp } from "./scripts/page-csp";
 import { phoneTiersAtEveryWidth } from "./scripts/phone-tier-css";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
 import {
@@ -400,11 +401,13 @@ export default defineConfig(async (): Promise<UserConfig> => {
       __TRAYCER_MOBILE_CONFIG__: JSON.stringify(config),
     },
     plugins: [
+      pageCsp(environment),
       ...(config.devHost === null
         ? []
         : [devHostEndpoint(config.devHost.host.label)]),
       ...(bundledDevelopment ? bundledBuildReload() : []),
-      ...(process.env[DEV_ALLOW_LAN_BACKEND_ENV] === "1"
+      ...(environment === "dev" &&
+      process.env[DEV_ALLOW_LAN_BACKEND_ENV] === "1"
         ? [lanRandomUuidShim()]
         : []),
       tanstackRouter({

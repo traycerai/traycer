@@ -14,6 +14,7 @@ import {
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -138,7 +139,7 @@ describe("trigger row origin and pause state", () => {
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
     await user.click(within(service).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
       target: { value: "release" },
     });
     await user.click(
@@ -187,7 +188,7 @@ describe("trigger row origin and pause state", () => {
     expect(
       within(service).queryByRole("checkbox", { name: "Mention" }),
     ).toBeNull();
-    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
       target: { value: "release" },
     });
     await user.click(
@@ -233,7 +234,7 @@ describe("trigger row origin and pause state", () => {
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
     await user.click(within(service).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
       target: { value: "release" },
     });
     await user.click(
@@ -271,7 +272,7 @@ describe("trigger row origin and pause state", () => {
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
     await user.click(within(service).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(service).getByRole("textbox", { name: "branch" }), {
+    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
       target: { value: "release" },
     });
     await user.click(
@@ -927,7 +928,7 @@ describe("Triggers reconnect", () => {
         ),
       ),
     ).toBe(true);
-    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
     expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
     expect(only(server, "bindings.create")).toHaveLength(0);
@@ -979,7 +980,7 @@ describe("Triggers reconnect", () => {
         ),
       ),
     ).toBe(true);
-    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
 
     rerender({
       ...BASE,
@@ -1066,5 +1067,157 @@ describe("Triggers reconnect", () => {
     });
     release();
     server.state.listHold = null;
+  });
+});
+
+function triggerDef(
+  kind: string,
+  label: string,
+  parameters: ConnectorBindingSchema["triggers"][number]["parameters"],
+): ConnectorBindingSchema["triggers"][number] {
+  return {
+    kind,
+    label,
+    sender: "either",
+    requiresExistingConversation: false,
+    addressesBot: false,
+    parameters,
+  };
+}
+
+describe("Triggers parameter labels", () => {
+  it("shows all seven approved filter labels across string and list fields in the Triggers form", async () => {
+    const jiraRow = stored({
+      id: "j1",
+      provider: "jira",
+      installKey: "J1",
+      scopeKey: "project:ENG",
+      triggers: [
+        {
+          kind: "issue_assigned",
+          parameters: { assigneeAccountIds: ["acc-1"] },
+        },
+        {
+          kind: "issue_transitioned",
+          parameters: { toStatuses: ["Done"] },
+        },
+      ],
+    });
+    const services: readonly BotTriggerServiceAdvertisement[] = [
+      {
+        provider: "jira",
+        installKey: "J1",
+        accountName: null,
+        connected: true,
+        descriptor: {
+          scopeKinds: ["project"],
+          triggers: [
+            triggerDef("issue_assigned", "Issue assigned", [
+              {
+                key: "assigneeAccountIds",
+                type: "string-list",
+                required: false,
+              },
+            ]),
+            triggerDef("issue_transitioned", "Issue transitioned", [
+              { key: "toStatuses", type: "string-list", required: false },
+            ]),
+          ],
+        },
+      },
+      {
+        ...LINEAR,
+        descriptor: {
+          scopeKinds: ["team"],
+          triggers: [
+            triggerDef("issue_updated", "Issue updated", [
+              { key: "stateTypes", type: "string-list", required: false },
+            ]),
+          ],
+        },
+      },
+      {
+        provider: "pagerduty",
+        installKey: "P1",
+        accountName: null,
+        connected: true,
+        descriptor: {
+          scopeKinds: ["service"],
+          triggers: [
+            triggerDef("incident_triggered", "Incident triggered", [
+              { key: "urgencies", type: "string-list", required: false },
+            ]),
+          ],
+        },
+      },
+      {
+        ...SENTRY,
+        descriptor: {
+          scopeKinds: ["project"],
+          triggers: [
+            triggerDef("issue.created", "Issue created", [
+              { key: "levels", type: "string-list", required: false },
+              { key: "rules", type: "string-list", required: false },
+              { key: "emoji", type: "string", required: false },
+            ]),
+          ],
+        },
+      },
+    ];
+    const server = createServer({ bindings: [jiraRow] });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services });
+
+    expect(
+      await screen.findByRole("textbox", { name: "Assignee account IDs" }),
+    ).toHaveProperty("value", "acc-1");
+    expect(screen.getByRole("textbox", { name: "New status" })).toHaveProperty(
+      "value",
+      "Done",
+    );
+
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Issue updated" }),
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: "Incident triggered" }),
+    );
+    await user.click(screen.getByRole("checkbox", { name: "Issue created" }));
+
+    for (const label of ["State type", "Urgency", "Level", "Rule", "Emoji"]) {
+      expect(screen.getByRole("textbox", { name: label })).toBeTruthy();
+    }
+  });
+
+  it("formats unknown parameter keys into words without uppercasing substrings of words", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: {
+            scopeKinds: ["team"],
+            triggers: [
+              triggerDef("custom_event", "Custom event", [
+                { key: "channel_ids", type: "string-list", required: false },
+                { key: "teamId", type: "string", required: false },
+                { key: "userIds", type: "string-list", required: false },
+                { key: "validOnly", type: "boolean", required: false },
+              ]),
+            ],
+          },
+        },
+      ],
+    });
+    await scopeLoaded();
+
+    await user.click(screen.getByRole("checkbox", { name: "Custom event" }));
+
+    for (const label of ["Channel IDs", "Team ID", "User IDs"]) {
+      expect(screen.getByRole("textbox", { name: label })).toBeTruthy();
+    }
+    expect(screen.getByRole("checkbox", { name: "Valid only" })).toBeTruthy();
   });
 });

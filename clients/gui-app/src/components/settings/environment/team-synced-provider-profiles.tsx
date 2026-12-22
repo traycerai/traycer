@@ -400,6 +400,7 @@ function TeamSelectedProviderProfile(props: {
         onCloseAutoFocus={null}
         usagePresentation={null}
         eligibilityControls={{
+          offered: () => true,
           pending: () => props.pending,
           disabledReason: () =>
             props.canEdit ? null : "You have view-only access.",

@@ -98,7 +98,7 @@ export function SettingsModalContent(
               than by each panel, so a bespoke panel cannot opt out of it. */}
         <div
           data-settings-panel-pane
-          className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
           <SettingsPanelForSection
             section={section === "host" ? requested : section}

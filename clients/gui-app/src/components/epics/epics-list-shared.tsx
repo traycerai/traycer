@@ -39,6 +39,10 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useStatusGlyphTooltipOpen } from "@/components/notifications/status-glyph-focus";
 import { cn } from "@/lib/utils";
+import {
+  unsupportedHistoryFilterMessage,
+  type UnsupportedHistoryFilterReason,
+} from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { useOptionalHostClient } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
@@ -267,6 +271,28 @@ export function EpicsListChatHostFilterUnsupported(): ReactNode {
         Can&apos;t filter by host here
       </p>
       <p className="max-w-full">Clear the host filter to see your tasks.</p>
+    </div>
+  );
+}
+
+/**
+ * Shown when an active History filter contract (`environmentIds`, combined
+ * Type + Labels, multi-kind, or >50 environments) cannot be enforced by the
+ * current host/server or violates the filter cap, so rows are withheld rather
+ * than shown partially or unfiltered.
+ */
+export function EpicsListFilterUnsupported(props: {
+  readonly reason: UnsupportedHistoryFilterReason;
+}): ReactNode {
+  const copy = unsupportedHistoryFilterMessage(props.reason);
+  return (
+    <div
+      className="flex flex-col items-center justify-center gap-2 py-[min(4rem,12vh)] text-center text-ui-sm text-muted-foreground"
+      data-testid="epics-list-filter-unsupported"
+      data-reason={props.reason}
+    >
+      <p className="font-medium text-foreground">{copy.title}</p>
+      <p className="max-w-full">{copy.detail}</p>
     </div>
   );
 }

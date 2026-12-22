@@ -48,12 +48,19 @@ export function HostIdentityCard(props: {
   readonly healthAction: ReactNode;
   readonly lifecycleLine: ReactNode;
   readonly costLine?: ReactNode;
+  /** True when mounted inside a two-pane shell that already draws the outer card border. */
+  readonly embedded?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { host } = props;
   return (
     <section
-      className="flex min-h-0 flex-col rounded-xl border border-border/60 bg-card/40"
+      className={cn(
+        "flex min-h-0 flex-col",
+        props.embedded === true
+          ? "flex-1"
+          : "rounded-xl border border-border/60 bg-card/40",
+      )}
       data-testid="host-identity-card"
       aria-label={`${props.displayName} overview`}
     >

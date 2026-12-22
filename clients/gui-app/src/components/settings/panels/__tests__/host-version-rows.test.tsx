@@ -139,4 +139,44 @@ describe("HostVersionRows store-format actions", () => {
     fireEvent.click(install);
     expect(onInstall).toHaveBeenCalledWith("1.3.0-rc.3");
   });
+
+  it("renders flush without an outer border when embedded and aligns unavailableReason beneath metadata beside Install anyway", () => {
+    render(
+      <TooltipProvider>
+        <HostVersionRows
+          rows={[
+            {
+              ...baseRow,
+              version: "1.2.0",
+              unavailableReason: "Reads chat store format 8; this device has 9",
+              unavailableDetail: "Installing anyway may lose newer chats.",
+              newerData: true,
+              storeFormatConfirmation: "Nothing is deleted.",
+            },
+          ]}
+          totalCount={1}
+          showAll={false}
+          onToggleShowAll={vi.fn()}
+          installingVersion={null}
+          disabled={false}
+          describedBy={null}
+          embedded
+          onInstall={vi.fn()}
+          onInstallAnyway={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    const list = screen.getByTestId("host-version-rows");
+    expect(list.className).not.toContain("border ");
+    expect(list.className).not.toContain("rounded-lg");
+    const reason = screen.getByText(
+      "Reads chat store format 8; this device has 9",
+    );
+    const installAnyway = screen.getByRole("button", {
+      name: "Install 1.2.0 anyway",
+    });
+    expect(reason.className).toContain("text-muted-foreground");
+    expect(installAnyway.parentElement?.className).toContain("shrink-0");
+  });
 });

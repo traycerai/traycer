@@ -108,9 +108,11 @@ import {
   organizationHistoryV11,
   organizationHistoryV12,
   organizationHistoryV13,
+  organizationHistoryV14,
   organizationHistoryUpgradeV10ToV11,
   organizationHistoryUpgradeV11ToV12,
   organizationHistoryUpgradeV12ToV13,
+  organizationHistoryUpgradeV13ToV14,
   organizationSubscribeV10,
   organizationSubscribeV11,
   organizationSubscribeV12,
@@ -780,13 +782,16 @@ import {
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
+  draftsDeleteCheckedV10,
   draftsDeleteV10,
   draftsListV10,
   draftsListV20,
   draftsListV21,
+  draftsListV22,
   draftsListUpgradeV10ToV20,
   draftsListUpgradeV20ToV21,
-  draftsListDowngradeV21ToV10,
+  draftsListUpgradeV21ToV22,
+  draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
@@ -950,6 +955,8 @@ import {
   epicEditCommentUpgradeV10ToV11,
   epicFinishArtifactImageV10,
   epicGetTaskContextsV15,
+  epicGetTaskContextsV16,
+  epicGetTaskContextsUpgradeV15ToV16,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -1339,6 +1346,7 @@ import {
   hostNotificationsCloudFeedSubscribeV110,
   hostNotificationsCloudFeedSubscribeV111,
   hostNotificationsCloudFeedSubscribeV112,
+  hostNotificationsCloudFeedSubscribeV113,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -1485,6 +1493,7 @@ import {
   hostCommunicationGraphCloudFeedSubscribeV11,
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
+import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
 import {
   hostInventorySubscribeV10,
   hostInventorySubscribeV11,
@@ -9607,6 +9616,21 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // The task move's facts. Optional (non-floor): the overview names a computer
+  // without it, and its agents move from their last synced copy.
+  "epic.move.sourceFacts": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicMoveSourceFactsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.listPinned": {
     degrade: { kind: "unsupported" },
     1: {
@@ -9667,11 +9691,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   // E_HOST_UNSUPPORTED for this call only and degrade to cache-only titles.
   "epic.getTaskContexts": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         5: {
           contract: epicGetTaskContextsV15,
           upgradeFromPreviousVersion: null,
+        },
+        6: {
+          contract: epicGetTaskContextsV16,
+          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -10321,7 +10349,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.history": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: organizationHistoryV10,
@@ -10338,6 +10366,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         3: {
           contract: organizationHistoryV13,
           upgradeFromPreviousVersion: organizationHistoryUpgradeV12ToV13,
+        },
+        4: {
+          contract: organizationHistoryV14,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -14451,8 +14483,8 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
 /**
  * Drafts unary family, split out of the base/tail literals for the same
  * TS7056 declaration-emit reason as `HOST_RPC_PROVIDERS_REGISTRY_DEFINITION`
- * and `HOST_RPC_EDITING_REGISTRY_DEFINITION`. Six brand-new optional
- * methods, none on the released floor.
+ * and `HOST_RPC_EDITING_REGISTRY_DEFINITION`. All are optional
+ * methods outside the released floor.
  */
 const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
   "drafts.mutateWhole": {
@@ -14490,6 +14522,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       },
     },
   },
+  "drafts.deleteChecked": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsDeleteCheckedV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "drafts.delete": {
     degrade: { kind: "unsupported" },
     1: {
@@ -14516,7 +14561,7 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: draftsListV20,
@@ -14526,9 +14571,13 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
           contract: draftsListV21,
           upgradeFromPreviousVersion: draftsListUpgradeV20ToV21,
         },
+        2: {
+          contract: draftsListV22,
+          upgradeFromPreviousVersion: draftsListUpgradeV21ToV22,
+        },
       },
       downgradePathsFromLatest: {
-        1: draftsListDowngradeV21ToV10,
+        1: draftsListDowngradeV22ToV10,
       },
     },
   },
@@ -16361,7 +16410,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16396,6 +16445,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         11: { contract: hostNotificationsCloudFeedSubscribeV111 },
         // `@1.12`: `a2a.review.pending`.
         12: { contract: hostNotificationsCloudFeedSubscribeV112 },
+        // `@1.13`: `task.move.requested` and `task.move.ended`.
+        13: { contract: hostNotificationsCloudFeedSubscribeV113 },
       },
     },
   },

@@ -11,6 +11,7 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "../host-client/bot-connector-settings";
+import type { TaskMoveCall, TaskMoveResult } from "../host-client/task-move";
 import type {
   SkillsRequestResult,
   SkillsRoute,
@@ -600,6 +601,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  /**
+   * One call to a task move route on traycer-server (`/api/tasks/move/*`)
+   * with the user bearer. Never throws.
+   */
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   /**
    * `POST /api/skills/<route>` with `body` as JSON: the Skills settings page's
    * one call to the team's skill store. The shell checks `route` against

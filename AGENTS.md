@@ -124,6 +124,8 @@ See `protocol/README.md`.
    terminal and machine-content tiles (workspace files, diffs, browsers, pull
    requests) bind the host stamped at open for life: cross-host =
    **clone-not-migrate**, and reachability is checked at tab-open only.
+   A task move is an exception: a moved chat keeps its id, gets a new owner
+   and computer, and the app swaps its open tabs to that computer.
    Task-record tiles (artifacts and Deleted artifacts) follow the server that
    holds the task, a computer or Traycer cloud.
 

@@ -1,3 +1,4 @@
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { createContext, useCallback, useContext, useRef } from "react";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
@@ -37,6 +38,8 @@ export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
       const scope = draftScope.current;
       draftScope.current = null;
       if (route === null || scope === null || item.taskType === "phase") return;
+      // An edit opened before a move started still commits on blur or Enter.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(epicId)) return;
       // A draft can outlive cloud write permission. Local-home rows need no cloud capability.
       if (
         item.isLocalHome !== true &&

@@ -221,10 +221,17 @@ describe("persist key builders — output-preserving against current source", ()
       "traycer-gui-app:reading-position:u%2F1:",
     );
     // Source: src/lib/chats/delivery-restore-ack-persistence.ts
-    // (`deliveryRestoreAckKey`) - one marker per chat in its task,
-    // percent-encoded.
-    expect(deliveryRestoreAckKey("epic/1", "chat/1")).toBe(
-      "traycer-gui-app:delivery-restore-ack-by-task:epic%2F1:chat%2F1",
+    // (`deliveryRestoreAckKey`) - one marker per chat in its task on its host
+    // for its account, percent-encoded in that order.
+    expect(
+      deliveryRestoreAckKey({
+        accountId: "account/1",
+        hostId: "host/1",
+        epicId: "epic/1",
+        chatId: "chat/1",
+      }),
+    ).toBe(
+      "traycer-gui-app:delivery-restore-ack-by-task:account%2F1:host%2F1:epic%2F1:chat%2F1",
     );
   });
 

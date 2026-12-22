@@ -24,6 +24,8 @@ export function SidebarReparentRowDropWrapper(props: {
   readonly panelId: RootCreatePanelId;
   readonly children: ReactNode;
   readonly contextMenu: ReactNode | null;
+  /** `SidebarRowMenuHost`'s. */
+  readonly pressOpensMenu: boolean;
 }) {
   const { epicId, viewTabId, nodeId, panelId } = props;
   const dropData = useMemo<EpicCanvasDropTargetData>(
@@ -45,6 +47,7 @@ export function SidebarReparentRowDropWrapper(props: {
     <SidebarRowMenuHost
       containerRef={setNodeRef}
       contextMenu={props.contextMenu}
+      pressOpensMenu={props.pressOpensMenu}
       testId={undefined}
       className={cn(
         "group/tree-item relative flex items-center gap-1 rounded-md [-webkit-touch-callout:none]",

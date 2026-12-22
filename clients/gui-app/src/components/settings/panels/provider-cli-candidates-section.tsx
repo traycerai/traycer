@@ -22,7 +22,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useOptionalHostClient } from "@/lib/host";
 import { useProvidersSetSelection } from "@/hooks/providers/use-providers-set-selection-mutation";
 import { useProvidersAddCustomPath } from "@/hooks/providers/use-providers-add-custom-path-mutation";
 import { useProvidersRemoveCustomPath } from "@/hooks/providers/use-providers-remove-custom-path-mutation";
@@ -1494,6 +1496,8 @@ function VersionMenuTrigger({
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
     null,
   );
+  const hostClient = useOptionalHostClient();
+  const insets = useSafeAreaCollisionPadding();
   return (
     <Popover
       onOpenChange={(next) => {
@@ -1510,7 +1514,7 @@ function VersionMenuTrigger({
           ref={triggerRef}
           type="button"
           aria-label={`${data.packDisplayName} version`}
-          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="flex size-6 items-center justify-center rounded-md border border-border/60 bg-background/60 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           <ChevronDown className="size-3.5" aria-hidden="true" />
         </button>
@@ -1520,7 +1524,16 @@ function VersionMenuTrigger({
         align="end"
         container={dialogContainer ?? undefined}
         collisionBoundary={dialogContainer ?? undefined}
-        collisionPadding={8}
+        collisionPadding={
+          dialogContainer !== null
+            ? 8
+            : {
+                top: Math.max(8, insets.top),
+                right: Math.max(8, insets.right),
+                bottom: Math.max(8, insets.bottom),
+                left: Math.max(8, insets.left),
+              }
+        }
         // Bounded in BOTH axes and clamped to Radix's available height inside
         // the dialog collision boundary, because passing an unprefixed `max-h-*`
         // displaces `PopoverContent`'s own available-height cap. The panel
@@ -1545,6 +1558,7 @@ function VersionMenuTrigger({
             refusedVersions={data.refusedVersions}
             runningMacos={data.runningMacos}
             hostId={hostId}
+            client={hostClient}
             environmentPin={null}
           />
         )}

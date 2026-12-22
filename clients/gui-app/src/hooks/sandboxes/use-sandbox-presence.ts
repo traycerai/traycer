@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { useSandboxEnd } from "@/hooks/sandboxes/use-sandbox-end-query";
+import { useSandboxEnds } from "@/hooks/sandboxes/use-sandbox-end-query";
 import {
   sandboxListReadSentAt,
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { SandboxEnd } from "@/lib/sandboxes/sandbox-status-row";
-import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 /**
  * What the app can honestly say about a sandbox it knows by id.
@@ -44,50 +44,76 @@ function firstSeenAtOf(sandboxId: string): number {
   return now;
 }
 
-export function useSandboxPresence(sandbox: {
-  readonly sandboxId: string;
-  readonly hostId: string;
-}): SandboxPresence {
+/** One answer per sandbox, in order. */
+export function useSandboxPresences(
+  sandboxes: ReadonlyArray<{
+    readonly sandboxId: string;
+    readonly hostId: string;
+  }>,
+): ReadonlyArray<SandboxPresence> {
   const list = useSandboxList();
-  const ended = useEndedSandboxHost(sandbox.hostId);
-  const [seenAt] = useState(() => firstSeenAtOf(sandbox.sandboxId));
+  const endedByHostId = useEndedSandboxHostsStore((state) => state.byHostId);
+  const seenAt = useMemo(
+    () => sandboxes.map((sandbox) => firstSeenAtOf(sandbox.sandboxId)),
+    [sandboxes],
+  );
   const data = list.data ?? null;
-  const summary =
-    data === null
-      ? null
-      : (data.sandboxes.find((row) => row.id === sandbox.sandboxId) ?? null);
   const readSentAt = sandboxListReadSentAt(data);
-  // The list answered before this sandbox was seen and does not hold it: it
-  // may simply predate it, so ask once more rather than wait for the next tick.
-  const predatesSandbox =
-    data !== null &&
-    summary === null &&
-    (readSentAt === null || readSentAt < seenAt);
+  const known = sandboxes.map((sandbox, index) => {
+    const summary =
+      data?.sandboxes.find((row) => row.id === sandbox.sandboxId) ?? null;
+    return {
+      sandboxId: sandbox.sandboxId,
+      summary,
+      ended: endedByHostId[sandbox.hostId] ?? null,
+      // The list answered before this sandbox was seen and does not hold it:
+      // it may simply predate it, so ask once more rather than wait for the
+      // next tick.
+      predatesSandbox:
+        data !== null &&
+        summary === null &&
+        (readSentAt === null || readSentAt < seenAt[index]),
+    };
+  });
+  // Which ones, not whether there are any: a sandbox that joins others the list
+  // predates asks again even where their read failed.
+  const predatedIds = known
+    .filter((row) => row.predatesSandbox)
+    .map((row) => row.sandboxId)
+    .join(" ");
   const { refetch } = list;
   useEffect(() => {
     // A joined read can answer with an older send time and still owe a refresh.
-    if (predatesSandbox) void refetch({ cancelRefetch: false });
-  }, [predatesSandbox, readSentAt, refetch]);
-  // The row itself is asked for only once the list has answered without it
-  // and nothing here already says how it ended.
-  const end = useSandboxEnd(
-    sandbox.sandboxId,
-    data !== null && summary === null && !predatesSandbox && ended === null,
+    if (predatedIds !== "") void refetch({ cancelRefetch: false });
+  }, [predatedIds, readSentAt, refetch]);
+  // A row itself is asked for only once the list has answered without it and
+  // nothing here already says how it ended.
+  const ends = useSandboxEnds(
+    known.map((row) => ({
+      sandboxId: row.sandboxId,
+      enabled:
+        data !== null &&
+        row.summary === null &&
+        !row.predatesSandbox &&
+        row.ended === null,
+    })),
   );
-  if (summary !== null) {
-    return list.isError
-      ? { kind: "stale", summary }
-      : { kind: "present", summary };
-  }
-  if (ended !== null) {
-    return {
-      kind: "ended",
-      // The record is of a member's own destroy.
-      end: { cause: "verb", actor: ended.actor, idleMinutes: null },
-    };
-  }
-  const answered = end.data ?? null;
-  return answered === null
-    ? { kind: "unknown" }
-    : { kind: "ended", end: answered };
+  return known.map(({ summary, ended }, index) => {
+    if (summary !== null) {
+      return list.isError
+        ? { kind: "stale", summary }
+        : { kind: "present", summary };
+    }
+    if (ended !== null) {
+      return {
+        kind: "ended",
+        // The record is of a member's own destroy.
+        end: { cause: "verb", actor: ended.actor, idleMinutes: null },
+      };
+    }
+    const answered = ends.at(index)?.data ?? null;
+    return answered === null
+      ? { kind: "unknown" }
+      : { kind: "ended", end: answered };
+  });
 }

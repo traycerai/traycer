@@ -441,6 +441,11 @@ export const RPC_ERROR_CODES = [
   "CHAT_NOT_CHECKED",
   "CHAT_KIND_CONFLICT",
   "CHAT_ACCESS_UNAVAILABLE",
+  // A person's write to a task that is moving to another owner: nothing was
+  // written, and the same write can be made again once the move is done.
+  // The task move's cloud routes refuse with the same code. Additive, as
+  // above.
+  "TASK_MOVING",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the

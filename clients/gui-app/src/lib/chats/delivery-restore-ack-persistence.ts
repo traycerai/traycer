@@ -1,4 +1,4 @@
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   deliveryRestoreAckKey,
@@ -72,15 +72,13 @@ function removeRetiredRecords(storage: Storage): void {
  * costs only what it did before this record existed: a take after a reload.
  */
 export function readPersistedDeliveryRestoreAck(
-  address: ChatDraftAddress,
+  address: ChatDraftSendScope | null,
 ): PersistedDeliveryRestoreAck | null {
-  if (typeof window === "undefined") return null;
+  if (address === null || typeof window === "undefined") return null;
   // Boundary: storage can be disabled, and the stored bytes are untrusted.
   try {
     removeRetiredRecords(window.localStorage);
-    const raw = window.localStorage.getItem(
-      deliveryRestoreAckKey(address.epicId, address.chatId),
-    );
+    const raw = window.localStorage.getItem(deliveryRestoreAckKey(address));
     if (raw === null) return null;
     return parsePersistedDeliveryRestoreAck(JSON.parse(raw));
   } catch (error) {
@@ -96,14 +94,14 @@ export function readPersistedDeliveryRestoreAck(
  * clears it (`null`).
  */
 export function writePersistedDeliveryRestoreAck(
-  address: ChatDraftAddress,
+  address: ChatDraftSendScope | null,
   ack: PersistedDeliveryRestoreAck | null,
 ): void {
-  if (typeof window === "undefined") return;
+  if (address === null || typeof window === "undefined") return;
   // Boundary: localStorage can throw when full or disabled in a hardened shell.
   try {
     removeRetiredRecords(window.localStorage);
-    const key = deliveryRestoreAckKey(address.epicId, address.chatId);
+    const key = deliveryRestoreAckKey(address);
     if (ack === null) {
       window.localStorage.removeItem(key);
       return;

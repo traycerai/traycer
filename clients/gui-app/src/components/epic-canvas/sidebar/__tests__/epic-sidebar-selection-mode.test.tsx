@@ -2581,15 +2581,14 @@ describe("artifact tree on a mounting surface", () => {
   it("shows the row's controls with their own row-tall hit area when the surface reveals them", () => {
     renderArtifactsOnSurface(mountedArtifactSurface({}));
 
-    for (const id of [
-      "epic-sidebar-more-spec-root",
-      "epic-sidebar-add-spec-root",
-    ]) {
-      const control = screen.getByTestId(id);
-      expect(control.className).not.toContain("opacity-0");
-      expect(control.className).toContain("before:inset-x-[calc(");
-      expect(control.hasAttribute("data-own-hit-area")).toBe(true);
-    }
+    const more = screen.getByTestId("epic-sidebar-more-spec-root");
+    expect(more.hasAttribute("data-row-press-trigger")).toBe(true);
+    expect(more.querySelector("svg")).toBeNull();
+
+    const add = screen.getByTestId("epic-sidebar-add-spec-root");
+    expect(add.className).not.toContain("opacity-0");
+    expect(add.className).toContain("before:inset-x-[calc(");
+    expect(add.hasAttribute("data-own-hit-area")).toBe(true);
   });
 
   it("keeps the row 28px tall on touch too", () => {
@@ -2627,6 +2626,7 @@ describe("artifact tree on a mounting surface", () => {
 
     fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
       pointerType: "touch",
+      isPrimary: true,
       clientX: 60,
       clientY: 120,
     });
@@ -2684,6 +2684,7 @@ describe("artifact tree on a mounting surface", () => {
       try {
         fireEvent.pointerDown(row, {
           pointerType: "pen",
+          isPrimary: true,
           clientX: 60,
           clientY: 120,
         });

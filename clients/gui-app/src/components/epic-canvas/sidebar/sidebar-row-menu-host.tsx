@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
 import { useRowMenuPress } from "@/components/epic-canvas/sidebar/use-row-menu-press";
+import { cn } from "@/lib/utils";
 
 /**
  * A list row's container that opens the row's context menu, for the sidebar's
@@ -20,18 +21,24 @@ import { useRowMenuPress } from "@/components/epic-canvas/sidebar/use-row-menu-p
  * places a context menu at the pointer, not at its trigger, so its trigger is
  * a hidden proxy in a portal, and the row forwards the gestures that ask for
  * its menu (`useRowMenuPress`) to the proxy. A finger's long press opens the
- * row's "…" menu instead, where the row draws one (`openRowMenu`); a pen's
+ * row's "…" menu instead, where the row has one (`openRowMenu`); a pen's
  * stays at the pen.
+ *
+ * `pressOpensMenu` is a touch device's row, which draws no "…"
+ * (`SidebarRowMoreMenu`'s `drawn`): the hold is one finger's, so two held rows
+ * never open two menus, and the row draws the focus of its undrawn trigger, as
+ * an outline, which a selected row's own fill does not cover.
  */
 export function SidebarRowMenuHost(props: {
   readonly children: ReactNode;
   readonly contextMenu: ReactNode | null;
   readonly className: string;
+  readonly pressOpensMenu: boolean;
   /** The container's ref, for a caller that registers it (a drop target). */
   readonly containerRef: ((element: HTMLDivElement | null) => void) | null;
   readonly testId: string | undefined;
 }) {
-  const { children, contextMenu, containerRef, testId, className } = props;
+  const { children, contextMenu, containerRef, testId, pressOpensMenu } = props;
   const [menuMounted, setMenuMounted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // Losing the menu unmounts the root, open or not; nothing else would close
@@ -70,10 +77,11 @@ export function SidebarRowMenuHost(props: {
   };
   const press = useRowMenuPress({
     disabled: contextMenu === null,
-    oneFingerOnly: false,
+    oneFingerOnly: pressOpensMenu,
     onPress: ({ row, pointerType, x, y }) => {
-      if (pointerType === "touch" && openRowMenu(row)) return;
+      if (pointerType === "touch" && openRowMenu(row)) return true;
       openAt(x, y);
+      return true;
     },
   });
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>): void => {
@@ -93,7 +101,11 @@ export function SidebarRowMenuHost(props: {
       {...(contextMenu === null ? { "data-disabled": "" } : {})}
       {...press}
       onContextMenu={handleContextMenu}
-      className={className}
+      className={cn(
+        props.className,
+        pressOpensMenu &&
+          "touch-chrome outline-ring has-[[data-row-press-trigger=ring]:focus-visible]:outline-2 has-[[data-row-press-trigger=ring]:focus-visible]:-outline-offset-2",
+      )}
     >
       {children}
       {menuMounted && contextMenu !== null
@@ -115,7 +127,7 @@ export function SidebarRowMenuHost(props: {
  * A finger's menu is the row's "…" menu, opened as a tap on the "…" opens it:
  * the same entries, under the "…", moved sideways to stay on screen. The menu
  * at the finger opens beside its point, and on a phone's row the widest one
- * fits on neither side of it. False where the row draws no "…".
+ * fits on neither side of it. False where the row has no "…", drawn or not.
  *
  * Opening is idempotent: Android's own `contextmenu` can arrive after the
  * long-press timer opened the menu, and the trigger's pointerdown toggles.
