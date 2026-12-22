@@ -449,7 +449,6 @@ function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
   const idleTag = sandboxIdleTag(sandbox, sandbox.idleMinutes);
   return (
     <SandboxStatusRow
-      density="row"
       name={sandbox.displayName}
       pills={sandboxStatusPills(sandbox)}
       timer={sandboxStatusTimer(sandbox, null)}

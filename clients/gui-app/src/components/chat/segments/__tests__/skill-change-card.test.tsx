@@ -145,7 +145,6 @@ function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
-        sandbox={null}
         skillChange={skillChange}
         variant="card"
         headerFindUnitId={null}

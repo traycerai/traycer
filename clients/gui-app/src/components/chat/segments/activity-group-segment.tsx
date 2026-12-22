@@ -499,7 +499,6 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           connectorProposal={segment.connectorProposal}
           triggerProposal={segment.triggerProposal}
           deferredTriggerProposal={segment.deferredTriggerProposal}
-          sandbox={segment.sandbox ?? null}
           skillChange={segment.skillChange ?? null}
           variant="row"
           headerFindUnitId={

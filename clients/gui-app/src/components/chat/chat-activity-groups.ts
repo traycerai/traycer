@@ -38,7 +38,11 @@ import {
   thoughtClockDuration,
   type ActivitySummaryStep,
 } from "@traycer/protocol/host/agent/gui/activity-summary";
-import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type {
+  ToolCallMcpAppStamp,
+  ToolCallSandboxCreated,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 
 export type ActivitySegment =
   | ToolSegment
@@ -73,6 +77,11 @@ export interface ActivityGroupModel {
   readonly activeStartedAt: number | null;
 }
 
+/** The host's own block for a sandbox the agent created. */
+export type SandboxCreatedSegment = ToolSegment & {
+  readonly sandbox: ToolCallSandboxCreated;
+};
+
 export type ChatActivityTimelineItem =
   | {
       readonly kind: "segment";
@@ -83,6 +92,15 @@ export type ChatActivityTimelineItem =
       readonly kind: "activity_group";
       readonly id: string;
       readonly group: ActivityGroupModel;
+    }
+  | {
+      /**
+       * The sandboxes created between two messages, oldest first, drawn as one
+       * card where the first of them was created.
+       */
+      readonly kind: "sandbox_group";
+      readonly id: string;
+      readonly segments: ReadonlyArray<SandboxCreatedSegment>;
     }
   | {
       readonly kind: "promoted_subagent";
@@ -183,6 +201,7 @@ function buildChatActivityTimelineImpl(
   );
   const out: ChatActivityTimelineItem[] = [];
   let run: ActivityGroupDetailSegment[] = [];
+  let openSandboxGroup: SandboxCreatedSegment[] | null = null;
 
   // Every run becomes a group, including a run that is one lone reasoning
   // block. #597 special-cased that to a standalone segment to avoid rendering
@@ -235,6 +254,23 @@ function buildChatActivityTimelineImpl(
         hasQuestionInterview,
       )
     ) {
+      continue;
+    }
+    if (endsSandboxGroup(segment)) openSandboxGroup = null;
+    if (isSandboxCreatedSegment(segment)) {
+      // A later sandbox joins the card already drawn, so the run it interrupts
+      // carries on.
+      if (openSandboxGroup !== null) {
+        openSandboxGroup.push(segment);
+        continue;
+      }
+      flushRun();
+      openSandboxGroup = [segment];
+      out.push({
+        kind: "sandbox_group",
+        id: segment.id,
+        segments: openSandboxGroup,
+      });
       continue;
     }
     if (segment.kind === "interview") {
@@ -474,11 +510,30 @@ export function isMcpAppToolCall(call: {
   return call.mcpApp !== null;
 }
 
+function isSandboxCreatedSegment(
+  segment: MessageSegment,
+): segment is SandboxCreatedSegment {
+  return segment.kind === "tool" && segment.sandbox !== undefined;
+}
+
 /**
- * A card the host wrote itself rather than a call the agent made: a proposal,
- * a created sandbox (whose card is where its state is read for the rest of its
- * life) or a changed skill (whose card is the change's only mark). None folds
- * into "Used N tools".
+ * Whether the sandboxes created after `segment` start a card of their own: it
+ * is something the person reads or answers. Every segment that opens a turn
+ * part (`assistant-turn-parts.ts`) is one, so a group never spans two parts.
+ */
+function endsSandboxGroup(segment: MessageSegment): boolean {
+  if (segment.kind === "text" || segment.kind === "interview") return true;
+  return (
+    segment.kind === "tool" &&
+    (segment.request !== undefined ||
+      segment.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT)
+  );
+}
+
+/**
+ * A card the host wrote itself rather than a call the agent made: a proposal
+ * or a changed skill (whose card is the change's only mark). None folds into
+ * "Used N tools".
  */
 function isHostMadeCard(segment: ToolSegment): boolean {
   return (
@@ -486,7 +541,6 @@ function isHostMadeCard(segment: ToolSegment): boolean {
     segment.deferredTriggerProposal !== undefined ||
     segment.triggerProposal !== undefined ||
     segment.sandboxSetupProposal !== undefined ||
-    segment.sandbox !== undefined ||
     segment.skillChange !== undefined
   );
 }

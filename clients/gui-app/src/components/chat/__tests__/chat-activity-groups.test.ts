@@ -11,11 +11,16 @@ import type {
   ChatActivityTimelineItem,
 } from "@/components/chat/chat-activity-groups";
 import { deriveActivityGroupRenderId } from "@/components/chat/chat-collapsible-key";
+import {
+  questionInput,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import type {
   AgentMessageSend,
   AutonomousResumeTrigger,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import {
@@ -37,6 +42,58 @@ function toolInputFields(toolName: string, input: unknown) {
       : null,
   };
 }
+
+describe("created sandboxes", () => {
+  const drawn = (segments: MessageSegment[]) =>
+    buildCompleteTimeline(segments).map((item) => {
+      if (item.kind === "sandbox_group")
+        return item.segments.map((segment) => segment.id);
+      return item.kind === "activity_group"
+        ? item.group.segments.length
+        : item.id;
+    });
+
+  it("share one card where the first was created, and the work between them stays one run", () => {
+    expect(
+      drawn([
+        toolSegment("create-1", "traycer_sandbox_create", {}),
+        sandboxSegment("sandbox-1"),
+        toolSegment("create-2", "traycer_sandbox_create", {}),
+        sandboxSegment("sandbox-2"),
+        a2aToolSegment("brief", "traycer_send_message", sendTo("worker-1")),
+        toolSegment("create-3", "traycer_sandbox_create", {}),
+        sandboxSegment("sandbox-3"),
+        toolSegment("read", "read_file", { path: "/repo/a.ts" }),
+      ]),
+    ).toEqual([1, ["sandbox-1", "sandbox-2", "sandbox-3"], 1, "brief", 2]);
+  });
+
+  it.each([
+    ["the agent's text", textSegment("message", "Two more")],
+    [
+      "a message to the person",
+      a2aToolSegment(
+        "message",
+        "traycer_reply",
+        sendTo(COURIER_PERSON_RECIPIENT),
+      ),
+    ],
+    [
+      "a question",
+      {
+        ...toolSegment("message", "traycer_request_input", {}),
+        request: stampOf("request-1", questionInput(null, []), null),
+      },
+    ],
+  ])("start a new card after %s", (_label, message) => {
+    const segments = [
+      sandboxSegment("sandbox-1"),
+      message,
+      sandboxSegment("sandbox-2"),
+    ];
+    expect(drawn(segments)).toEqual([["sandbox-1"], "message", ["sandbox-2"]]);
+  });
+});
 
 describe("chat activity grouping", () => {
   it("summarizes the Traycer browser REPL as browser activity", () => {
@@ -1702,6 +1759,29 @@ function toolSegment(
     startedAt: 0,
     durationMs: null,
     parentId: null,
+  };
+}
+
+function sandboxSegment(id: string): MessageSegment {
+  return {
+    ...toolSegment(id, "traycer_sandbox_create", {}),
+    sandbox: {
+      sandboxId: id,
+      hostId: `host-${id}`,
+      name: id,
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+    },
+  };
+}
+
+function sendTo(receiverAgentId: string): AgentMessageSend {
+  return {
+    receiverAgentId,
+    message: "Start",
+    responseId: "response-1",
+    expectReply: false,
   };
 }
 

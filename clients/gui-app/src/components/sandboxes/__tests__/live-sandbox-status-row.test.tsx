@@ -109,8 +109,6 @@ function renderRow(
     <QueryClientProvider client={client}>
       <LiveSandboxStatusRow
         summary={summary}
-        density="card"
-        creatingSince={null}
         readOnly={readOnly}
         className={undefined}
         testId={undefined}

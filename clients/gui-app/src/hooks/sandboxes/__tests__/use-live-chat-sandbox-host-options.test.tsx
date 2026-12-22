@@ -104,7 +104,7 @@ import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
+import { useSandboxPresences } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
@@ -303,7 +303,7 @@ it("asks what ended a new sandbox only after a fresh list repeats an older omiss
   );
   clock.mockReturnValue(now + 100);
   renderHook(
-    () => useSandboxPresence({ sandboxId: "just-created", hostId: HOST }),
+    () => useSandboxPresences([{ sandboxId: "just-created", hostId: HOST }])[0],
     {
       wrapper: ({ children }) => (
         <QueryClientProvider client={queryClient}>
@@ -398,10 +398,9 @@ it.each(["forward", "reverse"])(
       );
     }
     function Presence() {
-      const presence = useSandboxPresence({
-        sandboxId: first.id,
-        hostId: HOST,
-      });
+      const [presence] = useSandboxPresences([
+        { sandboxId: first.id, hostId: HOST },
+      ]);
       renders("presence");
       return <output data-testid="presence">{presence.kind}</output>;
     }

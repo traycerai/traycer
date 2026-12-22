@@ -20,16 +20,12 @@ import type {
 } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 
-/** `card` is the chat's sandbox card; `row` is a line of the Sandboxes panel. */
-export type SandboxStatusRowDensity = "card" | "row";
-
 export interface SandboxStatusRowProps {
-  readonly density: SandboxStatusRowDensity;
   readonly name: string;
   /** The state, and any condition beside it; empty where the state is not known. */
   readonly pills: readonly SandboxStatusPill[];
   readonly timer: SandboxStatusTimer | null;
-  /** Tags on a card; one line joined with `·` on a row. */
+  /** One line, joined with `·`. */
   readonly details: readonly string[];
   /** The buttons at the right edge, which wrap under the body on a narrow surface. */
   readonly actions: ReactNode | null;
@@ -45,14 +41,13 @@ export interface SandboxStatusRowProps {
 }
 
 /**
- * One sandbox as the chat card and the Sandboxes panel both draw it: a tile
- * with the box every host list draws a sandbox with (`HostGlyph`), the name
- * with its state and how long, a line of details (the OS among them), and
- * the actions. It draws what it is given and reads nothing, so the two
- * surfaces cannot drift.
+ * One sandbox as a line of the Sandboxes panel: the box every host list draws
+ * a sandbox with (`HostGlyph`), the name with its state and how long, a line
+ * of details (the OS among them), and the actions. It draws what it is given
+ * and reads nothing, so the chat and the layout editor's sample cannot drift.
  */
 export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
-  const { density, quiet } = props;
+  const { quiet } = props;
   return (
     <div className="@container relative min-w-0" data-testid={props.testId}>
       {props.onSelect === null || props.onSelect === undefined ? null : (
@@ -66,27 +61,20 @@ export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
       )}
       <div
         className={cn(
-          "grid grid-cols-[auto_minmax(0,1fr)] items-center @md:grid-cols-[auto_minmax(0,1fr)_auto]",
-          density === "card" ? "gap-x-3 gap-y-2.5" : "gap-x-2.5 gap-y-2",
+          "grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 @md:grid-cols-[auto_minmax(0,1fr)_auto]",
           props.className,
         )}
       >
         <span
           aria-hidden
           className={cn(
-            "flex shrink-0 items-center justify-center rounded-md border border-border/60 bg-foreground/5",
-            density === "card" ? "size-9" : "size-7",
+            "flex size-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-foreground/5",
             quiet ? "text-muted-foreground" : "text-foreground",
           )}
         >
-          <Box className={density === "card" ? "size-4.5" : "size-4"} />
+          <Box className="size-4" />
         </span>
-        <div
-          className={cn(
-            "flex min-w-0 flex-col",
-            density === "card" ? "gap-1.5" : "gap-0.5",
-          )}
-        >
+        <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <span
               data-testid="sandbox-status-row-name"
@@ -114,7 +102,14 @@ export function SandboxStatusRow(props: SandboxStatusRowProps): ReactNode {
               <SandboxStatusElapsed timer={props.timer} />
             )}
           </div>
-          <SandboxStatusDetails density={density} details={props.details} />
+          {props.details.length === 0 ? null : (
+            <p
+              data-testid="sandbox-status-row-details"
+              className="text-ui-xs text-muted-foreground wrap-anywhere"
+            >
+              {props.details.join(" · ")}
+            </p>
+          )}
           {props.usage}
         </div>
         {props.actions === null ? null : (
@@ -157,7 +152,7 @@ const ELAPSED_CLASS = "shrink-0 text-ui-xs text-muted-foreground tabular-nums";
  * The tick lives in these leaves so only the counter re-renders: each second
  * while a sandbox comes up, and on the shared minute clock once it is awake.
  */
-function SandboxStatusElapsed(props: {
+export function SandboxStatusElapsed(props: {
   readonly timer: SandboxStatusTimer;
 }): ReactNode {
   return props.timer.resolution === "seconds" ? (
@@ -182,37 +177,6 @@ function ElapsedMinutes(props: { readonly since: number }): ReactNode {
     <span data-testid="sandbox-status-row-timer" className={ELAPSED_CLASS}>
       {formatSandboxDuration(now - props.since)}
     </span>
-  );
-}
-
-function SandboxStatusDetails(props: {
-  readonly density: SandboxStatusRowDensity;
-  readonly details: readonly string[];
-}): ReactNode {
-  if (props.details.length === 0) return null;
-  if (props.density === "row") {
-    return (
-      <p
-        data-testid="sandbox-status-row-details"
-        className="text-ui-xs text-muted-foreground wrap-anywhere"
-      >
-        {props.details.join(" · ")}
-      </p>
-    );
-  }
-  return (
-    <ul
-      data-testid="sandbox-status-row-details"
-      className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-1"
-    >
-      {props.details.map((detail) => (
-        <li key={detail} className="flex min-w-0">
-          <Badge variant="muted" wrap>
-            {detail}
-          </Badge>
-        </li>
-      ))}
-    </ul>
   );
 }
 

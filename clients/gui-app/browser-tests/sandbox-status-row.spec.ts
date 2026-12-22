@@ -4,8 +4,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // Open, Suspend and Destroy follow the row's own width: beside the body once
 // the card is at least 28rem, and on one line under the details below that. Where a box sits
-// is what jsdom cannot decide. The fixture is the real row in the chat card's
-// frame (`sandbox-status-row.html`).
+// is what jsdom cannot decide, and so is each tile's share of its row in the
+// chat's sandbox card. The fixture is the real row and the real tile list
+// (`sandbox-status-row.html`).
 
 test.use({
   viewport: { width: 1280, height: 800 },
@@ -209,3 +210,49 @@ test("at the narrow width no card overflows sideways, and a long name wraps", as
   );
   expect(frozenName.height).toBeGreaterThan(awakeName.height);
 });
+
+for (const { width, across } of [
+  { width: "44rem", across: 3 },
+  { width: "22rem", across: 2 },
+] as const) {
+  test(`at ${width} up to ${String(across)} tiles share a row, and every row is full`, async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const lists = page.getByTestId(`fixture-tiles-${width}`);
+    for (const count of [1, 2, 3, 4, 5, 6]) {
+      const list = lists.getByTestId(`fixture-tiles-of-${String(count)}`);
+      const outer = await box(list, `the list of ${String(count)}`);
+      const tiles = await list
+        .getByTestId("sandbox-tile")
+        .evaluateAll((elements) =>
+          elements.map((element) => {
+            const { top, left, right, height } =
+              element.getBoundingClientRect();
+            return { top, left, right, height };
+          }),
+        );
+      const rows = Map.groupBy(tiles, (tile) => Math.round(tile.top));
+      const full = Math.floor(count / across);
+      const rest = count % across;
+      expect([...rows.values()].map((row) => row.length)).toEqual([
+        ...Array.from({ length: full }, () => across),
+        ...(rest === 0 ? [] : [rest]),
+      ]);
+      for (const row of rows.values()) {
+        const widths = row.map((tile) => tile.right - tile.left);
+        expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(
+          1,
+        );
+        expect(Math.abs(row[0].left - outer.x)).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(row[row.length - 1].right - rightOf(outer)),
+        ).toBeLessThanOrEqual(1);
+      }
+      const heights = tiles.map((tile) => tile.height);
+      expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(
+        1,
+      );
+    }
+  });
+}
