@@ -10287,33 +10287,41 @@ function evictTranscriptWindowWithRecordOverhead(
     return members;
   };
   let sawUnbreakableGroup = false;
-  for (const span of candidates) {
-    if (bytes <= maxBytes) break;
-    if (dropped.has(span)) continue;
-    const saving = marginalSaving(span);
-    if (saving > 0) {
-      evictSpan(span);
-      bytes -= saving;
-      continue;
+  let madeProgress = false;
+  do {
+    sawUnbreakableGroup = false;
+    madeProgress = false;
+    for (const span of candidates) {
+      if (bytes <= maxBytes) break;
+      if (dropped.has(span)) continue;
+      const saving = marginalSaving(span);
+      if (saving > 0) {
+        evictSpan(span);
+        bytes -= saving;
+        madeProgress = true;
+        continue;
+      }
+      const closure = aliasClosure(span);
+      if ([...closure].some((member) => isProtected(member))) {
+        // Genuinely unevictable while its closure still reaches a protected
+        // span. If a warmer bridge span drops later in this pass, the outer
+        // loop revisits this span so it is not stranded behind a broken bridge.
+        sawUnbreakableGroup = true;
+        continue;
+      }
+      // Every member unprotected: evict the closure as one unit and charge the
+      // union saving.
+      const saved = evictClosureUnit(closure, window.records, evictSpan, {
+        recordOverheadBytes,
+        staleRefs,
+        includeStaleBytes,
+      });
+      if (saved > 0) {
+        bytes -= saved;
+        madeProgress = true;
+      }
     }
-    const closure = aliasClosure(span);
-    if ([...closure].some((member) => isProtected(member))) {
-      // Genuinely unevictable: what it retains is bounded, not an open leak -
-      // the protected anchor's charge is capped by the merge ceiling (tail)
-      // or finite (viewport), and the chain part by sharing locality. If that
-      // locality ever drifts, the growth lands in the terminal below,
-      // observable rather than silent.
-      sawUnbreakableGroup = true;
-      continue;
-    }
-    // Every member unprotected: evict the closure as one unit and charge the
-    // union saving.
-    bytes -= evictClosureUnit(closure, window.records, evictSpan, {
-      recordOverheadBytes,
-      staleRefs,
-      includeStaleBytes,
-    });
-  }
+  } while (madeProgress && bytes > maxBytes);
   let evictionTerminal: TranscriptWindow["evictionTerminal"] = "none";
   if (bytes > maxBytes) {
     evictionTerminal = sawUnbreakableGroup
