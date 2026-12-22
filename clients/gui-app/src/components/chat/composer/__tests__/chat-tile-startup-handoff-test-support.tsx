@@ -434,6 +434,13 @@ const noteKey = (event: KeyboardEvent): void => {
   seen.push(event);
 };
 
+// The first import of the chat's surfaces transforms every file under them,
+// which on a busy machine takes longer than a hook may. So it happens as the
+// test file loads; each test then imports instances of its own from the
+// transformed files.
+await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
+await import("../restored-chat-composer");
+
 export function installChatTileStartupHandoffHooks(): void {
   beforeEach(async () => {
     // The keeper starts once per window: each test gets one of its own, and
