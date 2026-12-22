@@ -694,7 +694,11 @@ export type LiveRevalidationOutcome =
  *  - `transient`      - nothing terminal; the bearer in hand is still usable.
  */
 type SameUserRotateResult =
-  | { readonly status: "rotated"; readonly token: string }
+  | {
+      readonly status: "rotated";
+      readonly token: string;
+      readonly pair: StoredCredentials;
+    }
   | { readonly status: "signed-out" }
   | { readonly status: "credential-dead" }
   | { readonly status: "transient" };
@@ -1375,6 +1379,7 @@ export class AuthService
     readonly startGeneration: number;
     readonly credentialGeneration: number;
   } | null = null;
+  private provisionalStoredCredentials: StoredCredentials | null = null;
   private provisionalValidationRunId: number = 0;
   private provisionalValidationInFlightRunId: number | null = null;
   private provisionalValidationRerunRequested: boolean = false;
@@ -2253,6 +2258,9 @@ export class AuthService
       entitlement: "defer",
       cleanContinuation: null,
     });
+    if (this.currentProfile?.displayCachedAvatar === true) {
+      this.provisionalStoredCredentials = stored;
+    }
     return snapshot;
   }
 
@@ -2278,6 +2286,18 @@ export class AuthService
     startGeneration: number,
   ): Promise<void> {
     const credentialGeneration = this.getCredentialGeneration();
+    const pending = {
+      stored,
+      provisionalUserId,
+      startGeneration,
+      credentialGeneration,
+    };
+    if (this.isInteractiveAttemptInFlight()) {
+      if (this.isProvisionalRetryStillRelevant(pending)) {
+        this.deferProvisionalValidation(pending);
+      }
+      return;
+    }
     const runId = (this.provisionalValidationRunId += 1);
     this.provisionalValidationInFlightRunId = runId;
     try {
@@ -2292,6 +2312,12 @@ export class AuthService
         }
         return;
       }
+      if (this.isInteractiveAttemptInFlight()) {
+        if (this.currentProfile?.displayCachedAvatar === true) {
+          this.deferProvisionalValidation(pending);
+        }
+        return;
+      }
 
       if (outcome.kind === "valid") {
         // NOT a second `applySignedIn`. That method re-broadcasts the session to
@@ -2301,23 +2327,11 @@ export class AuthService
         // `revalidateLiveSession` already applies to a validated live session:
         // project the entitlement, and re-sign-in only when the bearer turns out
         // to name a different user.
-        this.clearProvisionalValidationRetry();
-        this.commitSubscriptionStatus(
-          outcome.user.userSubscription.subscriptionStatus,
+        this.commitProvisionalValidVerdict(
+          stored.token,
+          provisionalUserId,
+          outcome.user,
         );
-        if (outcome.user.user.id !== provisionalUserId) {
-          this.applySignedIn(stored.token, outcome.user, undefined, null);
-          return;
-        }
-        // Same user, but not necessarily the same PERSON-FACING identity: the
-        // provisional apply painted the CACHED snapshot, and a name, avatar or
-        // team membership changed since the last launch is only in the verdict.
-        // Without this the header, the mobile drawer, the home hero and the
-        // share picker's team list all stayed one launch behind, and nothing
-        // else on this path ever corrected them - `commitSubscriptionStatus`
-        // above writes the entitlement alone.
-        this.reprojectSameUserIdentity(outcome.user);
-        this.cacheValidatedIdentity(outcome.user);
         return;
       }
 
@@ -2337,12 +2351,7 @@ export class AuthService
           {},
         );
         if (this.currentProfile?.displayCachedAvatar === true) {
-          this.scheduleProvisionalValidationRetry({
-            stored,
-            provisionalUserId,
-            startGeneration,
-            credentialGeneration,
-          });
+          this.scheduleProvisionalValidationRetry(pending);
         }
         return;
       }
@@ -2368,20 +2377,81 @@ export class AuthService
         "startup:provisional",
       );
     } finally {
-      if (this.provisionalValidationInFlightRunId === runId) {
-        this.provisionalValidationInFlightRunId = null;
-        if (this.provisionalValidationRerunRequested) {
-          this.provisionalValidationRerunRequested = false;
-          const pending = this.provisionalValidationPending;
-          if (
-            pending !== null &&
-            !this.disposed &&
-            this.isProvisionalRetryStillRelevant(pending)
-          ) {
-            this.replaceProvisionalValidationRetry(pending);
-          }
-        }
-      }
+      this.finishProvisionalValidationRun(runId);
+    }
+  }
+
+  private commitProvisionalValidVerdict(
+    token: string,
+    provisionalUserId: string,
+    user: AuthenticatedUser,
+  ): void {
+    this.clearProvisionalValidationRetry();
+    this.provisionalStoredCredentials = null;
+    this.commitSubscriptionStatus(user.userSubscription.subscriptionStatus);
+    if (user.user.id !== provisionalUserId) {
+      this.applySignedIn(token, user, undefined, null);
+      return;
+    }
+    // Same user, but not necessarily the same PERSON-FACING identity: the
+    // provisional apply painted the CACHED snapshot, and a name, avatar or
+    // team membership changed since the last launch is only in the verdict.
+    // Without this the header, the mobile drawer, the home hero and the
+    // share picker's team list all stayed one launch behind, and nothing
+    // else on this path ever corrected them - `commitSubscriptionStatus`
+    // above writes the entitlement alone.
+    this.reprojectSameUserIdentity(user);
+    this.cacheValidatedIdentity(user);
+  }
+
+  private finishProvisionalValidationRun(runId: number): void {
+    if (this.provisionalValidationInFlightRunId !== runId) {
+      return;
+    }
+    this.provisionalValidationInFlightRunId = null;
+    if (
+      !this.provisionalValidationRerunRequested ||
+      this.isInteractiveAttemptInFlight()
+    ) {
+      return;
+    }
+    this.provisionalValidationRerunRequested = false;
+    const pending = this.provisionalValidationPending;
+    if (
+      pending !== null &&
+      !this.disposed &&
+      this.isProvisionalRetryStillRelevant(pending)
+    ) {
+      this.replaceProvisionalValidationRetry(pending);
+    }
+  }
+
+  private applyProvisionalPostRotateOutcome(
+    revalidated: ValidationOutcome,
+    pending: {
+      readonly stored: StoredCredentials;
+      readonly provisionalUserId: string;
+      readonly startGeneration: number;
+      readonly credentialGeneration: number;
+    },
+  ): void {
+    if (this.currentProfile?.displayCachedAvatar !== true) {
+      return;
+    }
+    if (this.isInteractiveAttemptInFlight()) {
+      this.deferProvisionalValidation(pending);
+      return;
+    }
+    if (revalidated.kind === "valid") {
+      this.commitProvisionalValidVerdict(
+        pending.stored.token,
+        pending.provisionalUserId,
+        revalidated.user,
+      );
+      return;
+    }
+    if (revalidated.kind === "network-error") {
+      this.scheduleProvisionalValidationRetry(pending);
     }
   }
 
@@ -2930,6 +3000,10 @@ export class AuthService
         this.clearProvisionalValidationRetry();
         return;
       }
+      if (this.isInteractiveAttemptInFlight()) {
+        this.deferProvisionalValidation(current);
+        return;
+      }
       void this.settleProvisionalSession(
         current.stored,
         current.provisionalUserId,
@@ -2959,8 +3033,74 @@ export class AuthService
     this.scheduleProvisionalValidationRetry(pending);
   }
 
-  private nudgeProvisionalValidationOnWake(): void {
+  private deferProvisionalValidation(pending: {
+    readonly stored: StoredCredentials;
+    readonly provisionalUserId: string;
+    readonly startGeneration: number;
+    readonly credentialGeneration: number;
+  }): void {
     if (this.disposed) {
+      return;
+    }
+    if (this.provisionalValidationTimer !== null) {
+      AuthService.cancelTimeout(this.provisionalValidationTimer);
+      this.provisionalValidationTimer = null;
+    }
+    this.provisionalValidationPending = pending;
+    this.provisionalValidationDelayMs = SESSION_RECOVERY_INITIAL_DELAY_MS;
+    this.provisionalValidationRerunRequested = false;
+  }
+
+  private resumeDeferredProvisionalValidation(): void {
+    if (
+      this.disposed ||
+      this.isInteractiveAttemptInFlight() ||
+      this.provisionalValidationInFlightRunId !== null ||
+      this.provisionalValidationTimer !== null
+    ) {
+      return;
+    }
+    const pending = this.provisionalValidationPending;
+    if (pending === null || !this.isProvisionalRetryStillRelevant(pending)) {
+      return;
+    }
+    void this.settleProvisionalSession(
+      pending.stored,
+      pending.provisionalUserId,
+      pending.startGeneration,
+    ).catch((error: unknown) => {
+      appLogger.warn("[auth] deferred provisional session validation threw", {
+        error: describeLogError(error),
+      });
+    });
+  }
+
+  private rearmProvisionalValidationIfNeeded(generation: number): void {
+    if (
+      this.disposed ||
+      this.currentProfile?.displayCachedAvatar !== true ||
+      this.currentBearer === null ||
+      this.provisionalStoredCredentials === null ||
+      this.provisionalStoredCredentials.token !== this.currentBearer ||
+      !this.isIdentityCurrent(generation)
+    ) {
+      return;
+    }
+    const pending = {
+      stored: this.provisionalStoredCredentials,
+      provisionalUserId: this.currentProfile.userId,
+      startGeneration: generation,
+      credentialGeneration: this.getCredentialGeneration(),
+    };
+    if (this.isInteractiveAttemptInFlight()) {
+      this.deferProvisionalValidation(pending);
+    } else {
+      this.scheduleProvisionalValidationRetry(pending);
+    }
+  }
+
+  private nudgeProvisionalValidationOnWake(): void {
+    if (this.disposed || this.isInteractiveAttemptInFlight()) {
       return;
     }
     const pending = this.provisionalValidationPending;
@@ -3537,7 +3677,12 @@ export class AuthService
       const sameSession =
         deletion.credentials !== null &&
         sameSignInSession(priorBearer, deletion.credentials.token);
-      if (this.isIdentityCurrent(generation)) await this.requestReconcile();
+      if (this.isIdentityCurrent(generation)) {
+        await this.requestReconcile();
+        if (sameSession) {
+          this.rearmProvisionalValidationIfNeeded(generation);
+        }
+      }
       return (
         pendingToken === null &&
         deletion.blockedByPendingSignIn !== true &&
@@ -3552,7 +3697,7 @@ export class AuthService
     )
       return true;
     if (deletion.kind === "error") {
-      this.restoreAfterFailedSignOut(priorStatus, deletion.error);
+      this.restoreAfterFailedSignOut(priorStatus, deletion.error, generation);
       this.startRetentionCheck(commit);
       return false;
     }
@@ -3677,6 +3822,7 @@ export class AuthService
   private restoreAfterFailedSignOut(
     priorStatus: AuthStatus,
     error: unknown,
+    generation: number,
   ): void {
     appLogger.warn(
       "[auth] sign-out could not delete the credentials file; staying signed in",
@@ -3690,6 +3836,7 @@ export class AuthService
     }
     // Resume refresh so it can observe the server verdict after a failed delete.
     this.refreshScheduler.start();
+    this.rearmProvisionalValidationIfNeeded(generation);
   }
 
   private acknowledgeMissingCredential(clearUnclassified: boolean): void {
@@ -3733,6 +3880,7 @@ export class AuthService
         committed.contextMetadata,
         committed.shareableTeams,
       );
+      this.resumeDeferredProvisionalValidation();
     }
     return true;
   }
@@ -5686,21 +5834,30 @@ export class AuthService
       "reactive",
     );
     if (result.status === "rotated") {
+      const postRotateCredentialGeneration = this.getCredentialGeneration();
       const revalidated = await this.validateToken(result.token);
       if (!this.isIdentityCurrent(generation)) {
         return null;
       }
-      if (revalidated.kind === "valid") {
+      const samePostRotateCredential =
+        this.currentBearerIs(result.token) &&
+        this.getCredentialGeneration() === postRotateCredentialGeneration;
+      if (
+        revalidated.kind === "valid" ||
+        revalidated.kind === "network-error"
+      ) {
+        if (samePostRotateCredential) {
+          this.applyProvisionalPostRotateOutcome(revalidated, {
+            stored: result.pair,
+            provisionalUserId: userId,
+            startGeneration: generation,
+            credentialGeneration: postRotateCredentialGeneration,
+          });
+        }
         return revalidated;
       }
-      if (revalidated.kind === "network-error") {
-        // TRANSIENT, and it must not be reported as a terminal rejection. The
-        // rotate succeeded and `result.token` is committed; only the identity
-        // probe failed to answer. Collapsing this to `rejected` told the caller
-        // a live credential was dead, which is the reverse of the mistake the
-        // rest of this file is careful about - and it is the one that spends,
-        // because a caller reading `rejected` goes looking for another rotate.
-        return revalidated;
+      if (!samePostRotateCredential) {
+        return null;
       }
       // The FRESHLY-ROTATED token is itself rejected. Nothing here changed
       // session state before this fix, so the store stayed `signed-in` on a
@@ -5763,6 +5920,7 @@ export class AuthService
     pair: StoredCredentials | null,
     userId: string,
     generation: number,
+    validateProvisionalReplacement: boolean,
   ): SameUserRotateResult {
     if (
       pair === null ||
@@ -5776,19 +5934,25 @@ export class AuthService
     if (this.currentProfile?.displayCachedAvatar === true) {
       // A same-user rotation replaced the cached provisional bearer before
       // `/api/v3/user` confirmed it, so any retry armed for the old bearer is
-      // now superseded. Validate the replacement bearer right away (arming its
-      // own bounded retry on network-error) so desktop main does not stay
-      // unverified behind the retained `displayCachedAvatar` mark.
+      // now superseded. On proactive refresh (no caller validation), validate
+      // the replacement right away; on reactive rotation, `rotateLiveSession`
+      // validates the replacement once and handles all outcomes.
+      this.provisionalStoredCredentials = pair;
       this.clearProvisionalValidationRetry();
-      void this.settleProvisionalSession(pair, userId, generation).catch(
-        (error: unknown) => {
-          appLogger.warn("[auth] provisional post-rotation validation threw", {
-            error: describeLogError(error),
-          });
-        },
-      );
+      if (validateProvisionalReplacement) {
+        void this.settleProvisionalSession(pair, userId, generation).catch(
+          (error: unknown) => {
+            appLogger.warn(
+              "[auth] provisional post-rotation validation threw",
+              {
+                error: describeLogError(error),
+              },
+            );
+          },
+        );
+      }
     }
-    return { status: "rotated", token: pair.token };
+    return { status: "rotated", token: pair.token, pair };
   }
 
   /**
@@ -5821,6 +5985,7 @@ export class AuthService
           rotated.pair,
           attempted.userId,
           attempted.generation,
+          trigger !== "reactive",
         );
         if (applied.status === "rotated") {
           recordRotatedBearer(applied.token);
@@ -5837,6 +6002,7 @@ export class AuthService
           rotated.pair,
           attempted.userId,
           attempted.generation,
+          trigger !== "reactive",
         );
       case "user-mismatch":
       case "deleted":
@@ -7009,6 +7175,7 @@ export class AuthService
     this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
     this.clearProvisionalValidationRetry();
+    this.provisionalStoredCredentials = null;
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
@@ -7245,6 +7412,7 @@ export class AuthService
     const heldVerdict = this.hasVerifiedSession();
     this.settleSessionRecovery("signed-in");
     this.clearProvisionalValidationRetry();
+    this.provisionalStoredCredentials = null;
     // A session being established IS the recovery: any prior transient error
     // (store-unavailable, session-expired) is stale the moment a bearer
     // lands - including on the automatic watcher/recovery paths that never
@@ -7420,6 +7588,7 @@ export class AuthService
       return;
     }
     this.clearProvisionalValidationRetry();
+    this.provisionalStoredCredentials = null;
     const outgoingFact =
       this.currentBearer !== null && this.currentProfile !== null
         ? this.localCredentialRemoval
@@ -7805,6 +7974,7 @@ export class AuthService
     }
     const profile = this.profileFromUser(user);
     this.clearProvisionalValidationRetry();
+    this.provisionalStoredCredentials = null;
     const contextMetadata = this.contextMetadataFromUser(user);
     const shareableTeams = projectShareableTeams(user);
     // Keyed by id, not by INDEX. `projectShareableTeams` preserves the server's
@@ -8068,6 +8238,7 @@ export class AuthService
     this.setSessionRecoveryTerminallyRejected(loss);
     this.settleSessionRecovery("terminal-verdict");
     this.clearProvisionalValidationRetry();
+    this.provisionalStoredCredentials = null;
     // Read BEFORE the projection commits: this is the only moment the two
     // states are distinguishable, and only a session that HELD a verdict is
     // losing one.
@@ -8248,6 +8419,7 @@ export class AuthService
     // for a caller added later without that caller having to know it.
     this.refreshScheduler.stop();
     this.clearProvisionalValidationRetry();
+    this.provisionalStoredCredentials = null;
     // COMMIT BEFORE EMIT, for the same reason `applySignedIn` documents at
     // length: the context transition below announces synchronously and its
     // listeners fetch, so every ambient auth read they can reach must already

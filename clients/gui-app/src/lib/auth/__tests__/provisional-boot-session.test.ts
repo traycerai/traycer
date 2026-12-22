@@ -976,6 +976,243 @@ describe("AuthService provisional boot session", () => {
       });
     });
 
+    it("C13d: reactive rotation while provisional validates the replacement once and retains the local plane without a second rotate on rejection", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "token-a");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      let phase: "boot-network-error" | "reactive-reject-both" =
+        "boot-network-error";
+      const validatedBearers: string[] = [];
+      restoreFetch();
+      restoreFetch = installFetch((_input, init) => {
+        const authHeader = init?.headers?.Authorization ?? "";
+        const bearer = authHeader.startsWith("Bearer ")
+          ? authHeader.slice("Bearer ".length)
+          : authHeader;
+        if (phase === "boot-network-error") {
+          return status(500);
+        }
+        validatedBearers.push(bearer);
+        return status(401);
+      });
+
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
+          outcome: "applied" as const,
+          diskPressure: null,
+          pair: {
+            token: "token-b",
+            refreshToken: "token-b-refresh",
+            user: {
+              id: "user-1",
+              email: "user-1@example.com",
+              name: "Test User",
+            },
+            savedAt: "2026-01-01T00:00:00.000Z",
+          },
+          rejection: null,
+        });
+      };
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      const retainedContext = service.getRequestContextProvider().current();
+      expect(retainedContext).not.toBeNull();
+
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Reactive revalidation observes 401 on token-a, rotates to token-b, and
+      // gets 401 on token-b: must validate token-b exactly once, retain the
+      // local plane as unverified, and never start a second rotate on token-b.
+      phase = "reactive-reject-both";
+      const outcome = await service.revalidateCurrentContext();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(outcome).toEqual({ kind: "rejected" });
+      expect(rotateCalls).toBe(1);
+      expect(validatedBearers).toEqual(["token-a", "token-b"]);
+      expect(useAuthStore.getState().status).toBe("unverified");
+      expect(service.getRequestContextProvider().current()).toBe(
+        retainedContext,
+      );
+      expect(retainedContext?.credentials.isReleased).toBe(false);
+    });
+
+    it("C13e: a sibling relayed sign-in defers provisional validation outcomes and resumes validation once the attempt cancels", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+      restoreFetch();
+      restoreFetch = installFetch(() => status(500));
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Next provisional retry starts and is awaiting when a sibling window
+      // projects signing-in.
+      const deferred = createDeferredResponse();
+      restoreFetch();
+      restoreFetch = installFetch(() => deferred.promise);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      service.ingestPresentation({
+        kind: "signing-in",
+        attemptId: "attempt-1",
+        ownerWindowId: "win-2",
+      });
+      expect(useAuthStore.getState().status).toBe("signing-in");
+
+      // Valid verdict lands during the sibling attempt: must defer rather than
+      // drop the retry behind signing-in.
+      deferred.resolve(await okWithUser("user-1", "PRO"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().status).toBe("signing-in");
+
+      // Sibling attempt cancels: committed provisional session returns and
+      // deferred validation resumes and clears displayCachedAvatar.
+      restoreFetch();
+      restoreFetch = installFetch(() => okWithUser("user-1", "PRO"));
+      service.ingestPresentation({
+        kind: "idle",
+        attemptId: "attempt-1",
+        ownerWindowId: "win-2",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
+    it("C13e2: a rejected provisional verdict landing during a sibling signing-in attempt does not clear the attempt or rotate", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+      const deferred = createDeferredResponse();
+      restoreFetch();
+      restoreFetch = installFetch(() => deferred.promise);
+
+      let rotateCalls = 0;
+      host.tokenStore.rotate = () => {
+        rotateCalls += 1;
+        return Promise.resolve({
+          outcome: "lock-busy" as const,
+          diskPressure: null,
+          pair: null,
+          rejection: null,
+        });
+      };
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+
+      service.ingestPresentation({
+        kind: "signing-in",
+        attemptId: "attempt-2",
+        ownerWindowId: "win-2",
+      });
+      expect(useAuthStore.getState().status).toBe("signing-in");
+
+      deferred.resolve(await status(401));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(useAuthStore.getState().status).toBe("signing-in");
+      expect(rotateCalls).toBe(0);
+
+      // Once the sibling attempt cancels, deferred validation resumes and
+      // rotates the rejected stored credential cleanly.
+      restoreFetch();
+      restoreFetch = installFetch(() => status(401));
+      service.ingestPresentation({
+        kind: "idle",
+        attemptId: "attempt-2",
+        ownerWindowId: "win-2",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(rotateCalls).toBe(1);
+    });
+
+    it("C13f: failed sign-out deletion re-arms provisional validation under the new generation so restored connectivity still verifies main", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", "persisted-token");
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+      restoreFetch();
+      restoreFetch = installFetch(() => status(500));
+
+      await service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "unverified",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+          verified: false,
+        }),
+      );
+      for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+        await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Sign-out fails because credential deletion throws.
+      host.tokenStore.deleteIfAccount = () =>
+        Promise.reject(new Error("disk read-only"));
+      await expect(service.signOut()).resolves.toBe(false);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
+
+      // Connectivity returns: re-armed provisional validation succeeds under
+      // the post-sign-out generation and clears displayCachedAvatar.
+      restoreFetch();
+      restoreFetch = installFetch(() => okWithUser("user-1", "PRO"));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(
+        useAuthStore.getState().profile?.displayCachedAvatar,
+      ).toBeUndefined();
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
     // The defect this pins: rotating with the rejected session still installed
     // made a TRANSIENT rotate failure terminal, because the rotate and every
     // recovery tick stand down for a session that is already settled. Cleared
