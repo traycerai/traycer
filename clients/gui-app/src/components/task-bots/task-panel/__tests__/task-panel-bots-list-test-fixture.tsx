@@ -1,3 +1,4 @@
+import { TaskAttentionScope } from "../task-attention-scope";
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
 import {
   Suspense,
@@ -167,13 +168,15 @@ function Panel(): ReactNode {
       <TaskPanelDrawerContext
         value={botsListState.inDrawer ? botsListState.closeDrawer : null}
       >
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={botsListState.tabId}
-          sessionHostId={HOST}
-          bots={displayBots}
-          frontBotId={frontBotId}
-        />
+        <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={botsListState.tabId}
+            sessionHostId={HOST}
+            bots={displayBots}
+            frontBotId={frontBotId}
+          />
+        </TaskAttentionScope>
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
   );
