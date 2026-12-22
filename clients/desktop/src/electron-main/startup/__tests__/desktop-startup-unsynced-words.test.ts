@@ -1244,6 +1244,10 @@ describe("a relaunch", () => {
   });
 
   it("drains renderers once before native macOS quitAndInstall closes windows ahead of before-quit", async () => {
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "darwin",
+    });
     const { a, b } = await bootTwoWindows([], []);
     shell.closeWindowsBeforeUpdateQuit = true;
     let aDestroyedAtDrain: boolean | null = null;
@@ -1279,6 +1283,120 @@ describe("a relaunch", () => {
     expect(bDestroyedAtDrain).toBe(false);
     expect(a.freshReads.filter((read) => !read.reviewOnly)).toHaveLength(1);
     expect(b.freshReads.filter((read) => !read.reviewOnly)).toHaveLength(1);
+  });
+
+  it("on Linux/Windows, defers the single renderer drain to before-quit after installDownloadedUpdate starts", async () => {
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "linux",
+    });
+    const { a, b } = await bootTwoWindows([], []);
+    let installingAtDrain: boolean | null = null;
+    b.window.onSend((message) => {
+      if (
+        message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot &&
+        message.payload !== null &&
+        typeof message.payload === "object" &&
+        Reflect.get(message.payload, "reviewOnly") !== true
+      ) {
+        installingAtDrain = shell.installing;
+      }
+    });
+
+    await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.installing).toBe(true);
+    expect(installingAtDrain).toBe(true);
+    expect(a.freshReads.filter((read) => !read.reviewOnly)).toHaveLength(1);
+    expect(b.freshReads.filter((read) => !read.reviewOnly)).toHaveLength(1);
+  });
+
+  it("holds the exit gate across the macOS pre-install drain so an overlapping Restart request cannot start a second review or drain", async () => {
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "darwin",
+    });
+    const { a, b } = await bootTwoWindows([], []);
+    let drainRequestId: string | null = null;
+    a.window.onSend((message) => {
+      if (
+        message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot &&
+        message.payload !== null &&
+        typeof message.payload === "object" &&
+        Reflect.get(message.payload, "reviewOnly") !== true
+      ) {
+        const requestId: unknown = Reflect.get(message.payload, "requestId");
+        if (typeof requestId === "string") drainRequestId = requestId;
+      }
+    });
+    // Let the initial reviewOnly poll answer, then pause the teardown drain on A.
+    const originalPush = a.window.sent.length;
+    a.window.onSend((message) => {
+      if (
+        message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot &&
+        message.payload !== null &&
+        typeof message.payload === "object" &&
+        Reflect.get(message.payload, "reviewOnly") === true
+      ) {
+        a.suppressFreshReply = true;
+      }
+    });
+
+    const firstInstall = invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+    await vi.waitFor(() => {
+      expect(drainRequestId).not.toBeNull();
+    }, UNTIL_SETTLED);
+    expect(shell.installing).toBe(false);
+    const reviewPollsBeforeOverlap = b.freshReads.filter(
+      (read) => read.reviewOnly,
+    ).length;
+
+    // A second overlapping Restart while the pre-drain is held must be rejected
+    // by the gate without running a second review or a second teardown drain.
+    await invoke(RunnerHostInvoke.appUpdateInstall, a.window);
+    expect(b.freshReads.filter((read) => read.reviewOnly).length).toBe(
+      reviewPollsBeforeOverlap,
+    );
+    expect(b.freshReads.filter((read) => !read.reviewOnly).length).toBe(1);
+    expect(a.window.sent.length).toBeGreaterThan(originalPush);
+
+    // Finish the first pre-drain; the first install proceeds once.
+    await invoke(RunnerHostInvoke.freshUnsyncedSnapshotResponse, a.window, {
+      requestId: drainRequestId,
+      snapshot: [],
+    });
+    await firstInstall;
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.installing).toBe(true);
+    expect(b.freshReads.filter((read) => !read.reviewOnly)).toHaveLength(1);
+  });
+
+  it("releases the exit gate when the window holding the update prompt becomes unresponsive so Quit can proceed", async () => {
+    const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    b.installAnswer = "hold";
+
+    await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+    await vi.waitFor(() => {
+      expect(b.installPrompts).toHaveLength(1);
+    }, UNTIL_SETTLED);
+    expect(shell.installing).toBe(false);
+
+    b.window.emitWebContents("unresponsive");
+    expect(b.withdrawnRequestIds).toHaveLength(1);
+    // Work in window A is untouched after the unresponsive update prompt aborts.
+    expect(
+      await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, a.window),
+    ).toEqual({ epics: [UNSYNCABLE_WORDS] });
+
+    // With the update prompt withdrawn and the null-scope gate released, Quit
+    // is no longer blocked and reaches window A cleanly.
+    a.answer = "userConfirmedDiscard";
+    shell.quit();
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.installing).toBe(false);
+    expect(a.quitQuestions).toHaveLength(1);
   });
 
   it("prompts on both Restart and Move when a post-flush review reply surfaces an unstored cut that was non-unsyncable in ambient cache", async () => {

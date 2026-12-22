@@ -925,6 +925,8 @@ export class OpenEpicSessionRegistry {
   >();
   private disposingBodyProgress = false;
   private readonly heldBodyJournal: HeldBodyJournal | null;
+  /** Body cuts still unstored after a bounded exit-review flush. */
+  private readonly stalledBodyCuts = new WeakSet<RendererBodyCutRef>();
   /**
    * Set while cuts are retired for a reason other than a server covering them
    * or the person discarding them (a binding fence, an identity change): their
@@ -3083,10 +3085,7 @@ export class OpenEpicSessionRegistry {
   }
 
   /** One row per task across its live handle, retained replicas and held documents. */
-  private collectUnsyncedRows(
-    forExit: boolean,
-    afterJournalFlush: boolean,
-  ): UnsyncedEditsEntry[] {
+  private collectUnsyncedRows(forExit: boolean): UnsyncedEditsEntry[] {
     const epics = new Set([
       ...this.sessions.list().map((session) => session.epicId),
       ...this.retained.keys(),
@@ -3124,7 +3123,6 @@ export class OpenEpicSessionRegistry {
             retained,
             handles,
             unresolvedLocalWork: owesWrite,
-            afterJournalFlush,
           }),
         },
       ];
@@ -3156,33 +3154,24 @@ export class OpenEpicSessionRegistry {
     readonly retained: readonly RetainedUnsyncedBuffer[];
     readonly handles: readonly OpenEpicStoreHandle[];
     readonly unresolvedLocalWork: boolean;
-    readonly afterJournalFlush: boolean;
   }): boolean {
-    const {
-      epicId,
-      live,
-      retained,
-      handles,
-      unresolvedLocalWork,
-      afterJournalFlush,
-    } = input;
+    const { epicId, live, retained, handles, unresolvedLocalWork } = input;
     const journal = this.heldBodyJournal;
-    const unstoredAfterFlush =
-      afterJournalFlush &&
+    const unstoredJournalFault =
       journal !== null &&
-      this.hasBodyCutMatching(epicId, handles, (cut) => !journal.isStored(cut));
-    const failedJournalWrite =
-      journal !== null &&
-      this.hasBodyCutMatching(epicId, handles, (cut) =>
-        journal.isWriteFailed(cut),
+      this.hasBodyCutMatching(
+        epicId,
+        handles,
+        (cut) =>
+          journal.isWriteFailed(cut) ||
+          (this.stalledBodyCuts.has(cut) && !journal.isStored(cut)),
       );
     return (
       unresolvedLocalWork ||
       live === null ||
       retained.length > 0 ||
       this.holdsUnreadableBody(epicId) ||
-      unstoredAfterFlush ||
-      failedJournalWrite
+      unstoredJournalFault
     );
   }
 
@@ -3241,9 +3230,7 @@ export class OpenEpicSessionRegistry {
     // that changes when an unrelated epic's title does. The walk is bounded by
     // `maxLive` (5) plus retentions and this is a gate on a user gesture, so it
     // stays unmemoized rather than borrowing an invalidation it does not fit.
-    return this.collectUnsyncedRows(false, false).some(
-      (row) => row.epicId === epicId,
-    );
+    return this.collectUnsyncedRows(false).some((row) => row.epicId === epicId);
   }
 
   flushHeldBodyJournal(): Promise<void> {
@@ -3251,7 +3238,7 @@ export class OpenEpicSessionRegistry {
   }
 
   getUnsyncedEdits(): ReadonlyArray<UnsyncedEditsEntry> {
-    const out = this.collectUnsyncedRows(true, false);
+    const out = this.collectUnsyncedRows(true);
     // EVERY wire field is in the key. `unsyncable` was missing once: a dirty
     // live session re-pointed into a retained buffer with a clean replacement
     // leaves `queueSize` / `isDirty` / `title` unchanged while `unsyncable`
@@ -3274,21 +3261,46 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
-   * Exit snapshot read right after a bounded `heldBodyJournal` flush: any body
-   * cut still unstored could not persist in time and is reported `unsyncable`
-   * so relaunch gates (Restart / Move) do not discard it silently.
+   * Exit snapshot read right after a bounded `heldBodyJournal` flush: marks
+   * any body cut still unstored as stalled so it stays `unsyncable: true`
+   * across both the reply and any ambient push until stored or retired.
    */
   getUnsyncedEditsAfterFlush(): ReadonlyArray<UnsyncedEditsEntry> {
-    return this.collectUnsyncedRows(true, true);
+    const journal = this.heldBodyJournal;
+    if (journal !== null) {
+      this.markUnstoredCutsStalled(journal);
+    }
+    return this.getUnsyncedEdits();
+  }
+
+  private markUnstoredCutsStalled(journal: HeldBodyJournal): void {
+    for (const rooms of this.bodyProgress.values()) {
+      for (const room of rooms.values()) {
+        for (const cut of room.driver.cuts()) {
+          if (!journal.isStored(cut)) this.stalledBodyCuts.add(cut);
+        }
+      }
+    }
+    const handles: OpenEpicStoreHandle[] = [
+      ...this.sessions.list().map((session) => session.handle),
+      ...Array.from(this.retained.values()).flatMap((bucket) =>
+        bucket.map((buffer) => buffer.handle),
+      ),
+    ];
+    for (const handle of handles) {
+      for (const id of handle.store.getState().locallyDivergentRoomIds ?? []) {
+        for (const cut of handle.readOwedBodyCuts?.(id) ?? []) {
+          if (!journal.isStored(cut)) this.stalledBodyCuts.add(cut);
+        }
+      }
+    }
   }
 
   /**
    * Tasks whose work needs confirmation before restarting to install an update.
    */
   unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-    return this.collectUnsyncedRows(true, false).filter(
-      (row) => row.unsyncable,
-    );
+    return this.collectUnsyncedRows(true).filter((row) => row.unsyncable);
   }
 
   subscribe(listener: () => void): () => void {

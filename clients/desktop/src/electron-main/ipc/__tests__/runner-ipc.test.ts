@@ -4722,6 +4722,60 @@ exit 1
     }
   });
 
+  it("keeps window A's stalled unsyncable row when window A pushes an updated title while window B is still held", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+    bridge.install();
+    try {
+      const setSnapshotHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.setUnsyncedEditsSnapshot,
+      );
+      const unsyncableHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.unsyncableWorkAcrossWindows,
+      );
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      if (
+        setSnapshotHandler === undefined ||
+        unsyncableHandler === undefined ||
+        freshResponseHandler === undefined
+      ) {
+        throw new Error("appLifecycle handlers missing");
+      }
+      await setSnapshotHandler(sender(101), []);
+      await setSnapshotHandler(sender(202), []);
+
+      const answered = unsyncableHandler(sender(101));
+      const stalledRow: UnsyncedEditsSnapshotEntry = {
+        epicId: "epic-stalled",
+        title: "Stalled offline doc",
+        queueSize: 0,
+        isDirty: true,
+        unsyncable: true,
+      };
+      await replyFreshSnapshot(freshResponseHandler, windowA, 101, [
+        stalledRow,
+      ]);
+      // Window A emits a debounced ambient push with a title update while B is still answering.
+      const updatedTitleRow: UnsyncedEditsSnapshotEntry = {
+        ...stalledRow,
+        title: "Stalled offline doc (renamed)",
+      };
+      await setSnapshotHandler(sender(101), [updatedTitleRow]);
+      await replyFreshSnapshot(freshResponseHandler, windowB, 202, []);
+
+      await expect(answered).resolves.toEqual({ epics: [updatedTitleRow] });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("drops window A's dirty reply if window A resets while window B's poll is still in flight", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();

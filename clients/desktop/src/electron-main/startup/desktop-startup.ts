@@ -2195,6 +2195,7 @@ function wireAppLifecycle(
     // the same relaunch intent, which a move that did not happen lowers.
     runUpdateInstallSequence: (hooks) => {
       const alreadyDrained =
+        process.platform === "darwin" &&
         services.bridge.consumeUpdateInstallRendererDrained() &&
         isInstallingUpdate();
       return runUpdateInstallQuitSequence({

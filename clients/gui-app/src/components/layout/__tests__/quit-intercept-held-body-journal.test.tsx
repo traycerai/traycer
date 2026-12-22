@@ -1,5 +1,6 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import {
   FIRST_ACCOUNT,
   line,
@@ -87,7 +88,6 @@ function installQuitLifecyclePort(): QuitLifecyclePort {
 
 describe("ordinary quit and stored artifact-body edits", () => {
   afterEach(() => {
-    vi.useRealTimers();
     cleanup();
     Reflect.deleteProperty(window, "runnerHost");
   });
@@ -132,25 +132,27 @@ describe("ordinary quit and stored artifact-body edits", () => {
     render(<QuitInterceptBridge />);
     const pushesAfterMount = port.ambientPushes.length;
 
+    const timers = (suite.timeouts = captureTimeouts([100, 150], null));
     const pending = faults.holdNextWrite();
     try {
       await world.rig.type(world.edits.append(0, WORDS));
-      await waitFor(() => expect(pending.parked()).toBe(true));
-      // Normal in-flight typing stays non-unsyncable so it never triggers an
-      // immediate leading-edge ambient IPC push on every keystroke.
+      await pending.whenParked;
+      // Normal in-flight typing stays non-unsyncable: it schedules the 100ms
+      // trailing debounce instead of firing a leading-edge ambient IPC push.
       expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
       expect(port.ambientPushes).toHaveLength(pushesAfterMount);
+      expect(timers.pending(100)).toBe(1);
 
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       let replied = false;
       void port.freshReply.then(() => {
         replied = true;
       });
       act(() => port.emitFresh("review-slow-idb"));
-      await vi.advanceTimersByTimeAsync(149);
+      expect(timers.pending(100)).toBe(0);
+      expect(timers.pending(150)).toBe(1);
       expect(replied).toBe(false);
 
-      await vi.advanceTimersByTimeAsync(1);
+      expect(timers.fire(150)).toBe(1);
       const fresh = await port.freshReply;
       expect(fresh).toEqual({
         requestId: "review-slow-idb",
@@ -163,16 +165,36 @@ describe("ordinary quit and stored artifact-body edits", () => {
         ],
       });
 
+      // An unrelated queue/title change firing an ambient push while another
+      // window is still polling must keep this stalled cut marked unsyncable.
+      act(() => {
+        world.peekHandle()?.store.setState({ unsyncedQueueSize: 1 });
+      });
+      if (timers.pending(100) > 0) {
+        expect(timers.fire(100)).toBe(1);
+      }
+      expect(port.ambientPushes.at(-1)).toEqual([
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
+      ]);
+      act(() => {
+        world.peekHandle()?.store.setState({ unsyncedQueueSize: 0 });
+      });
+
       act(() => port.emitQuit("quit-slow-idb", fresh.snapshot));
       expect(screen.queryByTestId("quit-intercept-dialog")).not.toBeNull();
       expect(port.decisions).toEqual([]);
     } finally {
-      vi.useRealTimers();
       pending.release();
     }
 
-    // Once the held IDB write finally commits, the modal auto-proceeds.
+    // Once the held IDB write finally commits, the stalled flag clears and the
+    // modal auto-proceeds.
     await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
+    expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
     expect(port.decisions).toEqual([
       { requestId: "quit-slow-idb", decision: "proceed" },
     ]);

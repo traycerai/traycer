@@ -84,12 +84,11 @@ export class UnsyncedExitGate {
     proceed: () => T | Promise<T>,
   ): Promise<T | undefined> {
     if (scope.kind === "custom") {
-      const approved = await this.runSerialized(
+      return this.runSerialized<T | undefined>(
         scope.windowId,
-        scope.confirm,
-        false,
+        async () => ((await scope.confirm()) ? await proceed() : undefined),
+        undefined,
       );
-      return approved ? proceed() : undefined;
     }
     if (scope.kind === "quit") {
       const attempt = this.createQuitAttempt(scope);
