@@ -389,6 +389,57 @@ afterEach(() => {
 });
 
 describe("<SwitcherTerminalsList /> rows", () => {
+  it("subscribes to the coarse-pointer rule once per list, regardless of row count", () => {
+    const countFor = (rowCount: number): number => {
+      const originalMatchMedia = window.matchMedia.bind(window);
+      let subscriptions = 0;
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: (query: string): MediaQueryList => {
+          const media = originalMatchMedia(query);
+          if (query !== "(pointer: coarse)") return media;
+          const addEventListener = media.addEventListener.bind(media);
+          Object.defineProperty(media, "addEventListener", {
+            configurable: true,
+            value: (
+              type: string,
+              listener: EventListenerOrEventListenerObject,
+              options: boolean | AddEventListenerOptions | undefined,
+            ): void => {
+              if (type === "change") subscriptions += 1;
+              addEventListener(type, listener, options);
+            },
+          });
+          return media;
+        },
+      });
+      durableCollection.value = completeFleet(
+        Array.from({ length: rowCount }, (_, index) => {
+          const terminalId = `subscription-terminal-${String(index)}`;
+          return durableTerminal({
+            hostId: HOST_A,
+            terminalId,
+            title: `Subscription terminal ${String(index)}`,
+            runtime: runningRuntime(terminalId),
+          });
+        }),
+      );
+      renderList(openEpicTab());
+      expect(
+        screen.getAllByTestId(/^switcher-terminal-row-subscription-terminal-/u),
+      ).toHaveLength(rowCount);
+      cleanup();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+      return subscriptions;
+    };
+
+    expect(countFor(2)).toBe(1);
+    expect(countFor(12)).toBe(1);
+  });
+
   it("lists durable projections a raw terminal.list read cannot see", () => {
     // Capable host, no live PTY in `terminal.list`: before the shared panel
     // layer this list was empty on a phone and populated on desktop.
@@ -536,6 +587,13 @@ describe("<SwitcherTerminalsList /> rows", () => {
       }),
     ]);
     const editor = renderList(openEpicTab());
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(
+      screen.queryByTestId("switcher-terminal-rename-durable-term"),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Actions for Durable shell" }),
+    );
     const editorRename = screen.getByRole<HTMLButtonElement>("button", {
       name: "Rename",
     });
@@ -550,9 +608,9 @@ describe("<SwitcherTerminalsList /> rows", () => {
     // mutating entries (Rename, Close) stay gated behind editor access.
     role.value = "viewer";
     renderList(openEpicTab());
-    expect(
+    fireEvent.click(
       screen.getByRole("button", { name: "Actions for Durable shell" }),
-    ).toBeTruthy();
+    );
     const viewerRename = screen.getByRole<HTMLButtonElement>("button", {
       name: "Rename",
     });
@@ -578,6 +636,9 @@ describe("<SwitcherTerminalsList /> rows", () => {
       }),
     ]);
     renderList(openEpicTab());
+    fireEvent.click(
+      screen.getByRole("button", { name: "Actions for Durable shell" }),
+    );
     const close = screen.getByRole<HTMLButtonElement>("button", {
       name: "Close",
     });
@@ -602,6 +663,9 @@ describe("<SwitcherTerminalsList /> rows", () => {
     const tabId = openEpicTab();
     const view = renderList(tabId);
 
+    fireEvent.click(
+      screen.getByRole("button", { name: "Actions for Durable shell" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Rename" }));
     fireEvent.change(screen.getByTestId("switcher-rename-input-durable-term"), {
       target: { value: "Typed title" },

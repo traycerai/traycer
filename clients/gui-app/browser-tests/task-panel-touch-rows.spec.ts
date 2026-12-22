@@ -3,10 +3,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { hitAreaOf } from "./support/hit-area.ts";
 
-// The task panel's rows on touch. An artifact row's "…" menu and a terminal
-// row's actions are drawn only on hover with a mouse; on touch there is no
-// hover, so they are shown with a hit area wider than their box, and a terminal row is
-// finger-tall with Rename in its menu. The artifact rows are the desktop
+// The task panel's rows on touch. Artifact row menus are opened by a long
+// press; a terminal row's actions remain available on its own finger-sized
+// button. The artifact rows are the desktop
 // tree's: their sizes on every tree row are pinned in
 // `task-panel-trees.spec.ts`. Visibility, sizes and the media query are the
 // claims, so a real browser with touch on (`pointer: coarse`).
@@ -110,7 +109,7 @@ for (const width of [360, 390] as const) {
       deviceScaleFactor: 1,
     });
 
-    test("an artifact row's menu is shown, with a hit area wider than its drawn box", async ({
+    test("an artifact row's menu trigger is undrawn and has no pointer hit area", async ({
       page,
     }) => {
       await openPanel(page, "artifacts", true);
@@ -122,10 +121,14 @@ for (const width of [360, 390] as const) {
         });
       }
 
-      expect(await opacityOf(artifactMenu(page))).toBe(1);
-      expect(
-        (await hitAreaOf(artifactMenu(page))).width,
-      ).toBeGreaterThanOrEqual(35.5);
+      await expect(artifactMenu(page).locator("svg")).toHaveCount(0);
+      await expect(artifactMenu(page)).toHaveAttribute(
+        "data-row-press-trigger",
+        /.+/u,
+      );
+      expect((await hitAreaOf(artifactMenu(page))).width).toBeLessThanOrEqual(
+        1,
+      );
     });
 
     test("a terminal row is 44px tall, its actions are shown and its menu offers Rename", async ({
