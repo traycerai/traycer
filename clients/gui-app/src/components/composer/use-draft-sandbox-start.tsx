@@ -1,3 +1,4 @@
+import { PersonalCreateReview } from "./personal-create-review";
 import { X } from "lucide-react";
 import {
   useCallback,
@@ -28,6 +29,7 @@ export function canPrepareDraftSandbox(input: {
 }
 
 interface DraftInput {
+  readonly landing?: boolean;
   readonly surfaceKey: string | null;
   readonly ownerId: string | null;
   readonly eligible: boolean;
@@ -242,6 +244,26 @@ export function useDraftSandboxStart(input: DraftInput): {
       </>
     );
   }
+  function startChoice(): ReactNode {
+    if (
+      !offer?.preparation ||
+      !input.landing ||
+      !offer.first ||
+      automatic ||
+      hasDraft
+    )
+      return startButton;
+    return (
+      <PersonalCreateReview
+        surfaceKey={offer.surfaceKey}
+        stage={offer.stage}
+        owner={offer.userId}
+        quote={offer.preparation.costLine}
+      >
+        {startButton}
+      </PersonalCreateReview>
+    );
+  }
   const content = controls();
   return {
     noteEdit,
@@ -260,7 +282,7 @@ export function useDraftSandboxStart(input: DraftInput): {
             <span className="text-ui-xs text-muted-foreground">
               {offer.preparation.costLine}
             </span>
-            {startButton}
+            {startChoice()}
           </>
         ) : null}
         {offer.waiting ? (

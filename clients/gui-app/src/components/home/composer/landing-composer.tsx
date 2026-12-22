@@ -1575,6 +1575,7 @@ function ComputerLandingComposer(
     line: sandboxChoice,
     picker: sandboxPicker,
   } = useDraftSandboxStart({
+    landing: true,
     surfaceKey: composerSurfaceKey,
     ownerId: stagedOwnerId,
     eligible: canPrepareDraftSandbox({

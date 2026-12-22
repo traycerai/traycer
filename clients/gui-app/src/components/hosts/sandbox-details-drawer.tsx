@@ -1,3 +1,4 @@
+import { CheckCreateReference } from "./check-create-reference";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
@@ -51,7 +52,7 @@ import {
   sandboxCreditShortLine,
   sandboxVerbFailureLine,
 } from "@/lib/sandboxes/sandbox-strings";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
   closeSandboxDetails,
   useSandboxDetailsStore,
@@ -197,6 +198,7 @@ function SandboxDetailsSections(props: {
   );
   const wake = useSandboxWakeString(summary);
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const currentOwner = useAuthStore(signedInUserId);
   const configurations = useSandboxConfigurations();
   const configuration = sandboxConfigurationOf(summary, configurations);
   const buysTeamCredits = useOffersAddCredits(configuration);
@@ -211,6 +213,25 @@ function SandboxDetailsSections(props: {
     personal: configurations.complete && configuration?.kind === "personal",
     now,
   });
+  function receiptCheck(): ReactNode {
+    return viewerUserId !== null &&
+      viewerUserId === currentOwner &&
+      configuration?.kind !== "team" &&
+      summary.createdBy === null &&
+      summary.environmentId !== null &&
+      summary.kind === "agent" ? (
+      <CheckCreateReference
+        key={JSON.stringify([
+          viewerUserId,
+          summary.environmentId,
+          summary.id,
+          summary.hostId,
+        ])}
+        owner={viewerUserId}
+        row={summary}
+      />
+    ) : null;
+  }
   const clipboard = useClipboardCopy({
     resetMs: 2000,
     onSuccess: null,
@@ -221,6 +242,7 @@ function SandboxDetailsSections(props: {
       <SheetHeader>
         <SheetTitle className="wrap-anywhere">{summary.displayName}</SheetTitle>
         <SheetDescription>Details</SheetDescription>
+        {receiptCheck()}
       </SheetHeader>
       <section
         aria-label="Status"

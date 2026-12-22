@@ -1,0 +1,415 @@
+import "fake-indexeddb/auto";
+import { matchesReviewedCreate } from "@/lib/sandboxes/personal-create-review";
+import { IDBFactory } from "fake-indexeddb";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import type {
+  SandboxCreateAccepted,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import type { ReactNode } from "react";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { useDraftSandboxStart } from "@/components/composer/use-draft-sandbox-start";
+import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  createLandingAttachmentFixture,
+  type LandingAttachmentFixture,
+} from "@/components/home/__tests__/landing-attachment-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
+import {
+  closeSandboxDetails,
+  openSandboxDetails,
+} from "@/stores/sandboxes/sandbox-details-store";
+
+const runtime = vi.hoisted(() => ({
+  binding: null as HostRuntimeBinding<HostRpcRegistry> | null,
+}));
+const directory = vi.hoisted(() => ({ status: "ready", refetch: vi.fn() }));
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: (mode: boolean | "personal") => ({
+    data:
+      mode === "personal" && directory.status === "ready"
+        ? {
+            environments: [
+              {
+                ownerKind: "user",
+                ownerId: OWNER,
+                environmentId: "personal-env",
+              },
+            ],
+          }
+        : undefined,
+    isError: directory.status === "error",
+    isPending: directory.status === "pending",
+    isFetching: directory.status === "pending",
+    refetch: directory.refetch,
+  }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", async () => {
+  const { CATALOGUE } =
+    await import("@/components/hosts/__tests__/sandbox-shape-sheet.test-fixtures");
+  return { useSandboxCatalogue: () => ({ data: CATALOGUE, isError: false }) };
+});
+const details = vi.hoisted(() => ({ rows: [] as SandboxSummary[] }));
+
+vi.mock("@/providers/windows-bridge-context", () => ({
+  useWindowsBridge: () => ({}),
+}));
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    useHostBinding: () => runtime.binding,
+    getHostBindingSnapshot: () => runtime.binding,
+  };
+});
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxList: () => ({
+    data: { sandboxes: details.rows },
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(() => Promise.resolve()),
+  }),
+}));
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-configurations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+    >()),
+    useSandboxConfigurations: () => ({
+      configurations: [{ kind: "personal" as const }],
+      teamEnvironmentIds: new Set<string>(),
+      complete: true,
+      personalEnvironmentId: "personal-env",
+    }),
+    useSandboxWakeString: () => null,
+  }),
+);
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
+  useSandboxCosts: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-operation", () => ({
+  useSandboxOperation: () => null,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
+  useSandboxSettingsStatus: () => ({ data: undefined }),
+}));
+
+const SURFACE = "review-integration";
+const OWNER = "user-a";
+const PREPARATION = {
+  run: vi.fn<(fresh: boolean) => void>(),
+  costLine: "$0.12 an hour while awake",
+};
+
+function Picker(): ReactNode {
+  const input = {
+    landing: true,
+    surfaceKey: SURFACE,
+    ownerId: OWNER,
+    eligible: true,
+    hasDraft: false,
+    preparation: PREPARATION,
+  };
+  const picker = useDraftSandboxStart(input);
+  return <section>{picker.picker}</section>;
+}
+
+function renderPicker(client: QueryClient) {
+  return render(
+    <QueryClientProvider client={client}>
+      <Picker />
+    </QueryClientProvider>,
+  );
+}
+
+function renderDetails(client: QueryClient) {
+  if (attachment === null) throw new Error("Missing runner");
+  return render(
+    <QueryClientProvider client={client}>
+      <RunnerHostProvider runnerHost={attachment.runnerHost}>
+        <SandboxDetailsDrawerHost />
+      </RunnerHostProvider>
+    </QueryClientProvider>,
+  );
+}
+
+let attachment: LandingAttachmentFixture | null = null;
+let queryClient: QueryClient;
+
+beforeEach(async () => {
+  directory.status = "ready";
+  directory.refetch.mockReset();
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  useStagedSandboxStore.setState({ bySurface: {} });
+  useStagedSandboxStore.getState().stage(SURFACE, STAGED_NEW_TARGET);
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: OWNER, username: OWNER },
+    profile: { userId: OWNER, userName: OWNER, email: "user-a@example.test" },
+  });
+  details.rows = [];
+  PREPARATION.run.mockReset();
+  attachment = await createLandingAttachmentFixture({
+    userId: OWNER,
+    token: "integration-token",
+    hostId: "host-local",
+    teamEnvironments: [],
+  });
+  runtime.binding = attachment.binding;
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  closeSandboxDetails();
+  queryClient.clear();
+  attachment?.dispose();
+  attachment = null;
+  runtime.binding = null;
+  details.rows = [];
+  useStagedSandboxStore.setState({ bySurface: {} });
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
+});
+
+describe("Personal create review from the draft sandbox picker", () => {
+  it("accepts one frozen Personal request and verifies it after Details remounts", async () => {
+    const user = userEvent.setup();
+    const response = Promise.withResolvers<{
+      readonly kind: "ok";
+      readonly accepted: SandboxCreateAccepted;
+    }>();
+    const created = sandboxSummaryFixture({
+      displayName: STAGED_NEW_TARGET.name,
+      idleMinutes: STAGED_NEW_TARGET.shape.idleMinutes,
+      id: "sandbox-reviewed",
+      hostId: "host-created",
+      environmentId: "personal-env",
+      state: "creating",
+      setupBuild: false,
+    });
+    if (attachment === null) throw new Error("Auth fixture was not installed");
+    const createSandbox = vi
+      .spyOn(attachment.auth, "createSandbox")
+      .mockReturnValue(response.promise);
+
+    const opened = renderPicker(queryClient);
+
+    await user.click(
+      screen.getByRole("button", { name: "Review a separate sandbox" }),
+    );
+    await screen.findByText(/Request reference [0-9a-f-]{36}/);
+    const reviewLine = screen.getByText(
+      /Request reference [0-9a-f-]{36}/,
+    ).textContent;
+    const reference = reviewLine.match(/[0-9a-f-]{36}/)?.[0];
+    if (reference === undefined)
+      throw new Error("Review did not show its reference");
+    expect(createSandbox).not.toHaveBeenCalled();
+
+    const createButton = screen.getByRole("button", {
+      name: "Create separately",
+    });
+    fireEvent.click(createButton);
+    fireEvent.click(createButton);
+    await waitFor(() => expect(createSandbox).toHaveBeenCalledTimes(1));
+    const request = createSandbox.mock.calls[0]?.[0];
+    expect(request).toBeDefined();
+    expect(Object.isFrozen(request)).toBe(true);
+    expect(request).toEqual(
+      stagedSandboxCreateRequest(
+        STAGED_NEW_TARGET.shape,
+        STAGED_NEW_TARGET.name,
+        null,
+        null,
+        reference,
+      ),
+    );
+    response.resolve({
+      kind: "ok",
+      accepted: {
+        sandboxId: created.id,
+        hostId: created.hostId,
+        sandbox: created,
+      },
+    });
+    await screen.findByText("Accepted. Open it from Sandboxes.");
+
+    opened.unmount();
+    details.rows = [created];
+    act(() => openSandboxDetails(created.id));
+    directory.status = "pending";
+    const cold = renderDetails(queryClient);
+    await screen.findByText("Checking Personal environment…");
+    cold.unmount();
+    directory.status = "error";
+    const failed = renderDetails(queryClient);
+    await user.click(
+      await screen.findByRole("button", { name: "Retry Personal environment" }),
+    );
+    expect(directory.refetch).toHaveBeenCalledTimes(1);
+    failed.unmount();
+    directory.status = "ready";
+    const firstMount = renderDetails(queryClient);
+    firstMount.unmount();
+    closeSandboxDetails();
+    act(() => openSandboxDetails(created.id));
+    renderDetails(queryClient);
+    await user.click(screen.getByText("Check a request reference"));
+    await user.type(
+      screen.getByRole("textbox", { name: "Request reference" }),
+      reference,
+    );
+    await user.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText("Matches this sandbox on this computer.");
+  });
+  it("never replays a create after an uncertain answer and picker remount", async () => {
+    const user = userEvent.setup();
+    if (attachment === null) throw new Error("Auth fixture was not installed");
+    const createSandbox = vi
+      .spyOn(attachment.auth, "createSandbox")
+      .mockRejectedValueOnce(new Error("reply lost after request dispatch"));
+
+    const picker = renderPicker(queryClient);
+    await user.click(
+      screen.getByRole("button", { name: "Review a separate sandbox" }),
+    );
+    const referenceLine = await screen.findByText(/Request reference/);
+    const reference = referenceLine.textContent.replace(
+      "Request reference ",
+      "",
+    );
+    if (reference === "") {
+      throw new Error("Review did not show its reference");
+    }
+    await user.click(screen.getByRole("button", { name: "Create separately" }));
+    expect(
+      await screen.findByText("Check Sandboxes before starting another."),
+    ).toBeTruthy();
+    expect(createSandbox).toHaveBeenCalledTimes(1);
+
+    picker.unmount();
+    queryClient.clear();
+    const reentryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    renderPicker(reentryClient);
+    expect(
+      await screen.findByRole("button", { name: "Review a separate sandbox" }),
+    ).toBeTruthy();
+    expect(createSandbox).toHaveBeenCalledTimes(1);
+    await user.click(
+      screen.getByRole("button", { name: "Review a separate sandbox" }),
+    );
+    const deliberate = await screen.findByRole("button", {
+      name: "Review a new purchase",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Create separately" }),
+    ).toBeNull();
+    expect(createSandbox).toHaveBeenCalledTimes(1);
+    await user.click(deliberate);
+    await screen.findByRole("button", { name: "Create separately" });
+    expect(screen.queryByText(referenceLine.textContent)).toBeNull();
+    expect(createSandbox).toHaveBeenCalledTimes(1);
+    reentryClient.clear();
+  });
+  it.each([
+    { displayName: "different" },
+    { idleMinutes: STAGED_NEW_TARGET.shape.idleMinutes + 1 },
+    { environmentId: "another-environment" },
+    { diskMb: 40960 },
+  ])(
+    "does not record an acceptance with changed settings %o",
+    async (change) => {
+      if (!attachment) throw new Error("Missing runner");
+      const user = userEvent.setup();
+      const row = sandboxSummaryFixture({
+        displayName: STAGED_NEW_TARGET.name,
+        idleMinutes: STAGED_NEW_TARGET.shape.idleMinutes,
+        environmentId: "personal-env",
+        state: "creating",
+        setupBuild: false,
+        ...change,
+      });
+      const create = vi
+        .spyOn(attachment.auth, "createSandbox")
+        .mockResolvedValue({
+          kind: "ok",
+          accepted: { sandboxId: row.id, hostId: row.hostId, sandbox: row },
+        });
+      renderPicker(queryClient);
+      await user.click(
+        screen.getByRole("button", { name: "Review a separate sandbox" }),
+      );
+      const line = await screen.findByText(/Request reference/);
+      const reference = line.textContent.replace("Request reference ", "");
+      await user.click(
+        screen.getByRole("button", { name: "Create separately" }),
+      );
+      await screen.findByText("Check Sandboxes before starting another.");
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(await matchesReviewedCreate(OWNER, reference, row)).toBe(false);
+    },
+  );
+
+  it("requires a new purchase decision when the previous answer is pending", async () => {
+    if (!attachment) throw new Error("Missing runner");
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<never>();
+    const create = vi
+      .spyOn(attachment.auth, "createSandbox")
+      .mockReturnValue(answer.promise);
+    const picker = renderPicker(queryClient);
+    await user.click(
+      screen.getByRole("button", { name: "Review a separate sandbox" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Create separately" }),
+    );
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    picker.unmount();
+    renderPicker(queryClient);
+    await user.click(
+      screen.getByRole("button", { name: "Review a separate sandbox" }),
+    );
+    await screen.findByRole("button", { name: "Review a new purchase" });
+    expect(
+      screen.queryByRole("button", { name: "Create separately" }),
+    ).toBeNull();
+    expect(create).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      answer.reject(new Error("lost"));
+      await answer.promise.catch(() => undefined);
+    });
+  });
+});
