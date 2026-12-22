@@ -380,7 +380,7 @@ cask "${token}" do
       url "${macX64.url}"
     end
 
-    depends_on macos: :monterey
+    depends_on macos: :ventura
 
     app "Traycer.app"
   end${linuxBlock}

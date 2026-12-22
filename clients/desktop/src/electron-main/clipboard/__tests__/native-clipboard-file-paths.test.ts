@@ -108,24 +108,44 @@ describe("native clipboard file paths", () => {
     ).toEqual(MIXED_FILENAME_PATHS);
   });
 
-  it("reads only the bounded native file-flavor allowlist", () => {
+  it("reads only native clipboard items carrying local file selections", async () => {
+    const rawType = (format: string): string =>
+      `electron application/osclipboard;format="${format}"`;
+    const rawCodeFileList = rawType("code/file-list");
+    const rawPublicFileUrl = rawType("public.file-url");
+    const rawFilenameList = rawType("NSFilenamesPboardType");
     const requestedFormats: string[] = [];
     const clipboard = {
-      readBuffer: (format: string): Buffer => {
-        requestedFormats.push(format);
-        return format === "code/file-list"
-          ? Buffer.from("file:///repo/notes.txt")
-          : Buffer.alloc(0);
-      },
+      read: async () => [
+        {
+          types: [
+            rawCodeFileList,
+            rawPublicFileUrl,
+            rawFilenameList,
+            "text/uri-list",
+          ],
+          getType: async (format: string): Promise<Blob> => {
+            requestedFormats.push(format);
+            const payload =
+              format === rawCodeFileList
+                ? "file:///repo/notes.txt"
+                : format === "text/uri-list"
+                  ? "file:///repo/notes.txt"
+                  : "";
+            return new Blob([payload], { type: format });
+          },
+        },
+      ],
     };
 
-    expect(readNativeClipboardFilePaths(clipboard)).toEqual([
+    await expect(readNativeClipboardFilePaths(clipboard)).resolves.toEqual([
       "/repo/notes.txt",
     ]);
     expect(requestedFormats).toEqual([
-      "code/file-list",
-      "public.file-url",
-      "NSFilenamesPboardType",
+      rawCodeFileList,
+      rawPublicFileUrl,
+      rawFilenameList,
+      "text/uri-list",
     ]);
   });
 });
