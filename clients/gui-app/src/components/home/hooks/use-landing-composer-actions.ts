@@ -497,7 +497,11 @@ function settleRetiredCreateResponse(input: {
     input.recordConfirmedDelivery();
   }
   if (response.refusal !== undefined) {
-    runtime.pendingTask.refused(attempt, response.refusal.kind);
+    runtime.pendingTask.refused(
+      attempt,
+      response.refusal.kind,
+      response.refusal.message,
+    );
   } else if (
     intentStep !== undefined &&
     isEpicCreateTerminalPreChatStep(intentStep)
@@ -540,11 +544,19 @@ function settleUncommittedLiveCreateResponse(input: {
           clientActionId,
           response.refusal.message,
         );
-      runtime.pendingTask.refused(attempt, response.refusal.kind);
+      runtime.pendingTask.refused(
+        attempt,
+        response.refusal.kind,
+        response.refusal.message,
+      );
       draftRuntimeRegistry.complete(attempt);
       return true;
     }
-    runtime.pendingTask.refused(attempt, response.refusal.kind);
+    runtime.pendingTask.refused(
+      attempt,
+      response.refusal.kind,
+      response.refusal.message,
+    );
     if (writePressEnded(press)) {
       discardRetiredLandingEpic({ epicId, chatId });
       draftRuntimeRegistry.complete(attempt);
@@ -2478,7 +2490,7 @@ export function useLandingComposerActions(
                   return;
                 }
                 if (error instanceof HostRpcError && !createLeftNoAnswer(error))
-                  runtime.pendingTask.refused(attempt, error.code);
+                  runtime.pendingTask.refused(attempt, error.code, null);
                 if (
                   args.stagedIssueCurrent !== undefined &&
                   error instanceof HostRpcError &&
