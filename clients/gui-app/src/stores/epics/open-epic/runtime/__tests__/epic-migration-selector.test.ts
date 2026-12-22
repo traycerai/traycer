@@ -21,15 +21,14 @@ function state(
 }
 
 describe("selectEpicMigrationState", () => {
-  it("shows Prepare locally while an unopened task has no connection", () => {
-    expect(selectEpicMigrationState(state({}))).toEqual({
-      status: "running",
-      phase: "prepare",
-      chunksDone: 0,
-      chunksTotal: 1,
-      waitingForConnection: true,
-    });
-  });
+  it.each(["connected", "disconnected", "reconnecting"] as const)(
+    "keeps migration idle when the computer is unreachable and cloud sync is %s",
+    (cloudSyncStatus) => {
+      expect(selectEpicMigrationState(state({ cloudSyncStatus }))).toBe(
+        IDLE_MIGRATION_SLICE,
+      );
+    },
+  );
 
   it("shows offline Prepare when the host is open but cloud access is reconnecting", () => {
     expect(
