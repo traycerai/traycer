@@ -1,0 +1,885 @@
+import { describe, expect, it } from "vitest";
+import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserViewGuestDispatchLayout } from "@traycer-clients/shared/platform/browser-view";
+import { BrowserDebugSession } from "../browser-debug-session";
+import {
+  DesktopTouchFrames,
+  mapTouchPointsForDispatch,
+} from "../desktop-touch-frames";
+import {
+  FakeWebContents,
+  type RecordedCommand,
+} from "./browser-debug-session-test-support";
+
+const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
+
+interface Rect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface FrameNode {
+  readonly kind: "iframe";
+  readonly backendNodeId: number;
+  readonly frameId: string;
+  readonly borderBox: Rect;
+  readonly inset: number;
+}
+
+interface ElementNode {
+  readonly kind: "element";
+  readonly backendNodeId: number;
+  readonly rect: Rect;
+}
+
+type SceneNode = FrameNode | ElementNode;
+
+interface DocumentScene {
+  readonly frameId: string;
+  readonly parentFrameId: string | null;
+  readonly outOfProcess: boolean;
+  scrollX: number;
+  scrollY: number;
+  scale: number;
+  nodes: SceneNode[];
+}
+
+class TouchSceneHarness {
+  readonly webContents = new FakeWebContents();
+  readonly session: BrowserDebugSession;
+  readonly documents = new Map<string, DocumentScene>();
+  readonly sessionByFrameId = new Map<string, string>();
+  readonly frameIdBySessionId = new Map<string, string>();
+  private nextSessionSeq = 0;
+
+  constructor(scenes: readonly DocumentScene[]) {
+    for (const scene of scenes) {
+      this.documents.set(scene.frameId, scene);
+    }
+    this.session = new BrowserDebugSession({
+      webContents: this.webContents,
+      onDetached: () => undefined,
+      interceptFileChooser: () => false,
+    });
+    this.webContents.debugger.sendCommand = (method, params, sessionId) =>
+      this.handleSendCommand(method, params, sessionId);
+  }
+
+  async ready(): Promise<() => void> {
+    const lease = this.session.acquire();
+    await lease.ready();
+    return () => lease.release();
+  }
+
+  detachFrame(frameId: string): void {
+    const sessionId = this.sessionByFrameId.get(frameId);
+    this.documents.delete(frameId);
+    if (sessionId !== undefined) {
+      this.sessionByFrameId.delete(frameId);
+      this.frameIdBySessionId.delete(sessionId);
+      this.webContents.debugger.emitMessage(
+        "Target.detachedFromTarget",
+        { sessionId, targetId: frameId },
+        undefined,
+      );
+    }
+  }
+
+  touchCommands(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (cmd) => cmd.method === "Input.dispatchTouchEvent",
+    );
+  }
+
+  hitTestCommands(): readonly RecordedCommand[] {
+    return this.webContents.debugger.commands.filter(
+      (cmd) => cmd.method === "DOM.getNodeForLocation",
+    );
+  }
+
+  private documentForSession(sessionId: string | undefined): DocumentScene {
+    if (sessionId === undefined) {
+      const root = [...this.documents.values()].find(
+        (doc) => doc.parentFrameId === null,
+      );
+      if (root === undefined) throw new Error("Missing root document");
+      return root;
+    }
+    const frameId = this.frameIdBySessionId.get(sessionId);
+    if (frameId === undefined) {
+      throw new Error(`Session ${sessionId} is detached`);
+    }
+    const doc = this.documents.get(frameId);
+    if (doc === undefined) {
+      throw new Error(`Document ${frameId} is gone`);
+    }
+    return doc;
+  }
+
+  private handleSendCommand(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const command: RecordedCommand = { method, params, sessionId };
+    this.webContents.debugger.commands.push(command);
+    this.webContents.debugger.onSendCommand?.(command);
+
+    if (
+      method === "Input.dispatchTouchEvent" ||
+      method === "Input.dispatchMouseEvent"
+    ) {
+      if (sessionId !== undefined && !this.frameIdBySessionId.has(sessionId)) {
+        return Promise.reject(new Error(`Session ${sessionId} is detached`));
+      }
+      return Promise.resolve({});
+    }
+
+    if (method === "Page.getFrameTree") {
+      const doc = this.documentForSession(sessionId);
+      const childFrames = [...this.documents.values()]
+        .filter(
+          (child) => child.parentFrameId === doc.frameId && !child.outOfProcess,
+        )
+        .map((child) => ({
+          frame: {
+            id: child.frameId,
+            parentId: child.parentFrameId,
+            url: `https://example.test/${child.frameId}`,
+            name: "",
+          },
+        }));
+      return Promise.resolve({
+        frameTree: {
+          frame: {
+            id: doc.frameId,
+            url: `https://example.test/${doc.frameId}`,
+            name: "",
+          },
+          childFrames,
+        },
+      });
+    }
+
+    if (method === "Target.getTargets") {
+      const targetInfos = [...this.documents.values()]
+        .filter((doc) => doc.outOfProcess)
+        .map((doc) => ({
+          targetId: doc.frameId,
+          type: "iframe",
+          url: `https://frame.test/${doc.frameId}`,
+        }));
+      return Promise.resolve({ targetInfos });
+    }
+
+    if (method === "Target.attachToTarget") {
+      const targetId = String(params["targetId"] ?? "");
+      const doc = this.documents.get(targetId);
+      if (doc === undefined || !doc.outOfProcess) {
+        return Promise.reject(new Error(`No iframe target ${targetId}`));
+      }
+      this.nextSessionSeq += 1;
+      const newSessionId = `session-${targetId}-${this.nextSessionSeq}`;
+      this.sessionByFrameId.set(targetId, newSessionId);
+      this.frameIdBySessionId.set(newSessionId, targetId);
+      return Promise.resolve({ sessionId: newSessionId });
+    }
+
+    if (method === "Page.getLayoutMetrics") {
+      const doc = this.documentForSession(sessionId);
+      return Promise.resolve({
+        cssVisualViewport: {
+          pageX: doc.scrollX,
+          pageY: doc.scrollY,
+          offsetX: 0,
+          offsetY: 0,
+          scale: doc.scale,
+          clientWidth: 390,
+          clientHeight: 844,
+        },
+        cssContentSize: { width: 390, height: 1200 },
+      });
+    }
+
+    if (method === "DOM.getNodeForLocation") {
+      const doc = this.documentForSession(sessionId);
+      const viewX = Number(params["x"]) - doc.scrollX;
+      const viewY = Number(params["y"]) - doc.scrollY;
+      for (let i = doc.nodes.length - 1; i >= 0; i -= 1) {
+        const node = doc.nodes[i];
+        if (node === undefined) continue;
+        const box = node.kind === "iframe" ? node.borderBox : node.rect;
+        const left = box.left - doc.scrollX;
+        const top = box.top - doc.scrollY;
+        if (
+          viewX >= left &&
+          viewX < left + box.width &&
+          viewY >= top &&
+          viewY < top + box.height
+        ) {
+          return Promise.resolve({
+            backendNodeId: node.backendNodeId,
+            frameId: doc.frameId,
+          });
+        }
+      }
+      return Promise.reject(new Error("No node found at given location"));
+    }
+
+    if (method === "DOM.describeNode") {
+      const doc = this.documentForSession(sessionId);
+      const backendNodeId = Number(params["backendNodeId"]);
+      const node = doc.nodes.find(
+        (entry) => entry.backendNodeId === backendNodeId,
+      );
+      if (node === undefined) {
+        return Promise.reject(new Error(`No node ${backendNodeId}`));
+      }
+      return node.kind === "iframe"
+        ? Promise.resolve({
+            node: { nodeName: "IFRAME", frameId: node.frameId },
+          })
+        : Promise.resolve({ node: { nodeName: "DIV" } });
+    }
+
+    if (method === "DOM.getBoxModel") {
+      const doc = this.documentForSession(sessionId);
+      const backendNodeId = Number(params["backendNodeId"]);
+      const node = doc.nodes.find(
+        (entry) => entry.backendNodeId === backendNodeId,
+      );
+      if (node === undefined || node.kind !== "iframe") {
+        return Promise.reject(new Error(`No box model for ${backendNodeId}`));
+      }
+      const bLeft = node.borderBox.left - doc.scrollX;
+      const bTop = node.borderBox.top - doc.scrollY;
+      const bRight = bLeft + node.borderBox.width;
+      const bBottom = bTop + node.borderBox.height;
+      const cLeft = bLeft + node.inset;
+      const cTop = bTop + node.inset;
+      const cRight = bRight - node.inset;
+      const cBottom = bBottom - node.inset;
+      return Promise.resolve({
+        model: {
+          border: [bLeft, bTop, bRight, bTop, bRight, bBottom, bLeft, bBottom],
+          content: [cLeft, cTop, cRight, cTop, cRight, cBottom, cLeft, cBottom],
+          width: node.borderBox.width,
+          height: node.borderBox.height,
+        },
+      });
+    }
+
+    return Promise.resolve({});
+  }
+}
+
+function twoOopifScenes(): readonly DocumentScene[] {
+  return [
+    {
+      frameId: "root",
+      parentFrameId: null,
+      outOfProcess: false,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "element",
+          backendNodeId: 10,
+          rect: { left: 0, top: 0, width: 800, height: 844 },
+        },
+        {
+          kind: "iframe",
+          backendNodeId: 20,
+          frameId: "oopif-a",
+          borderBox: { left: 20, top: 200, width: 280, height: 220 },
+          inset: 10,
+        },
+        {
+          kind: "iframe",
+          backendNodeId: 21,
+          frameId: "oopif-b",
+          borderBox: { left: 320, top: 200, width: 280, height: 220 },
+          inset: 0,
+        },
+      ],
+    },
+    {
+      frameId: "oopif-a",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "element",
+          backendNodeId: 101,
+          rect: { left: 0, top: 0, width: 260, height: 200 },
+        },
+      ],
+    },
+    {
+      frameId: "oopif-b",
+      parentFrameId: "root",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [
+        {
+          kind: "element",
+          backendNodeId: 201,
+          rect: { left: 0, top: 0, width: 280, height: 220 },
+        },
+      ],
+    },
+  ];
+}
+
+function touchCommand(
+  type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+  touchPoints: ReadonlyArray<{
+    readonly x: number;
+    readonly y: number;
+    readonly id: number;
+  }>,
+) {
+  return {
+    kind: "cdpDispatchTouchEvent" as const,
+    type,
+    touchPoints: touchPoints.map((pt) => ({ x: pt.x, y: pt.y, id: pt.id })),
+    modifiers: null,
+    timestamp: null,
+    frameDocument: null,
+  };
+}
+
+describe("DesktopTouchFrames", () => {
+  it("pins 0 -> 1 to root or OOPIF via hit-test + box model, reuses pinned OOPIF across 2nd-5th contacts without hopping, and resolves fresh after -> 0", async () => {
+    const sent: RecordedCommand[] = [];
+    const liveSessions = new Map<string, { live: boolean; frameId: string }>();
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+
+    const frames = new DesktopTouchFrames({
+      send: async (method, params, sessionId) => {
+        const res = await harness.webContents.debugger.sendCommand(
+          method,
+          params,
+          sessionId,
+        );
+        sent.push({ method, params, sessionId });
+        return res;
+      },
+      frameSession: async (frameId) => {
+        const existing = harness.sessionByFrameId.get(frameId);
+        let sid = existing;
+        if (sid === undefined) {
+          const attached = await harness.webContents.debugger.sendCommand(
+            "Target.attachToTarget",
+            { targetId: frameId, flatten: true },
+            undefined,
+          );
+          if (
+            typeof attached !== "object" ||
+            attached === null ||
+            !("sessionId" in attached) ||
+            typeof attached.sessionId !== "string"
+          ) {
+            return null;
+          }
+          sid = attached.sessionId;
+        }
+        const state = { live: true, frameId };
+        liveSessions.set(sid, state);
+        return {
+          sessionId: sid,
+          isLive: () =>
+            state.live && harness.sessionByFrameId.get(frameId) === sid,
+        };
+      },
+    });
+
+    // Touch on border inset of oopif-a (x=25 inside borderBox [20..300], left of content [30..290]) stays on top.
+    const borderPlan = await frames.plan({
+      type: "touchStart",
+      touchPoints: [{ id: 1, x: 25, y: 250 }],
+    });
+    expect(borderPlan.recipient).toEqual({ kind: "top" });
+    expect(borderPlan.sessionId).toBeUndefined();
+    expect(borderPlan.previousContactCount).toBe(0);
+    expect(borderPlan.nextContactCount).toBe(1);
+    borderPlan.commit();
+    expect(frames.hasActiveContacts()).toBe(true);
+
+    const endBorder = await frames.plan({ type: "touchEnd", touchPoints: [] });
+    endBorder.commit();
+    expect(frames.hasActiveContacts()).toBe(false);
+    expect(frames.pinnedRecipient()).toBeNull();
+
+    // 0 -> 1 inside oopif-a's content box pins to oopif-a and enables touch emulation on it once.
+    const first = await frames.plan({
+      type: "touchStart",
+      touchPoints: [{ id: 1, x: 100, y: 260 }],
+    });
+    expect(first.recipient.kind).toBe("oopif");
+    const sessionA = first.sessionId;
+    expect(sessionA).toBeTruthy();
+    expect(first.previousContactCount).toBe(0);
+    expect(first.nextContactCount).toBe(1);
+    first.commit();
+
+    expect(
+      sent.filter(
+        (cmd) =>
+          cmd.method === "Emulation.setTouchEmulationEnabled" &&
+          cmd.sessionId === sessionA,
+      ),
+    ).toEqual([
+      {
+        method: "Emulation.setTouchEmulationEnabled",
+        params: { enabled: true, maxTouchPoints: 5 },
+        sessionId: sessionA,
+      },
+    ]);
+
+    const hitTestsAfterPin = harness.hitTestCommands().length;
+
+    // 2nd through 5th fingers land over sibling oopif-b and root: must stay pinned to oopif-a with zero hit tests.
+    const contacts = [
+      { id: 1, x: 100, y: 260 },
+      { id: 2, x: 400, y: 260 },
+      { id: 3, x: 10, y: 20 },
+      { id: 4, x: 450, y: 300 },
+      { id: 5, x: 500, y: 350 },
+    ] as const;
+    for (let count = 2; count <= 5; count += 1) {
+      const addFinger = await frames.plan({
+        type: "touchStart",
+        touchPoints: contacts.slice(0, count),
+      });
+      expect(addFinger.sessionId).toBe(sessionA);
+      expect(addFinger.previousContactCount).toBe(count - 1);
+      expect(addFinger.nextContactCount).toBe(count);
+      addFinger.commit();
+    }
+
+    const movePlan = await frames.plan({
+      type: "touchMove",
+      touchPoints: contacts.map((pt) => ({ ...pt, y: pt.y + 10 })),
+    });
+    expect(movePlan.sessionId).toBe(sessionA);
+    expect(movePlan.nextContactCount).toBe(5);
+    movePlan.commit();
+
+    // Partial lifts (5 -> 4 -> ... -> 1) stay pinned to oopif-a.
+    for (let remaining = 4; remaining >= 1; remaining -= 1) {
+      const lift = await frames.plan({
+        type: "touchEnd",
+        touchPoints: contacts.slice(0, remaining),
+      });
+      expect(lift.sessionId).toBe(sessionA);
+      expect(lift.previousContactCount).toBe(remaining + 1);
+      expect(lift.nextContactCount).toBe(remaining);
+      lift.commit();
+      expect(frames.pinnedRecipient()).toEqual(first.recipient);
+    }
+
+    expect(harness.hitTestCommands()).toHaveLength(hitTestsAfterPin);
+    expect(harness.sessionByFrameId.has("oopif-b")).toBe(false);
+
+    // Final lift (1 -> 0) clears pin so next 0 -> 1 over oopif-b resolves fresh.
+    const finalLift = await frames.plan({
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    expect(finalLift.sessionId).toBe(sessionA);
+    expect(finalLift.nextContactCount).toBe(0);
+    finalLift.commit();
+    expect(frames.pinnedRecipient()).toBeNull();
+    expect(frames.hasActiveContacts()).toBe(false);
+
+    const overB = await frames.plan({
+      type: "touchStart",
+      touchPoints: [{ id: 6, x: 400, y: 260 }],
+    });
+    expect(overB.recipient.kind).toBe("oopif");
+    expect(overB.sessionId).toBe(harness.sessionByFrameId.get("oopif-b"));
+    overB.commit();
+
+    // Rollback restores previous contact/pin state.
+    const failedMove = await frames.plan({
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    failedMove.commit();
+    expect(frames.hasActiveContacts()).toBe(false);
+
+    const pendingFirst = await frames.plan({
+      type: "touchStart",
+      touchPoints: [{ id: 7, x: 100, y: 260 }],
+    });
+    pendingFirst.commit();
+    pendingFirst.rollback();
+    expect(frames.hasActiveContacts()).toBe(false);
+    expect(frames.pinnedRecipient()).toBeNull();
+  });
+
+  it("drops mid-gesture events instead of falling back to root when the pinned OOPIF detaches", async () => {
+    const harness = new TouchSceneHarness(twoOopifScenes());
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    const sessionA = harness.sessionByFrameId.get("oopif-a");
+    expect(sessionA).toBeTruthy();
+
+    harness.detachFrame("oopif-a");
+    const countBeforeDrop = harness.touchCommands().length;
+
+    const droppedMove = await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchMove", [{ id: 1, x: 110, y: 270 }]),
+    );
+    expect(droppedMove).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Touch target frame detached during gesture.",
+        code: null,
+      },
+    });
+
+    const droppedEnd = await harness.session.dispatch(
+      ROOT_TARGET,
+      touchCommand("touchEnd", []),
+    );
+    expect(droppedEnd).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Touch target frame detached during gesture.",
+        code: null,
+      },
+    });
+
+    // Zero touch events fell back to root.
+    expect(harness.touchCommands()).toHaveLength(countBeforeDrop);
+
+    // After final lift cleared the detached pin, a new 0 -> 1 over oopif-b resolves normally.
+    await expect(
+      harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 2, x: 400, y: 260 }]),
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(harness.touchCommands().at(-1)?.sessionId).toBe(
+      harness.sessionByFrameId.get("oopif-b"),
+    );
+
+    // Detach inside `around` before send also drops instead of sending to root.
+    const countBeforeAroundDetach = harness.touchCommands().length;
+    const aroundDropped = await harness.session.dispatchAround(
+      ROOT_TARGET,
+      touchCommand("touchMove", [{ id: 2, x: 410, y: 270 }]),
+      harness.session.inputResetCount(),
+      (send) => {
+        harness.detachFrame("oopif-b");
+        return send(1);
+      },
+      () => null,
+    );
+    expect(aroundDropped).toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Touch target frame detached before dispatch.",
+        code: null,
+      },
+    });
+    expect(harness.touchCommands()).toHaveLength(countBeforeAroundDetach);
+
+    release();
+  });
+
+  it("cancels an active live OOPIF touch on its child session, and skips root fallback when already detached", async () => {
+    const dispatched: RecordedCommand[] = [];
+    let live = true;
+    const frames = new DesktopTouchFrames({
+      send: async (method, params, sessionId) => {
+        dispatched.push({ method, params, sessionId });
+        if (method === "Page.getLayoutMetrics") {
+          return {
+            cssVisualViewport: {
+              pageX: 0,
+              pageY: 0,
+              offsetX: 0,
+              offsetY: 0,
+              scale: 1,
+            },
+          };
+        }
+        if (method === "DOM.getNodeForLocation") {
+          return { backendNodeId: 20, frameId: "root" };
+        }
+        if (method === "DOM.describeNode") {
+          return { node: { frameId: "oopif-1" } };
+        }
+        if (method === "DOM.getBoxModel") {
+          return {
+            model: {
+              border: [0, 0, 200, 0, 200, 200, 0, 200],
+              content: [0, 0, 200, 0, 200, 200, 0, 200],
+              width: 200,
+              height: 200,
+            },
+          };
+        }
+        return {};
+      },
+      frameSession: async () => ({
+        sessionId: "oopif-session-1",
+        isLive: () => live,
+      }),
+    });
+
+    const p1 = await frames.plan({
+      type: "touchStart",
+      touchPoints: [{ id: 1, x: 50, y: 50 }],
+    });
+    p1.commit();
+    await frames.cancelActiveTouch();
+    expect(
+      dispatched.filter((cmd) => cmd.method === "Input.dispatchTouchEvent"),
+    ).toEqual([
+      {
+        method: "Input.dispatchTouchEvent",
+        params: { type: "touchCancel", touchPoints: [] },
+        sessionId: "oopif-session-1",
+      },
+    ]);
+
+    dispatched.length = 0;
+    const p2 = await frames.plan({
+      type: "touchStart",
+      touchPoints: [{ id: 2, x: 50, y: 50 }],
+    });
+    p2.commit();
+    live = false;
+    await frames.cancelActiveTouch();
+    expect(
+      dispatched.filter((cmd) => cmd.method === "Input.dispatchTouchEvent"),
+    ).toEqual([]);
+    expect(frames.hasActiveContacts()).toBe(false);
+    expect(frames.pinnedRecipient()).toBeNull();
+  });
+
+  it("with k = 2.5 phone density, scales root touch coordinates by k = 2.5 while sending frame-local coordinates to OOPIF sessions", async () => {
+    const harness = new TouchSceneHarness([
+      {
+        frameId: "root",
+        parentFrameId: null,
+        outOfProcess: false,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 10,
+            rect: { left: 0, top: 0, width: 390, height: 844 },
+          },
+          {
+            kind: "iframe",
+            backendNodeId: 20,
+            frameId: "oopif-a",
+            borderBox: { left: 20, top: 200, width: 300, height: 300 },
+            inset: 0,
+          },
+        ],
+      },
+      {
+        frameId: "oopif-a",
+        parentFrameId: "root",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [
+          {
+            kind: "element",
+            backendNodeId: 101,
+            rect: { left: 0, top: 0, width: 300, height: 300 },
+          },
+        ],
+      },
+    ]);
+    const release = await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2.5,
+      scale: 2.5,
+    });
+    harness.webContents.debugger.commands.length = 0;
+
+    const layout: BrowserViewGuestDispatchLayout = {
+      scale: 0.3,
+      bounds: {
+        left: 260,
+        top: 80,
+        width: 292.5,
+        height: 633,
+        perspectiveX: 0,
+        perspectiveY: 0,
+      },
+    };
+
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 1, x: 100, y: 120 }]),
+        harness.session.inputResetCount(),
+        (send) => send(layout),
+        () => null,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        touchCommand("touchEnd", []),
+        harness.session.inputResetCount(),
+        (send) => send(layout),
+        () => null,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 2, x: 100, y: 260 }]),
+        harness.session.inputResetCount(),
+        (send) => send(layout),
+        () => null,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        touchCommand("touchMove", [{ id: 2, x: 10, y: 520 }]),
+        harness.session.inputResetCount(),
+        (send) => send(layout),
+        () => null,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        touchCommand("touchEnd", []),
+        harness.session.inputResetCount(),
+        (send) => send(layout),
+        () => null,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    expect(
+      harness.hitTestCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        x: cmd.params["x"],
+        y: cmd.params["y"],
+      })),
+    ).toEqual([
+      { sessionId: undefined, x: 100, y: 120 },
+      { sessionId: undefined, x: 100, y: 260 },
+      { sessionId: oopifSession, x: 80, y: 60 },
+    ]);
+
+    expect(
+      harness.touchCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        touchPoints: cmd.params["touchPoints"],
+      })),
+    ).toEqual([
+      {
+        sessionId: undefined,
+        type: "touchStart",
+        touchPoints: [{ id: 1, x: 250, y: 300 }],
+      },
+      { sessionId: undefined, type: "touchEnd", touchPoints: [] },
+      {
+        sessionId: oopifSession,
+        type: "touchStart",
+        touchPoints: [{ id: 2, x: 80, y: 60 }],
+      },
+      {
+        sessionId: oopifSession,
+        type: "touchMove",
+        touchPoints: [{ id: 2, x: -10, y: 320 }],
+      },
+      { sessionId: oopifSession, type: "touchEnd", touchPoints: [] },
+    ]);
+
+    release();
+  });
+
+  it("mapTouchPointsForDispatch scales root guest points by densityScale and divides OOPIF local points by pageScaleFactor", () => {
+    expect(
+      mapTouchPointsForDispatch(
+        [
+          { id: 1, x: 100, y: 120 },
+          { id: 2, x: 80, y: 60 },
+        ],
+        null,
+        2,
+        2.5,
+      ),
+    ).toEqual([
+      { id: 1, x: 250, y: 300 },
+      { id: 2, x: 200, y: 150 },
+    ]);
+
+    expect(
+      mapTouchPointsForDispatch(
+        [{ id: 1, x: 150, y: 300 }],
+        [{ id: 1, x: 80, y: 60 }],
+        2,
+        2.5,
+      ),
+    ).toEqual([{ id: 1, x: 40, y: 30 }]);
+
+    expect(
+      mapTouchPointsForDispatch(
+        [{ id: 1, x: 100, y: 120 }],
+        null,
+        0,
+        Number.NaN,
+      ),
+    ).toEqual([{ id: 1, x: 100, y: 120 }]);
+
+    expect(
+      mapTouchPointsForDispatch(
+        [{ id: 1, x: 150, y: 300 }],
+        [{ id: 1, x: 80, y: 60 }],
+        0,
+        2.5,
+      ),
+    ).toEqual([{ id: 1, x: 80, y: 60 }]);
+  });
+});
