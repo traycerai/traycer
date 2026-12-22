@@ -102,7 +102,8 @@ describe("<HostTrustAlertBridge />", () => {
     expect(toast.warning).toHaveBeenCalledTimes(1);
     const [message] = toast.warning.mock.calls[0] ?? [];
     expect(message).toContain("host-there");
-    expect(message).toContain("/Users/me/pins.json");
+    expect(message).toContain("Settings → Hosts");
+    expect(message).not.toContain("/Users/me/pins.json");
   });
 
   it("names the server and the recovery for an untrusted certificate", () => {

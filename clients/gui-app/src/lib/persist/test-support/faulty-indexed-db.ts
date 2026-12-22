@@ -20,6 +20,7 @@ export interface FaultyIndexedDb {
   /** Park the next store write inside its transaction until released. */
   readonly holdNextWrite: () => {
     readonly parked: () => boolean;
+    readonly whenParked: Promise<void>;
     readonly release: () => void;
   };
   /** The next `indexedDB.open` ends with its request's error, once. */
@@ -65,6 +66,7 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   let nextWriteGate: {
     released: boolean;
     parked: boolean;
+    readonly onParked: () => void;
   } | null = null;
 
   /** The transaction, aborting when a cursor of its store reaches its end. */
@@ -127,7 +129,10 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
                 const keepAlive = (): void => {
                   const request = objectStore.get(0);
                   request.onsuccess = () => {
-                    gate.parked = true;
+                    if (!gate.parked) {
+                      gate.parked = true;
+                      gate.onParked();
+                    }
                     if (!gate.released) keepAlive();
                   };
                 };
@@ -202,10 +207,16 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
     },
     writes: () => writes,
     holdNextWrite: () => {
-      const gate = { released: false, parked: false };
+      const parkedDeferred = Promise.withResolvers<void>();
+      const gate = {
+        released: false,
+        parked: false,
+        onParked: parkedDeferred.resolve,
+      };
       nextWriteGate = gate;
       return {
         parked: () => gate.parked,
+        whenParked: parkedDeferred.promise,
         release: () => {
           gate.released = true;
         },

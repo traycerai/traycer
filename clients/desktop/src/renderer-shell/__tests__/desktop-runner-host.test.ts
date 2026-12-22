@@ -837,6 +837,7 @@ function buildFakeBridge(
       },
       hostKeyPin: {
         onMismatch: () => ({ dispose: () => undefined }),
+        verify: () => Promise.resolve(false),
         snapshotPqSignals: () => Promise.resolve([]),
         onPqSignal: (handler) => {
           pqConflictHandlers.add(handler);

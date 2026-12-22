@@ -243,30 +243,10 @@ export function useHostScope(): SettingsHostScope {
       activeHostId: servingHostId,
     }),
   );
-  const waitedHostId = waited?.hostId ?? null;
-  const refusal = useHostReadRefusal(waitedHostId);
-  useHoldNobodySignedInSession(waitedHostId);
-  const demotion = hostRowDemotion({
-    host: waited,
-    readRefused: refusal.refused,
-    outdated: refusal.outdated,
-  });
-  const { nowMs } = options;
-  const fromRow = useMemo(
-    () =>
-      waited === null || demotion === null
-        ? null
-        : {
-            ...waited,
-            connectable: false,
-            health: hostRowHealth({
-              demotion,
-              health: waited.health,
-              item: waited.item,
-              nowMs,
-            }),
-          },
-    [waited, demotion, nowMs],
+  const { fromRow, retryEntryStatus } = useSettingsHostRow(
+    waited,
+    options.nowMs,
+    entry.retryStatus,
   );
   const hosts = useMemo(
     () => settingsRowHosts(fromRow, members, mainOptions.hosts),
@@ -328,11 +308,7 @@ export function useHostScope(): SettingsHostScope {
   );
   return {
     ...scope,
-    retryEntryStatus: settingsScopeRetry(
-      demotion,
-      refusal.retryStatus,
-      entry.retryStatus,
-    ),
+    retryEntryStatus,
     activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
@@ -540,6 +516,50 @@ function chooseHost(
   useSettingsHostScopeStore.getState().selectHost(pick, host);
 }
 
+// A failed read leaves the directory row visible, but it must not create a
+// client. Mounting a live overview would immediately start the same read again.
+function useSettingsHostRow(
+  waited: HostScopeOption | null,
+  nowMs: number,
+  entryRetry: (() => void) | null,
+): {
+  readonly fromRow: HostScopeOption | null;
+  readonly retryEntryStatus: (() => void) | null;
+} {
+  const waitedHostId = waited?.hostId ?? null;
+  const refusal = useHostReadRefusal(waitedHostId);
+  useHoldNobodySignedInSession(waitedHostId);
+  const demotion = hostRowDemotion({
+    host: waited,
+    readRefused: refusal.refused,
+    outdated: refusal.outdated,
+  });
+  const fromRow = useMemo(
+    () =>
+      waited === null || demotion === null
+        ? null
+        : {
+            ...waited,
+            connectable: false,
+            health: hostRowHealth({
+              demotion,
+              health: waited.health,
+              item: waited.item,
+              nowMs,
+            }),
+          },
+    [waited, demotion, nowMs],
+  );
+  return {
+    fromRow,
+    retryEntryStatus: settingsScopeRetry(
+      demotion,
+      refusal.retryStatus,
+      entryRetry,
+    ),
+  };
+}
+
 /**
  * The status retry the scope offers: main's entry retry, or for a computer
  * shown from its row after a refused read, that computer's status read again.
@@ -659,7 +679,37 @@ export function useAccountHostScope(): HostScope {
  * wrongly.
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
+  return useOfferedHostScope(selection, useHostOptions());
+}
+
+/** A Still local preview has no saved Settings entry of its own to retry. */
+export function useStillLocalHostScope(
+  selection: HostScopeSelection,
+): SettingsHostScope {
   const options = useHostOptions();
+  const { fromRow, retryEntryStatus } = useSettingsHostRow(
+    findHostOption(options.hosts, selection.scopedHostId),
+    options.nowMs,
+    null,
+  );
+  const hosts = useMemo(
+    () => settingsRowHosts(fromRow, options.hosts, options.hosts),
+    [fromRow, options.hosts],
+  );
+  const scope = useOfferedHostScope(selection, { ...options, hosts });
+  return {
+    ...scope,
+    retryEntryStatus,
+    shownFromRow: fromRow !== null,
+    waitingPersonalHost: false,
+    ...accountFacts(options),
+  };
+}
+
+function useOfferedHostScope(
+  selection: HostScopeSelection,
+  options: HostOptions,
+): HostScope {
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
     currentViewerGeneration,

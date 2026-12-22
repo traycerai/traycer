@@ -80,7 +80,7 @@ import type {
   ListUserSessionsResponse,
   MintHostCredentialRequest,
 } from "@traycer/protocol/auth/devices-sessions";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   MintHostCredentialFetchResult,
   RetainedStepUpVerifyFetchResult,
@@ -1207,7 +1207,7 @@ export class AuthService
   private registeredHostsInFlight: {
     readonly bearer: string;
     readonly era: AuthEra;
-    readonly request: Promise<HostListResponse | null>;
+    readonly request: Promise<RegisteredHostList | null>;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
   // The last confirmed owner survives a temporary withdrawal of the live
@@ -4585,7 +4585,7 @@ export class AuthService
    * from the `onChange` emission for a transition-driven refresh, or
    * {@link currentAuthEra} for an ambient one.
    */
-  async fetchRegisteredHosts(era: AuthEra): Promise<HostListResponse | null> {
+  async fetchRegisteredHosts(era: AuthEra): Promise<RegisteredHostList | null> {
     // THE ISSUE-TIME CREDENTIAL CHECK, and it lives here because this is where
     // the credential is read. Every previous attempt to fence this refresh put
     // the check one layer up — on the memo, on the commit — and each time the
@@ -4682,7 +4682,7 @@ export class AuthService
    * delete a live guard.
    */
   private releaseRegisteredHostsSlot(
-    request: Promise<HostListResponse | null>,
+    request: Promise<RegisteredHostList | null>,
   ): void {
     if (this.registeredHostsInFlight?.request === request) {
       this.registeredHostsInFlight = null;
@@ -4692,7 +4692,7 @@ export class AuthService
   private async performFetchRegisteredHosts(
     bearer: string,
     era: AuthEra,
-  ): Promise<HostListResponse | null> {
+  ): Promise<RegisteredHostList | null> {
     const result = await this.runnerHost.listRegisteredHosts(bearer);
     if (result.kind === "unauthorized") {
       return null;

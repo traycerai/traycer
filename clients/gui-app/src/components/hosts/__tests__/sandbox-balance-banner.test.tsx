@@ -27,6 +27,7 @@ const AUTH = vi.hoisted(() => ({ marker: "auth-service" }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: mocks.list }),
+  useSandboxRows: () => ({ data: mocks.list?.sandboxes }),
 }));
 // The observer and the card's combined hook stay REAL (they are what the
 // row-set tests below exercise); only the balance poll is a mount counter.

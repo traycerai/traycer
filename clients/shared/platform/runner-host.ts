@@ -379,6 +379,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * Never throws: transport failures collapse into the discriminated result.
    */
   listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  /** Desktop verifies against its own session and confirms in a native prompt. */
+  verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
   /**
    * Fetches the signed-in user's account sessions from authn-v3. Desktop shells

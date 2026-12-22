@@ -23,7 +23,6 @@ import {
   OverlayAnchorHoldContext,
   useOverlayAnchorHold,
 } from "@/components/ui/overlay-anchor-hold";
-import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { EPIC_NODE_SENTENCE_NOUNS } from "@/lib/artifacts/node-display";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
@@ -36,13 +35,15 @@ import {
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
+import { useRowPressOpensMenu } from "./row-press-menu-context";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 
 /**
  * A thread's row in the task panel with the thread's own menu: Rename,
  * Archive or Unarchive, Share with task or Make private, and Delete, from its
- * context menu (a long press on touch) and its "…". The items, wording, gates
- * and confirmation are the ones every chat menu uses (`chatRowManageEntries`,
+ * context menu and its "…", or on a touch device a long press, where no "…" is
+ * drawn (`useRowPressOpensMenu`). The items, wording, gates and confirmation
+ * are the ones every chat menu uses (`chatRowManageEntries`,
  * `useChatRowManage`). Managing one thread never goes through its bot.
  *
  * `children` is the row as the list draws it; while the thread is being
@@ -85,9 +86,9 @@ export function ManagedThreadRow(props: {
     canMutate,
     holdArchive: hold,
   });
-  const coarsePointer = useCoarsePointer();
-  const inDrawer = useTaskPanelDrawerClose() !== null;
-  const revealed = coarsePointer || inDrawer;
+  const pressOpensMenu = useRowPressOpensMenu();
+  // The phone's drawer with a mouse: shown without a hover.
+  const revealed = useTaskPanelDrawerClose() !== null;
   const { deletion } = manage;
   const {
     isRenaming,
@@ -107,6 +108,7 @@ export function ManagedThreadRow(props: {
       <SidebarRowMenuHost
         containerRef={bindRow}
         testId={`task-panel-thread-menu-host-${chatId}`}
+        pressOpensMenu={pressOpensMenu}
         contextMenu={
           isRenaming ? null : (
             <ThreadRowMenuContent
@@ -125,6 +127,7 @@ export function ManagedThreadRow(props: {
         }
         className={cn(
           "group/tree-item relative flex min-w-0 items-center [-webkit-touch-callout:none]",
+          pressOpensMenu && "rounded-md",
           props.className,
         )}
       >
@@ -161,14 +164,20 @@ export function ManagedThreadRow(props: {
               <SidebarRowMoreMenu
                 nodeId={chatId}
                 label={`Thread actions for ${displayTitle}`}
-                size={rowControlSize(revealed)}
                 entries={entries}
-                className={cn(
-                  "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
-                  revealed
-                    ? "opacity-100"
-                    : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
-                )}
+                drawn={
+                  pressOpensMenu
+                    ? null
+                    : {
+                        size: rowControlSize(revealed),
+                        className: cn(
+                          "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
+                          revealed
+                            ? "opacity-100"
+                            : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
+                        ),
+                      }
+                }
               />
             )}
           />

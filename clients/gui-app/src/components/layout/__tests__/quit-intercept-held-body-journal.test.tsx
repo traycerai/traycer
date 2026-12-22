@@ -1,14 +1,15 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import {
   FIRST_ACCOUNT,
+  line,
   startWorld,
 } from "@/lib/registries/test-support/held-body-worlds";
 import {
   endProcess,
   installHeldBodyJournalSuiteHooks,
   nextName,
-  startWorldWhileJournalHeld,
   suite,
   WORDS,
 } from "@/lib/registries/test-support/held-body-journal-suite";
@@ -20,34 +21,42 @@ installHeldBodyJournalSuiteHooks();
 interface QuitLifecyclePort {
   readonly emitFresh: (requestId: string) => void;
   readonly emitQuit: (requestId: string, snapshot: readonly unknown[]) => void;
+  readonly emitWithdraw: (requestId: string) => void;
   readonly decisions: readonly unknown[];
-  readonly freshResponses: unknown[];
-  readonly takeSettledAtReply: readonly boolean[];
+  readonly ambientPushes: readonly unknown[];
   readonly freshReply: Promise<{
     readonly requestId: string;
     readonly snapshot: readonly unknown[];
   }>;
 }
 
-function installQuitLifecyclePort(
-  takeSettled: () => boolean,
-): QuitLifecyclePort {
+function installQuitLifecyclePort(): QuitLifecyclePort {
   let freshHandler: ((request: unknown) => void) | null = null;
   let quitHandler: ((request: unknown) => void) | null = null;
+  let withdrawHandler:
+    | ((payload: { readonly requestId: string }) => void)
+    | null = null;
   const decisions: unknown[] = [];
-  const freshResponses: unknown[] = [];
-  const takeSettledAtReply: boolean[] = [];
+  const ambientPushes: unknown[] = [];
   const freshReply = Promise.withResolvers<{
     readonly requestId: string;
     readonly snapshot: readonly unknown[];
   }>();
   const appLifecycle = {
-    setUnsyncedEditsSnapshot: () => Promise.resolve(),
+    setUnsyncedEditsSnapshot: (snapshot: unknown) => {
+      ambientPushes.push(snapshot);
+      return Promise.resolve();
+    },
     onQuitRequested: (handler: (request: unknown) => void) => {
       quitHandler = handler;
       return { dispose: () => undefined };
     },
-    onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
+    onQuitRequestWithdrawn: (
+      handler: (payload: { readonly requestId: string }) => void,
+    ) => {
+      withdrawHandler = handler;
+      return { dispose: () => undefined };
+    },
     acknowledgeQuitRequest: () => Promise.resolve(),
     respondToQuitRequest: (decision: unknown) => {
       decisions.push(decision);
@@ -57,16 +66,13 @@ function installQuitLifecyclePort(
       freshHandler = handler;
       return { dispose: () => undefined };
     },
-    onReleaseUnsyncedExitFence: () => ({ dispose: () => undefined }),
     respondFreshUnsyncedSnapshot: (reply: unknown) => {
       if (reply === null || typeof reply !== "object")
         throw new Error("invalid fresh snapshot reply");
-      freshResponses.push(reply);
       const requestId: unknown = Reflect.get(reply, "requestId");
       const snapshot: unknown = Reflect.get(reply, "snapshot");
       if (typeof requestId !== "string" || !Array.isArray(snapshot))
         throw new Error("malformed fresh snapshot reply");
-      takeSettledAtReply.push(takeSettled());
       freshReply.resolve({ requestId, snapshot });
       return Promise.resolve();
     },
@@ -77,15 +83,19 @@ function installQuitLifecyclePort(
     emitFresh: (requestId) => {
       if (freshHandler === null)
         throw new Error("fresh snapshot not subscribed");
-      freshHandler({ requestId, reviewOnly: true, requireHostAck: true });
+      freshHandler({ requestId, reviewOnly: true });
     },
     emitQuit: (requestId, snapshot) => {
       if (quitHandler === null) throw new Error("quit request not subscribed");
-      quitHandler({ requestId, kind: "quit", snapshot });
+      quitHandler({ requestId, kind: "quit", aggregated: true, snapshot });
+    },
+    emitWithdraw: (requestId) => {
+      if (withdrawHandler === null)
+        throw new Error("quit withdrawal not subscribed");
+      withdrawHandler({ requestId });
     },
     decisions,
-    freshResponses,
-    takeSettledAtReply,
+    ambientPushes,
     freshReply: freshReply.promise,
   };
 }
@@ -96,183 +106,203 @@ describe("ordinary quit and stored artifact-body edits", () => {
     Reflect.deleteProperty(window, "runnerHost");
   });
 
-  it("holds the existing quit dialog for a persisted cut until the host acknowledges it", async () => {
+  it("flushes recent offline typing into heldBodyJournal within bound, quits with 0 modals, and restores on reopen", async () => {
     const name = nextName();
     const world = await startWorld({ name, userId: FIRST_ACCOUNT });
-    const journal = await import("@/lib/persist/held-body-journal");
-    const stored = Promise.withResolvers<void>();
-    const unsubscribe = journal.heldBodyJournal.observe({
-      writerReleased: (_account, _epic) => undefined,
-      stored: () => stored.resolve(),
-      cleared: () => undefined,
-    });
+    const port = installQuitLifecyclePort();
+    const { QuitInterceptBridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    render(<QuitInterceptBridge />);
+
+    // Type offline (never acknowledged by the pool) and trigger Quit right away.
     world.rig.typeWithoutSending(world.edits.append(0, WORDS));
     await world.rig.send();
-    await stored.promise;
-    unsubscribe();
-    expect(await journalKeys()).toHaveLength(1);
-    expect(world.rig.poolDelivery()).toMatchObject({
-      inFlight: true,
-      owed: true,
-    });
+    act(() => port.emitFresh("review-after-offline-typing"));
+    const fresh = await port.freshReply;
 
-    const port = installQuitLifecyclePort(() => true);
+    expect(fresh).toEqual({
+      requestId: "review-after-offline-typing",
+      snapshot: [],
+    });
+    expect(await journalKeys()).toHaveLength(1);
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+
+    cleanup();
+    Reflect.deleteProperty(window, "runnerHost");
+    endProcess();
+
+    const reopened = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await reopened.rig.poolAnswers(undefined, undefined);
+    expect(reopened.rig.snapshot().shown).toEqual(line(WORDS));
+  }, 20_000);
+
+  it("replies at the exact 150ms flush bound with an unsyncable dirty row when IndexedDB stalls, without triggering per-key ambient IPC", async () => {
+    const name = nextName();
+    const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
+    const world = await startWorld({ name, userId: FIRST_ACCOUNT });
+    const port = installQuitLifecyclePort();
     const { QuitInterceptBridge } =
       await import("@/components/layout/bridges/quit-intercept-bridge");
     render(<QuitInterceptBridge />);
-    act(() => port.emitFresh("review-before-quit"));
-    const fresh = await port.freshReply;
-    act(() => port.emitQuit("ordinary-quit", fresh.snapshot));
-    const dialogBeforeHostAck = screen.queryByTestId("quit-intercept-dialog");
-    const decisionsBeforeHostAck = [...port.decisions];
-    const existingChoices = [
-      "quit-intercept-discard",
-      "quit-intercept-wait",
-      "quit-intercept-cancel",
-    ].map((testId) => screen.queryByTestId(testId) !== null);
+    const pushesAfterMount = port.ambientPushes.length;
 
-    await world.rig.poolAnswers(undefined, undefined);
-
-    expect({
-      fresh,
-      dialogBeforeHostAck: dialogBeforeHostAck !== null,
-      existingChoices,
-      decisionsBeforeHostAck,
-      dialogAfterHostAck: screen.queryByTestId("quit-intercept-dialog"),
-      finalDecision: port.decisions.at(-1),
-    }).toEqual({
-      fresh: {
-        requestId: "review-before-quit",
-        snapshot: [expect.objectContaining({ epicId: world.epicId })],
-      },
-      dialogBeforeHostAck: true,
-      existingChoices: [true, true, true],
-      decisionsBeforeHostAck: [],
-      dialogAfterHostAck: null,
-      finalDecision: { requestId: "ordinary-quit", decision: "proceed" },
-    });
-  }, 20_000);
-
-  it("keeps a journal claim returned after the restore bound in the ordinary quit gate", async () => {
-    const name = nextName();
-    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-    const journal = await import("@/lib/persist/held-body-journal");
-    const stored = Promise.withResolvers<void>();
-    const unsubscribe = journal.heldBodyJournal.observe({
-      writerReleased: (_account, _epic) => undefined,
-      stored: () => stored.resolve(),
-      cleared: () => undefined,
-    });
-    first.rig.typeWithoutSending(first.edits.append(0, WORDS));
-    await first.rig.send();
-    await stored.promise;
-    unsubscribe();
-    endProcess();
-
-    const takeStarted = Promise.withResolvers<{
-      readonly take: Promise<readonly { readonly artifactId: string }[]>;
-    }>();
-    const { world, release } = await startWorldWhileJournalHeld(
-      {
-        name,
-        userId: FIRST_ACCOUNT,
-        observeHeldBodyTake: (take) => takeStarted.resolve({ take }),
-      },
-      () => suite.locks.holdQueries(),
-    );
-    const { take } = await takeStarted.promise;
-    release();
-    const bodies = await take;
-
-    expect(bodies.map(({ artifactId }) => artifactId)).toEqual([
-      world.artifactId,
-    ]);
-    expect(await journalKeys()).toHaveLength(1);
-
-    const port = installQuitLifecyclePort(() => true);
-    const { QuitInterceptBridge } =
-      await import("@/components/layout/bridges/quit-intercept-bridge");
-    render(<QuitInterceptBridge />);
-    act(() => port.emitFresh("deferred-restore-review"));
-    const fresh = await port.freshReply;
-    act(() => port.emitQuit("quit-deferred-restore", fresh.snapshot));
-
-    expect({
-      fresh,
-      dialog: screen.queryByTestId("quit-intercept-dialog") !== null,
-      decisions: [...port.decisions],
-    }).toEqual({
-      fresh: {
-        requestId: "deferred-restore-review",
-        snapshot: [expect.objectContaining({ epicId: world.epicId })],
-      },
-      dialog: true,
-      decisions: [],
-    });
-  }, 20_000);
-
-  it("keeps a persisted edit in the quit gate while the journal take is in flight", async () => {
-    const name = nextName();
-    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-    const journal = await import("@/lib/persist/held-body-journal");
-    const stored = Promise.withResolvers<void>();
-    const unsubscribe = journal.heldBodyJournal.observe({
-      writerReleased: (_account, _epic) => undefined,
-      stored: () => stored.resolve(),
-      cleared: () => undefined,
-    });
-    first.rig.typeWithoutSending(first.edits.append(0, WORDS));
-    await first.rig.send();
-    await stored.promise;
-    unsubscribe();
-    endProcess();
-
-    const takeStarted = Promise.withResolvers<{
-      readonly take: Promise<readonly { readonly artifactId: string }[]>;
-    }>();
-    const { world, release } = await startWorldWhileJournalHeld(
-      {
-        name,
-        userId: FIRST_ACCOUNT,
-        observeHeldBodyTake: (take) => takeStarted.resolve({ take }),
-      },
-      () => suite.locks.holdQueries(),
-    );
-    const { take } = await takeStarted.promise;
-
+    const timers = (suite.timeouts = captureTimeouts([100, 150], null));
+    const pending = faults.holdNextWrite();
     try {
-      expect(await journalKeys()).toHaveLength(1);
-      let takeSettled = false;
-      const port = installQuitLifecyclePort(() => takeSettled);
-      void take.then(() => {
-        takeSettled = true;
-      });
-      const { QuitInterceptBridge } =
-        await import("@/components/layout/bridges/quit-intercept-bridge");
-      render(<QuitInterceptBridge />);
-      act(() => port.emitFresh("in-flight-take-review"));
-      release();
-      const [fresh] = await Promise.all([port.freshReply, take]);
-      act(() => port.emitQuit("quit-in-flight-take", fresh.snapshot));
+      await world.rig.type(world.edits.append(0, WORDS));
+      await pending.whenParked;
+      // Clean -> dirty pushes once with unsyncable: false so a frozen window
+      // cannot hide its first edit; subsequent edits stay debounced (no per-key IPC).
+      expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
+      expect(port.ambientPushes).toHaveLength(pushesAfterMount + 1);
+      expect(port.ambientPushes.at(-1)).toEqual([
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
+      expect(timers.pending(100)).toBe(0);
 
-      expect({
-        fresh,
-        takeSettledAtReply: [...port.takeSettledAtReply],
-        dialog: screen.queryByTestId("quit-intercept-dialog") !== null,
-        decisions: [...port.decisions],
-      }).toEqual({
-        fresh: {
-          requestId: "in-flight-take-review",
-          snapshot: [expect.objectContaining({ epicId: world.epicId })],
-        },
-        takeSettledAtReply: [true],
-        dialog: true,
-        decisions: [],
+      let replied = false;
+      void port.freshReply.then(() => {
+        replied = true;
       });
+      act(() => port.emitFresh("review-slow-idb"));
+      expect(timers.pending(100)).toBe(0);
+      expect(timers.pending(150)).toBe(1);
+      expect(replied).toBe(false);
+
+      // A queue/title change DURING the stalled 150ms flush schedules a 100ms
+      // ambient debounce with pre-flush unsyncable:false; reply() must cancel
+      // it so no stale push overwrites the unsyncable:true reply while another
+      // window is still polling.
+      act(() => {
+        world.peekHandle()?.store.setState({ unsyncedQueueSize: 2 });
+      });
+      expect(timers.pending(100)).toBe(1);
+
+      expect(timers.fire(150)).toBe(1);
+      const fresh = await port.freshReply;
+      expect(timers.pending(100)).toBe(0);
+      expect(fresh).toEqual({
+        requestId: "review-slow-idb",
+        snapshot: [
+          expect.objectContaining({
+            epicId: world.epicId,
+            isDirty: true,
+            unsyncable: true,
+          }),
+        ],
+      });
+
+      // A subsequent queue/title change AFTER the reply firing an ambient push
+      // while another window is still polling must also keep unsyncable:true.
+      act(() => {
+        world.peekHandle()?.store.setState({ unsyncedQueueSize: 1 });
+      });
+      if (timers.pending(100) > 0) {
+        expect(timers.fire(100)).toBe(1);
+      }
+      expect(port.ambientPushes.at(-1)).toEqual([
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
+      ]);
+      act(() => {
+        world.peekHandle()?.store.setState({ unsyncedQueueSize: 0 });
+      });
+
+      act(() => port.emitQuit("quit-slow-idb", fresh.snapshot));
+      expect(screen.queryByTestId("quit-intercept-dialog")).not.toBeNull();
+      expect(port.decisions).toEqual([]);
     } finally {
-      release();
-      await take;
+      pending.release();
     }
+
+    // Once the held IDB write finally commits, the stalled flag clears, no
+    // unilateral renderer-side proceed is sent (production Quit uses
+    // aggregated: true), and the clean ambient push lets main withdraw the modal.
+    await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
+    expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
+    expect(port.decisions).toEqual([]);
+    expect(screen.queryByTestId("quit-intercept-dialog")).not.toBeNull();
+
+    // While the 100ms clean push is still pending (main still caches dirty),
+    // multiple consecutive offline keystrokes whose IDB commits complete in
+    // between must NOT re-fire immediate dirty IPCs on every keystroke.
+    expect(timers.pending(100)).toBe(1);
+    const pushesWhileCleanPending = port.ambientPushes.length;
+    await world.rig.type(world.edits.append(0, " one"));
+    await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
+    await world.rig.type(world.edits.append(0, " two"));
+    await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
+    expect(port.ambientPushes).toHaveLength(pushesWhileCleanPending);
+    expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
+
+    // Once the 100ms clean push actually lands in main, main withdraws the open
+    // Quit dialog and the leading edge re-arms: the next same-batch edit pushes
+    // clean->dirty once with unsyncable: false (never reactivating the cleared
+    // stall on earlier cuts).
+    expect(timers.fire(100)).toBe(1);
+    expect(port.ambientPushes.at(-1)).toEqual([]);
+    act(() => port.emitWithdraw("quit-slow-idb"));
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+    expect(port.decisions).toEqual([]);
+    const pushesAfterCleanSent = port.ambientPushes.length;
+    const nextPending = faults.holdNextWrite();
+    try {
+      await world.rig.type(world.edits.append(0, " more"));
+      await nextPending.whenParked;
+      expect(world.registry.getOpenEpicRegistry().unsyncableWork()).toEqual([]);
+      expect(port.ambientPushes).toHaveLength(pushesAfterCleanSent + 1);
+      expect(port.ambientPushes.at(-1)).toEqual([
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: false,
+        }),
+      ]);
+      await world.rig.type(world.edits.append(0, "!"));
+      expect(port.ambientPushes).toHaveLength(pushesAfterCleanSent + 1);
+      expect(timers.pending(100)).toBe(0);
+    } finally {
+      nextPending.release();
+    }
+    await world.registry.getOpenEpicRegistry().flushHeldBodyJournal();
+  }, 20_000);
+
+  it("replies promptly with an unsyncable dirty row when IndexedDB throws a storage fault so Quit and relaunch gates prompt", async () => {
+    const name = nextName();
+    const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
+    const world = await startWorld({ name, userId: FIRST_ACCOUNT });
+    const port = installQuitLifecyclePort();
+    const { QuitInterceptBridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    render(<QuitInterceptBridge />);
+
+    faults.arm(() => true);
+    await world.rig.type(world.edits.append(0, WORDS));
+    act(() => port.emitFresh("review-faulty-idb"));
+    const fresh = await port.freshReply;
+
+    expect(fresh).toEqual({
+      requestId: "review-faulty-idb",
+      snapshot: [
+        expect.objectContaining({
+          epicId: world.epicId,
+          isDirty: true,
+          unsyncable: true,
+        }),
+      ],
+    });
+    expect(await journalKeys()).toEqual([]);
+
+    act(() => port.emitQuit("quit-faulty-idb", fresh.snapshot));
+    expect(screen.queryByTestId("quit-intercept-dialog")).not.toBeNull();
+    expect(port.decisions).toEqual([]);
   }, 20_000);
 
   it("answers clean after the real journal take finds no held edits", async () => {
@@ -290,7 +320,7 @@ describe("ordinary quit and stored artifact-body edits", () => {
     });
     const { take } = await takeStarted.promise;
     const bodies = await take;
-    const port = installQuitLifecyclePort(() => true);
+    const port = installQuitLifecyclePort();
     const { QuitInterceptBridge } =
       await import("@/components/layout/bridges/quit-intercept-bridge");
     render(<QuitInterceptBridge />);
@@ -301,171 +331,11 @@ describe("ordinary quit and stored artifact-body edits", () => {
     expect({
       bodies: bodies.map(({ artifactId }) => artifactId),
       fresh,
-      takeSettledAtReply: [...port.takeSettledAtReply],
       decisions: [...port.decisions],
     }).toEqual({
       bodies: [],
       fresh: { requestId: "clean-take-review", snapshot: [] },
-      takeSettledAtReply: [true],
       decisions: [{ requestId: "quit-after-clean-take", decision: "proceed" }],
     });
   }, 20_000);
-
-  it("keeps an existing quit dialog open after a held-body read fails", async () => {
-    const name = nextName();
-    const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
-    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-    const journal = await import("@/lib/persist/held-body-journal");
-    const stored = Promise.withResolvers<void>();
-    const unsubscribe = journal.heldBodyJournal.observe({
-      writerReleased: (_account, _epic) => undefined,
-      stored: () => stored.resolve(),
-      cleared: () => undefined,
-    });
-    first.rig.typeWithoutSending(first.edits.append(0, WORDS));
-    await first.rig.send();
-    await stored.promise;
-    unsubscribe();
-    const previousSnapshot = first.registry
-      .getOpenEpicRegistry()
-      .getUnsyncedQuitSnapshot();
-    expect(previousSnapshot).toEqual([
-      expect.objectContaining({ epicId: first.epicId }),
-    ]);
-    endProcess();
-
-    const takeStarted = Promise.withResolvers<{
-      readonly take: Promise<readonly { readonly artifactId: string }[]>;
-    }>();
-    const { world, release } = await startWorldWhileJournalHeld(
-      {
-        name,
-        userId: FIRST_ACCOUNT,
-        observeHeldBodyTake: (take) => {
-          faults.failNextOpenFor(journal.HELD_BODY_JOURNAL_DB_NAME);
-          takeStarted.resolve({ take });
-        },
-      },
-      () => suite.locks.holdQueries(),
-    );
-    const { take } = await takeStarted.promise;
-    const takeOutcome = take.then(
-      () => "fulfilled" as const,
-      () => "rejected" as const,
-    );
-    const registry = world.registry.getOpenEpicRegistry();
-    const heldReadOutcome = registry.waitForHeldBodyReads().then(
-      () => "resolved" as const,
-      () => "rejected" as const,
-    );
-    const port = installQuitLifecyclePort(() => false);
-    const { QuitInterceptBridge } =
-      await import("@/components/layout/bridges/quit-intercept-bridge");
-    render(<QuitInterceptBridge />);
-
-    try {
-      act(() => port.emitQuit("quit-during-held-read", previousSnapshot));
-      const dialogWhileTakeIsHeld =
-        screen.queryByTestId("quit-intercept-dialog") !== null;
-      release();
-      const [readResult] = await Promise.all([heldReadOutcome, takeOutcome]);
-
-      expect({
-        readResult,
-        dialogWhileTakeIsHeld,
-        dialogAfterFailedRead:
-          screen.queryByTestId("quit-intercept-dialog") !== null,
-        decisions: [...port.decisions],
-        unresolvedRead: registry.hasUnresolvedHeldBodyReads(),
-      }).toEqual({
-        readResult: "rejected",
-        dialogWhileTakeIsHeld: true,
-        dialogAfterFailedRead: true,
-        decisions: [],
-        unresolvedRead: true,
-      });
-    } finally {
-      release();
-      await takeOutcome;
-    }
-  }, 20_000);
-
-  it.each(["before Quit", "while Quit is waiting"] as const)(
-    "does not answer a clean snapshot when the real journal take fails %s",
-    async (failureTiming) => {
-      const name = nextName();
-      const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
-      const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-      const journal = await import("@/lib/persist/held-body-journal");
-      const stored = Promise.withResolvers<void>();
-      const unsubscribe = journal.heldBodyJournal.observe({
-        writerReleased: (_account, _epic) => undefined,
-        stored: () => stored.resolve(),
-        cleared: () => undefined,
-      });
-      first.rig.typeWithoutSending(first.edits.append(0, WORDS));
-      await first.rig.send();
-      await stored.promise;
-      unsubscribe();
-      endProcess();
-
-      const takeStarted = Promise.withResolvers<{
-        readonly take: Promise<readonly { readonly artifactId: string }[]>;
-      }>();
-      const { release } = await startWorldWhileJournalHeld(
-        {
-          name,
-          userId: FIRST_ACCOUNT,
-          observeHeldBodyTake: (take) => {
-            faults.failNextOpenFor(journal.HELD_BODY_JOURNAL_DB_NAME);
-            takeStarted.resolve({ take });
-          },
-        },
-        () => suite.locks.holdQueries(),
-      );
-      const { take } = await takeStarted.promise;
-      const takeOutcome = take.then(
-        () => ({ status: "fulfilled" as const }),
-        () => ({ status: "rejected" as const }),
-      );
-      const logger = await import("@/lib/logger");
-      const reviewFailed = Promise.withResolvers<void>();
-      const error = vi
-        .spyOn(logger.appLogger, "error")
-        .mockImplementation((message) => {
-          if (message === "[quit-intercept] exit review reply failed")
-            reviewFailed.resolve();
-        });
-      const port = installQuitLifecyclePort(() => false);
-      const { QuitInterceptBridge } =
-        await import("@/components/layout/bridges/quit-intercept-bridge");
-      render(<QuitInterceptBridge />);
-
-      try {
-        if (failureTiming === "before Quit") {
-          release();
-          await expect(takeOutcome).resolves.toEqual({ status: "rejected" });
-          act(() => port.emitFresh("failed-read-before-quit"));
-        } else {
-          act(() => port.emitFresh("failed-read-during-quit"));
-          release();
-          await expect(takeOutcome).resolves.toEqual({ status: "rejected" });
-        }
-
-        const result = await Promise.race([
-          port.freshReply.then((reply) => ({ kind: "reply" as const, reply })),
-          reviewFailed.promise.then(() => ({ kind: "review-failed" as const })),
-        ]);
-
-        expect({ result, freshResponses: [...port.freshResponses] }).toEqual({
-          result: { kind: "review-failed" },
-          freshResponses: [],
-        });
-      } finally {
-        release();
-        error.mockRestore();
-        await takeOutcome;
-      }
-    },
-  );
 });

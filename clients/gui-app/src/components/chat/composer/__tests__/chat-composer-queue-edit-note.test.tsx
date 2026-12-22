@@ -34,7 +34,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: { sandboxes: [] } }),
+  useSandboxRow: () => undefined,
 }));
 
 vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({

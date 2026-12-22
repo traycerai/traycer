@@ -52,6 +52,7 @@ import type { HostCredentialMintOutcome } from "../host-credential-mint-flow";
 import { resetNegotiatedStreamVersions } from "../negotiated-stream-version-registry";
 import { resetStreamMethodSupportMemo } from "../stream-method-support-registry";
 import {
+  heldHostTokenBearerFor,
   hostTokenBearer,
   hostTokenStreamAuth,
   trackHostTokenMints,
@@ -83,6 +84,7 @@ import { WsRpcClient } from "../ws-rpc-client";
 import {
   WsStreamClient,
   type HostBearerSourceProvider,
+  type WsStreamClientOptions,
 } from "../ws-stream-client";
 import { echoRegistry } from "./__fixtures__/echo-registry";
 
@@ -417,24 +419,30 @@ function makeStreamClientHolding(
 }
 
 /** The stream client of {@link makeStreamClientHolding}, dialing a host the test moves. */
-function makeStreamClientAt(input: {
-  readonly factory: IStreamWebSocketFactory;
-  readonly endpoint: () => HostTransportEndpoint;
-  /** The host id the client is bound to; `null` follows whatever the endpoint names. */
-  readonly hostId: string | null;
-  readonly bearer: HostBearerSourceProvider;
-  readonly userId: string;
-  readonly releasedSignOn: ReleasedSignOn | null;
-  readonly auth: StreamAuthRevalidator | null;
-  readonly door: StreamDoorObserver;
-  readonly evidence: TransportEvidenceReporter;
-}): WsStreamClient<typeof hostStreamRpcRegistry> {
+function makeStreamClientAt(
+  input: Pick<
+    WsStreamClientOptions<typeof hostStreamRpcRegistry>,
+    "probeToken"
+  > & {
+    readonly factory: IStreamWebSocketFactory;
+    readonly endpoint: () => HostTransportEndpoint;
+    /** The host id the client is bound to; `null` follows whatever the endpoint names. */
+    readonly hostId: string | null;
+    readonly bearer: HostBearerSourceProvider;
+    readonly userId: string;
+    readonly releasedSignOn: ReleasedSignOn | null;
+    readonly auth: StreamAuthRevalidator | null;
+    readonly door: StreamDoorObserver;
+    readonly evidence: TransportEvidenceReporter;
+  },
+): WsStreamClient<typeof hostStreamRpcRegistry> {
   const client = new WsStreamClient({
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostStreamRpcRegistry,
     endpoint: input.endpoint,
     hostId: input.hostId,
     bearer: input.bearer,
+    ...(input.probeToken === undefined ? {} : { probeToken: input.probeToken }),
     userId: input.userId,
     releasedSignOn: input.releasedSignOn,
     auth: input.auth,
@@ -528,6 +536,260 @@ afterEach(() => {
   resetNegotiatedManifests();
   resetStreamMethodSupportMemo();
   vi.useRealTimers();
+});
+
+describe("a host token ready when the local probe is refused", () => {
+  const { hostId } = mockLocalHostEntry;
+
+  async function start(
+    row: ReleasedSignOnRow | null,
+    initial: "empty" | "refused" | "registering",
+  ) {
+    vi.useFakeTimers();
+    const hosts = createReleasedHostMemory();
+    hosts.observeInstance(hostId, "first");
+    const live: {
+      signIn: MutableBearerLease | null;
+      endpoint: HostTransportEndpoint;
+      row: ReleasedSignOnRow | null;
+      token: HostToken | null;
+    } = {
+      signIn: new MutableBearerLease(SIGN_IN, USER_ID),
+      endpoint: mockLocalHostEntry,
+      row,
+      token: null,
+    };
+    const tracked = trackHostTokenMints(
+      {
+        current: () => live.token,
+        obtain: () => Promise.resolve({ kind: "no-sign-in" }),
+        loaded: () => true,
+        whenLoaded: () => Promise.resolve(),
+        lastFailureOf: () => null,
+      },
+      hosts,
+    );
+    const owner = hosts.currentInstance(hostId);
+    if (initial === "registering") owner.probeAnswered(USER_ID, true);
+    if (initial === "refused") {
+      live.token = { token: "old", expiresAtMs: Date.now() + 60_000 };
+      tracked.noteHeldRefused(owner, USER_ID, live.token.token);
+    }
+    const signIn = () => live.signIn;
+    const held = heldHostTokenBearerFor(tracked);
+    const { factory, sockets } = makeStubSocketFactory();
+    const { door, refusals } = recordingDoor();
+    const client = makeStreamClientAt({
+      factory,
+      endpoint: () => live.endpoint,
+      hostId,
+      bearer: hostTokenBearer(tracked, signIn, hostId, () => undefined),
+      probeToken: {
+        heldRefused: () => tracked.heldRefused(USER_ID, hostId),
+        ready: (lease) => held(hostId, lease) !== null,
+      },
+      userId: USER_ID,
+      releasedSignOn: releasedSignOnForLocalRow(
+        () => live.row,
+        hostId,
+        USER_ID,
+        signIn,
+        null,
+        tracked,
+        hosts,
+      ),
+      auth: null,
+      door,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const { session, statuses } = subscribe(client);
+    if (!signalsBackoff(session)) throw new Error("expected backoff signals");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await openFrame(sockets[0])).token).toBe(NO_HOST_TOKEN_PROBE);
+    live.token = { token: HOST_TOKEN, expiresAtMs: Date.now() + 60_000 };
+    return {
+      client,
+      sockets,
+      session,
+      live,
+      hosts,
+      refusals,
+      tracked,
+      statuses,
+    };
+  }
+
+  it("uses the token without a directory row and reports a real refusal of that token", async () => {
+    const { sockets, refusals, statuses } = await start(null, "empty");
+    sockets[0].fireText(namedRefusal("owner_sign_in"));
+    expect((await openFrame(sockets[1])).token).toBe(HOST_TOKEN);
+    const rejected = namedNotAdmitted();
+    sockets[1].fireText(rejected);
+    expect(refusals).toEqual([rejected.details]);
+    expect(statuses.at(-1)).toBe("closed");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it.each([
+    "sign-out",
+    "another user",
+    "new lease",
+    "host",
+    "URL",
+    "instance",
+    "registration",
+    "row",
+    "removal",
+    "close",
+    "force",
+  ])(
+    "does not redial early after a backoff listener changes %s",
+    async (change) => {
+      const { sockets, live, hosts, client, session, statuses } = await start(
+        PERSONAL_ROW,
+        "empty",
+      );
+      const stop = session.onBackoffEntered(() => {
+        stop();
+        switch (change) {
+          case "sign-out":
+            live.signIn = null;
+            break;
+          case "another user":
+            live.signIn = new MutableBearerLease(SIGN_IN, "another");
+            break;
+          case "new lease":
+            live.signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+            break;
+          case "host":
+            live.endpoint = { ...mockLocalHostEntry, hostId: "other" };
+            break;
+          case "URL":
+            live.endpoint = { hostId, websocketUrl: "ws://localhost:43210" };
+            break;
+          case "instance":
+            hosts.observeInstance(hostId, "second");
+            break;
+          case "registration":
+            hosts.currentInstance(hostId).probeAnswered(USER_ID, true);
+            break;
+          case "row":
+            live.row = TEAM_ROW;
+            break;
+          case "removal":
+            live.token = null;
+            break;
+          case "close":
+            session.close();
+            break;
+          case "force":
+            client.reconnectAll("wake", { probeFirst: false, wakeProbe: null });
+            break;
+        }
+      });
+      sockets[0].fireText(namedRefusal("owner_sign_in"));
+      await vi.advanceTimersByTimeAsync(9);
+      expect(sockets).toHaveLength(1);
+      if (
+        change === "sign-out" ||
+        change === "another user" ||
+        change === "host"
+      )
+        expect(statuses).toEqual(["reconnecting"]);
+      if (change === "force" || change === "close") {
+        // A nested force enters backoff too. The outer drop schedules the
+        // second rung (20 ms), replacing the inner timer.
+        await vi.advanceTimersByTimeAsync(11);
+        expect(sockets).toHaveLength(change === "force" ? 2 : 1);
+      }
+    },
+  );
+
+  it.each([
+    { name: "team", row: TEAM_ROW, answer: namedRefusal("owner_sign_in") },
+    {
+      name: "sandbox",
+      row: { sandbox: {} },
+      answer: namedRefusal("owner_sign_in"),
+    },
+    {
+      name: "registering",
+      row: PERSONAL_ROW,
+      answer: namedRefusal("registering"),
+    },
+    {
+      name: "not provisioned",
+      row: PERSONAL_ROW,
+      answer: namedRefusal("not_provisioned"),
+    },
+    {
+      name: "retryable",
+      row: PERSONAL_ROW,
+      answer: retryableNamedRefusal("owner_sign_in"),
+    },
+  ])("keeps the normal backoff for $name", async ({ row, answer }) => {
+    const { sockets, refusals } = await start(row, "empty");
+    sockets[0].fireText(answer);
+    await vi.advanceTimersByTimeAsync(9);
+    expect(sockets).toHaveLength(1);
+    expect(refusals).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await openFrame(sockets[1])).token).toBe(
+      answer.details.doorReason === "registering"
+        ? NO_HOST_TOKEN_PROBE
+        : HOST_TOKEN,
+    );
+  });
+
+  it.each(["registering", "refused"] as const)(
+    "does not accelerate a probe that started with a %s mark",
+    async (initial) => {
+      const { sockets } = await start(PERSONAL_ROW, initial);
+      sockets[0].fireText(namedRefusal("owner_sign_in"));
+      await vi.advanceTimersByTimeAsync(9);
+      expect(sockets).toHaveLength(1);
+    },
+  );
+
+  it("accepts the invitation when no token is available", async () => {
+    const { sockets, live } = await start(PERSONAL_ROW, "empty");
+    live.token = null;
+    sockets[0].fireText(namedRefusal("owner_sign_in"));
+    expect((await openFrame(sockets[1])).token).toBe(SIGN_IN);
+  });
+
+  it("does not transfer a pending probe to a fresh lease of the same user", async () => {
+    const { sockets, live } = await start(PERSONAL_ROW, "empty");
+    live.signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+    sockets[0].fireText(namedRefusal("owner_sign_in"));
+    await vi.advanceTimersByTimeAsync(9);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("leaves an expired token to normal reconnect", async () => {
+    const { sockets, live } = await start(PERSONAL_ROW, "empty");
+    live.token = { token: HOST_TOKEN, expiresAtMs: Date.now() };
+    sockets[0].fireText(namedRefusal("owner_sign_in"));
+    await vi.advanceTimersByTimeAsync(9);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("still takes a released host's bare invitation", async () => {
+    const { sockets } = await start(PERSONAL_ROW, "empty");
+    sockets[0].fireText(releasedRefusal());
+    expect((await openFrame(sockets[1])).token).toBe(SIGN_IN);
+  });
+
+  it("keeps a refused holding on backoff even when declining the probe forgets the refusal", async () => {
+    const { sockets, hosts, tracked } = await start(PERSONAL_ROW, "empty");
+    tracked.noteHeldRefused(hosts.currentInstance(hostId), USER_ID, HOST_TOKEN);
+    sockets[0].fireText(namedNotAdmitted());
+    await vi.advanceTimersByTimeAsync(9);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await openFrame(sockets[1])).token).toBe(HOST_TOKEN);
+  });
 });
 
 describe("a late refusal of an earlier sign-in, on the real token source", () => {

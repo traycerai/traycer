@@ -65,6 +65,8 @@ import {
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
+import { registeredHostList } from "../host/registered-host-list";
+import { verifyDesktopHostKey } from "../host/host-key-pins";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
@@ -1304,6 +1306,40 @@ export function registerAuthIpc(
   registerAuthTokenStoreIpc(bridge);
 
   bridge.handleInvoke(
+    RunnerHostInvoke.verifyHostKey,
+    async (_event, hostId: unknown, code: unknown) => {
+      assertString(hostId, "verifyHostKey.hostId");
+      assertString(code, "verifyHostKey.code");
+      const session = bridge.authSession.get();
+      const { token, profile } = session;
+      if (!session.verified || token === null || profile === null) return false;
+      return verifyDesktopHostKey({
+        hostId,
+        code,
+        isCurrent: () => bridge.authSession.get() === session,
+        readHost: async () => {
+          const result = await fetchRegisteredHostsUnpinned(
+            bridge.options.authnBaseUrl,
+            token,
+          );
+          if (result.kind !== "ok") return null;
+          const matches = result.response.hosts.filter(
+            (row) => row.hostId === hostId,
+          );
+          const host = matches[0];
+          return matches.length === 1 &&
+            host !== undefined &&
+            host.kind !== "sandbox" &&
+            host.owner?.kind === "user" &&
+            host.owner.id === profile.userId
+            ? host
+            : null;
+        },
+      });
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
     async (_event, bearerToken: unknown) => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
@@ -1360,18 +1396,21 @@ export function registerAuthIpc(
       if (!isCurrent()) return { kind: "network-error" };
       admitted.notify();
       if (!isCurrent()) return { kind: "network-error" };
+      const hosts = admitted.hosts.filter((host) =>
+        isHostKeyRowAdmitted(
+          host.hostId,
+          host.publicKey,
+          host.pqPublicKey ?? null,
+        ),
+      );
       return {
         kind: "ok",
-        response: {
-          ...result.response,
-          hosts: admitted.hosts.filter((host) =>
-            isHostKeyRowAdmitted(
-              host.hostId,
-              host.publicKey,
-              host.pqPublicKey ?? null,
-            ),
-          ),
-        },
+        response: registeredHostList({
+          hosts,
+          offered: result.response.hosts,
+          changedStaticKeys: admitted.changedStaticKeys,
+          userId: session.profile?.userId,
+        }),
       };
     },
   );

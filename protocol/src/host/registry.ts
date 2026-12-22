@@ -1245,6 +1245,7 @@ import {
 } from "@traycer/protocol/host/simulator/stream-contracts";
 import {
   sandboxEgressSubscribeV10,
+  sandboxEgressSubscribeV11,
   sandboxRepairGuestConfigurationV10,
   sandboxRepairGuestConfigurationV11,
   sandboxRepairGuestConfigurationUpgradeV10ToV11,
@@ -16785,8 +16786,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // receive one of these event kinds on any stream it already speaks.
   "host.sandbox.egress.subscribe": {
     1: {
-      latestMinor: 0,
-      versions: { 0: { contract: sandboxEgressSubscribeV10 } },
+      latestMinor: 1,
+      versions: {
+        0: { contract: sandboxEgressSubscribeV10 },
+        1: { contract: sandboxEgressSubscribeV11 },
+      },
     },
   },
 } as const;

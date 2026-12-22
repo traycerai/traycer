@@ -175,7 +175,7 @@ vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
 // carrying the tile it was handed, so the view test can assert WHICH tile the
 // bar reflects without pulling the bar's host/title hooks.
 // It also draws the header's trailing controls and, in the pane form, the
-// control that opens the tile's sheet.
+// control that opens the task drawer.
 vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({
   MobileCurrentTileBar: (props: {
     readonly tile: EpicCanvasTileRef;
@@ -195,40 +195,51 @@ vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({
   ),
 }));
 
-// The bottom sheet pulls the resolved-theme context (and much more); what
-// matters here is the list it mounts, in the slot it names, while open.
-vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", async () => {
-  const { TileSwitcherList } =
-    await import("@/components/epic-canvas/mobile/tile-switcher-list");
-  const { MobileTileOpenTargetContext } =
-    await import("@/lib/canvas/tile-open/mobile-tile-open-target-context");
-  return {
-    TabSwitcherSheet: (props: {
-      readonly epicId: string;
-      readonly tabId: string;
-      readonly open: boolean;
-      readonly onOpenChange: (open: boolean) => void;
-      readonly target: { readonly slot: string } | null;
-    }) =>
-      props.open ? (
-        <div data-testid={`sheet-${props.target?.slot ?? "bar"}`}>
-          <MobileTileOpenTargetContext
-            value={
-              props.target === null
-                ? null
-                : { tabId: props.tabId, slot: props.target.slot as never }
-            }
-          >
-            <TileSwitcherList
-              epicId={props.epicId}
-              tabId={props.tabId}
-              onClose={() => props.onOpenChange(false)}
-            />
-          </MobileTileOpenTargetContext>
-        </div>
-      ) : null,
-  };
-});
+// The real drawer pulls task, theme, and query providers. Keep its real store
+// contract and target context while rendering the tile list it owns.
+vi.mock(
+  "@/components/epic-canvas/mobile/mobile-task-panel-drawer",
+  async () => {
+    const { TileSwitcherList } =
+      await import("@/components/epic-canvas/mobile/tile-switcher-list");
+    const { MobileTileOpenTargetContext } =
+      await import("@/lib/canvas/tile-open/mobile-tile-open-target-context");
+    const { useMobileTaskPanelStore } =
+      await import("@/stores/layout/mobile-task-panel-store");
+    return {
+      MobileTaskPanelDrawer: (props: {
+        readonly epicId: string;
+        readonly tabId: string;
+        readonly slot: "primary" | "secondary";
+      }) => {
+        const open = useMobileTaskPanelStore(
+          (state) =>
+            state.openTabId === props.tabId &&
+            (state.openedFrom ?? "primary") === props.slot,
+        );
+        return open ? (
+          <div data-testid={`drawer-${props.slot}`}>
+            <MobileTileOpenTargetContext
+              value={
+                props.slot === "secondary"
+                  ? { tabId: props.tabId, slot: props.slot }
+                  : null
+              }
+            >
+              <TileSwitcherList
+                epicId={props.epicId}
+                tabId={props.tabId}
+                onClose={() =>
+                  useMobileTaskPanelStore.getState().setOpen(props.tabId, false)
+                }
+              />
+            </MobileTileOpenTargetContext>
+          </div>
+        ) : null;
+      },
+    };
+  },
+);
 
 // ActiveTabBody's published-copy fallback (`usePublishedChatFallbackRef`)
 // reads reachability, the canvas host, the host client, cloud chats, and the
@@ -1037,22 +1048,22 @@ describe("<MobileEpicTileView />", () => {
       fireEvent.click(within(from).getByTestId("list-pick"));
     }
 
-    it("lands a pick made in the second tile's sheet in the second tile", () => {
+    it("lands a pick made in the second tile's drawer in the second tile", () => {
       seed(twoPaneCanvas("pane-A"));
       showSecond("inst-3", false);
       renderView();
       fireEvent.click(screen.getByTestId("switch-spec-3"));
-      pick(spec(4), screen.getByTestId("sheet-secondary"));
+      pick(spec(4), screen.getByTestId("drawer-secondary"));
       expect(within(secondPane()).queryByTestId("tile-spec-4")).not.toBeNull();
       expect(within(primaryPane()).queryByTestId("tile-spec-1")).not.toBeNull();
     });
 
-    it("replaces the first tile with a pick from its own sheet, leaving the second", () => {
+    it("replaces the first tile with a pick from its own drawer, leaving the second", () => {
       seed(twoPaneCanvas("pane-A"));
       showSecond("inst-3", false);
       renderView();
       fireEvent.click(screen.getByTestId("switch-spec-1"));
-      pick(spec(4), screen.getByTestId("sheet-primary"));
+      pick(spec(4), screen.getByTestId("drawer-primary"));
       expect(within(primaryPane()).queryByTestId("tile-spec-4")).not.toBeNull();
       expect(within(secondPane()).queryByTestId("tile-spec-3")).not.toBeNull();
     });
