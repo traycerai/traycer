@@ -582,6 +582,55 @@ function sameOrdinalRange(
   );
 }
 
+interface VisibleRowBoundaryKeys {
+  readonly fromKey: string;
+  readonly lastKey: string;
+}
+
+function boundaryKeysForVisibleRows(
+  rows: readonly TranscriptListRow[],
+  fromIndex: number,
+  toIndex: number,
+): VisibleRowBoundaryKeys | null {
+  const start = Math.max(0, fromIndex);
+  const last = Math.min(rows.length, toIndex) - 1;
+  if (last < start) return null;
+  return { fromKey: rows[start].key, lastKey: rows[last].key };
+}
+
+function resolveCommittedVisibleRowBounds(input: {
+  readonly state: LegendListState | undefined;
+  readonly rows: readonly TranscriptListRow[];
+  readonly indexByKey: ReadonlyMap<string, number>;
+  readonly fallback: VisibleRowBoundaryKeys | null;
+}): { readonly fromIndex: number; readonly toIndex: number } | null {
+  const { state, rows, indexByKey, fallback } = input;
+  if (
+    state !== undefined &&
+    state.data.length === rows.length &&
+    Number.isInteger(state.startBuffered) &&
+    Number.isInteger(state.endBuffered) &&
+    state.startBuffered >= 0 &&
+    state.endBuffered >= state.startBuffered &&
+    state.endBuffered < rows.length &&
+    state.keyAtIndex(state.startBuffered) === rows[state.startBuffered].key &&
+    state.keyAtIndex(state.endBuffered) === rows[state.endBuffered].key
+  ) {
+    return { fromIndex: state.startBuffered, toIndex: state.endBuffered + 1 };
+  }
+  if (fallback === null) return null;
+  const fromIndex = indexByKey.get(fallback.fromKey);
+  const lastIndex = indexByKey.get(fallback.lastKey);
+  if (
+    fromIndex === undefined ||
+    lastIndex === undefined ||
+    fromIndex > lastIndex
+  ) {
+    return null;
+  }
+  return { fromIndex, toIndex: lastIndex + 1 };
+}
+
 /**
  * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
  * and the index's word on a row not loaded yet. An old chat's old part is
@@ -8410,8 +8459,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // rows. `useInsertionEffect` refreshes this ref before any child layout
   // callback in the commit, while the stable callback avoids the slot race.
   const lastTimelineVisibleRowsRef = useRef<{
-    readonly fromIndex: number;
-    readonly toIndex: number;
+    readonly boundaryKeys: VisibleRowBoundaryKeys | null;
     readonly published: OrdinalRange | null;
     readonly extended: boolean;
   } | null>(null);
@@ -8429,8 +8477,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
       });
       lastTimelineVisibleRowsRef.current = {
-        fromIndex,
-        toIndex,
+        boundaryKeys: boundaryKeysForVisibleRows(
+          currentRows,
+          fromIndex,
+          toIndex,
+        ),
         published: effectiveRange,
         extended: !sameOrdinalRange(baseRange, effectiveRange),
       };
@@ -8447,40 +8498,58 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // When a newly hydrated trailing row collapses into the last drawn row
   // (`joinCourierLinesAcrossRows` / `withoutHiddenRequestAnswers`), `listRows`
   // keeps the same keys so LegendList fires no viewability callback. Re-publish
-  // the extended visible range from the last reported list indexes so eviction
-  // keeps protecting the collapsed tail.
+  // the extended visible range from the committed list's current buffered
+  // bounds (or remapped boundary keys if a prefix shifted) so eviction keeps
+  // protecting the collapsed tail without replaying stale numeric indexes.
   useLayoutEffect(() => {
     const last = lastTimelineVisibleRowsRef.current;
     if (last === null) return;
     if (dependentOmittedRowIds.size === 0 && !last.extended) return;
+    const bounds = resolveCommittedVisibleRowBounds({
+      state: chatTimelineRef.current?.getState(),
+      rows: listRows,
+      indexByKey: listIndex,
+      fallback: last.boundaryKeys,
+    });
+    if (bounds === null) return;
     const baseRange = visibleOrdinalRange(
       listRows,
-      last.fromIndex,
-      last.toIndex,
+      bounds.fromIndex,
+      bounds.toIndex,
     );
     const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedTail({
       range: baseRange,
       reachesListEnd:
-        last.toIndex >= listRows.length && resolvedRowSlice.touchesTail,
+        bounds.toIndex >= listRows.length && resolvedRowSlice.touchesTail,
       transcript: transcriptWindow,
       dependentOmittedRowIds,
     });
     const extended = !sameOrdinalRange(baseRange, effectiveRange);
+    const boundaryKeys = boundaryKeysForVisibleRows(
+      listRows,
+      bounds.fromIndex,
+      bounds.toIndex,
+    );
     if (
       sameOrdinalRange(last.published, effectiveRange) &&
       last.extended === extended
     ) {
+      lastTimelineVisibleRowsRef.current = {
+        boundaryKeys,
+        published: last.published,
+        extended: last.extended,
+      };
       return;
     }
     lastTimelineVisibleRowsRef.current = {
-      fromIndex: last.fromIndex,
-      toIndex: last.toIndex,
+      boundaryKeys,
       published: effectiveRange,
       extended,
     };
     onVisibleOrdinalRangeChange(effectiveRange);
   }, [
     dependentOmittedRowIds,
+    listIndex,
     listRows,
     onVisibleOrdinalRangeChange,
     resolvedRowSlice.touchesTail,

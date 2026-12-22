@@ -290,4 +290,74 @@ describe("bot view eviction stability", () => {
 
     expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
   });
+
+  it("keeps the collapsed trailing row protected when a prefix row resurrects and shifts list indexes", async () => {
+    const hiddenAbove = proseRow(0, "Earlier hidden work", DAY + 5_000, false);
+    const prompt = userRow(1, "Update the docs", DAY + 10_000);
+    const firstDoc = docTurn(2, "doc-a", "Plan A", DAY + 20_000);
+    const secondDoc = docTurn(3, "doc-b", "Plan B", DAY + 30_000);
+    const hiddenTail = proseRow(4, "Waiting on workers", DAY + 40_000, false);
+
+    const skeleton: RowSkeletonEntry[] = [
+      skeletonForRow(hiddenAbove, 512, "d-0"),
+      skeletonForRow(prompt, 64, "d-1"),
+      skeletonForRow(firstDoc, 512, "d-2"),
+      skeletonForRow(secondDoc, 512, "d-3"),
+      skeletonForRow(hiddenTail, 512, "d-4"),
+    ];
+    const hydratedWindow = windowOf({
+      rowCount: 5,
+      spans: [
+        span(0, [hiddenAbove.id]),
+        span(1, [prompt.id, firstDoc.id]),
+        span(3, [secondDoc.id]),
+        span(4, [hiddenTail.id]),
+      ],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    const visibleRanges: Array<OrdinalRange | null> = [];
+    const onVisibleOrdinalRangeChange = vi.fn((range: OrdinalRange | null) => {
+      visibleRanges.push(range);
+    });
+
+    const mounted = mount({
+      ...scene(null, [hiddenAbove, prompt, firstDoc, secondDoc, hiddenTail]),
+      transcriptWindow: hydratedWindow,
+      onVisibleOrdinalRangeChange,
+    });
+    await settle();
+    expect(visibleRanges.at(-1)).toEqual({ fromOrdinal: 1, toOrdinal: 4 });
+
+    // Evict ordinal 0, then bump its bodyDigest so a placeholder reappears at
+    // list index 0, shifting [prompt, firstDoc] from [0, 2) to [1, 3). The
+    // layout effect must resolve the shifted bounds rather than replaying [0, 2)
+    // and dropping protection for collapsed ordinal 3.
+    const shiftedSkeleton = skeleton.map((entry, index) =>
+      index === 0 ? { ...entry, bodyDigest: "d-0-updated" } : entry,
+    );
+    const shiftedWindow = windowOf({
+      rowCount: 5,
+      spans: [
+        span(1, [prompt.id, firstDoc.id]),
+        span(3, [secondDoc.id]),
+        span(4, [hiddenTail.id]),
+      ],
+      skeleton: shiftedSkeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+
+    act(() => {
+      mounted.update({
+        messages: [prompt, firstDoc, secondDoc, hiddenTail],
+        transcriptWindow: shiftedWindow,
+      });
+    });
+    await settle();
+
+    expect(visibleRanges.at(-1)?.toOrdinal).toBe(4);
+  });
 });

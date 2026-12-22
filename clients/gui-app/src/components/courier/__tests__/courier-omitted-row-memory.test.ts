@@ -305,11 +305,43 @@ describe("createCourierOmittedRowMemory", () => {
         exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toBe(false);
-    // Also reject a legacy host entry that omitted `personReaction` in the skeleton.
+
+    // Observe and query through an unflagged legacy skeleton (no personReaction
+    // bit) so the body-level personReactionOfRow guard is exercised directly.
+    const legacyMemory = createCourierOmittedRowMemory();
+    const unflaggedReactionEntry: RowSkeletonEntry = {
+      ...skeletonEntry(reaction.id),
+      role: "user",
+      createdAt: 20,
+      bodyDigest: "d-react",
+    };
+    const legacySkeleton: RowSkeletonEntry[] = [
+      assistantSkeleton("row-0", "d-0", 10),
+      unflaggedReactionEntry,
+    ];
+    legacyMemory.observe({
+      transcript: windowOf({
+        rowCount: 2,
+        spans: [span(0, [reply.id]), span(1, [reaction.id])],
+        skeleton: legacySkeleton,
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      messages: [reply, reaction],
+      keptBeforeJoin: [reply],
+      exchangePeers: NO_EXCHANGE_PEERS,
+      cut: null,
+    });
     expect(
-      memory.isOmitted({
-        entry: { ...reactionEntry, personReaction: undefined },
-        transcript: coldWindow,
+      legacyMemory.isOmitted({
+        entry: unflaggedReactionEntry,
+        transcript: windowOf({
+          rowCount: 2,
+          spans: [span(0, [reply.id])],
+          skeleton: legacySkeleton,
+          skeletonComplete: true,
+          invalidated: false,
+        }),
         exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toBe(false);
