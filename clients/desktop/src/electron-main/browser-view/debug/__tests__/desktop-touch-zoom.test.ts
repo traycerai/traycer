@@ -556,9 +556,7 @@ describe("DesktopTouchZoom", () => {
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
 
-    // Move fingers apart near the bottom-right corner so both layout scroll and visual pan engage:
-    // Start a fresh pinch near bottom-right after scrolling? Wait: from (200, 400) at 2x -> wantPage = (100, 200).
-    // Span 100 -> 200 => scale 2.0.
+    // Span 100 -> 200 => scale 2; midpoint (200, 400) held at 2x => page scroll (100, 200).
     const pinchMove = await dispatchTouch(
       harness.session,
       "touchMove",
@@ -1164,6 +1162,85 @@ describe("DesktopTouchZoom", () => {
 
     release();
   });
+
+  it.each([
+    {
+      name: "a 980px page with no viewport tag, fitted at phone density",
+      densityScale: 2.5,
+      viewportMeta: null,
+      guestWidth: 390,
+      layoutWidth: 980,
+      contentWidth: 980,
+      restingScale: 390 / 980,
+      zoomedScale: 1,
+    },
+    {
+      name: "a device-width page with wider content at phone density",
+      densityScale: 2.5,
+      viewportMeta: "width=device-width, initial-scale=1",
+      guestWidth: 390,
+      layoutWidth: 390,
+      contentWidth: 600,
+      restingScale: 1,
+      zoomedScale: 2,
+    },
+    {
+      name: "a device-width page with wider content and no density override",
+      densityScale: null,
+      viewportMeta: "width=device-width, initial-scale=1",
+      guestWidth: 820,
+      layoutWidth: 820,
+      contentWidth: 1024,
+      restingScale: 1,
+      zoomedScale: 2,
+    },
+  ])(
+    "double tap zooms in from the resting scale and the next one returns to it: $name",
+    async ({ densityScale, restingScale, zoomedScale, ...page }) => {
+      const content = makeElement({
+        localName: "div",
+        rect: { left: 0, top: 0, width: page.contentWidth, height: 2000 },
+      });
+      const harness = new TouchZoomVmHarness({
+        ...page,
+        guestHeight: 600,
+        layoutHeight: (600 * page.layoutWidth) / page.guestWidth,
+        contentHeight: 2000,
+        elementAt: () => content,
+      });
+      harness.pageScaleFactor = restingScale;
+      const release = await harness.ready();
+      if (densityScale !== null) {
+        await harness.session.setViewportDensityOverride({
+          width: page.guestWidth,
+          height: 600,
+          deviceScaleFactor: densityScale,
+          scale: densityScale,
+        });
+      }
+
+      // Two double taps, too far apart to pair with each other.
+      const scaleAfterTap: number[] = [];
+      for (const tapAt of [1, 1.12, 2, 2.12]) {
+        const point = {
+          id: 1,
+          x: 100 / harness.pageScaleFactor,
+          y: 200 / harness.pageScaleFactor,
+        };
+        await dispatchTouch(harness.session, "touchStart", [point], tapAt, 1);
+        await dispatchTouch(harness.session, "touchEnd", [], tapAt + 0.04, 1);
+        scaleAfterTap.push(harness.pageScaleFactor);
+      }
+
+      expect(scaleAfterTap).toEqual([
+        restingScale,
+        zoomedScale,
+        zoomedScale,
+        restingScale,
+      ]);
+      release();
+    },
+  );
 
   it("uses cssLayoutViewport and fitScale (visibleWidth / contentWidth) so a 980px no-viewport page on a 390px tile zooms into the right column and pinches back out to fit", async () => {
     const fitScale = 390 / 980;
