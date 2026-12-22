@@ -52,6 +52,8 @@ import {
   useArtifactVersionHistoryPanelStore,
   useArtifactVersionHistoryPanelWidthPx,
 } from "@/stores/epics/artifact-version-history-panel-store";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -103,11 +105,12 @@ const RESTORE_UNAVAILABLE_COPY: Readonly<
   missing_images: "Some referenced images are missing.",
 };
 
+type Provenance = ArtifactVersionObservationEntry["provenance"];
+
 const PROVENANCE_LABELS: Readonly<
-  Record<ArtifactVersionObservationEntry["provenance"]["kind"], string>
+  Record<Exclude<Provenance["kind"], "user_session">, string>
 > = {
   agent: "Agent edit",
-  user_session: "Your edit",
   multiple_agents: "Several agents",
   external: "External edit",
   system: "System capture",
@@ -157,7 +160,19 @@ function dayLabel(value: number): string {
   return DAY_FORMATTER.format(value);
 }
 
-type Provenance = ArtifactVersionObservationEntry["provenance"];
+/** Whose version this is, for the person looking at the list. */
+function useProvenanceLabel(): (provenance: Provenance) => string {
+  const viewerId = useCloudChatViewerId();
+  const resolvePerson = usePersonIdentityResolver();
+  return (provenance) => {
+    if (provenance.kind !== "user_session")
+      return PROVENANCE_LABELS[provenance.kind];
+    if (viewerId === "") return "User edit";
+    if (provenance.userId === viewerId) return "Your edit";
+    const name = resolvePerson(provenance.userId)?.displayName;
+    return `${name ?? "Someone else"}'s edit`;
+  };
+}
 
 function UserSessionDetail(props: {
   readonly provenance: Extract<Provenance, { readonly kind: "user_session" }>;
@@ -969,7 +984,7 @@ function VersionObservationList(props: {
   readonly onSelect: (observationId: string) => void;
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
-  let previousDay: string | null = null;
+  const labelOf = useProvenanceLabel();
   return props.entries.map((entry, index) => {
     const olderEntry = props.entries.at(index + 1);
     const badges: {
@@ -1010,8 +1025,9 @@ function VersionObservationList(props: {
     const capturedAt = ACCESSIBLE_CAPTURED_AT_FORMATTER.format(
       entry.capturedAt,
     );
+    const label = labelOf(entry.provenance);
     const versionName = [
-      PROVENANCE_LABELS[entry.provenance.kind],
+      label,
       formatCapturedTime(entry.capturedAt),
       ...badges.map((badge) => badge.text),
       capturedAt,
@@ -1021,8 +1037,8 @@ function VersionObservationList(props: {
         ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
         : undefined;
     const day = dayLabel(entry.capturedAt);
-    const showDay = day !== previousDay;
-    previousDay = day;
+    const showDay =
+      index === 0 || day !== dayLabel(props.entries[index - 1].capturedAt);
     return (
       <div key={entry.observationId}>
         {showDay ? (
@@ -1045,9 +1061,7 @@ function VersionObservationList(props: {
             className="w-full px-3 py-2.5 text-left"
           >
             <span className="flex items-baseline justify-between gap-2">
-              <span className="text-ui-sm font-medium">
-                {PROVENANCE_LABELS[entry.provenance.kind]}
-              </span>
+              <span className="text-ui-sm font-medium">{label}</span>
               <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
                 {formatCapturedTime(entry.capturedAt)}
               </span>
