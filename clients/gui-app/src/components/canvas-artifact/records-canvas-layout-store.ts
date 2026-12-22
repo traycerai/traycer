@@ -30,6 +30,7 @@ import type {
   CanvasLayoutStorePort,
   CanvasPresenceSnapshot,
   CanvasRecordsPresencePort,
+  CanvasRemoteCursor,
 } from "./canvas-layout-store";
 import type { CanvasEditFrame } from "./canvas-edit";
 import {
@@ -53,6 +54,9 @@ type PresenceFrame = Extract<
   CanvasSubscribeClientFrameV10,
   { kind: `presence.${string}` }
 >;
+
+/** Half of the time after which others stop showing a cursor nobody renews. */
+const RESTING_CURSOR_REPEAT_MS = 15_000;
 
 const EMPTY_LAYOUT: CanvasLayoutSnapshot = {
   v: 1,
@@ -142,6 +146,9 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private cursorSeq = 0;
   private dragSeq = 0;
   private cursorPublished = false;
+  /** Where the pointer is on the canvas. Null once it has left. */
+  private cursor: Omit<CanvasRemoteCursor, "key"> | null = null;
+  private cursorRepeat: number | null = null;
   private activeDragPage: string | null = null;
 
   readonly presence: CanvasRecordsPresencePort;
@@ -164,21 +171,17 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         y: number,
         user: CollabUser,
       ): void => {
-        if (!this.canSend()) return;
-        this.cursorSeq += 1;
-        this.cursorPublished = true;
-        this.sendPresence({
-          kind: "presence.cursor",
-          hasBinaryPayload: false,
-          page,
-          sessionId: this.sessionId,
-          seq: this.cursorSeq,
-          x,
-          y,
-          user,
-        });
+        if (this.disposed) return;
+        this.cursor = { page, x, y, user };
+        this.sendCursor();
+        this.cursorRepeat ??= window.setInterval(() => {
+          if (!this.held) this.sendCursor();
+        }, RESTING_CURSOR_REPEAT_MS);
       },
       clearCursor: (): void => {
+        this.cursor = null;
+        if (this.cursorRepeat !== null) window.clearInterval(this.cursorRepeat);
+        this.cursorRepeat = null;
         if (this.disposed || !this.cursorPublished) return;
         this.cursorPublished = false;
         this.cursorSeq += 1;
@@ -339,6 +342,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     }
     if (this.hostReadOnly) this.outstanding.clear();
     else if (firstOfOpen) this.sendOutstanding();
+    if (firstOfOpen) this.sendCursor();
     this.state = {
       ...this.state,
       tooLarge: frame.tooLarge,
@@ -379,8 +383,10 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     continuity: StreamContinuity,
   ): void {
     if (status === "open") {
-      if (this.held && continuity !== "continued") this.endOpen();
+      const resumed = this.held && continuity === "continued";
+      if (this.held && !resumed) this.endOpen();
       this.held = false;
+      if (resumed) this.sendCursor();
     } else if (status === "reconnecting" && continuity === "held") {
       // The peer keeps this open, and what is sent now reaches it on resume.
       this.held = true;
@@ -459,6 +465,25 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
 
   private sendPresence(frame: PresenceFrame): void {
     if (this.canSend()) this.session?.sendClientFrame(frame, null);
+  }
+
+  private sendCursor(): void {
+    if (
+      this.cursor === null ||
+      // The person has left, although the pointer never did.
+      document.visibilityState === "hidden" ||
+      !this.canSend()
+    )
+      return;
+    this.cursorSeq += 1;
+    this.cursorPublished = true;
+    this.sendPresence({
+      kind: "presence.cursor",
+      hasBinaryPayload: false,
+      sessionId: this.sessionId,
+      seq: this.cursorSeq,
+      ...this.cursor,
+    });
   }
 
   private nextEditSeq(): number {
