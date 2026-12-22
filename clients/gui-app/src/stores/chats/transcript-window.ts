@@ -10235,13 +10235,8 @@ function evictTranscriptWindowWithRecordOverhead(
   // holds every fresh span's records) make progress at all.
   const { messageRefs, eventRefs } = freshRecordRefCounts(window.spans);
   const staleRefs = referencedRecordIds([window.staleSpans]);
-  // Record-only marginal saving: a span whose messages and events are all
-  // shared with another surviving fresh span must be judged through
-  // `aliasClosure` rather than dropped alone for its tiny `contextBytes`, or
-  // every real span carrying `rowContext` would punch holes in a protected
-  // shared turn while freeing zero record bytes.
-  const marginalRecordSaving = (span: HydratedSpan): number => {
-    let saving = 0;
+  const marginalSaving = (span: HydratedSpan): number => {
+    let saving = span.contextBytes;
     for (const id of span.messageIds) {
       if (messageRefs.get(id) !== 1) continue;
       const entry = window.records.messages.get(id);
@@ -10292,41 +10287,33 @@ function evictTranscriptWindowWithRecordOverhead(
     return members;
   };
   let sawUnbreakableGroup = false;
-  let madeProgress = false;
-  do {
-    sawUnbreakableGroup = false;
-    madeProgress = false;
-    for (const span of candidates) {
-      if (bytes <= maxBytes) break;
-      if (dropped.has(span)) continue;
-      const recordSaving = marginalRecordSaving(span);
-      if (recordSaving > 0) {
-        evictSpan(span);
-        bytes -= recordSaving + span.contextBytes;
-        madeProgress = true;
-        continue;
-      }
-      const closure = aliasClosure(span);
-      if ([...closure].some((member) => isProtected(member))) {
-        // Genuinely unevictable while its closure still reaches a protected
-        // span. If a warmer bridge span drops later in this pass, the outer
-        // loop revisits this span so it is not stranded behind a broken bridge.
-        sawUnbreakableGroup = true;
-        continue;
-      }
-      // Every member unprotected: evict the closure as one unit and charge the
-      // union saving.
-      const saved = evictClosureUnit(closure, window.records, evictSpan, {
-        recordOverheadBytes,
-        staleRefs,
-        includeStaleBytes,
-      });
-      if (saved > 0) {
-        bytes -= saved;
-        madeProgress = true;
-      }
+  for (const span of candidates) {
+    if (bytes <= maxBytes) break;
+    if (dropped.has(span)) continue;
+    const saving = marginalSaving(span);
+    if (saving > 0) {
+      evictSpan(span);
+      bytes -= saving;
+      continue;
     }
-  } while (madeProgress && bytes > maxBytes);
+    const closure = aliasClosure(span);
+    if ([...closure].some((member) => isProtected(member))) {
+      // Genuinely unevictable: what it retains is bounded, not an open leak -
+      // the protected anchor's charge is capped by the merge ceiling (tail)
+      // or finite (viewport), and the chain part by sharing locality. If that
+      // locality ever drifts, the growth lands in the terminal below,
+      // observable rather than silent.
+      sawUnbreakableGroup = true;
+      continue;
+    }
+    // Every member unprotected: evict the closure as one unit and charge the
+    // union saving.
+    bytes -= evictClosureUnit(closure, window.records, evictSpan, {
+      recordOverheadBytes,
+      staleRefs,
+      includeStaleBytes,
+    });
+  }
   let evictionTerminal: TranscriptWindow["evictionTerminal"] = "none";
   if (bytes > maxBytes) {
     evictionTerminal = sawUnbreakableGroup
