@@ -409,6 +409,9 @@ describe("useAppIconBadge", () => {
   });
 
   it("publishes the tasks alone while changed-without-approval lines wait, and nothing for the lines", async () => {
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
     const counts: number[] = [];
     await renderPublisher({
       countSource: "bell",

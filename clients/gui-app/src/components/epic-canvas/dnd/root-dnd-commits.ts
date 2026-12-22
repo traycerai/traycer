@@ -174,16 +174,19 @@ export function sourceToTileRef(
   if (source.kind === TERMINAL_TILE_DND_TYPE) return source.tile;
   if (source.kind === BROWSER_TILE_DND_TYPE) return source.tile;
   if (source.kind === SIMULATOR_TILE_DND_TYPE) return source.tile;
+  // A control carries one ref for as long as it is mounted, and its next drop
+  // may open in another header tab, so a diff's and a file's instance id is
+  // fresh per call (constraint C2).
   if (source.kind === DIFF_TILE_DND_TYPE) {
-    // Fresh per call (constraint C2): a control carries one ref for as long as
-    // it is mounted, and its next drop may open in another header tab.
     return { ...source.tile, instanceId: uuidv4() };
+  }
+  if (source.kind === WORKSPACE_FILE_DND_TYPE) {
+    return { ...source.ref, instanceId: uuidv4() };
   }
   // The ref was minted at the menu row; the drop dedupes on its content id
   // (the command id), so an already-open output window moves rather than
   // doubling.
   if (source.kind === MANAGED_COMMAND_OUTPUT_DND_TYPE) return source.tile;
-  if (source.kind === WORKSPACE_FILE_DND_TYPE) return source.ref;
   if (source.kind === CHAT_ARTIFACT_DND_TYPE) {
     // Mint a FRESH instanceId per call (constraint C2): the payload carries
     // none, so two drags of the same card never reuse an instanceId and collide

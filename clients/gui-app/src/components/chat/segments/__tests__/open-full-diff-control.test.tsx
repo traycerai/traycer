@@ -42,7 +42,7 @@ describe("<OpenFullDiffControl />", () => {
         onDoubleClick: vi.fn(),
         dragData: null,
       }),
-      cumulativeBundle: () => vi.fn(),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       hash,
     };
 

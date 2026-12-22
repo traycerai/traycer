@@ -18,6 +18,7 @@ import { RetryEpisodeOutcomeUnknownError } from "@traycer-clients/shared/host-tr
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isHostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { isTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type {
   ListTasksFacets,
   ListTasksResponse,
@@ -58,6 +59,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query/query";
 import { toast } from "sonner";
 import {
+  classifySendRefusal,
   toastFromHostError,
   toastHostRefusalWithGuidance,
   toastUnknownOutcomeAfterRefusedRetry,
@@ -111,6 +113,8 @@ type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
   readonly openingIntent?: true;
+  /** Checks on an earlier create of the same task, which may already exist. */
+  readonly openingRetry?: true;
   readonly repairSignal?: AbortSignal;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
@@ -303,6 +307,7 @@ export function useEpicCreateForClient(
         deadline: _deadline,
         deadlineOwnsOutcome: _deadlineOwnsOutcome,
         openingIntent: _openingIntent,
+        openingRetry: _openingRetry,
         repairSignal: _repairSignal,
         issueCurrent: _issueCurrent,
         ...request
@@ -500,13 +505,7 @@ export function useEpicCreateForClient(
           );
           return;
         }
-        // The landing Send decides an unanswered create at its deadline.
-        if (
-          variables.deadlineOwnsOutcome === true &&
-          createLeftNoAnswer(error)
-        ) {
-          return;
-        }
+        if (callerReportsUnansweredCreate(error, variables)) return;
         // The landing Send owns the one attempt-scoped poll for a chat create.
         // A non-chat create and a definite failure retain their existing notice.
         if (
@@ -518,6 +517,23 @@ export function useEpicCreateForClient(
       },
     },
   });
+}
+
+/** Whether the caller itself says what became of a create nobody answered. */
+function callerReportsUnansweredCreate(
+  error: HostRpcError,
+  variables: CreateEpicVariables,
+): boolean {
+  // The landing Send decides at its deadline.
+  if (variables.deadlineOwnsOutcome === true && createLeftNoAnswer(error))
+    return true;
+  // Without the host's answer a Retry learned nothing about the task, and
+  // says so. A refusal the person can act on still gets its own notice.
+  return (
+    variables.openingRetry === true &&
+    !isTargetAnswer(error) &&
+    classifySendRefusal(error).kind !== "actionable"
+  );
 }
 
 /**

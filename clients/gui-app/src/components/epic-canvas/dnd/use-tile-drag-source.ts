@@ -1,13 +1,13 @@
 import { useDraggable, type DraggableSyntheticListeners } from "@dnd-kit/core";
 import { useId } from "react";
-import {
-  getDiffTileDragId,
-  type EpicCanvasDiffTileDragData,
+import type {
+  EpicCanvasDiffTileDragData,
+  EpicCanvasWorkspaceFileDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 
 /**
- * Drag-source wiring for a control that opens a diff tile on a click, so a
+ * Drag-source wiring for a control that opens a diff or a file on a click, so a
  * drop opens the same tile where it lands. `null` for a control with nothing
  * to open, which then does not drag.
  *
@@ -15,8 +15,8 @@ import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-sou
  * several places of a chat at once, and dnd-kit's registry collides on
  * duplicate ids.
  */
-export function useDiffTileDragSource(
-  dragData: EpicCanvasDiffTileDragData | null,
+export function useTileDragSource(
+  dragData: EpicCanvasDiffTileDragData | EpicCanvasWorkspaceFileDragData | null,
 ): {
   readonly isDraggable: boolean;
   readonly setNodeRef: (element: HTMLElement | null) => void;
@@ -27,9 +27,13 @@ export function useDiffTileDragSource(
   const dragDisabled = useDragSourceDisabled();
   const isDraggable = dragData !== null && !dragDisabled;
   const { listeners, setNodeRef, isDragging } = useDraggable({
-    id: getDiffTileDragId(occurrenceId),
+    id: `tile-source:${occurrenceId}`,
     data: dragData ?? undefined,
     disabled: !isDraggable,
   });
-  return { isDraggable, setNodeRef, listeners, isDragging };
+  // Enter and Space open the tile. The root KeyboardSensor's listener would
+  // make them start a drag instead.
+  const pointerListeners = { ...listeners };
+  delete pointerListeners.onKeyDown;
+  return { isDraggable, setNodeRef, listeners: pointerListeners, isDragging };
 }

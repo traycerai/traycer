@@ -67,7 +67,7 @@ describe("document list diffs", () => {
         onDoubleClick: vi.fn(),
         dragData: null,
       }),
-      cumulativeBundle: () => vi.fn(),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       hash,
     };
     const session = openDocumentTask([
@@ -118,7 +118,7 @@ describe("document list diffs", () => {
         onDoubleClick: vi.fn(),
         dragData: null,
       }),
-      cumulativeBundle: () => vi.fn(),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       hash: () => ({
         onClick: vi.fn(),
         onDoubleClick: vi.fn(),
@@ -191,7 +191,7 @@ describe("document list diffs", () => {
         onDoubleClick: vi.fn(),
         dragData: null,
       }),
-      cumulativeBundle: () => vi.fn(),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       hash,
     };
     const session = openDocumentTask([

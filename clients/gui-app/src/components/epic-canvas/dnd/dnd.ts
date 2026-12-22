@@ -5,6 +5,7 @@ import type {
   EpicTerminalRef,
   GitDiffTileRef,
   ManagedCommandOutputTileRef,
+  PrDiffTileRef,
   SimulatorTileRef,
   SnapshotDiffTileRef,
   WorkspaceFileRef,
@@ -13,6 +14,7 @@ import {
   isBrowserSessionTileRef,
   isDiffTileRef,
   isManagedCommandOutputTileRef,
+  isPrDiffTileRef,
   isSimulatorTileRef,
   isWorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
@@ -188,7 +190,7 @@ export interface EpicCanvasDiffTileDragData {
   readonly kind: typeof DIFF_TILE_DND_TYPE;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly tile: GitDiffTileRef | SnapshotDiffTileRef;
+  readonly tile: GitDiffTileRef | SnapshotDiffTileRef | PrDiffTileRef;
 }
 
 /**
@@ -793,7 +795,8 @@ function readDiffTileSource(
 ): EpicCanvasDragSourceData | null {
   const scope = readCanvasSourceScope(value);
   const ref = parseTileRef(value.tile);
-  if (scope === null || ref === null || !isDiffTileRef(ref)) return null;
+  if (scope === null || ref === null) return null;
+  if (!isDiffTileRef(ref) && !isPrDiffTileRef(ref)) return null;
   return { kind: DIFF_TILE_DND_TYPE, ...scope, tile: ref };
 }
 

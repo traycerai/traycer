@@ -46,8 +46,10 @@ import { workspaceFileRefFromLinkPath } from "@/components/epic-canvas/workspace
 import {
   WORKSPACE_FILE_TAB_KIND,
   isGitDiffTileRef,
+  isPrDiffTileRef,
   type EpicCanvasTileRef,
   type GitDiffTileRef,
+  type PrDiffTileRef,
   type SnapshotDiffTileRef,
   type WorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
@@ -289,6 +291,17 @@ function snapshotDiffMention(
   return file === null ? null : workspaceFileMention(file);
 }
 
+/** The one file a diff is of; a diff of many files is no message context. */
+function diffMention(
+  tile: GitDiffTileRef | SnapshotDiffTileRef | PrDiffTileRef,
+  target: ComposerMentionDropBox,
+): MentionAttachment | null {
+  if (isPrDiffTileRef(tile)) return null;
+  return isGitDiffTileRef(tile)
+    ? gitDiffMention(tile, target.hostId)
+    : snapshotDiffMention(tile, target);
+}
+
 function activeAgentMention(
   source: Extract<
     EpicCanvasDragSourceData,
@@ -408,9 +421,7 @@ export function mentionAttachmentFromDragSource(
         label: source.name,
       });
     case DIFF_TILE_DND_TYPE:
-      return isGitDiffTileRef(source.tile)
-        ? gitDiffMention(source.tile, targetHostId)
-        : snapshotDiffMention(source.tile, target);
+      return diffMention(source.tile, target);
     case CHAT_ARTIFACT_DND_TYPE:
       return chatArtifactMention(source, targetHostId);
     case ACTIVE_AGENT_DND_TYPE:

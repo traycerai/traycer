@@ -26,7 +26,7 @@ import {
   useChatSnapshotDiffOpener,
   type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
-import { useDiffTileDragSource } from "@/components/epic-canvas/dnd/use-diff-tile-drag-source";
+import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
 import type {
   FileChangeSegment as FileChangeSegmentModel,
   FileEditReason,
@@ -457,8 +457,9 @@ function OpenableFilePath(props: {
   readonly target: DiffRowTarget;
 }) {
   const { target } = props;
-  const { isDraggable, setNodeRef, listeners, isDragging } =
-    useDiffTileDragSource(target.dragData);
+  const { isDraggable, setNodeRef, listeners, isDragging } = useTileDragSource(
+    target.dragData,
+  );
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
     // Rendered as a span (not button) because the surrounding
