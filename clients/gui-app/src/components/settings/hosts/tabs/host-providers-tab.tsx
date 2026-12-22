@@ -1,4 +1,11 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { useQueryClient, type QueryStatus } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
 import {
@@ -31,7 +38,15 @@ import {
   type AntigravityAccountSelection,
   type AntigravityAccountTabContext,
 } from "@/components/settings/panels/antigravity-account-selection";
+import { ProviderSectionSelect } from "@/components/settings/panels/provider-section-select";
+import { PROVIDER_DESCRIPTIONS } from "@/components/settings/panels/provider-settings-tabs";
+import { ProvidersLayout } from "@/components/settings/panels/providers-layout";
+import { useProviderSectionLayout } from "@/components/settings/panels/use-provider-section-layout";
+import { SettingsDetailHeader } from "@/components/settings/settings-master-detail";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { sourceBadgeLabel } from "@/components/settings/panels/model-provider-connect-model";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -40,6 +55,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { useHostOverridesQuery } from "@/hooks/environment/use-host-overrides-query";
@@ -56,10 +72,7 @@ import {
   providerIdToGuiHarnessId,
 } from "@/lib/provider-ordering";
 import { cn } from "@/lib/utils";
-import {
-  useHostsPageStore,
-  type HostProviderSegment,
-} from "@/stores/settings/hosts-page-store";
+import type { HostProviderSegment } from "@/stores/settings/hosts-page-store";
 import "@/components/settings/environment/host-overrides.css";
 import {
   HostCliSegment,
@@ -115,6 +128,11 @@ export interface HostProvidersTabProps {
   readonly providerId: string | null;
   readonly segment: HostProviderSegment | null;
   readonly focusKey: string | null;
+  /**
+   * `list` is the Providers page's host view: the same provider list as its
+   * Environment view. `menu` is the compact picker inside Hosts.
+   */
+  readonly layout: "menu" | "list";
   readonly onSelect: (providerId: string, segment: HostProviderSegment) => void;
 }
 
@@ -142,7 +160,8 @@ function matchesOverrideFocusKey(
 
 function resolveProviderTarget(args: {
   readonly requested: string | null;
-  readonly sourceProviderId: string | null;
+  /** The provider list names its destination: never swap in another provider. */
+  readonly pinRequested: boolean;
   readonly requestedSegment: HostProviderSegment | null;
   readonly focusKey: string | null;
   readonly enabledProviders: readonly ProviderId[];
@@ -152,8 +171,8 @@ function resolveProviderTarget(args: {
     args;
   if (requested !== null) {
     const mapped = providerIdOfHarness(requested);
-    // A focus key or matching return link pins a named destination.
-    if (focusKey !== null || requested === args.sourceProviderId) {
+    // A focus key or the provider list pins a named destination.
+    if (focusKey !== null || args.pinRequested) {
       return mapped;
     }
     return (
@@ -253,6 +272,9 @@ function unavailableProviderMessage(args: {
   readonly itemsStatus: QueryStatus;
   readonly overridesStatus: QueryStatus;
   readonly fetchingProviders: boolean;
+  /** On the provider list, a named provider that is off on this host says so. */
+  readonly layout: HostProvidersTabProps["layout"];
+  readonly hostDisplayName: string;
 }): string {
   const resolvingOverride = args.requested === null && args.focusKey !== null;
   if (
@@ -267,6 +289,9 @@ function unavailableProviderMessage(args: {
     (resolvingOverride && args.overridesStatus === "pending")
   ) {
     return "Loading providers…";
+  }
+  if (args.targetProvider !== null && args.layout === "list") {
+    return `${PROVIDER_DISPLAY_NAMES[args.targetProvider]} is off on ${args.hostDisplayName}.`;
   }
   if (args.targetProvider !== null) {
     return `Enable ${PROVIDER_DISPLAY_NAMES[args.targetProvider]} in this environment’s Providers settings to view its overrides.`;
@@ -287,25 +312,6 @@ function resolveActiveSegment(
     return requested;
   }
   return availableSegments[0].id;
-}
-
-function segmentIndexForKey(
-  key: string,
-  index: number,
-  length: number,
-): number | null {
-  switch (key) {
-    case "ArrowLeft":
-      return (index + length - 1) % length;
-    case "ArrowRight":
-      return (index + 1) % length;
-    case "Home":
-      return 0;
-    case "End":
-      return length - 1;
-    default:
-      return null;
-  }
 }
 
 function resolveLiveProviderState(args: {
@@ -719,8 +725,7 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   const [antigravityProfileId, setAntigravityProfileId] = useState<
     string | null
   >(null);
-  const selectedTabRef = useRef<HTMLButtonElement>(null);
-  const panelId = useId();
+  const sectionRef = useRef<HTMLButtonElement>(null);
 
   const envItems = envItemsQuery.data ?? EMPTY_ITEMS;
   const overrides = overridesQuery.data ?? EMPTY_OVERRIDES;
@@ -745,12 +750,9 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     ).map((entry) => entry.providerId);
   }, [envItems, hasExistingAuth, itemsKnown]);
 
-  const sourceProviderId = useHostsPageStore((state) =>
-    state.returnTo?.section === "providers" ? state.returnTo.providerId : null,
-  );
   const targetProvider = resolveProviderTarget({
     requested: props.providerId,
-    sourceProviderId,
+    pinRequested: props.layout === "list",
     requestedSegment: props.segment,
     focusKey,
     enabledProviders,
@@ -766,7 +768,6 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
         props.providerId,
         props.segment,
         focusKey,
-        sourceProviderId,
       ]),
       requested: props.providerId,
       enabledProviders,
@@ -779,6 +780,14 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     });
   const availableSegments = segmentsForProvider(activeProvider);
   const activeSegment = resolveActiveSegment(props.segment, availableSegments);
+  // The provider list records where it opened, so switching to the
+  // Environment view keeps the same provider and tab.
+  const { layout } = props;
+  const requestedProvider = props.providerId;
+  useEffect(() => {
+    if (layout !== "list" || requestedProvider !== null) return;
+    if (activeProvider !== null) onSelect(activeProvider, activeSegment);
+  }, [activeProvider, activeSegment, layout, onSelect, requestedProvider]);
 
   const liveState = resolveLiveProviderState({
     liveReadable: readiness.liveReadable,
@@ -797,10 +806,11 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     params: { providerId: "opencode" },
     cacheKeyIdentity: undefined,
     options: {
-      enabled:
-        liveProvidersActive &&
-        activeProvider === "opencode" &&
-        activeSegment === "model-providers",
+      enabled: readsNativeModelProviders({
+        liveProvidersActive,
+        activeProvider,
+        activeSegment,
+      }),
       staleTime: 60_000,
     },
   });
@@ -839,20 +849,22 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     readiness.liveReadable,
   ]);
 
+  const listLayout = props.layout === "list";
+  // The provider list shows no counts.
   const { countsByProvider, countsBySegment } = computeOverrideCounts(
-    overrides,
+    listLayout ? EMPTY_OVERRIDES : overrides,
     activeProvider,
   );
 
   if (environmentId === null) return null;
 
-  const picker = (
+  const picker = listLayout ? null : (
     <HostProviderPickerMenu
       activeProvider={activeProvider}
       activeSegment={activeSegment}
       enabledProviders={enabledProviders}
       countsByProvider={countsByProvider}
-      onTransferFocusToSegments={() => selectedTabRef.current?.focus()}
+      onTransferFocusToSegments={() => sectionRef.current?.focus()}
       onSelect={(providerId, segment) => {
         // Choosing the remembered provider can leave the parent props unchanged.
         clearFallback();
@@ -862,23 +874,34 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   );
 
   if (activeProvider === null) {
-    const message = unavailableProviderMessage({
-      targetProvider,
-      requested: props.providerId,
-      focusKey,
-      itemsStatus: envItemsQuery.status,
-      overridesStatus: overridesQuery.status,
-      fetchingProviders,
-    });
     return (
-      <div className="flex flex-col gap-4" data-testid="host-providers-tab">
-        <div className="flex flex-col items-start gap-2.5 empty:hidden">
-          {picker}
-        </div>
-        <p role="status" className="text-ui-sm text-muted-foreground">
-          {message}
-        </p>
-      </div>
+      <HostProviderUnavailable
+        layout={props.layout}
+        loading={fetchingProviders}
+        targetProvider={targetProvider}
+        enabledProviders={enabledProviders}
+        picker={picker}
+        message={unavailableProviderMessage({
+          targetProvider,
+          requested: props.providerId,
+          focusKey,
+          itemsStatus: envItemsQuery.status,
+          overridesStatus: overridesQuery.status,
+          fetchingProviders,
+          layout: props.layout,
+          hostDisplayName: meta.hostDisplayName,
+        })}
+        onSelect={(providerId) => {
+          clearFallback();
+          onSelect(
+            providerId,
+            resolveActiveSegment(
+              props.segment,
+              segmentsForProvider(providerId),
+            ),
+          );
+        }}
+      />
     );
   }
 
@@ -907,69 +930,18 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   // Hoisted out of JSX so `react/jsx-no-leaked-render` never rewrites `&&` to `... ? ... : null`.
   const liveStateLoading = liveProvidersActive && liveProvidersQuery.isPending;
 
-  return (
-    <div className="flex flex-col gap-4" data-testid="host-providers-tab">
-      <div className="flex flex-col items-start gap-2.5">
-        {picker}
-
-        <div
-          role="tablist"
-          aria-label="Provider settings"
-          className="flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-border/60 bg-foreground/3 p-1"
-          data-testid="host-provider-segments"
-        >
-          {availableSegments.map((seg, index) => {
-            const count = countsBySegment.get(seg.id) ?? 0;
-            const selected = seg.id === activeSegment;
-            return (
-              <button
-                key={seg.id}
-                type="button"
-                role="tab"
-                ref={selected ? selectedTabRef : null}
-                id={`${panelId}-${seg.id}`}
-                aria-controls={panelId}
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                onKeyDown={(event) => {
-                  const next = segmentIndexForKey(
-                    event.key,
-                    index,
-                    availableSegments.length,
-                  );
-                  if (next === null) return;
-                  event.preventDefault();
-                  const nextSegment = availableSegments[next].id;
-                  event.currentTarget.ownerDocument
-                    .getElementById(`${panelId}-${nextSegment}`)
-                    ?.focus();
-                  onSelect(activeProvider, nextSegment);
-                }}
-                data-testid={`host-provider-segment-${seg.id}`}
-                data-host-override-focus-ring=""
-                onClick={() => onSelect(activeProvider, seg.id)}
-                className={cn(
-                  "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-ui-xs font-medium whitespace-nowrap transition-colors",
-                  selected
-                    ? "bg-foreground/10 text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <span>{seg.label}</span>
-                {count > 0 ? (
-                  <span data-host-override-count-badge="">{count}</span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div
-        role="tabpanel"
-        id={panelId}
-        aria-labelledby={`${panelId}-${activeSegment}`}
-      >
+  const sections = (
+    <HostProviderSections
+      layout={props.layout}
+      providerId={activeProvider}
+      picker={picker}
+      sectionRef={sectionRef}
+      availableSegments={availableSegments}
+      activeSegment={activeSegment}
+      countsBySegment={countsBySegment}
+      onSelect={(segment) => onSelect(activeProvider, segment)}
+    >
+      <HostOverridesGate read={overridesQuery}>
         <HostProviderFocusKeyProvider
           focusKey={focusKey}
           overridesReady={overridesReady}
@@ -996,6 +968,279 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
             antigravitySelection={antigravitySelection}
           />
         </HostProviderFocusKeyProvider>
+      </HostOverridesGate>
+    </HostProviderSections>
+  );
+  return (
+    <HostProvidersFrame
+      layout={props.layout}
+      enabledProviders={enabledProviders}
+      activeProvider={activeProvider}
+      onSelect={(providerId) => {
+        clearFallback();
+        onSelect(
+          providerId,
+          resolveActiveSegment(activeSegment, segmentsForProvider(providerId)),
+        );
+      }}
+    >
+      {sections}
+    </HostProvidersFrame>
+  );
+}
+
+/**
+ * Until this host's overrides answer, an overridden value would read as
+ * inherited and an edit would create a row instead of updating it.
+ */
+function HostOverridesGate(props: {
+  readonly read: {
+    readonly data: unknown;
+    readonly isError: boolean;
+    readonly refetch: () => unknown;
+  };
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.read.data !== undefined) return props.children;
+  if (props.read.isError) {
+    return (
+      <TeamReadFailed
+        message="Couldn't load this host's settings."
+        onRetry={() => {
+          void props.read.refetch();
+        }}
+      />
+    );
+  }
+  return (
+    <div role="status" aria-label="Loading this host's settings">
+      <MutedAgentSpinner />
+    </div>
+  );
+}
+
+/** No provider to show: the provider list stays usable around the reason. */
+function HostProviderUnavailable(props: {
+  readonly layout: HostProvidersTabProps["layout"];
+  readonly loading: boolean;
+  readonly targetProvider: ProviderId | null;
+  readonly enabledProviders: readonly ProviderId[];
+  readonly picker: ReactNode;
+  readonly message: string;
+  readonly onSelect: (providerId: ProviderId) => void;
+}): ReactNode {
+  const status = (
+    <p role="status" className="text-ui-sm text-muted-foreground">
+      {props.message}
+    </p>
+  );
+  if (props.layout === "list" && props.loading) {
+    return (
+      <div data-testid="host-providers-tab">
+        <SettingsPageLoading>{props.message}</SettingsPageLoading>
+      </div>
+    );
+  }
+  if (
+    props.layout === "list" &&
+    props.targetProvider !== null &&
+    props.enabledProviders.length > 0
+  ) {
+    return (
+      <div className="md:h-full" data-testid="host-providers-tab">
+        <HostProvidersFrame
+          layout="list"
+          enabledProviders={props.enabledProviders}
+          activeProvider={props.targetProvider}
+          onSelect={props.onSelect}
+        >
+          <div className="flex min-w-0 flex-1 flex-col gap-4 md:min-h-0">
+            <SettingsDetailHeader
+              title={PROVIDER_DISPLAY_NAMES[props.targetProvider]}
+              description={PROVIDER_DESCRIPTIONS[props.targetProvider]}
+              badge={null}
+              action={null}
+              footer={null}
+            />
+            {status}
+          </div>
+        </HostProvidersFrame>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={cn("flex flex-col gap-4", props.layout === "list" && "p-5")}
+      data-testid="host-providers-tab"
+    >
+      <div className="flex flex-col items-start gap-2.5 empty:hidden">
+        {props.picker}
+      </div>
+      {status}
+    </div>
+  );
+}
+
+/** The `list` layout puts the Environment view's provider list beside the sections. */
+function HostProvidersFrame(props: {
+  readonly layout: HostProvidersTabProps["layout"];
+  readonly enabledProviders: readonly ProviderId[];
+  readonly activeProvider: ProviderId;
+  readonly onSelect: (providerId: ProviderId) => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.layout === "menu") return props.children;
+  return (
+    <div className="flex flex-col md:h-full md:min-h-0">
+      <div className="flex-1 md:min-h-0">
+        <ProvidersLayout
+          providerId={props.activeProvider}
+          // A host view opens on a provider, as Manage for <host> does.
+          phone={{ kind: "list", revealKey: 0, onReopen: () => undefined }}
+          statusFilter={false}
+          rows={props.enabledProviders.map((providerId) => ({
+            providerId,
+            enabled: true,
+            subtitle: null,
+          }))}
+          onSelect={props.onSelect}
+        >
+          {props.children}
+        </ProvidersLayout>
+      </div>
+    </div>
+  );
+}
+
+function readsNativeModelProviders(args: {
+  readonly liveProvidersActive: boolean;
+  readonly activeProvider: ProviderId | null;
+  readonly activeSegment: HostProviderSegment;
+}): boolean {
+  return (
+    args.liveProvidersActive &&
+    args.activeProvider === "opencode" &&
+    args.activeSegment === "model-providers"
+  );
+}
+
+function HostProviderSections(props: {
+  readonly layout: HostProvidersTabProps["layout"];
+  readonly providerId: ProviderId;
+  readonly picker: ReactNode;
+  readonly sectionRef: Ref<HTMLButtonElement>;
+  readonly availableSegments: typeof SEGMENT_ORDER;
+  readonly activeSegment: HostProviderSegment;
+  readonly countsBySegment: ReadonlyMap<HostProviderSegment, number>;
+  readonly onSelect: (segment: HostProviderSegment) => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const {
+    layout,
+    providerId,
+    availableSegments,
+    activeSegment,
+    countsBySegment,
+    onSelect,
+  } = props;
+  const { mobile, dropdown, slotProps } = useProviderSectionLayout();
+  const inListLayout = layout === "list";
+  const activeLabel =
+    availableSegments.find(({ id }) => id === activeSegment)?.label ??
+    activeSegment;
+
+  return (
+    <div
+      className={cn("flex flex-1 flex-col gap-4", inListLayout && "md:min-h-0")}
+      data-testid="host-providers-tab"
+    >
+      {inListLayout ? (
+        <SettingsDetailHeader
+          title={PROVIDER_DISPLAY_NAMES[providerId]}
+          description={PROVIDER_DESCRIPTIONS[providerId]}
+          badge={null}
+          action={null}
+          footer={null}
+        />
+      ) : (
+        <div className="flex flex-col items-start gap-2.5 empty:hidden">
+          {props.picker}
+        </div>
+      )}
+
+      <div className={cn("flex flex-1 flex-col", inListLayout && "md:min-h-0")}>
+        <Tabs
+          value={activeSegment}
+          onValueChange={(value) => {
+            const match = availableSegments.find(({ id }) => id === value);
+            if (match !== undefined) onSelect(match.id);
+          }}
+          className={cn(
+            "flex flex-1 flex-col gap-0",
+            inListLayout && "md:min-h-0",
+          )}
+        >
+          {mobile ? null : (
+            <div {...slotProps}>
+              <TabsList
+                variant="line"
+                aria-label="Provider settings"
+                data-testid="host-provider-segments"
+                className="w-max min-w-full shrink-0 justify-start"
+              >
+                {availableSegments.map((seg) => {
+                  const count = countsBySegment.get(seg.id) ?? 0;
+                  const selected = seg.id === activeSegment;
+                  return (
+                    <TabsTrigger
+                      key={seg.id}
+                      value={seg.id}
+                      ref={selected && !dropdown ? props.sectionRef : null}
+                      data-testid={`host-provider-segment-${seg.id}`}
+                      className="flex-none"
+                    >
+                      <span>{seg.label}</span>
+                      {count > 0 ? (
+                        <span data-host-override-count-badge="">{count}</span>
+                      ) : null}
+                    </TabsTrigger>
+                  );
+                })}
+              </TabsList>
+            </div>
+          )}
+          {dropdown ? (
+            <ProviderSectionSelect
+              triggerRef={props.sectionRef}
+              tabs={availableSegments.map(({ id }) => id)}
+              activeTab={activeSegment}
+              labelFor={(id) => {
+                const name =
+                  availableSegments.find((entry) => entry.id === id)?.label ??
+                  id;
+                const count = countsBySegment.get(id) ?? 0;
+                return count > 0 ? name + " (" + count + ")" : name;
+              }}
+              onSelect={onSelect}
+            />
+          ) : null}
+
+          <TabsContent
+            value={activeSegment}
+            {...(dropdown
+              ? {
+                  "aria-labelledby": undefined,
+                  "aria-label": activeLabel,
+                }
+              : {})}
+            className={cn(
+              "mt-0 pt-4",
+              inListLayout && "-mx-5 px-5 pb-5 md:min-h-0 md:overflow-y-auto",
+            )}
+          >
+            {props.children}
+          </TabsContent>
+        </Tabs>
       </div>
     </div>
   );

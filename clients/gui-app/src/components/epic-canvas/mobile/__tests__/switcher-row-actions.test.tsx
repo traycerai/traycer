@@ -248,6 +248,7 @@ describe("SwitcherRowActions chat delete", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -278,6 +279,7 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -436,6 +438,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -508,6 +511,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -540,6 +544,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -568,6 +573,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -587,6 +593,7 @@ describe("artifact export", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -615,6 +622,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -647,6 +655,7 @@ describe("artifact export", () => {
           kind="artifact"
           nodeId={ARTIFACT_NODE_ID}
           name="Artifact One"
+          pressHandle={null}
         />,
         { wrapper: Wrapper },
       );
@@ -686,6 +695,7 @@ describe("artifact rename while the field becomes busy", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -818,6 +828,7 @@ describe("delete disclosure", () => {
         kind={kind}
         nodeId={nodeId}
         name="Row"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -1029,6 +1040,7 @@ it("submits the switcher delete witness for a pool parent with a moved child", a
             kind="artifact"
             nodeId={ARTIFACT_NODE_ID}
             name="Original artifact title"
+            pressHandle={null}
           />
         </EpicSessionContext.Provider>
       </QueryClientProvider>,

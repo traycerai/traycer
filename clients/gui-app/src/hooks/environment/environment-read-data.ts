@@ -38,9 +38,9 @@ const AUTHORITY_LOST_REASONS: ReadonlySet<HostDoorReason> = new Set([
  */
 export function environmentReadData<T>(query: {
   readonly data: T | undefined;
-  readonly error: HostRpcError | null;
+  readonly error: HostRpcError | null | undefined;
 }): T | undefined {
-  const error = query.error;
+  const error = query.error ?? null;
   const refusal = error === null ? null : hostRefusalOf(error);
   if (refusal?.retryable === true) return query.data;
   const reason = readDoorReason(refusal?.doorReason);

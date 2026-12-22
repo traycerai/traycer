@@ -304,8 +304,6 @@ describe("the task's Usage dialog for a sandbox's request", () => {
             displayName: "Live box",
             state: "suspended",
           })}
-          density="card"
-          creatingSince={null}
           readOnly
           className={undefined}
           testId={undefined}

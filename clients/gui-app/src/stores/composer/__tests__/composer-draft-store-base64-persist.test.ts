@@ -1,3 +1,4 @@
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -7,7 +8,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { recordMapStorageKey } from "@/lib/persist/keys";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 const USER_ID = "user-b64-persist";
@@ -43,9 +43,11 @@ function pendingB64ImageDoc(): JsonContent {
 function persistedDraftsFromLocalStorage(
   taskId: string,
 ): Record<string, unknown> {
-  const rowKey = recordMapStorageKey(
-    recordMapStorageKey(STORAGE_KEY, USER_ID),
-    JSON.stringify(["drafts", stamped(taskId)]),
+  const rowKey = phoneDraftRowKey(
+    STORAGE_KEY,
+    USER_ID,
+    "drafts",
+    stamped(taskId),
   );
   const raw = window.localStorage.getItem(rowKey);
   expect(raw).not.toBeNull();
@@ -75,6 +77,13 @@ function persistedRow<T extends object>(
   if (typeof row === "string")
     throw new Error("a serialized row off the desktop");
   return row;
+}
+
+function docOf(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
 }
 
 function containsB64String(value: unknown): boolean {
@@ -242,5 +251,44 @@ describe("composer draft store: base64 strip at the persist boundary", () => {
       content,
     );
     expect(containsB64String(partialized.drafts[stamped(taskId)])).toBe(false);
+  });
+
+  it("persists the held rows under the owner's stamp: an odd key, an updated row and a removed row of separate drafts", () => {
+    const odd = "chat/a b:@%";
+    const store = useComposerDraftStore;
+    store.getState().setSnapshot(epic1Chat("kept"), docOf("one"), null);
+    store.getState().setSnapshot(epic1Chat(odd), docOf("odd"), null);
+    store.getState().setSnapshot(epic1Chat("removed"), docOf("gone"), null);
+    const partialize = store.persist.getOptions().partialize;
+    if (partialize === undefined) throw new Error("the store persists drafts");
+    const first = partialize(store.getState());
+
+    store.getState().setSnapshot(epic1Chat("kept"), docOf("two"), null);
+    const removedKey = chatDraftKey(epic1Chat("removed"));
+    store.setState({
+      drafts: {
+        ...Object.fromEntries(
+          Object.entries(store.getState().drafts).filter(
+            ([key]) => key !== removedKey,
+          ),
+        ),
+        [chatDraftKey(epic1Chat("empty"))]: undefined,
+      },
+    });
+    const second = partialize(store.getState());
+
+    expect(Object.keys(first.drafts)).toEqual(
+      ["kept", odd, "removed"].map(stamped),
+    );
+    expect(persistedRow(first.drafts[stamped("kept")])?.content).toEqual(
+      docOf("one"),
+    );
+    expect(Object.keys(second.drafts)).toEqual([stamped("kept"), stamped(odd)]);
+    expect(persistedRow(second.drafts[stamped("kept")])?.content).toEqual(
+      docOf("two"),
+    );
+    expect(persistedRow(second.drafts[stamped(odd)])?.content).toEqual(
+      docOf("odd"),
+    );
   });
 });

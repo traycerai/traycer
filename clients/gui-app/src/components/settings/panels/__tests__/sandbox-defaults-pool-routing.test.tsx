@@ -1,4 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
+import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   act,
   cleanup,
@@ -425,21 +426,14 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
     );
 
     expect(await screen.findByTestId("sandboxes-defaults-form")).toBeTruthy();
-    const listQuery = harness.queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
+    const { queryClient } = harness;
     roleReadFails = true;
     await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        queryKey: listQuery.queryKey,
-      });
+      await invalidateEnvironmentReads(queryClient, ["environment.list"]);
     });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
-    expect(screen.queryByTestId("sandboxes-defaults-form")).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByTestId("sandboxes-defaults-form")).toBeNull(),
+    );
     expect(screen.queryByRole("button", { name: "Save defaults" })).toBeNull();
   });
 

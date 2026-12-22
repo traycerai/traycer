@@ -16,7 +16,8 @@ export interface ArtifactTreeSurface {
   readonly onRowActivated: () => void;
   /**
    * Rows are finger-sized and show the controls that otherwise wait for hover:
-   * touch has no hover to reveal them with.
+   * touch has no hover to reveal them with. The "…" alone is not drawn: a long
+   * press on the row opens its menu.
    */
   readonly revealRowControls: boolean;
 }

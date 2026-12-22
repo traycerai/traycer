@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { mintNewEpicTerminalTile } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   openChatClone,
@@ -32,11 +32,13 @@ export function useBoundSandboxRemedies(input: {
   readonly onCancelMessage: () => void;
 }): SandboxAgentRemedies {
   const { chatId, epicId, viewTabId, hostId, onCancelMessage } = input;
-  const list = useSandboxList();
+  const listed = useSandboxRow(
+    "hostId",
+    input.restingSandbox === null ? hostId : null,
+    true,
+  );
   const sandbox: SandboxSummary | null =
-    input.restingSandbox?.sandbox ??
-    list.data?.sandboxes.find((row) => row.hostId === hostId) ??
-    null;
+    input.restingSandbox?.sandbox ?? listed ?? null;
   const cloneAvailable = useChatCloneAvailable(chatId);
   const { openTile } = useEpicTileNavigation();
   return useMemo((): SandboxAgentRemedies => {

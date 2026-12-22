@@ -26,7 +26,7 @@ export function useAddFolderAction(props: {
     return {
       onAddFolder: () => {
         requestAddFolder(bot.chat.id, Date.now());
-        openBotTab(epicId, bot.chat, sessionHostId);
+        openBotTab(epicId, bot.chat, sessionHostId, null);
       },
       // The box takes no folder while its bot works, in a turn or in the
       // background; Needs you or Failed alone leaves it free.

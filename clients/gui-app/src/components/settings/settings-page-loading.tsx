@@ -5,8 +5,8 @@ import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
 import { SettingsSectionContext } from "./settings-section-context";
 
 /**
- * The positioned ancestor is the whole dialog (including its title bar)
- * or the Settings tab. A panel embedded outside Settings stays in flow.
+ * Centred in the settings pane beside the rail, which is the positioned
+ * ancestor. A panel embedded outside Settings stays in flow.
  */
 export function SettingsPageLoading(props: {
   readonly children?: string;

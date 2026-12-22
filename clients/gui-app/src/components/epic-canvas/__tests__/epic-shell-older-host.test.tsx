@@ -488,6 +488,7 @@ function OriginalTaskSessionConsumers(): ReactNode {
           artifactType="spec"
           artifactId="original-host-artifact"
           thread={ORIGINAL_TASK_THREAD}
+          pinNumber={null}
           currentUserId={USER_ID}
           canModerate={false}
           isExpanded

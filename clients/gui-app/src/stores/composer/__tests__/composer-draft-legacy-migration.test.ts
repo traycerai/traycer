@@ -1,4 +1,4 @@
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { z } from "zod";
@@ -1060,10 +1060,7 @@ describe("a retired draft with no draft id", () => {
       chatId: string;
     }): Record<string, unknown> | undefined {
       const key = stamped(chatDraftKey(address));
-      const storageKey = recordMapStorageKey(
-        recordMapStorageKey(BY_TASK_KEY, USER_ID),
-        JSON.stringify(["drafts", key]),
-      );
+      const storageKey = phoneDraftRowKey(BY_TASK_KEY, USER_ID, "drafts", key);
       const raw = window.localStorage.getItem(storageKey);
       if (raw === null) return undefined;
       const record = z

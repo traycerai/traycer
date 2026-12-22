@@ -1111,10 +1111,10 @@ describe("arm 5: waiting for the host", () => {
 });
 
 describe("arm 6: loading", () => {
-  it("names the host from the first frame, spins, and offers nothing", () => {
+  it("uses neutral conversation copy without the host from the first frame, spins, and offers nothing", () => {
     expect(describeChatPreContent(input({}))).toEqual({
       kind: "loading",
-      headline: `Loading this agent from "${LABEL}"…`,
+      headline: "Loading conversation…",
       detail: null,
       settled: false,
       spinner: true,
@@ -1142,17 +1142,31 @@ describe("arm 6: loading", () => {
       stream("reconnecting", 1),
       `Reconnecting to "${LABEL}". ${KEEPS_RETRYING}`,
     ],
-    ["no handle yet", null, "Taking longer than usual."],
+    [
+      "no handle yet",
+      null,
+      `Taking longer than usual. Waiting for "${LABEL}".`,
+    ],
   ])("adds the right line from 20 s for %s", (_label, session, detail) => {
     const view = describeChatPreContent(input({ session, elapsed: "slow" }));
     expect(view.kind).toBe("loading");
+    expect(view.headline).toBe("Loading conversation…");
     expect(view.detail).toBe(detail);
   });
 
-  it("names the host as the host when the directory has no label", () => {
-    expect(describeChatPreContent(input({ hostLabel: null })).headline).toBe(
-      "Loading this agent from the host…",
+  it("names the host as the host in the 20 s detail when the directory has no label", () => {
+    const view = describeChatPreContent(
+      input({ session: stream("open", 0), hostLabel: null, elapsed: "slow" }),
     );
+    expect(view.headline).toBe("Loading conversation…");
+    expect(view.detail).toBe(
+      "Taking longer than usual. It will appear here as soon as the host sends it.",
+    );
+    expect(
+      describeChatPreContent(
+        input({ session: null, hostLabel: null, elapsed: "slow" }),
+      ).detail,
+    ).toBe("Taking longer than usual. Waiting for the host.");
   });
 });
 
@@ -1180,9 +1194,6 @@ describe("the headline names the chat by its kind", () => {
         describeChatPreContent(input({ chatKind, elapsed: "overdue" }))
           .headline,
       ).toBe(`This ${noun} hasn't loaded yet.`);
-      expect(describeChatPreContent(input({ chatKind })).headline).toBe(
-        `Loading this ${noun} from "${LABEL}"…`,
-      );
       expect(
         describeChatPreContent(
           input({
@@ -1203,6 +1214,15 @@ describe("the headline names the chat by its kind", () => {
           }),
         ).headline,
       ).toBe(`This ${noun} will open once "${LABEL}" is available.`);
+    },
+  );
+
+  it.each(["bot", "thread", "agent"] as const)(
+    "keeps the loading headline neutral for %s without naming the kind or host",
+    (chatKind) => {
+      const view = describeChatPreContent(input({ chatKind }));
+      expect(view.headline).toBe("Loading conversation…");
+      expect(view.detail).toBeNull();
     },
   );
 

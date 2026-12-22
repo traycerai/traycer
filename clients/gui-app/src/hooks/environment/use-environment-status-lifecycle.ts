@@ -16,17 +16,13 @@ import {
   type UseHostQueryOptions,
 } from "@/hooks/host/use-host-query";
 
-import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
-import type {
-  EnvironmentHostListResponseV12,
-  EnvironmentListResponseV11,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   environmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
@@ -66,16 +62,6 @@ function knownFactChanged(
   return previous !== undefined && next !== undefined && previous !== next;
 }
 
-/** The Environment picker keeps the placement sources mounted. */
-export function useEnvironmentStatusPlacementLists(): void {
-  const catalog = useEnvironmentListQuery(true);
-  const environmentIds =
-    catalog.data?.environments.map(
-      (environment) => environment.environmentId,
-    ) ?? [];
-  useEnvironmentHostLists(environmentIds, true);
-}
-
 function readPlacements(
   queryClient: QueryClient,
   viewerId: string,
@@ -102,8 +88,7 @@ function readPlacements(
       viewerId,
       [],
     );
-    const list =
-      queryClient.getQueryState<EnvironmentHostListResponseV12>(queryKey);
+    const list = queryClient.getQueryState<EnvironmentHostSummaries>(queryKey);
     if (list?.status !== "success" || list.data === undefined) {
       complete = false;
       continue;

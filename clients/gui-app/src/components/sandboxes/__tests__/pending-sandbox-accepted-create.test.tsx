@@ -29,6 +29,7 @@ import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutatio
 import { startHeldChatDraftTakes } from "@/lib/epics/held-chat-draft-takes";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStoragePrefix } from "@/lib/persist/keys";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
 import {
@@ -82,11 +83,17 @@ function handoffFor(chatId: string): InitialChatHandoff | undefined {
 
 /** Rehydrates the chat handoffs from Local Storage the way a new window does. */
 async function reloadHandoffs(): Promise<void> {
-  const key = persistKey(STORE_KEYS.initialChatHandoff);
-  const saved = localStorage.getItem(key);
+  const prefix = recordMapStoragePrefix(
+    persistKey(STORE_KEYS.initialChatHandoff),
+  );
+  const saved = Object.keys(localStorage)
+    .filter((key) => key.startsWith(prefix))
+    .map((key) => [key, localStorage.getItem(key)] as const);
   useInitialChatHandoffStore.setState({ handoffs: {} });
-  if (saved === null) localStorage.removeItem(key);
-  else localStorage.setItem(key, saved);
+  for (const [key, value] of saved) {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }
   await useInitialChatHandoffStore.persist.rehydrate();
 }
 

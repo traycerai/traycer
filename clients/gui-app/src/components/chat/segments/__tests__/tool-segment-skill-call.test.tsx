@@ -51,7 +51,6 @@ function renderRow() {
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
-        sandbox={null}
         skillChange={null}
         error={segment.error}
         agentMessageSend={null}

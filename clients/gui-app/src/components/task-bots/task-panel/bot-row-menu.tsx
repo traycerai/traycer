@@ -5,6 +5,10 @@ import {
   openBotSettings,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type { SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
+import {
+  botPrivacyMenuEntries,
+  type BotPrivacyControl,
+} from "@/components/task-bots/use-bot-privacy-control";
 import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
 import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -22,15 +26,18 @@ export interface BotRowMenuTarget {
   readonly opener: () => HTMLElement | null;
   /** Keeps the row mounted until that dialog has given focus back. */
   readonly holdAnchor: (() => () => void) | null;
+  /** The bot's Make private or Share with task, where its owner has one. */
+  readonly privacy: BotPrivacyControl | null;
 }
 
 /**
  * A bot row's menu entries, from its "…" and its context menu (a long press on
- * touch): Edit bot, New thread, Archive and Delete. Edit bot opens the bot's
- * settings, where its name, description, mascot and connectors are. Archive
- * and Delete are offered where the settings offer them (to the bot's owner,
- * with an editor role) and open the confirms the settings open, which say
- * why one cannot run now and keep it from running. Nothing here reads the
+ * touch): Edit bot, New thread, Archive, Make private or Share with task, and
+ * Delete. Edit bot opens the bot's settings, where its name, description,
+ * mascot and connectors are. Archive and Delete are offered where the settings
+ * offer them (to the bot's owner, with an editor role) and open the confirms
+ * the settings open, which say why one cannot run now and keep it from
+ * running. The privacy entry is the row's own control. Nothing here reads the
  * rest of the task, so a list of many bots pays nothing for its menus.
  */
 export function BotRowMenuContent(props: {
@@ -77,6 +84,7 @@ export function BotRowMenuContent(props: {
   return props.render([
     ...leading,
     ...archive,
+    ...botPrivacyMenuEntries(bot.id, target.privacy, target.opener),
     { kind: "separator", id: "before-delete" },
     {
       kind: "item",

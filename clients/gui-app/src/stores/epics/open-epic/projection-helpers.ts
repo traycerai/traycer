@@ -481,23 +481,9 @@ export function threadBotId(threadOf: string | undefined): string | null {
  * contract; the timestamp is display detail, and `updatedAt` stands in when the
  * plane that answered never carried one.
  *
- * ## A thread's `parentId` is its bot; where it started is `originThreadId`
- *
- * A row is a thread here when {@link threadBotId} names its bot. For a
- * thread, the record's `parentChatId` is what it was started from: its bot, or
- * a thread it was forked from. `threadOf` is its bot, and the projection's
- * `parentId` is its OPERATIONAL parent, the bot. Every reader of the slice
- * (the tree, delete, Home's Stop all, fork, the comm graph, Office) therefore
- * treats a thread as its bot's, never as the thread it came from, so stopping
- * or deleting that thread neither takes this one along nor answers for it.
- *
- * The start is kept apart as `originThreadId` when it is a chat other than the
- * bot, and `null` otherwise. Only the Bots list and a thread's header path
- * read it, and whether it names a thread of the same bot is the list's rule to
- * decide (`threadDisplayParents`). Every other row keeps its
- * stored parent and has no origin: a worker's parent is the chat that started
- * it, and a row whose kind says thread but names no `threadOf` has no bot to
- * put in its place.
+ * A thread's operational parent stays its bot. Its stored parent is the
+ * immediate display parent, initially the fork source and later the move
+ * destination. The Bots list and header path use `originThreadId` to place nested threads.
  */
 export function chatProjectionFromRecord(
   record: HeldChatRecordRow,

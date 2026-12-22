@@ -17,6 +17,8 @@ export function MonogramChip(props: {
   readonly tile: SideTabTile;
   readonly tint: string | null;
   readonly tinted: boolean;
+  /** A bot sent the person a message they have not read: the letters go bold. */
+  readonly unread: boolean;
 }) {
   return (
     <span
@@ -32,18 +34,27 @@ export function MonogramChip(props: {
           : undefined
       }
     >
-      <TileContent tile={props.tile} />
+      <TileContent tile={props.tile} unread={props.unread} />
     </span>
   );
 }
 
-function TileContent(props: { readonly tile: SideTabTile }) {
+function TileContent(props: {
+  readonly tile: SideTabTile;
+  readonly unread: boolean;
+}) {
   switch (props.tile.kind) {
     case "icon":
       return props.tile.icon;
     case "monogram":
       return (
-        <span aria-hidden className={SIDE_TAB_MONOGRAM_CLASS}>
+        <span
+          aria-hidden
+          className={cn(
+            SIDE_TAB_MONOGRAM_CLASS,
+            props.unread && "font-bold text-foreground",
+          )}
+        >
           {props.tile.text}
         </span>
       );

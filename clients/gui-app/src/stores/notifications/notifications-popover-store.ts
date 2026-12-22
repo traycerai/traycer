@@ -1,11 +1,16 @@
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
+import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
+import {
+  ALL_NOTIFICATION_SEVERITIES,
+  isNotificationSeverity,
+} from "@/lib/notifications/notification-severity";
 import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
 import {
   preferenceStorage,
@@ -22,17 +27,19 @@ interface NotificationsPopoverState {
    * shown at all). Cleared on every subsequent open/close transition. */
   readonly originUnavailable: boolean;
   readonly originUnavailableHostLabel: string | null;
-  /** Recent-only filters, persisted: the center reopens the way the user
-   * last filtered it, across opens and relaunches, on every shell. Never
-   * applied to Attention. `resetFilters` remains the explicit way back to
-   * the default view. */
+  /** Whole-feed notification filters, persisted: the center reopens the way
+   * the user last filtered it, across opens and relaunches, on every shell.
+   * Applies across Needs attention and Recent activity. `resetFilters`
+   * remains the explicit way back to the default view. */
   readonly unreadOnly: boolean;
+  readonly severities: ReadonlySet<HostNotificationSeverity>;
   readonly categories: ReadonlySet<NotificationCategory>;
   readonly setOpen: (next: boolean) => void;
   /** Opens the center in the origin-unavailable state (see
    * `originUnavailable`) instead of a plain open. */
   readonly openWithOriginUnavailable: (hostLabel: string | null) => void;
   readonly setUnreadOnly: (next: boolean) => void;
+  readonly toggleSeverity: (severity: HostNotificationSeverity) => void;
   readonly toggleCategory: (category: NotificationCategory) => void;
   /** Explicit "reset filters" affordance for the filter-empty state, and -
    * now that the filters persist - the only way the view returns to its
@@ -44,8 +51,6 @@ const NOTIFICATIONS_FILTER_PERSIST_KEY = persistKey(
   STORE_KEYS.notificationsFilter,
 );
 
-// Widened read-only view so an `unknown` rehydrated value can be membership-
-// tested without a cast (`ReadonlySet` is covariant in its element reads).
 const CATEGORY_NAMES: ReadonlySet<string> = ALL_NOTIFICATION_CATEGORIES;
 
 function isNotificationCategory(value: unknown): value is NotificationCategory {
@@ -54,24 +59,34 @@ function isNotificationCategory(value: unknown): value is NotificationCategory {
 
 /**
  * Restores the persisted filter slice, defaulting any missing or malformed
- * field rather than rejecting the record wholesale. Unknown category strings
- * (a removed category from an older build) are dropped; an explicitly empty
- * persisted set is honored - the filter-empty state owns its own recovery
- * affordance (`resetFilters`).
+ * field rather than rejecting the record wholesale. Records from older builds
+ * that stored only `categories` keep them while defaulting `severities` to
+ * all kinds. Unknown strings are dropped; an explicitly empty persisted set
+ * is honored - the filter-empty state owns its own recovery affordance
+ * (`resetFilters`).
  */
 function restorePersistedFilters(persisted: unknown): {
   readonly unreadOnly: boolean;
+  readonly severities: ReadonlySet<HostNotificationSeverity>;
   readonly categories: ReadonlySet<NotificationCategory>;
 } {
   if (persisted === null || typeof persisted !== "object") {
-    return { unreadOnly: false, categories: ALL_NOTIFICATION_CATEGORIES };
+    return {
+      unreadOnly: false,
+      severities: ALL_NOTIFICATION_SEVERITIES,
+      categories: ALL_NOTIFICATION_CATEGORIES,
+    };
   }
   const record: Record<string, unknown> = { ...persisted };
+  const severities = Array.isArray(record.severities)
+    ? new Set(record.severities.filter(isNotificationSeverity))
+    : ALL_NOTIFICATION_SEVERITIES;
   const categories = Array.isArray(record.categories)
     ? new Set(record.categories.filter(isNotificationCategory))
     : ALL_NOTIFICATION_CATEGORIES;
   return {
     unreadOnly: record.unreadOnly === true,
+    severities,
     categories,
   };
 }
@@ -83,6 +98,7 @@ export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
       originUnavailable: false,
       originUnavailableHostLabel: null,
       unreadOnly: false,
+      severities: ALL_NOTIFICATION_SEVERITIES,
       categories: ALL_NOTIFICATION_CATEGORIES,
       setOpen: (next) => {
         // Open/close transitions touch only the open-cycle state; the filter
@@ -103,6 +119,19 @@ export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
       setUnreadOnly: (next) => {
         set({ unreadOnly: next });
       },
+      toggleSeverity: (severity) => {
+        const severities = new Set(get().severities);
+        const removed = severities.delete(severity);
+        if (!removed) severities.add(severity);
+        withPreferenceOperation(
+          {
+            kind: removed ? "list-remove" : "list-add",
+            list: "notification-severities",
+            item: severity,
+          },
+          () => set({ severities }),
+        );
+      },
       toggleCategory: (category) => {
         const categories = new Set(get().categories);
         const removed = categories.delete(category);
@@ -118,7 +147,11 @@ export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
       },
       resetFilters: () => {
         withPreferenceOperation({ kind: "notification-filters-reset" }, () =>
-          set({ unreadOnly: false, categories: ALL_NOTIFICATION_CATEGORIES }),
+          set({
+            unreadOnly: false,
+            severities: ALL_NOTIFICATION_SEVERITIES,
+            categories: ALL_NOTIFICATION_CATEGORIES,
+          }),
         );
       },
     }),
@@ -126,11 +159,12 @@ export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
       ...basePersistOptions(NOTIFICATIONS_FILTER_PERSIST_KEY),
       storage: createJSONStorage(() => preferenceStorage),
       // A `Set` does not survive JSON, so the persisted record carries the
-      // categories as an array; `merge` rebuilds the Set (validating each
-      // entry) on rehydrate. Only the filter slice persists - open-cycle
-      // state and actions come from the initializer.
+      // severities and categories as arrays; `merge` rebuilds each Set
+      // (validating each entry) on rehydrate. Only the filter slice persists -
+      // open-cycle state and actions come from the initializer.
       partialize: (state) => ({
         unreadOnly: state.unreadOnly,
+        severities: [...state.severities],
         categories: [...state.categories],
       }),
       merge: (persisted, current) => ({

@@ -1,4 +1,8 @@
 import {
+  sendCheckedDraftDelete,
+  type DraftDeleteSelection,
+} from "./checked-draft-delete";
+import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
 } from "@/lib/persist/phone-draft-commits";
@@ -29,6 +33,7 @@ import {
   putDraftBlobsForWrite,
 } from "@/lib/drafts/draft-blob-transport";
 import {
+  isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
@@ -66,6 +71,11 @@ import {
 import {
   applyComposerHostDeleteAtAddress,
   applyComposerHostDocumentForOwner,
+  deleteListedComposerDraft,
+  dispatchComposerDelete,
+  undoListedComposerDraft,
+  EMPTY_COMPOSER_DRAFT,
+  pendingSubmittedDraftDelete,
   readComposerDraftSnapshot,
   useComposerDraftStore,
   type DraftState,
@@ -112,18 +122,10 @@ type NavigateFn = UseNavigateResult<string>;
 
 type DraftClient = VersionedHostRequester<HostRpcRegistry> | null;
 
-/**
- * `deleted: false` means nothing was removed anywhere - the caller shows no
- * `Deleted` toast rather than claiming a delete that did not happen, and says
- * so when the draft was `busy` with work on its way in. `undo` is null for
- * a row this host does not own: a retract has no local snapshot to restore.
- * Undo returns whether it restored the local buffer.
- */
+type DraftUndo = (press: WritePress) => boolean | Promise<boolean>;
+
 /** An undo offered before a clear in any window restores nothing after it. */
-function untilCleared(
-  signal: AbortSignal,
-  undo: (press: WritePress) => boolean,
-): (press: WritePress) => boolean {
+function untilCleared(signal: AbortSignal, undo: DraftUndo): DraftUndo {
   const offeredAt = preferenceStorage.writeClearRevision();
   return (press) =>
     preferenceStorage.writeClearRevision() === offeredAt &&
@@ -131,6 +133,13 @@ function untilCleared(
     undo(press);
 }
 
+/**
+ * `deleted: false` means nothing was removed anywhere - the caller shows no
+ * `Deleted` toast rather than claiming a delete that did not happen, and says
+ * so when the draft was `busy` with work on its way in. `undo` is null for
+ * a row this host does not own: a retract has no local snapshot to restore.
+ * Undo returns whether it restored the local buffer.
+ */
 export type DraftRowDeleteOutcome =
   | {
       readonly deleted: false;
@@ -139,7 +148,7 @@ export type DraftRowDeleteOutcome =
     }
   | {
       readonly deleted: true;
-      readonly undo: ((press: WritePress) => boolean) | null;
+      readonly undo: DraftUndo | null;
       readonly expireUndo?: () => void;
     };
 
@@ -537,17 +546,11 @@ function poolDraftMirrorHasPublishedContent(
   );
 }
 
-/**
- * Delete a chat row: empty the local buffer, retire its draft identity, and
- * tombstone the host row through the owner host.
- *
- * `clearDraft` upserts an EMPTY row rather than deleting one (it routes through
- * `replaceDraft`), which the read model hides by filtering empties - so the
- * host tombstone below is what actually removes the row, and it has to be sent
- * here because the chat whose draft this is, is not mounted (C1).
- */
+/** A list selection cannot retire an edit another tab saved in its place.
+ * The writer compares the observed document under the account grant. */
 export function deleteComposerDraftRow(
   row: {
+    readonly deleteWitness?: DraftDeleteSelection | null;
     readonly epicId: string;
     readonly chatId: string;
     readonly draftId: string;
@@ -555,7 +558,7 @@ export function deleteComposerDraftRow(
     readonly foreign: boolean;
   },
   client: DraftClient,
-): DraftRowDeleteOutcome {
+): DraftRowDeleteOutcome | Promise<DraftRowDeleteOutcome> {
   const address = { epicId: row.epicId, chatId: row.chatId };
   // A sibling Clear can precede its storage event. Synchronize before
   // taking the snapshot that Undo would restore.
@@ -564,71 +567,46 @@ export function deleteComposerDraftRow(
   const before = readComposerDraftSnapshot(address);
   if (before.draftId !== row.draftId || !draftMirrorWriteIsCurrent(signal))
     return { deleted: false };
-  const store = useComposerDraftStore.getState();
-  store.clearDraft(address);
-  // Retire the id before any host round trip: `clearDraft` keeps it, so an
-  // edit typed in that chat meanwhile would re-dirty the very id about to be
-  // tombstoned. Fenced first, the next edit mints a fresh id and host row.
-  // A foreign row records no pending DELETE - it is retracted, not deleted.
-  store.fenceAndDetachSubmittedDraft(
+  const removed = deleteListedComposerDraft(
     address,
-    row.draftId,
-    row.foreign ? null : row.ownerHostId,
+    before,
+    row.foreign && row.ownerHostId !== null
+      ? { hostId: row.ownerHostId, retract: true }
+      : row.ownerHostId,
+    row.deleteWitness ?? null,
   );
-  // Undo may restore only this cleared buffer, never a later edit.
-  const cleared = readComposerDraftSnapshot(address);
-  const undo = row.foreign
-    ? null
-    : untilCleared(signal, (press) => {
-        if (readComposerDraftSnapshot(address) !== cleared) return false;
-        restoreComposerDraft(address, before, {
-          hostId: row.ownerHostId,
-          client,
-          press,
-        });
-        return true;
-      });
-  if (row.ownerHostId === null) return { deleted: true, undo };
-  if (row.foreign) {
-    store.recordPendingSubmittedDraftRetract(row.draftId, row.ownerHostId);
-    if (client !== null) {
-      settleComposerDelete(
-        () =>
-          client.requestAsVersion(
-            "drafts.retract",
-            { draftId: row.draftId },
-            {
-              ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-              ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-            },
-          ),
-        row.draftId,
-      );
+  const finish = (accepted: boolean): DraftRowDeleteOutcome => {
+    if (!accepted || !draftMirrorWriteIsCurrent(signal))
+      return { deleted: false };
+    // Another tab may have detached a newer document while Retry waited.
+    // Detach alone also leaves a null ID, but keeps the document intact.
+    const cleared = readComposerDraftSnapshot(address);
+    const undo =
+      row.foreign ||
+      cleared.draftId !== null ||
+      cleared.revision !== before.revision + 1 ||
+      !sameDraftHostContent(cleared.content, EMPTY_COMPOSER_DRAFT.content) ||
+      cleared.browserAnnotations.length > 0
+        ? null
+        : untilCleared(signal, (press) =>
+            undoListedComposerDraft(address, cleared, () =>
+              restoreComposerDraft(address, before, {
+                hostId: row.ownerHostId,
+                client,
+                press,
+              }),
+            ),
+          );
+    if (row.ownerHostId === null) return { deleted: true, undo };
+    if (hasDraftMirrorSession(row.ownerHostId)) {
+      // Serialize the receipt behind this host's in-flight writes.
+      void retrySubmittedDraftDelete(row.draftId);
+    } else if (client !== null) {
+      settleComposerDelete(client, row.draftId, row.ownerHostId, signal);
     }
     return { deleted: true, undo };
-  }
-  if (hasDraftMirrorSession(row.ownerHostId)) {
-    // A mounted session is preferred for the same reason a landing delete
-    // prefers one: it serializes the tombstone behind this host's in-flight
-    // upserts. The receipt this fence recorded is what it acts on.
-    void retrySubmittedDraftDelete(row.draftId);
-    return { deleted: true, undo };
-  }
-  if (client !== null) {
-    settleComposerDelete(
-      () =>
-        client.requestAsVersion(
-          "drafts.delete",
-          { draftId: row.draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-          },
-        ),
-      row.draftId,
-    );
-  }
-  return { deleted: true, undo };
+  };
+  return typeof removed === "boolean" ? finish(removed) : removed.then(finish);
 }
 
 /**
@@ -770,27 +748,60 @@ function publishRestoredDraft(
  * session for that host mounts next to retry.
  */
 function settleComposerDelete(
-  send: () => Promise<unknown>,
+  client: VersionedHostRequester<HostRpcRegistry>,
   draftId: string,
+  hostId: string,
+  signal: AbortSignal,
 ): void {
   const accountOwner = currentDraftBlobOwnerId();
   const lifetime = captureDraftMirrorApplyLifetime();
   const sameOwner = (): boolean =>
-    lifetime() && currentDraftBlobOwnerId() === accountOwner;
+    lifetime() &&
+    currentDraftBlobOwnerId() === accountOwner &&
+    draftMirrorWriteIsCurrent(signal);
+  const selected =
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId];
   afterPhoneDraftSave(draftId, () => {
     if (!sameOwner()) return;
-    const answer = send();
+    const receipt = pendingSubmittedDraftDelete(draftId);
+    if (receipt?.hostId !== hostId || receipt !== selected) return;
+    const options = {
+      ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+      ...draftMirrorRequestLifetime(signal),
+    };
+    const answer = receipt.retract
+      ? client.requestAsVersion("drafts.retract", { draftId }, options)
+      : dispatchComposerDelete(draftId, hostId, sameOwner, {
+          send: async () => {
+            try {
+              const response = await client.requestAsVersion(
+                "drafts.delete",
+                { draftId },
+                options,
+              );
+              return response.deleted ? "deleted" : "absent";
+            } catch (error: unknown) {
+              if (isDraftDeleteAbsent(error)) return "absent";
+              throw error;
+            }
+          },
+          sendChecked: (command) =>
+            sendCheckedDraftDelete(client, command, signal),
+        });
+    const ownsReceipt = () =>
+      sameOwner() && pendingSubmittedDraftDelete(draftId) === receipt;
     void answer.then(
-      () => {
-        if (!sameOwner()) return;
+      (outcome) => {
+        if (outcome === "failed" || outcome === "conflict" || !ownsReceipt())
+          return;
         useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
       },
       (error: unknown) => {
-        if (!sameOwner()) return;
+        if (!ownsReceipt()) return;
         if (isDraftsCapabilityMissing(error)) {
           useComposerDraftStore
             .getState()
-            .completeSubmittedDraftDelete(draftId);
+            .completeSubmittedDraftDelete({ unsupported: draftId });
           return;
         }
         appLogger.warn("[drafts] direct chat draft delete failed", {

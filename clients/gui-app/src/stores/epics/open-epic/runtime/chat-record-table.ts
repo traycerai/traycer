@@ -653,7 +653,14 @@ function landedChatRow(
     ...candidate,
     firstMessageAt: mergeFirstMessageAt(candidate, held),
     chatKind:
-      external !== null && external !== undefined && held.chatKind !== "thread"
+      (held.chatKind === "thread" &&
+        candidate.chatKind === "bot" &&
+        candidate.parentChatId === null &&
+        candidate.threadOf === undefined &&
+        !held.external) ||
+      (external !== null &&
+        external !== undefined &&
+        held.chatKind !== "thread")
         ? candidate.chatKind
         : (held.chatKind ?? candidate.chatKind),
     external,

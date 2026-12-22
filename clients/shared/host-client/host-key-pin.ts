@@ -406,6 +406,27 @@ function identityKey(hostId: string, publicKey: string): string {
   }
 }
 
+/** Bind the out-of-band comparison to the computer and the complete key suite.
+ * Decode first so a base64 enrollment and a hex directory row compare alike. */
+export function hostVerificationCode(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): string {
+  const digest = sha256(
+    concatBytes(
+      utf8ToBytes(JSON.stringify(["traycer-host-verification-v1", hostId])),
+      decodeHostPublicKey(publicKey),
+      pqPublicKey === null
+        ? new Uint8Array()
+        : decodeHostPqPublicKey(pqPublicKey),
+    ),
+  );
+  return bytesToHex(digest)
+    .toUpperCase()
+    .replace(/(.{8})(?=.)/g, "$1-");
+}
+
 export function canonicalHostStaticKey(publicKey: string): string {
   try {
     return bytesToHex(decodeHostPublicKey(publicKey));
@@ -614,7 +635,12 @@ export async function applyHostKeyPinsDeferred(
 export async function applyHostKeyPinsGuarded(
   hosts: readonly HostListItem[],
   isCurrent: () => boolean,
-): Promise<{ readonly hosts: HostListItem[]; readonly notify: () => void }> {
+): Promise<{
+  readonly hosts: HostListItem[];
+  readonly changedStaticKeys?: ReadonlySet<string>;
+  readonly notify: () => void;
+}> {
+  const changedStaticKeys = new Set<string>();
   const notices: Array<() => void> = [];
   const pinning = installed;
   const admitted: HostListItem[] = [];
@@ -721,6 +747,7 @@ export async function applyHostKeyPinsGuarded(
         !sameHostStaticKey(host.hostId, classical, host.publicKey)
       ) {
         rejectedStaticKeys.add(identity);
+        changedStaticKeys.add(host.hostId);
         report(classical, host.publicKey);
         finishFirstRead();
         continue;
@@ -816,6 +843,7 @@ export async function applyHostKeyPinsGuarded(
   // A row admitted early in this answer can be overtaken by a fence or a K
   // learned while a later row's store reads were pending.
   return {
+    changedStaticKeys,
     hosts: admitted.filter((host) =>
       isHostKeyRowAdmitted(
         host.hostId,

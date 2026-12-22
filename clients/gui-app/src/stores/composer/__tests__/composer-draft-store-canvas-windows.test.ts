@@ -1,3 +1,4 @@
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -10,7 +11,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { recordMapStorageKey } from "@/lib/persist/keys";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
@@ -117,12 +117,11 @@ describe("canvas annotations in the shared composer drafts", () => {
     store.addBrowserAnnotation(ADDRESS, BROWSER);
     store.addBrowserAnnotation(ADDRESS, CANVAS);
 
-    const browserRowKey = recordMapStorageKey(
-      recordMapStorageKey(STORAGE_KEY, "user-canvas-windows"),
-      JSON.stringify([
-        "drafts",
-        stampDraftKey("user-canvas-windows", chatDraftKey(ADDRESS)),
-      ]),
+    const browserRowKey = phoneDraftRowKey(
+      STORAGE_KEY,
+      "user-canvas-windows",
+      "drafts",
+      stampDraftKey("user-canvas-windows", chatDraftKey(ADDRESS)),
     );
     await withAccountStorageLock(() => undefined);
     const shared = window.localStorage.getItem(browserRowKey) ?? "";

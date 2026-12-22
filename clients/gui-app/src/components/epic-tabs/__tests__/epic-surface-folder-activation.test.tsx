@@ -108,6 +108,7 @@ vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
       <MobileTaskPanelDrawer
         epicId={props.epicId}
         tabId={props.tabId}
+        slot="primary"
         frontInstanceId={null}
         frontChat={null}
       />

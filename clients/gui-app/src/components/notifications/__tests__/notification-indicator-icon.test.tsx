@@ -39,6 +39,79 @@ function glyphKind(testId: string): string | null {
 }
 
 describe("<NotificationIndicatorIcon />", () => {
+  it("draws nothing for unserved activity in dot mode when no state is reported", () => {
+    render(
+      <NotificationIndicatorIcon
+        state={DEFAULT_STATE}
+        running={false}
+        activityCoverage="unserved"
+        subjectId="subject-1"
+        testIdPrefix="indicator"
+        className={undefined}
+        style={undefined}
+        runningTitle="Task activity in progress"
+        defaultIcon={null}
+        agentSurface="gui"
+        presentation="dot"
+      />,
+    );
+
+    expect(document.querySelector("[data-status-dot]")).toBeNull();
+    expect(
+      screen.queryByTestId("indicator-unknown-activity-subject-1"),
+    ).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps the unknown activity glyph for unserved activity in glyph mode", () => {
+    render(
+      <NotificationIndicatorIcon
+        state={DEFAULT_STATE}
+        running={false}
+        activityCoverage="unserved"
+        subjectId="subject-1"
+        testIdPrefix="indicator"
+        className={undefined}
+        style={undefined}
+        runningTitle="Task activity in progress"
+        defaultIcon={null}
+        agentSurface="gui"
+        presentation="glyph"
+      />,
+    );
+
+    expect(
+      screen.getByTestId("indicator-unknown-activity-subject-1"),
+    ).toBeDefined();
+  });
+
+  it("draws a failed dot with its accessible name", () => {
+    render(
+      <NotificationIndicatorIcon
+        state={{ ...DEFAULT_STATE, unreadFailure: true }}
+        running={false}
+        activityCoverage="indeterminate"
+        subjectId="subject-1"
+        testIdPrefix="indicator"
+        className={undefined}
+        style={undefined}
+        runningTitle="Task activity in progress"
+        defaultIcon={null}
+        agentSurface="gui"
+        presentation="dot"
+      />,
+    );
+
+    expect(
+      screen.getByRole("status", { name: "Failed" }).getAttribute("aria-label"),
+    ).toBe("Failed");
+    expect(
+      screen
+        .getByTestId("indicator-failure-subject-1")
+        .getAttribute("data-status-dot"),
+    ).toBe("failure");
+  });
+
   it("renders status icons ahead of running, then running ahead of completion", () => {
     const { rerender } = renderIcon(
       {
@@ -131,6 +204,7 @@ describe("<NotificationIndicatorIcon />", () => {
         runningTitle="Task activity in progress"
         defaultIcon={<span data-testid="default-icon" />}
         agentSurface="gui"
+        presentation="glyph"
       />,
     );
     expect(screen.getByTestId("default-icon")).toBeDefined();
@@ -293,6 +367,7 @@ function renderIconContent(
       runningTitle="Task activity in progress"
       defaultIcon={<span data-testid="default-icon" />}
       agentSurface="gui"
+      presentation="glyph"
     />
   );
 }

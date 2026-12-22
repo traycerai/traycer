@@ -55,7 +55,7 @@ describe("a tool call that created a sandbox, projected from its block", () => {
     const unstamped = projected(null);
 
     expect(stamped.segment).toMatchObject({ kind: "tool", sandbox: STAMP });
-    expect(stamped.timelineKinds).toEqual(["segment"]);
+    expect(stamped.timelineKinds).toEqual(["sandbox_group"]);
     expect(stamped.findText).toEqual([]);
     expect(unstamped.segment).not.toHaveProperty("sandbox");
     expect(unstamped.timelineKinds).toEqual(["activity_group"]);

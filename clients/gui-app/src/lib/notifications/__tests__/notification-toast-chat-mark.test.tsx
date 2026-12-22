@@ -163,7 +163,7 @@ describe("toast chat mark", () => {
         icon.querySelector('[data-testid="bot-mascot-bot"]'),
       ).not.toBeNull();
       expect(
-        icon.querySelector('[data-testid="notification-mark-badge"]'),
+        icon.querySelector('[data-testid="notification-mark-dot"]'),
       ).toBeNull();
     });
 

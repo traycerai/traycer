@@ -470,6 +470,11 @@ export const RPC_ERROR_CODES = [
   "THREAD_BOT_INVALID",
   // This Records host cannot create threads (409).
   "NATIVE_THREADS_UNAVAILABLE",
+  // `epic.setCloudChatVisibility` asked to share a thread or worker whose bot
+  // or thread is private (409). Nothing was written; sharing the bot first
+  // lets it through. The cloud's own code, passed through. Additive, as
+  // above: an older peer narrows it to RPC_ERROR and keeps the status.
+  "CHAT_PARENT_PRIVATE",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

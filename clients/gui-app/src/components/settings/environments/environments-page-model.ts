@@ -121,8 +121,12 @@ export function resolveThisMacEnvironment(input: {
 export function teamHostCount(
   visibleCount: number | undefined,
   descriptorCount: number | null,
+  authoritative: boolean,
 ): number | null {
-  return visibleCount ?? (descriptorCount === 0 ? null : descriptorCount);
+  return (
+    visibleCount ??
+    (descriptorCount === 0 && !authoritative ? null : descriptorCount)
+  );
 }
 
 export function formatHostsCountWord(count: number): string {
@@ -191,6 +195,7 @@ export interface TeamEnvironmentRowItem {
   readonly label: string;
   readonly effectiveRole: EnvironmentEffectiveRole;
   readonly hostCount: number | null;
+  readonly memberCount?: number | null;
 }
 
 export const TEAMS_COLLAPSED_THRESHOLD = 5;

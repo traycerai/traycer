@@ -19,7 +19,11 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
+import {
+  ENVIRONMENT_CLOUD_QUERY_SCOPE,
+  invalidateEnvironmentReads,
+} from "@/hooks/environment/use-environment-cloud";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
@@ -126,6 +130,15 @@ const environments = {
 };
 
 function renderSecrets(harness: TeamPageHarness): void {
+  // The list and its error banner subscribe separately, sometimes a render apart.
+  // Use the app's freshness window so the second subscriber joins the first answer.
+  harness.queryClient.setQueryDefaults(
+    hostQueryKeys.methodScope(
+      ENVIRONMENT_CLOUD_QUERY_SCOPE,
+      "environment.secrets.list",
+    ),
+    { staleTime: 60_000 },
+  );
   const client = requireTeamHostClient();
   render(
     <SecretsPage

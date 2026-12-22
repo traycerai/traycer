@@ -553,7 +553,6 @@ describe("the task panel's Bots list while chats carry a reason", () => {
               thread={null}
               worker={null}
               fallback={null}
-              botStateTile={null}
             />
           </EpicSessionContext>
         </TooltipProvider>,

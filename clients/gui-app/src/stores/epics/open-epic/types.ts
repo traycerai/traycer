@@ -109,9 +109,7 @@ export interface ChatProjection {
    */
   readonly parentId: string | null;
   /**
-   * The chat a thread was started from when that is not its bot; `null` or
-   * absent otherwise. Display only: the Bots list and a thread's header path read
-   * it, nothing else.
+   * The current parent thread in the Bots list. Absent or null directly under a bot.
    */
   readonly originThreadId?: string | null | undefined;
   /**

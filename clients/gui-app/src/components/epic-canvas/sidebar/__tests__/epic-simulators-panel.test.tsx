@@ -31,6 +31,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { SimulatorSessionsState } from "@/lib/simulator-view/simulator-sessions-coordinator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -1156,5 +1157,43 @@ describe("Mobile simulators panel", () => {
       });
       expect(world.toastError).not.toHaveBeenCalled();
     });
+  });
+
+  it("closes the drawer only after a watched simulator is placed", async () => {
+    setCatalog([record("session-agent", { drivenByAgent: true })]);
+    let answer: (response: SimulatorOpenResponse) => void = () => undefined;
+    host_.openAnswer = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    const closeDrawer = vi.fn();
+    render(
+      <TaskPanelDrawerContext value={closeDrawer}>
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <SimulatorCatalogProvider epicId={EPIC}>
+              <SimulatorsPanelBody epicId={EPIC} tabId="tab-1" />
+            </SimulatorCatalogProvider>
+          </TooltipProvider>
+        </QueryClientProvider>
+      </TaskPanelDrawerContext>,
+    );
+
+    fireEvent.click(await screen.findByTestId("epic-simulator-row-udid-1"));
+    await waitFor(() => expect(host_.opens).toHaveLength(1));
+    expect(closeDrawer).not.toHaveBeenCalled();
+    act(() => answer(openResponse("session-mine")));
+    await waitFor(() => expect(world.openTile).toHaveBeenCalledTimes(1));
+    expect(closeDrawer).toHaveBeenCalledTimes(1);
+
+    closeDrawer.mockClear();
+    world.openTile.mockClear();
+    host_.openAnswer = () =>
+      Promise.reject(new Error("simulator open refused"));
+    fireEvent.click(screen.getByTestId("epic-simulator-row-udid-1"));
+    await waitFor(() => expect(world.hostErrorToast).toHaveBeenCalledTimes(1));
+    expect(host_.opens).toHaveLength(2);
+    expect(closeDrawer).not.toHaveBeenCalled();
+    expect(world.openTile).not.toHaveBeenCalled();
   });
 });

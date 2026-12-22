@@ -899,6 +899,8 @@ describe("the relink offer under the real configuration boundary", () => {
     expect(await screen.findByText(READ_FAILED)).toBeTruthy();
     claim.resolve(undefined);
     await watch.failed;
+    // A failed install refreshes the directory too. Let that read fail before repairing it.
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
     // The cached descriptor still lists the team, but its role is unknown.
     expect(linkButtons(document.body)).toEqual([]);

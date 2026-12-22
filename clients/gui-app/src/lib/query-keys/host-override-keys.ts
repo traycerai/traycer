@@ -6,8 +6,13 @@
 export const hostOverrideQueryKeys = {
   environment: (environmentId: string) =>
     ["host-overrides", environmentId] as const,
+  /** Every viewer's summary of one environment. */
+  summaries: (environmentId: string) =>
+    ["host-overrides", environmentId, "summary"] as const,
   summary: (environmentId: string, viewerId: string) =>
     ["host-overrides", environmentId, "summary", viewerId] as const,
+  kind: (environmentId: string, kind: string, viewerId: string) =>
+    ["host-overrides", environmentId, "kind", kind, viewerId] as const,
   host: (environmentId: string, hostId: string, viewerId: string) =>
     ["host-overrides", environmentId, "host", hostId, viewerId] as const,
   connectorNames: (environmentId: string, viewerId: string) =>

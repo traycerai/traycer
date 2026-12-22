@@ -489,7 +489,7 @@ describe("Save and next", () => {
     expect(putAttempts).toBe(0);
 
     // Return to Variables & shell and open the Shell dropdown menu.
-    await user.click(screen.getByTestId("host-overview-tab-variables"));
+    await user.click(screen.getByTestId("host-settings-link-variables"));
     await user.click(screen.getByTestId("host-shell-picker"));
     expect(screen.getByRole("menu")).toBeTruthy();
     await pressBlockedShortcut(false, dbInput);

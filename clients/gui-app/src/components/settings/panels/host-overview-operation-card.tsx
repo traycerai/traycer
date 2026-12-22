@@ -133,6 +133,12 @@ export function HostOverviewOperationCard(props: {
    * the remedy row.
    */
   readonly cliFloorBlocked: boolean;
+  /**
+   * Direct installation-help action shown in the card when `cliFloorBlocked`
+   * is active on a tab other than Updates (where the Updates answer card's own
+   * button is not visible). `null` on Updates or when not floor-blocked.
+   */
+  readonly onInstallationHelp?: (() => void) | null;
   readonly automaticActivation?: boolean;
   /**
    * The terminal-attempt acknowledgement (`useHostUpdateCompletion`), held by
@@ -174,9 +180,9 @@ export function HostOverviewOperationCard(props: {
         operationCardTone(view),
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span
-          className="min-w-0 flex-1"
+          className="min-w-[min(100%,12rem)] flex-1"
           data-testid="host-overview-operation-phase"
         >
           {copy.primary}
@@ -228,6 +234,19 @@ export function HostOverviewOperationCard(props: {
             onForceRestart={props.onForceRestart}
           />
         ) : null}
+        {props.onInstallationHelp === undefined ||
+        props.onInstallationHelp === null ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            onClick={props.onInstallationHelp}
+            data-testid="host-overview-operation-installation-help"
+          >
+            Show installation help
+          </Button>
+        )}
         {completion.dismiss === null ? null : (
           <Button
             type="button"

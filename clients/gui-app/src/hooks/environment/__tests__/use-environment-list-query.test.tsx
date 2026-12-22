@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   authnAnswer,
@@ -156,6 +157,131 @@ describe("useEnvironmentListQuery - the account's teams", () => {
   function setTeams(teams: (typeof acme)[]): void {
     act(() => useAuthStore.setState({ shareableTeams: teams }));
   }
+
+  it("shows Personal while the shared team summary is still in flight", async () => {
+    const fixture = mountTeamDirectory();
+    viewer.current = "user-a";
+    setSignedInViewer("user-a");
+    setTeams([acme]);
+    const readTeams = fixture.auth.listEnvironments.bind(fixture.auth);
+    fixture.auth.listEnvironments = async () => {
+      const teams = await readTeams();
+      if (teams.kind !== "ok") return teams;
+      return {
+        kind: "ok",
+        list: {
+          environments: [
+            ...teams.list.environments,
+            {
+              environmentId: "mine",
+              ownerKind: "user",
+              ownerId: "user-a",
+              roomId: "my-room",
+              label: "Personal",
+            },
+          ],
+        },
+      };
+    };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    fixture.cloudResponses.set(
+      "GET /api/v3/environments/me/settings-summary",
+      async () => {
+        started.resolve();
+        await release.promise;
+        return authnAnswer(200, {
+          version: 1,
+          summaries: [
+            {
+              environmentId: "mine",
+              effectiveRole: "owner",
+              hostCount: 2,
+              memberCount: null,
+            },
+            {
+              environmentId: "env-team-a",
+              effectiveRole: "admin",
+              hostCount: 0,
+              memberCount: 4,
+            },
+          ],
+        });
+      },
+    );
+    const { result } = renderHook(
+      () => ({
+        full: useEnvironmentListQuery(true),
+        personal: useEnvironmentListQuery("personal"),
+      }),
+      { wrapper: fixture.Wrapper },
+    );
+    await started.promise;
+    await waitFor(() =>
+      expect(
+        result.current.personal.data?.environments.map(
+          (row) => row.environmentId,
+        ),
+      ).toEqual(["mine"]),
+    );
+    expect(result.current.full.isPending).toBe(true);
+    release.resolve();
+    await waitFor(() =>
+      expect(result.current.full.data?.environments[0]).toMatchObject({
+        environmentId: "env-team-a",
+        effectiveRole: "admin",
+        hostCount: 0,
+        memberCount: 4,
+      }),
+    );
+    expect(fixture.directoryReads()).toBe(1);
+    expect(
+      fixture.cloudRequests.map((req) => new URL(req.url).pathname),
+    ).toEqual(["/api/v3/environments/me/settings-summary"]);
+  });
+
+  it("rechecks a warm team role on the first configuration revision without repeating the directory", async () => {
+    const fixture = mountTeamDirectory();
+    viewer.current = "user-a";
+    setSignedInViewer("user-a");
+    setTeams([acme]);
+    fixture.queryClient.setDefaultOptions({
+      queries: { retry: false, staleTime: 60_000 },
+    });
+    let role = "admin";
+    fixture.cloudResponses.set(
+      "GET /api/v3/environments/me/settings-summary",
+      () =>
+        authnAnswer(200, {
+          version: 1,
+          summaries: [
+            {
+              environmentId: "env-team-a",
+              hostCount: 0,
+              effectiveRole: role,
+              memberCount: 1,
+            },
+          ],
+        }),
+    );
+    fixture.cloudResponses.set(
+      "GET /api/v3/environments/env-team-a/revision",
+      () => authnAnswer(200, { revision: "2" }),
+    );
+    const { result, rerender } = renderHook(
+      (open: boolean) => {
+        const list = useEnvironmentListQuery(true);
+        useConfigurationRevision(open ? "env-team-a" : null, "team");
+        return list.data?.environments[0]?.effectiveRole;
+      },
+      { initialProps: false, wrapper: fixture.Wrapper },
+    );
+    await waitFor(() => expect(result.current).toBe("admin"));
+    role = "viewer";
+    rerender(true);
+    await waitFor(() => expect(result.current).toBe("viewer"));
+    expect(fixture.directoryReads()).toBe(1);
+  });
 
   it("lists a team degraded until the account names it, then reads the list again", async () => {
     const fixture = mountTeamDirectory();

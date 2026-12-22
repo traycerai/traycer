@@ -157,17 +157,6 @@ afterEach(() => {
 describe("the window host's own environment through authn", () => {
   it("names the listed Personal environment for a Personal host", async () => {
     directory = personalDirectory;
-    route = (url, method) => {
-      if (
-        url.pathname === "/api/v3/environments/env-personal/hosts" &&
-        method === "GET"
-      ) {
-        return jsonResponse(200, {
-          hosts: [authnHostRecord],
-        });
-      }
-      return undefined;
-    };
     const { result } = mount(
       {
         "environment.status": () =>
@@ -182,12 +171,10 @@ describe("the window host's own environment through authn", () => {
         resolved: true,
       }),
     );
-    expect(
-      transport.requests.some(
-        (request) =>
-          request.url.pathname === "/api/v3/environments/env-personal/hosts",
-      ),
-    ).toBe(true);
+    const environmentReads = transport.requests
+      .map((request) => request.url.pathname)
+      .filter((path) => path.includes("/environments"));
+    expect(environmentReads).toEqual(["/api/environments"]);
   });
 
   it("names the team environment whose authn host list contains this host", async () => {
@@ -415,6 +402,36 @@ describe("the window host's own environment through authn", () => {
         request.url.pathname.startsWith("/api/v3/environments/"),
       ),
     ).toBe(false);
+  });
+
+  it("settles an absent Personal row and discovers it on explicit retry", async () => {
+    directory = { environments: [] };
+    const { result } = mount(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+      },
+      ["environment.status"],
+    );
+    expect(result.current.resolved).toBe(false);
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        environmentId: null,
+        resolved: true,
+        failed: false,
+        local: false,
+      }),
+    );
+    directory = personalDirectory;
+    result.current.retry();
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        environmentId: PERSONAL_ID,
+        resolved: true,
+        failed: false,
+        local: false,
+      }),
+    );
   });
 
   it("keeps Personal unresolved after a cold environment-list failure", async () => {

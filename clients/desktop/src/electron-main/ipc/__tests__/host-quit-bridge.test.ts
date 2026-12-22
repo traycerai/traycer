@@ -466,9 +466,7 @@ function transactionsOver(fixture: Fixture): {
     },
     createUnsyncedEditsGate: () => ({
       check: async () => true,
-      seal: async () => () => undefined,
       restorePresentation: () => undefined,
-      windowJoined: () => false,
     }),
     runUpdateInstallSequence: async () => undefined,
     authorizeQuitAfterFlush: async (commit) => {
@@ -1131,6 +1129,7 @@ describe("requestQuitDecision shows and focuses a hidden MRU window", () => {
         fixture.bridge.windowRegistry.getRecordById("window-1"),
         "quit",
         [],
+        false,
       )
       .catch(() => undefined);
     expect(
@@ -1206,6 +1205,7 @@ describe("an ack/respond must match window AND requestId", () => {
       fixture.bridge.windowRegistry.getRecordById("window-1"),
       "quit",
       [],
+      false,
     );
     const requestId = requestIdOfQuit(fixture.w1);
     const rejection = expect(decision).rejects.toThrow(
@@ -1224,6 +1224,7 @@ describe("an ack/respond must match window AND requestId", () => {
       fixture.bridge.windowRegistry.getRecordById("window-1"),
       "quit",
       [],
+      false,
     );
     const rejection = expect(decision).rejects.toThrow(
       /did not acknowledge servicing/,
@@ -1244,6 +1245,7 @@ describe("an ack/respond must match window AND requestId", () => {
       fixture.bridge.windowRegistry.getRecordById("window-1"),
       "quit",
       [],
+      false,
     );
     const requestId = requestIdOfQuit(fixture.w1);
     fixture.invoke(RunnerHostInvoke.acknowledgeQuitRequest, 101, requestId);

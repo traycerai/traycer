@@ -70,13 +70,24 @@ export function cloudChatQueriesModule(actual: object): object {
   return { ...actual, useCloudChatViewerId: () => "user-me" };
 }
 
+type RegisteredStatusesModule =
+  typeof import("@/hooks/environment/use-registered-host-environment-statuses");
+
 /**
  * The Environment dropdown reads every computer's status itself, under the
  * same query key as the Move pages' own read, so a G-addressed request could
  * not be told from the page's. It is stood in as "no answers yet".
  */
-export function registeredStatusesModule(actual: object): object {
-  return { ...actual, useRegisteredHostEnvironmentStatuses: () => new Map() };
+export function registeredStatusesModule(
+  actual: RegisteredStatusesModule,
+): RegisteredStatusesModule {
+  return {
+    ...actual,
+    useRegisteredHostEnvironmentStatuses: () => ({
+      statuses: new Map(),
+      failedHostIds: new Set<string>(),
+    }),
+  };
 }
 
 /** The floor is read through a getter so one case can raise it. */

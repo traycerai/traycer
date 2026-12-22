@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 
 interface MobileTaskPanelState {
   /**
@@ -6,18 +7,26 @@ interface MobileTaskPanelState {
    * soon as its task is on screen; `null` while none is.
    */
   readonly openTabId: string | null;
+  /**
+   * The tile whose own header opened the drawer, where two tiles show: a pick
+   * lands in that tile. `null` while the drawer is closed, and for every other
+   * way to open it.
+   */
+  readonly openedFrom: MobileTileSlot | null;
   readonly setOpen: (tabId: string, open: boolean) => void;
+  /** Opens the drawer from the header of the tile in `slot`. */
+  readonly openFrom: (tabId: string, slot: MobileTileSlot) => void;
 }
 
 export const useMobileTaskPanelStore = create<MobileTaskPanelState>()(
   (set) => ({
     openTabId: null,
-    setOpen: (tabId, open) => {
+    openedFrom: null,
+    setOpen: (tabId, open) =>
       set((state) => {
-        if (open)
-          return state.openTabId === tabId ? state : { openTabId: tabId };
-        return state.openTabId === tabId ? { openTabId: null } : state;
-      });
-    },
+        if ((state.openTabId === tabId) === open) return state;
+        return { openTabId: open ? tabId : null, openedFrom: null };
+      }),
+    openFrom: (tabId, slot) => set({ openTabId: tabId, openedFrom: slot }),
   }),
 );

@@ -6,11 +6,9 @@ import {
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
- * The reader for the two trust refusals the shell already surfaces and nobody
- * consumed: a host key that no longer matches its pin, and a certificate this
- * machine does not trust. Both are decided in main and are already final by
- * the time they arrive - the connection is refused either way - so this exists
- * to SAY so, with the one recovery there is, rather than to ask.
+ * Main refuses the connection before delivering these events. Keep the
+ * alert separate from key review so a transient notification cannot grant
+ * trust or be the only way back to a blocked computer.
  *
  * Desktop-only by construction: the surfaces hang off the Electron preload
  * bridge, so on the web and mobile shells this resolves to `null` and mounts
@@ -26,7 +24,7 @@ export function HostTrustAlertBridge(): null {
     if (bridge === null) return;
     const pin = bridge.hostKeyPin.onMismatch((entry) => {
       hostKeyPinMismatchToast(entry.hostId).warning(
-        `${entry.hostId} was refused: its host key changed since this computer first connected. If you rebuilt that computer, remove its entry from ${entry.pinLocation} and reconnect.`,
+        `Connection blocked because the key for ${entry.hostId} changed. Open Settings → Hosts to review it.`,
       );
     });
     const cert = bridge.certTrust.onPending((entry) => {
@@ -45,7 +43,6 @@ export function HostTrustAlertBridge(): null {
 
 interface HostKeyPinMismatchAlert {
   readonly hostId: string;
-  readonly pinLocation: string;
 }
 
 interface PendingCertificateAlert {

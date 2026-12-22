@@ -68,7 +68,10 @@ export function useRegisteredHostEnvironmentStatuses(
     readonly hostId: string;
     readonly connectable: boolean;
   }>,
-): ReadonlyMap<string, EnvironmentStatusResponseV12 | null> {
+): {
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV12 | null>;
+  readonly failedHostIds: ReadonlySet<string>;
+} {
   useEnvironmentStatusLifecycle(hosts.map((host) => host.hostId));
   const binding = useHostBinding();
   const queryClient = useQueryClient();
@@ -78,13 +81,16 @@ export function useRegisteredHostEnvironmentStatuses(
       results: Array<
         UseQueryResult<EnvironmentStatusResponseV12, HostRpcError>
       >,
-    ): ReadonlyMap<string, EnvironmentStatusResponseV12 | null> =>
-      new Map(
-        results.map((result, index) => [
-          hosts[index]?.hostId ?? "",
-          result.data ?? null,
-        ]),
-      ),
+    ) => {
+      const statuses = new Map<string, EnvironmentStatusResponseV12 | null>();
+      const failedHostIds = new Set<string>();
+      hosts.forEach(({ hostId }, index) => {
+        const result = results[index];
+        statuses.set(hostId, result.data ?? null);
+        if (result.isLoadingError) failedHostIds.add(hostId);
+      });
+      return { statuses, failedHostIds };
+    },
     [hosts],
   );
   return useQueries({

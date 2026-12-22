@@ -100,7 +100,10 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => queries.sandboxList,
+  useSandboxRows: () => ({
+    ...queries.sandboxList,
+    data: queries.sandboxList?.data?.sandboxes,
+  }),
 }));
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,

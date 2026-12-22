@@ -221,6 +221,7 @@ interface DeadTileBannerContainerProps {
   readonly showsPublishedCopy: boolean;
   readonly testId: string;
   readonly sourceOwnerUserId?: string;
+  readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
 }
 
 export const deadTileBannerContainerProps: DeadTileBannerContainerProps[] = [];
@@ -574,16 +575,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
       const sources = sandboxSurface.sources;
-      if (sources === null) return actual.useSandboxList(...args);
-      return {
-        data:
-          sources.sandboxes === null
-            ? undefined
-            : { sandboxes: sources.sandboxes },
-        isLoading: false,
-      };
+      if (sources === null) return actual.useSandboxRow(...args);
+      const [field, id] = args;
+      return sources.sandboxes?.find((row) => row[field] === id);
     },
   };
 });
@@ -765,6 +761,11 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           onAction={() => undefined}
           continueTargetLabel={null}
           actionPending={false}
+          extraActions={
+            props.renderExtraActions
+              ? props.renderExtraActions(true)
+              : undefined
+          }
           className={undefined}
           testId={props.testId}
         />

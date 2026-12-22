@@ -24,7 +24,8 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   readConfigurationHistory,
-  readConfigurationHostList,
+  readConfigurationHostSummaries,
+  type EnvironmentHostSummaries,
 } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   writeConfigurationItemForHost,
@@ -35,7 +36,7 @@ import type {
   EnvironmentHistoryRequest,
   EnvironmentHistoryResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
+
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   noteHostListReadStarted,
@@ -327,7 +328,7 @@ export function beginEnvironmentItemWriteForHost(
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
-  ) => Promise<EnvironmentHostListResponseV13>;
+  ) => Promise<EnvironmentHostSummaries>;
   readonly history: (
     request: EnvironmentHistoryRequest,
   ) => Promise<EnvironmentHistoryResponse>;
@@ -345,7 +346,7 @@ export function beginEnvironmentCloudAnswers(
       const answer = await readOnOperation(
         cloud,
         "environment.host.list",
-        (bound) => readConfigurationHostList(bound, environmentId),
+        (bound) => readConfigurationHostSummaries(bound, environmentId),
       );
       return withAnsweredVersionPolicies(answer, readOrder);
     },
@@ -437,6 +438,7 @@ export function useEnvironmentCloudOwnRead<
   /** A mounted review must see proposals that do not move the live revision. */
   readonly staleTime?: number;
   readonly poll?: boolean;
+  readonly cacheKeyIdentity?: readonly unknown[];
 }): UseQueryResult<TData, HostRpcError> {
   const { method, params, read } = args;
   const cloud = useEnvironmentCloud();
@@ -464,6 +466,7 @@ export function useEnvironmentCloudOwnRead<
         method,
         params,
         viewerId,
+        ...(args.cacheKeyIdentity ?? []),
       ],
       meta: {
         ...stampHostRpcMethod(undefined, method),

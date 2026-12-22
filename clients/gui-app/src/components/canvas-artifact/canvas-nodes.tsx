@@ -14,7 +14,7 @@ import {
   type NodeProps,
   type OnResizeEnd,
 } from "@xyflow/react";
-import { Expand, Play, Square } from "lucide-react";
+import { Focus, Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
@@ -172,15 +172,22 @@ function CanvasBoardButtons({
           <Play />
         </Button>
       )}
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-        aria-label={`Play ${title} fullscreen`}
-        onClick={() => actions.fullscreen(path)}
+      <TooltipWrapper
+        label="Open board"
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
       >
-        <Expand />
-      </Button>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={`Play ${title} fullscreen`}
+          onClick={() => actions.fullscreen(path)}
+        >
+          <Focus />
+        </Button>
+      </TooltipWrapper>
     </div>
   );
 }

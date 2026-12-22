@@ -73,6 +73,8 @@ import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { displayTitle } from "@/lib/display-title";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { invalidateBindingListingsExceptHeld } from "@/lib/worktree/pending-epic-create-seeds";
@@ -671,6 +673,7 @@ function useDraftToolbar(
 }
 
 function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
+  const readingWidth = useReadingWidthStyle();
   const { epicId, hostId, userId, thread } = draft;
   const hostClient = useTabHostClient();
   const [pickerStore] = useState(createComposerPickerStore);
@@ -848,7 +851,13 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     />
   );
   return (
-    <div className="mx-auto flex h-full w-full max-w-3xl flex-col justify-end gap-3 p-4">
+    <div
+      className={cn(
+        "mx-auto flex h-full w-full flex-col justify-end gap-3 p-4",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
       <ComposerBody
         pickerStore={pickerStore}
         editorRef={editorRef}

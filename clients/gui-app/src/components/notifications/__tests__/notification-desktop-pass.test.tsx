@@ -40,6 +40,7 @@ import { useNotificationsPopoverStore } from "@/stores/notifications/notificatio
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
@@ -467,6 +468,7 @@ function resetStores(): void {
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
     originUnavailable: false,
     originUnavailableHostLabel: null,
