@@ -105,6 +105,8 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
     useArtifactSort(epicId),
   );
   const canMutate = isEditableRole(useEpicPermissionRole());
+  // Read once here: a subscription per row adds up in a long list.
+  const pressOpensMenu = useCoarsePointer();
   // Query state is the sheet's, not the store's - see the Agents list for why a
   // query must not outlive a sheet that closes on the first tap.
   const [searchQuery, setSearchQuery] = useState("");
@@ -165,6 +167,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
           hitRecords={hitRecords}
           epicId={epicId}
           tabId={tabId}
+          pressOpensMenu={pressOpensMenu}
           onClose={onClose}
         />
       ) : (
@@ -174,6 +177,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
           filter={artifactFilter}
           epicId={epicId}
           tabId={tabId}
+          pressOpensMenu={pressOpensMenu}
           onClose={onClose}
         />
       )}
@@ -222,6 +226,7 @@ function SwitcherArtifactBrowseList(props: {
   readonly filter: ArtifactFilter;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onClose: () => void;
 }) {
   const { artifacts } = props;
@@ -244,9 +249,10 @@ function SwitcherArtifactWindow(props: {
   readonly rows: ReadonlyArray<SwitcherArtifactTreeRow>;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onClose: () => void;
 }) {
-  const { rows, epicId, tabId, onClose } = props;
+  const { rows, epicId, tabId, pressOpensMenu, onClose } = props;
   const scroller = useRef<HTMLDivElement>(null);
   // Read once per mount: the chooser is remounted when the person reopens
   // it, and a font size changed while it is open is caught by the per-row
@@ -288,6 +294,7 @@ function SwitcherArtifactWindow(props: {
             top={item.start}
             epicId={epicId}
             tabId={tabId}
+            pressOpensMenu={pressOpensMenu}
             onClose={onClose}
           />
         ))}
@@ -303,9 +310,11 @@ function SwitcherArtifactTreeItem(props: {
   readonly top: number;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onClose: () => void;
 }) {
-  const { row, index, measure, top, epicId, tabId, onClose } = props;
+  const { row, index, measure, top, epicId, tabId, pressOpensMenu, onClose } =
+    props;
   const isActive = useIsActiveEpicArtifact(tabId, row.record.id);
   return (
     // A tree that never collapses still owes its branches an expansion state:
@@ -331,6 +340,7 @@ function SwitcherArtifactTreeItem(props: {
         active={isActive}
         epicId={epicId}
         tabId={tabId}
+        pressOpensMenu={pressOpensMenu}
         onClose={onClose}
       />
     </div>
@@ -352,6 +362,7 @@ function SwitcherArtifactSearchResults(props: {
   readonly hitRecords: ReadonlyArray<EpicTreeRecord>;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onClose: () => void;
 }) {
   const { search, hitRecords } = props;
@@ -379,9 +390,10 @@ function SwitcherArtifactSearchBody(props: {
   readonly hitRecords: ReadonlyArray<EpicTreeRecord>;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onClose: () => void;
 }) {
-  const { search, hitRecords, epicId, tabId, onClose } = props;
+  const { search, hitRecords, epicId, tabId, pressOpensMenu, onClose } = props;
   if (search.computerNeeded) {
     return (
       <ComputerNeededState testId="switcher-artifacts-search-computer-needed" />
@@ -474,6 +486,7 @@ function SwitcherArtifactSearchBody(props: {
           record={record}
           epicId={epicId}
           tabId={tabId}
+          pressOpensMenu={pressOpensMenu}
           onClose={onClose}
         />
       ))}
@@ -529,11 +542,12 @@ function SwitcherArtifactRow(props: {
   readonly active: boolean;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onClose: () => void;
 }) {
-  const { record, depth, active, epicId, tabId, onClose } = props;
+  const { record, depth, active, epicId, tabId, pressOpensMenu, onClose } =
+    props;
   const activate = useSwitcherActivate(tabId, onClose);
-  const pressOpensMenu = useCoarsePointer();
   const menuRef = useRef<SwitcherRowMenuHandle | null>(null);
 
   const onSelect = useCallback(() => {
@@ -601,6 +615,7 @@ function SwitcherArtifactSearchRow(props: {
   readonly record: EpicTreeRecord;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onClose: () => void;
 }) {
   const isActive = useIsActiveEpicArtifact(props.tabId, props.record.id);

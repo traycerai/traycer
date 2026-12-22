@@ -90,9 +90,6 @@ async function moveTouch(
   }
 }
 
-/** Frames that outlast the 700 ms hold, the finger still down. */
-const FRAMES_PAST_HOLD = 60;
-
 async function expectMenuEntries(page: Page): Promise<void> {
   await expect(menu(page).getByRole("menuitem")).toHaveText(EXPECTED_ENTRIES);
 }
@@ -150,6 +147,7 @@ test.describe("touch artifact row menus", () => {
   test("scrolling the list opens no row menu, however long the finger stays down", async ({
     page,
   }) => {
+    await page.clock.install();
     await openFixture(page, true);
     const scroller = page.getByRole("tree", { name: "Task artifacts tree" });
     const start = await pointOf(row(page, "note-1"));
@@ -158,7 +156,7 @@ test.describe("touch artifact row menus", () => {
     await expect
       .poll(() => scroller.evaluate((node) => node.scrollTop))
       .toBeGreaterThan(0);
-    await nextFrames(page, FRAMES_PAST_HOLD);
+    await page.clock.runFor(1_000);
     await expect(menu(page)).toHaveCount(0);
     await touchEnd(cdp);
   });
@@ -166,6 +164,7 @@ test.describe("touch artifact row menus", () => {
   test("dragging the panel opens no row menu, however long the finger stays down", async ({
     page,
   }) => {
+    await page.clock.install();
     await openFixture(page, true);
     const sheet = page.getByTestId("mobile-tab-switcher-sheet");
     const start = await pointOf(row(page, "note-1"));
@@ -175,9 +174,72 @@ test.describe("touch artifact row menus", () => {
     await expect
       .poll(async () => (await sheet.boundingBox())?.x ?? 0)
       .toBeGreaterThan(atRest + 20);
-    await nextFrames(page, FRAMES_PAST_HOLD);
+    await page.clock.runFor(1_000);
     await expect(menu(page)).toHaveCount(0);
     await touchEnd(cdp);
+  });
+
+  test("a second finger cancels the hold, and one finger still opens one menu", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await openFixture(page, true);
+    const first = await pointOf(row(page, "note-1"));
+    const second = await pointOf(row(page, "note-10"));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ id: 0, x: first.x, y: first.y }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [
+        { id: 0, x: first.x, y: first.y },
+        { id: 1, x: second.x, y: second.y },
+      ],
+    });
+    await page.clock.runFor(1_000);
+    await expect(menu(page)).toHaveCount(0);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await expect(menu(page)).toHaveCount(0);
+
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ id: 2, x: first.x, y: first.y }],
+    });
+    await page.clock.runFor(1_000);
+    await expect(menu(page)).toHaveCount(1);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await cdp.detach();
+  });
+
+  test("a tap at the row button's last pixel opens the artifact and misses its menu trigger", async ({
+    page,
+  }) => {
+    await openFixture(page, true);
+    const rowButton = row(page, "note-1");
+    const bounds = await rowButton.boundingBox();
+    if (bounds === null) throw new Error("artifact row has no bounds");
+    const point = {
+      x: bounds.x + bounds.width - 1,
+      y: bounds.y + bounds.height / 2,
+    };
+    const hitIsTrigger = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit !== null && hit.closest("[data-row-press-trigger]") !== null;
+    }, point);
+    expect(hitIsTrigger).toBe(false);
+
+    await tap(page, point);
+
+    await expect.poll(() => openArtifactIds(page)).toEqual(["note-1"]);
+    await expect(menu(page)).toHaveCount(0);
   });
 
   test("a finger that opened the menu does not drag the panel", async ({
@@ -218,6 +280,37 @@ test.describe("touch artifact row menus", () => {
     await expectMenuEntries(page);
   });
 
+  test("Tab and Enter open the menu, and a click after Escape opens it again", async ({
+    page,
+  }) => {
+    await openFixture(page, true);
+    await row(page, "note-1").focus();
+    await page.keyboard.press("Tab");
+    const trigger = page.getByTestId("switcher-more-note-1");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(menu(page)).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toHaveCount(0);
+    await trigger.evaluate((element) => {
+      element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await expect(menu(page)).toBeVisible();
+  });
+
+  test("a dispatched trigger click opens the menu before it has been mounted", async ({
+    page,
+  }) => {
+    await openFixture(page, true);
+    const trigger = page.getByTestId("switcher-more-note-1");
+    await trigger.evaluate((element) => {
+      element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await expect(menu(page)).toBeVisible();
+    await expectMenuEntries(page);
+  });
+
   test("after a hold, overlay dismissal leaves no row ring; Tab onto the trigger paints it", async ({
     page,
   }) => {
@@ -241,6 +334,16 @@ test.describe("touch artifact row menus", () => {
       (element) => getComputedStyle(element).boxShadow,
     );
     expect(ringAfterDismiss).toBe("none");
+
+    await page.keyboard.press("Enter");
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    const ringAfterKeyboardDismiss = await rowContainer.evaluate(
+      (element) => getComputedStyle(element).boxShadow,
+    );
+    expect(ringAfterKeyboardDismiss).not.toBe("none");
 
     await rowButton.focus();
     await page.keyboard.press("Tab");

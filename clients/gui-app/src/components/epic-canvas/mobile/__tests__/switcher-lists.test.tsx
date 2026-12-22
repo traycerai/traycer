@@ -385,9 +385,24 @@ function menuLabels(): ReadonlyArray<string> {
   return screen.getAllByRole("menuitem").map((item) => item.textContent);
 }
 
+function fireContextMenu(
+  target: Element,
+  pointerType: "touch" | "mouse" | undefined,
+): boolean {
+  const event = new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+  });
+  if (pointerType !== undefined) {
+    Object.defineProperty(event, "pointerType", { value: pointerType });
+  }
+  return fireEvent(target, event);
+}
+
 async function holdRow(id: string): Promise<void> {
   fireEvent.pointerDown(screen.getByTestId(`switcher-artifact-row-${id}`), {
     pointerType: "touch",
+    isPrimary: true,
     button: 0,
   });
   await act(() => vi.advanceTimersByTime(700));
@@ -740,18 +755,32 @@ describe("<SwitcherArtifactsList />", () => {
     render(<SwitcherArtifactsList {...PROPS} />);
     const row = screen.getByTestId("switcher-artifact-row-tk-1");
 
-    fireEvent.pointerDown(row, { pointerType: "touch", button: 0 });
+    fireEvent.pointerDown(row, {
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+    });
     await act(() => vi.advanceTimersByTime(699));
     fireEvent.pointerUp(row, { pointerType: "touch" });
     await act(() => vi.advanceTimersByTime(1));
     expect(screen.queryByRole("menu")).toBeNull();
 
-    fireEvent.pointerDown(row, { pointerType: "touch", button: 0 });
-    fireEvent.pointerMove(row, { pointerType: "touch", clientX: 8 });
+    fireEvent.pointerDown(row, {
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+    });
+    act(() => {
+      fireEvent.pointerMove(row, { pointerType: "touch", clientX: 8 });
+    });
     await act(() => vi.advanceTimersByTime(700));
     expect(screen.queryByRole("menu")).toBeNull();
 
-    fireEvent.pointerDown(row, { pointerType: "touch", button: 0 });
+    fireEvent.pointerDown(row, {
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+    });
     fireEvent.pointerCancel(row, { pointerType: "touch" });
     await act(() => vi.advanceTimersByTime(700));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -761,15 +790,121 @@ describe("<SwitcherArtifactsList />", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("opens and prevents a touch row context menu", () => {
+  it("prevents a touch context menu without opening the artifact menu", () => {
     stubCoarsePointer(true);
     holder.records = [artifactFixture("tk-1", null, "Ticket", "ticket")];
     render(<SwitcherArtifactsList {...PROPS} />);
-    const prevented = fireEvent.contextMenu(
+    const prevented = fireContextMenu(
       screen.getByTestId("switcher-artifact-row-tk-1"),
-      { cancelable: true },
+      "touch",
     );
     expect(prevented).toBe(false);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("opens the menu for a keyboard context menu", () => {
+    stubCoarsePointer(true);
+    holder.records = [artifactFixture("tk-1", null, "Ticket", "ticket")];
+    render(<SwitcherArtifactsList {...PROPS} />);
+    const prevented = fireContextMenu(
+      screen.getByTestId("switcher-artifact-row-tk-1"),
+      undefined,
+    );
+    expect(prevented).toBe(false);
+    expect(menuLabels()).toEqual(["Rename", "Delete"]);
+  });
+
+  it("opens the menu for a mouse context menu", () => {
+    stubCoarsePointer(true);
+    holder.records = [artifactFixture("tk-1", null, "Ticket", "ticket")];
+    render(<SwitcherArtifactsList {...PROPS} />);
+    const prevented = fireContextMenu(
+      screen.getByTestId("switcher-artifact-row-tk-1"),
+      "mouse",
+    );
+    expect(prevented).toBe(false);
+    expect(menuLabels()).toEqual(["Rename", "Delete"]);
+  });
+
+  it("ignores a touch context menu after a moved hold", async () => {
+    vi.useFakeTimers();
+    stubCoarsePointer(true);
+    holder.records = [artifactFixture("tk-1", null, "Ticket", "ticket")];
+    render(<SwitcherArtifactsList {...PROPS} />);
+    const row = screen.getByTestId("switcher-artifact-row-tk-1");
+    fireEvent.pointerDown(row, {
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+    });
+    await act(() => vi.advanceTimersByTime(200));
+    act(() => {
+      fireEvent.pointerMove(row, { pointerType: "touch", clientX: 10 });
+    });
+    await act(() => vi.advanceTimersByTime(300));
+    const prevented = fireContextMenu(row, "touch");
+    await act(() => vi.advanceTimersByTime(500));
+    expect(prevented).toBe(false);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("cancels a hold when a second finger lands on another row or outside the list", async () => {
+    vi.useFakeTimers();
+    stubCoarsePointer(true);
+    holder.records = [
+      artifactFixture("tk-1", null, "Ticket One", "ticket"),
+      artifactFixture("tk-2", null, "Ticket Two", "ticket"),
+    ];
+    render(<SwitcherArtifactsList {...PROPS} />);
+
+    fireEvent.pointerDown(screen.getByTestId("switcher-artifact-row-tk-1"), {
+      pointerType: "touch",
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+    });
+    fireEvent.pointerDown(screen.getByTestId("switcher-artifact-row-tk-2"), {
+      pointerType: "touch",
+      pointerId: 2,
+      isPrimary: false,
+      button: 0,
+    });
+    await act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.queryByRole("menu")).toBeNull();
+    cleanup();
+
+    render(<SwitcherArtifactsList {...PROPS} />);
+    fireEvent.pointerDown(screen.getByTestId("switcher-artifact-row-tk-1"), {
+      pointerType: "touch",
+      pointerId: 3,
+      isPrimary: true,
+      button: 0,
+    });
+    fireEvent.pointerDown(document.body, {
+      pointerType: "touch",
+      pointerId: 4,
+      isPrimary: false,
+      button: 0,
+    });
+    await act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.queryByRole("menu")).toBeNull();
+    cleanup();
+
+    render(<SwitcherArtifactsList {...PROPS} />);
+    await holdRow("tk-1");
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+  });
+
+  it("opens from an assistive click before first mount and after Escape closes the menu", () => {
+    stubCoarsePointer(true);
+    holder.records = [artifactFixture("tk-1", null, "Ticket", "ticket")];
+    render(<SwitcherArtifactsList {...PROPS} />);
+    fireEvent.click(screen.getByTestId("switcher-more-tk-1"), { detail: 0 });
+    expect(menuLabels()).toEqual(["Rename", "Delete"]);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(screen.getByTestId("switcher-more-tk-1"), { detail: 0 });
     expect(menuLabels()).toEqual(["Rename", "Delete"]);
   });
 
@@ -810,7 +945,11 @@ describe("<SwitcherArtifactsList />", () => {
     });
     expect(mouseTrigger.querySelector("svg")).not.toBeNull();
     const mouseRow = screen.getByTestId("switcher-artifact-row-tk-1");
-    fireEvent.pointerDown(mouseRow, { pointerType: "touch", button: 0 });
+    fireEvent.pointerDown(mouseRow, {
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+    });
     await act(() => vi.advanceTimersByTime(700));
     expect(screen.queryByRole("menu")).toBeNull();
     const contextMenuPrevented = fireEvent.contextMenu(mouseRow, {

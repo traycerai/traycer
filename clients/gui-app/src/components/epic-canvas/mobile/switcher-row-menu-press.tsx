@@ -17,10 +17,11 @@ export interface SwitcherRowMenuHandle {
 
 /**
  * A switcher row whose long press opens its "…" menu, on a touch device: the
- * task drawer's rows' gesture (`useRowMenuPress`), so a hold means the same in
- * both lists. `menuRef` is the row's `SwitcherRowActions` `pressHandle`; a row
- * with no actions leaves it empty and a hold does nothing. `null` where the
- * row draws its "…" instead: the container then listens to nothing.
+ * task drawer's rows' hold (`useRowMenuPress`), here for one finger only, so
+ * two held rows never open two menus. `menuRef` is the row's
+ * `SwitcherRowActions` `pressHandle`; a row with no actions leaves it empty and
+ * a hold does nothing. `null` where the row draws its "…" instead: the
+ * container then listens to nothing.
  *
  * The finger that opened the menu is still down and is the menu's until it
  * lifts: moving it does not drag the sheet away, and lifting it neither opens
@@ -34,6 +35,7 @@ export function SwitcherRowMenuPress(props: {
   const spentRef = useRef(false);
   const press = useRowMenuPress({
     disabled: menuRef === null,
+    oneFingerOnly: true,
     onPress: ({ pointerType }) => {
       const menu = menuRef?.current ?? null;
       if (menu === null) return;
@@ -42,7 +44,8 @@ export function SwitcherRowMenuPress(props: {
     },
   });
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
-    spentRef.current = false;
+    // A second finger leaves the one that opened the menu to it.
+    if (event.isPrimary) spentRef.current = false;
     press.onPointerDown(event);
   };
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {

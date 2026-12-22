@@ -35,22 +35,33 @@ export interface RowMenuPressHandlers {
  *
  * One hold can run `onPress` twice, for the timer and then for Android's own
  * `contextmenu`, so opening the menu must be idempotent.
+ *
+ * `oneFingerOnly` makes the timer the only way a touch opens the menu, and only
+ * for a lone finger: a second touch anywhere abandons the hold, and Android's
+ * touch `contextmenu`, which can follow a hold already abandoned, is prevented
+ * and opens nothing.
  */
 export function useRowMenuPress(args: {
   readonly disabled: boolean;
+  readonly oneFingerOnly: boolean;
   readonly onPress: (press: RowMenuPress) => void;
 }): RowMenuPressHandlers {
-  const { disabled, onPress } = args;
+  const { disabled, oneFingerOnly, onPress } = args;
   const longPressRef = useRef<number | null>(null);
+  // Listens for a second touch only while a hold is pending.
+  const secondTouchRef = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
       if (longPressRef.current !== null) {
         window.clearTimeout(longPressRef.current);
       }
+      secondTouchRef.current?.abort();
     },
     [],
   );
   const clearLongPress = (): void => {
+    secondTouchRef.current?.abort();
+    secondTouchRef.current = null;
     if (longPressRef.current === null) return;
     window.clearTimeout(longPressRef.current);
     longPressRef.current = null;
@@ -69,7 +80,6 @@ export function useRowMenuPress(args: {
   return {
     onContextMenu: (event) => {
       if (disabled || !fromRow(event)) return;
-      clearLongPress();
       event.preventDefault();
       // Android's own long-press arrives here as a touch `contextmenu`.
       const pointerType =
@@ -77,6 +87,8 @@ export function useRowMenuPress(args: {
         typeof event.nativeEvent.pointerType === "string"
           ? event.nativeEvent.pointerType
           : null;
+      if (oneFingerOnly && pointerType === "touch") return;
+      clearLongPress();
       onPress({
         row: event.currentTarget,
         pointerType,
@@ -87,6 +99,7 @@ export function useRowMenuPress(args: {
     onPointerDown: (event) => {
       if (disabled || event.pointerType === "mouse" || !fromRow(event)) return;
       clearLongPress();
+      if (oneFingerOnly && !event.isPrimary) return;
       const press: RowMenuPress = {
         row: event.currentTarget,
         pointerType: event.pointerType,
@@ -94,9 +107,19 @@ export function useRowMenuPress(args: {
         y: event.clientY,
       };
       longPressRef.current = window.setTimeout(() => {
-        longPressRef.current = null;
+        clearLongPress();
         onPress(press);
       }, LONG_PRESS_MS);
+      if (!oneFingerOnly) return;
+      const secondTouch = new AbortController();
+      secondTouchRef.current = secondTouch;
+      event.currentTarget.ownerDocument.addEventListener(
+        "pointerdown",
+        (other) => {
+          if (other.pointerType !== "mouse") clearLongPress();
+        },
+        { capture: true, signal: secondTouch.signal },
+      );
     },
     onPointerMove: handlePointerEnd,
     onPointerUp: handlePointerEnd,

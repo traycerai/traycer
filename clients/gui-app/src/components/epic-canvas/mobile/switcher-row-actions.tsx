@@ -228,9 +228,10 @@ export function SwitcherRowActions(props: SwitcherRowActionsProps) {
  *
  * Where the row's long press opens the menu, the same trigger stays in the row
  * with nothing to see: a screen reader still finds "Actions for …" beside the
- * row and a keyboard still tabs to it. It is the row's height and one pixel
- * wide at its end, not clipped away, because a screen reader presses the point
- * at a control's middle; and the menu hangs from it, so from the row.
+ * row and a keyboard still tabs to it. It takes no pointer, so every tap is the
+ * row's, and opens from a key or from a click sent straight to it, as assistive
+ * technology sends one. It is the row's height, at its end: the menu hangs from
+ * it, so from the row.
  */
 function SwitcherRowActionsGate(
   props: SwitcherRowActionsProps & { readonly canMutate: boolean },
@@ -281,12 +282,15 @@ function SwitcherRowActionsGate(
       </Button>
     ) : (
       <button
-        // Kept from the phone shell's 44px hit area, which would take the
-        // row's own taps (mobile-shell-touch-targets.css).
-        data-own-hit-area=""
         data-row-press-trigger={ringOff ? "no-ring" : "ring"}
-        className="absolute inset-y-0 right-0 w-px outline-none"
+        className="pointer-events-none absolute inset-y-0 right-0 w-px outline-none"
         {...triggerProps}
+        onKeyDown={(event) => {
+          setRingOff(false);
+          onKeyDown(event);
+        }}
+        // Radix's trigger opens on a pointerdown, which such a click may lack.
+        onClick={openMenu}
         onBlur={() => {
           if (!open) setRingOff(false);
         }}

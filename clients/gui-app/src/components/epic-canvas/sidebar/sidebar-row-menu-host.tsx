@@ -70,6 +70,7 @@ export function SidebarRowMenuHost(props: {
   };
   const press = useRowMenuPress({
     disabled: contextMenu === null,
+    oneFingerOnly: false,
     onPress: ({ row, pointerType, x, y }) => {
       if (pointerType === "touch" && openRowMenu(row)) return;
       openAt(x, y);
