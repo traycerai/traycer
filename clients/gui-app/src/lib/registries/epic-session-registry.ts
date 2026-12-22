@@ -915,6 +915,7 @@ export function drainEpicUnsyncedEdits(epicId: string): void {
  * go with them. Any other way a tab leaves keeps them for the next open.
  */
 export function discardEpicDeviceCopy(epicId: string): void {
+  registry.discardCanvasDrafts(epicId, null);
   registry.discardHeldBodies(epicId);
 }
 
@@ -932,7 +933,8 @@ export function discardEpicDeviceCopyOnClose(
     (openTabId) =>
       openTabId !== tabId && state.tabsById[openTabId]?.epicId === epicId,
   );
-  if (!stillOpen) discardEpicDeviceCopy(epicId);
+  if (stillOpen) registry.discardCanvasDrafts(epicId, tabId);
+  else discardEpicDeviceCopy(epicId);
 }
 
 /**
