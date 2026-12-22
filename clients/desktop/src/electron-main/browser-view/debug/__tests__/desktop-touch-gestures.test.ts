@@ -165,6 +165,18 @@ class TouchGesturesVmHarness {
   readonly image = new FakeNode();
 
   activeElement: FakeNode | null = null;
+  /** Select a link's text before its `contextmenu`, as a macOS context click does. */
+  contextClickSelectsLink = false;
+  /** The caret the page finds under any point; undefined derives it from the point. */
+  caretUnderPoint:
+    | { readonly offsetNode: FakeNode; readonly offset: number }
+    | null
+    | undefined = undefined;
+  private heldAnswer: {
+    readonly matches: (command: RecordedCommand) => boolean;
+    readonly reached: () => void;
+    readonly released: Promise<void>;
+  } | null = null;
   private hitResolver: (x: number, y: number) => FakeNode;
   private bindingName: string | null = null;
   private nextContextId = 20;
@@ -243,13 +255,61 @@ class TouchGesturesVmHarness {
     this.session.setLongPressContextMenuDispatcher(async (clientX, clientY) => {
       this.contextMenuClicks.push({ clientX, clientY });
       const target = this.hitResolver(clientX, clientY);
+      if (this.contextClickSelectsLink && target === this.link) {
+        this.selectLinkText();
+      }
       this.emitGuestEvent("contextmenu", {
         target,
         path: [target, this.body, this.html],
       });
     });
-    this.webContents.debugger.sendCommand = (method, params, sessionId) =>
-      this.handleSendCommand(method, params, sessionId);
+    this.webContents.debugger.sendCommand = async (
+      method,
+      params,
+      sessionId,
+    ) => {
+      const answer = await this.handleSendCommand(method, params, sessionId);
+      const held = this.heldAnswer;
+      if (held !== null && held.matches({ method, params, sessionId })) {
+        this.heldAnswer = null;
+        held.reached();
+        await held.released;
+      }
+      return answer;
+    };
+  }
+
+  /** The page runs the first matching evaluation at once; its answer waits for `release`. */
+  holdEvaluationAnswer(expressionPart: string): {
+    readonly reached: Promise<void>;
+    readonly release: () => void;
+  } {
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    this.heldAnswer = {
+      matches: ({ method, params }) =>
+        method === "Runtime.evaluate" &&
+        String(params["expression"]).includes(expressionPart),
+      reached: reached.resolve,
+      released: released.promise,
+    };
+    return { reached: reached.promise, release: released.resolve };
+  }
+
+  /** A new document's own script reports its world; returns that world's context id. */
+  reportNewDocumentReady(): number {
+    const contextId = this.nextContextId++;
+    this.gestureContextId = contextId;
+    this.webContents.debugger.emitMessage(
+      "Runtime.bindingCalled",
+      {
+        name: this.bindingName,
+        payload: JSON.stringify({ type: "ready" }),
+        executionContextId: contextId,
+      },
+      undefined,
+    );
+    return contextId;
   }
 
   async ready(): Promise<() => void> {
@@ -315,10 +375,28 @@ class TouchGesturesVmHarness {
     this.emitGuestEvent("selectionchange", undefined);
   }
 
+  selectionEnds() {
+    return {
+      anchorNode: this.selAnchorNode,
+      anchorOffset: this.selAnchorOffset,
+      focusNode: this.selFocusNode,
+      focusOffset: this.selFocusOffset,
+    };
+  }
+
+  private selectLinkText(): void {
+    this.selAnchorNode = this.linkTextNode;
+    this.selAnchorOffset = 0;
+    this.selFocusNode = this.linkTextNode;
+    this.selFocusOffset = (this.linkTextNode.nodeValue ?? "").length;
+    this.emitGuestEvent("selectionchange", undefined);
+  }
+
   private buildSelectionObject(): {
     readonly rangeCount: number;
     readonly isCollapsed: boolean;
     readonly anchorNode: FakeNode | null;
+    readonly anchorOffset: number;
     readonly focusNode: FakeNode | null;
     readonly focusOffset: number;
     readonly getRangeAt: () => unknown;
@@ -330,6 +408,7 @@ class TouchGesturesVmHarness {
     ) => void;
     readonly modify: (alter: string, direction: string) => void;
     readonly collapse: (node: FakeNode, offset: number) => void;
+    readonly removeAllRanges: () => void;
     readonly toString: () => string;
   } {
     const self = this;
@@ -408,6 +487,9 @@ class TouchGesturesVmHarness {
       get anchorNode() {
         return self.selAnchorNode;
       },
+      get anchorOffset() {
+        return self.selAnchorOffset;
+      },
       get focusNode() {
         return self.selFocusNode;
       },
@@ -448,6 +530,7 @@ class TouchGesturesVmHarness {
         self.selFocusOffset = offset;
         self.emitGuestEvent("selectionchange", undefined);
       },
+      removeAllRanges: () => self.clearRangeSelection(),
       toString: () => {
         if (isCollapsed()) return "";
         const text = self.selAnchorNode?.nodeValue ?? "";
@@ -562,6 +645,7 @@ class TouchGesturesVmHarness {
         },
         elementFromPoint: (x: number, y: number) => self.hitResolver(x, y),
         caretPositionFromPoint: (x: number, y: number) => {
+          if (self.caretUnderPoint !== undefined) return self.caretUnderPoint;
           const hit = self.hitResolver(x, y);
           if (hit === self.input) {
             const offset = Math.max(
@@ -1043,6 +1127,140 @@ describe("DesktopTouchGestures", () => {
 
     release();
   });
+
+  it.each([
+    { name: "no selection", selected: null },
+    { name: "a paragraph selection", selected: { start: 0, end: 5 } },
+  ])(
+    "keeps $name through a long press on a link whose context click selects the link",
+    async ({ selected }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.contextClickSelectsLink = true;
+      const release = await harness.ready();
+      if (selected !== null) {
+        harness.setRangeSelection(selected.start, selected.end);
+      }
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 170 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({
+          target: "link",
+          href: "https://example.com/article",
+        }),
+      });
+      const node = selected === null ? null : harness.paragraphText;
+      const ends = harness.selectionEnds();
+      expect(ends.anchorNode).toBe(node);
+      expect(ends.focusNode).toBe(node);
+      expect([ends.anchorOffset, ends.focusOffset]).toEqual([
+        selected?.start ?? 0,
+        selected?.end ?? 0,
+      ]);
+
+      await dispatchTouch(harness.session, "touchEnd", []);
+      release();
+    },
+  );
+
+  it("sends no context click when the finger lifts while the page is asked about the press", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const asked = harness.holdEvaluationAnswer("?.prepareLongPress(");
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await asked.reached;
+    await dispatchTouch(harness.session, "touchEnd", []);
+    asked.release();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    expect(harness.touchEventsSent().map((c) => c.params["type"])).toEqual([
+      "touchStart",
+      "touchEnd",
+    ]);
+    release();
+  });
+
+  it("asks the new document about a press when a navigation interrupted the install", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    const install = harness.holdEvaluationAnswer("prepareLongPress: (");
+    harness.session.notifyTouchNavigationSettled();
+    await install.reached;
+
+    harness.session.notifyTouchNavigationStarted();
+    const newContextId = harness.reportNewDocumentReady();
+    install.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      harness.webContents.debugger.commands
+        .filter((c) =>
+          String(c.params["expression"]).includes("?.prepareLongPress("),
+        )
+        .map((c) => c.params["contextId"]),
+    ).toEqual([newContextId]);
+
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it.each([
+    {
+      name: "on the pressed line of a textarea",
+      localName: "textarea",
+      value: "alpha\nbeta",
+      caretOffset: 7,
+      x: 36,
+    },
+    {
+      name: "at the measured column when the page finds no caret in an input",
+      localName: "input",
+      value: "alpha beta",
+      caretOffset: null,
+      x: 84,
+    },
+  ])(
+    "a long press selects the word $name",
+    async ({ localName, value, caretOffset, x }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.input.localName = localName;
+      harness.input.value = value;
+      harness.caretUnderPoint =
+        caretOffset === null
+          ? null
+          : { offsetNode: harness.input, offset: caretOffset };
+      const release = await harness.ready();
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x, y: 125 },
+      ]);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect([
+        harness.input.selectionStart,
+        harness.input.selectionEnd,
+      ]).toEqual([6, 10]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      release();
+    },
+  );
 
   it("supports isolated-world selection handles, drop handle, refresh selection, and copy/cut/paste/openInNewTab/openLink actions plus touchGlide", async () => {
     vi.useFakeTimers();

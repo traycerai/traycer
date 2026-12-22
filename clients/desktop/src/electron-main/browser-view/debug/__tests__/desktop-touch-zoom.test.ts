@@ -4,8 +4,11 @@ import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts"
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchZoom,
+  type DesktopTouchDispatchOutcome,
   type DesktopTouchZoomObserverSink,
+  type DesktopTouchZoomPort,
 } from "../desktop-touch-zoom";
+import type { DesktopTouchPlan } from "../desktop-touch-frames";
 import {
   FakeWebContents,
   type RecordedCommand,
@@ -508,6 +511,161 @@ function dispatchTouch(
   );
 }
 
+const SECOND_FINGER_PLAN: DesktopTouchPlan = {
+  recipient: { kind: "top" },
+  sessionId: undefined,
+  localPoints: null,
+  pageScale: 1,
+  viewport: {
+    pageX: 0,
+    pageY: 0,
+    offsetX: 0,
+    offsetY: 0,
+    scale: 1,
+    clientWidth: 390,
+    clientHeight: 844,
+    layoutWidth: 390,
+    layoutHeight: 844,
+    contentWidth: 390,
+    contentHeight: 844,
+  },
+  previousContactCount: 1,
+  nextContactCount: 2,
+  commit: () => undefined,
+  rollback: () => undefined,
+};
+
+/** A page that allows every zoom, in isolated world 1 until it reports another. */
+function makeZoomPort(): {
+  readonly commands: RecordedCommand[];
+  readonly port: DesktopTouchZoomPort;
+  readonly reportReady: (executionContextId: number) => void;
+} {
+  const commands: RecordedCommand[] = [];
+  const bindingListeners = new Set<(params: Record<string, unknown>) => void>();
+  let scale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  const port: DesktopTouchZoomPort = {
+    isReady: () => true,
+    isTouchApplied: () => true,
+    sendCommand: async (method, params, sessionId) => {
+      commands.push({ method, params, sessionId });
+      if (method === "Page.getFrameTree") {
+        return { frameTree: { frame: { id: "root" } } };
+      }
+      if (method === "Page.createIsolatedWorld") {
+        return { executionContextId: 1 };
+      }
+      if (method === "Runtime.evaluate") {
+        const expr = String(params["expression"] ?? "");
+        if (expr.includes("?.pinchPolicy(")) {
+          return {
+            result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+          };
+        }
+        if (expr.includes("?.doubleTapPolicy(")) {
+          return { result: { value: { allowed: true, nextScale: 2 } } };
+        }
+        if (expr.includes("?.settledVisualOffset(")) {
+          return { result: { value: { ox: offsetX, oy: offsetY, scale } } };
+        }
+      }
+      if (method === "Emulation.setPageScaleFactor") {
+        scale = Number(params["pageScaleFactor"]);
+      }
+      if (
+        method === "Input.dispatchMouseEvent" &&
+        params["type"] === "mouseWheel"
+      ) {
+        offsetX += Number(params["deltaX"]) / (0.4 * scale);
+        offsetY += Number(params["deltaY"]) / (0.4 * scale);
+      }
+      return {};
+    },
+    readViewportMetrics: async () => ({
+      pageX: offsetX,
+      pageY: offsetY,
+      offsetX,
+      offsetY,
+      scale,
+      clientWidth: 390 / scale,
+      clientHeight: 844 / scale,
+      layoutWidth: 390,
+      layoutHeight: 844,
+      contentWidth: 390,
+      contentHeight: 844,
+    }),
+    onBindingCalled: (listener) => {
+      bindingListeners.add(listener);
+      return () => bindingListeners.delete(listener);
+    },
+    onRenewed: () => () => undefined,
+    now: () => 1000,
+  };
+  return {
+    commands,
+    port,
+    reportReady: (executionContextId) => {
+      for (const listener of bindingListeners) {
+        listener({
+          name: "traycerDesktopTouchZoomReport",
+          payload: JSON.stringify({ type: "ready" }),
+          executionContextId,
+        });
+      }
+    },
+  };
+}
+
+/** Keeps a finished call's answer from its caller until released. */
+function makeAnswerHold(): {
+  readonly reached: Promise<void>;
+  readonly release: () => void;
+  readonly hold: <T>(answer: Promise<T>) => Promise<T>;
+} {
+  const reached = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  return {
+    reached: reached.promise,
+    release: () => released.resolve(),
+    hold: async (answer) => {
+      const value = await answer;
+      reached.resolve();
+      await released.promise;
+      return value;
+    },
+  };
+}
+
+function isDoubleTapPolicyCall(params: Record<string, unknown>): boolean {
+  return String(params["expression"]).includes("?.doubleTapPolicy(");
+}
+
+/** Two quick taps on one spot; settles with the second lift's outcome. */
+async function doubleTap(
+  zoom: DesktopTouchZoom,
+): Promise<DesktopTouchDispatchOutcome> {
+  const tap = async (atSeconds: number) => {
+    await zoom.afterTouchDispatched(
+      { type: "touchStart", touchPoints: [{ id: 1, x: 100, y: 200 }] },
+      { ...SECOND_FINGER_PLAN, previousContactCount: 0, nextContactCount: 1 },
+      atSeconds,
+      1,
+      1,
+    );
+    return zoom.afterTouchDispatched(
+      { type: "touchEnd", touchPoints: [] },
+      { ...SECOND_FINGER_PLAN, previousContactCount: 1, nextContactCount: 0 },
+      atSeconds + 0.04,
+      1,
+      1,
+    );
+  };
+  await tap(1);
+  return tap(1.12);
+}
+
 describe("DesktopTouchZoom", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -728,85 +886,8 @@ describe("DesktopTouchZoom", () => {
   });
 
   it("accumulates sub-pixel mouseWheel remainders across small pinch steps without drift", async () => {
-    const commands: RecordedCommand[] = [];
-    let scale = 1;
-    let offsetX = 0;
-    let offsetY = 0;
-    const zoom = new DesktopTouchZoom({
-      isReady: () => true,
-      isTouchApplied: () => true,
-      sendCommand: async (method, params, sessionId) => {
-        commands.push({ method, params, sessionId });
-        if (method === "Page.getFrameTree") {
-          return { frameTree: { frame: { id: "root" } } };
-        }
-        if (method === "Page.createIsolatedWorld") {
-          return { executionContextId: 1 };
-        }
-        if (method === "Runtime.evaluate") {
-          const expr = String(params["expression"] ?? "");
-          if (expr.includes("pinchPolicy")) {
-            return {
-              result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
-            };
-          }
-          if (expr.includes("settledVisualOffset")) {
-            return { result: { value: { ox: offsetX, oy: offsetY, scale } } };
-          }
-        }
-        if (method === "Emulation.setPageScaleFactor") {
-          scale = Number(params["pageScaleFactor"]);
-        }
-        if (
-          method === "Input.dispatchMouseEvent" &&
-          params["type"] === "mouseWheel"
-        ) {
-          offsetX += Number(params["deltaX"]) / (0.4 * scale);
-          offsetY += Number(params["deltaY"]) / (0.4 * scale);
-        }
-        return {};
-      },
-      readViewportMetrics: async () => ({
-        pageX: offsetX,
-        pageY: offsetY,
-        offsetX,
-        offsetY,
-        scale,
-        clientWidth: 390 / scale,
-        clientHeight: 844 / scale,
-        layoutWidth: 390,
-        layoutHeight: 844,
-        contentWidth: 390,
-        contentHeight: 844,
-      }),
-      onBindingCalled: () => () => undefined,
-      onRenewed: () => () => undefined,
-      now: () => 1000,
-    });
-
-    const plan = {
-      recipient: { kind: "top" } as const,
-      sessionId: undefined,
-      localPoints: null,
-      pageScale: 1,
-      viewport: {
-        pageX: 0,
-        pageY: 0,
-        offsetX: 0,
-        offsetY: 0,
-        scale: 1,
-        clientWidth: 390,
-        clientHeight: 844,
-        layoutWidth: 390,
-        layoutHeight: 844,
-        contentWidth: 390,
-        contentHeight: 844,
-      },
-      previousContactCount: 1,
-      nextContactCount: 2,
-      commit: () => undefined,
-      rollback: () => undefined,
-    };
+    const { commands, port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
 
     // Fixed midpoint (50, 100), span 80 -> 90 in 10 steps (+1px/step):
     // each step produces ~0.24px wheel delta (< 0.5px), which would round to 0 every step
@@ -819,7 +900,7 @@ describe("DesktopTouchZoom", () => {
           { id: 2, x: 90, y: 100 },
         ],
       },
-      plan,
+      SECOND_FINGER_PLAN,
       1.0,
       0.4,
       2.5,
@@ -835,7 +916,7 @@ describe("DesktopTouchZoom", () => {
           ],
         },
         {
-          ...plan,
+          ...SECOND_FINGER_PLAN,
           previousContactCount: 2,
           nextContactCount: 2,
           viewport: null,
@@ -1343,4 +1424,104 @@ describe("DesktopTouchZoom", () => {
     expect(harness.visualOffsetX).toBeCloseTo(0, 1);
     release();
   });
+
+  it("double tap on a page with minimum-scale=1.5 zooms in from 1.5 and comes back to 1.5, never to 1", async () => {
+    const content = makeElement({ localName: "div" });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 390,
+      guestHeight: 844,
+      contentWidth: 390,
+      contentHeight: 844,
+      viewportMeta: "width=device-width, minimum-scale=1.5",
+      elementAt: () => content,
+    });
+    const release = await harness.ready();
+
+    const landedAt: Array<{ readonly from: number; readonly to: number }> = [];
+    for (const { from, startAt } of [
+      { from: 1.5, startAt: 1 },
+      { from: 3, startAt: 2 },
+    ]) {
+      harness.pageScaleFactor = from;
+      const point = { id: 1, x: 100 / from, y: 200 / from };
+      for (const tapAt of [startAt, startAt + 0.12]) {
+        await dispatchTouch(harness.session, "touchStart", [point], tapAt, 1);
+        await dispatchTouch(harness.session, "touchEnd", [], tapAt + 0.04, 1);
+      }
+      landedAt.push({ from, to: harness.pageScaleFactor });
+    }
+
+    expect(landedAt).toEqual([
+      { from: 1.5, to: 2 },
+      { from: 3, to: 1.5 },
+    ]);
+    release();
+  });
+
+  it("asks the new document about a double tap when a navigation started during the install", async () => {
+    const { commands, port, reportReady } = makeZoomPort();
+    const evaluation = makeAnswerHold();
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      sendCommand: (method, params, sessionId) => {
+        const answer = port.sendCommand(method, params, sessionId);
+        return method === "Runtime.evaluate" ? evaluation.hold(answer) : answer;
+      },
+    });
+
+    const installed = zoom.ensureInstalled();
+    await evaluation.reached;
+    zoom.navigationStarted();
+    reportReady(2);
+    evaluation.release();
+    await installed;
+    await doubleTap(zoom);
+
+    expect(
+      commands
+        .filter(({ params }) => isDoubleTapPolicyCall(params))
+        .map(({ params }) => params["contextId"]),
+    ).toEqual([2]);
+    zoom.dispose();
+  });
+
+  it.each(["policy answer", "viewport metrics"])(
+    "drops a double tap handed back while it waits for the %s",
+    async (heldRead) => {
+      const { commands, port } = makeZoomPort();
+      const read = makeAnswerHold();
+      const zoom = new DesktopTouchZoom({
+        ...port,
+        sendCommand: (method, params, sessionId) => {
+          const answer = port.sendCommand(method, params, sessionId);
+          return heldRead === "policy answer" && isDoubleTapPolicyCall(params)
+            ? read.hold(answer)
+            : answer;
+        },
+        readViewportMetrics: () => {
+          const answer = port.readViewportMetrics();
+          return heldRead === "viewport metrics" ? read.hold(answer) : answer;
+        },
+      });
+      const reportedScales: number[] = [];
+      zoom.subscribe({
+        pageScale: (pageScaleFactor) => reportedScales.push(pageScaleFactor),
+        tapSettled: () => undefined,
+      });
+
+      const secondLift = doubleTap(zoom);
+      await read.reached;
+      zoom.reset();
+      read.release();
+      await secondLift;
+
+      expect({
+        appliedScales: commands
+          .filter(({ method }) => method === "Emulation.setPageScaleFactor")
+          .map(({ params }) => params["pageScaleFactor"]),
+        reportedScales,
+      }).toEqual({ appliedScales: [], reportedScales: [] });
+      zoom.dispose();
+    },
+  );
 });
