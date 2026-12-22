@@ -646,7 +646,7 @@ describe("a host token ready when the local probe is refused", () => {
   ])(
     "does not redial early after a backoff listener changes %s",
     async (change) => {
-      const { sockets, live, hosts, client, session } = await start(
+      const { sockets, live, hosts, client, session, statuses } = await start(
         PERSONAL_ROW,
         "empty",
       );
@@ -691,6 +691,12 @@ describe("a host token ready when the local probe is refused", () => {
       sockets[0].fireText(namedRefusal("owner_sign_in"));
       await vi.advanceTimersByTimeAsync(9);
       expect(sockets).toHaveLength(1);
+      if (
+        change === "sign-out" ||
+        change === "another user" ||
+        change === "host"
+      )
+        expect(statuses).toEqual(["reconnecting"]);
       if (change === "force" || change === "close") {
         // A nested force enters backoff too. The outer drop schedules the
         // second rung (20 ms), replacing the inner timer.
