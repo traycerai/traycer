@@ -77,7 +77,7 @@ it("re-enables a failed status observer when the route returns", async () => {
     },
   );
   await waitFor(() =>
-    expect(queryClient.getQueryState(queryKey)?.status).toBe("error"),
+    expect(hook.result.current.failedHostIds.has(hostId)).toBe(true),
   );
   hook.rerender({ connectable: false });
   await act(async () => {
@@ -85,7 +85,10 @@ it("re-enables a failed status observer when the route returns", async () => {
   });
   expect(reads).toBe(1);
   hook.rerender({ connectable: true });
-  await waitFor(() => expect(hook.result.current.get(hostId)).toEqual(answer));
+  await waitFor(() =>
+    expect(hook.result.current.statuses.get(hostId)).toEqual(answer),
+  );
+  expect(hook.result.current.failedHostIds.size).toBe(0);
   expect(reads).toBe(2);
 });
 
@@ -147,13 +150,16 @@ describe("status polling while a computer's move runs", () => {
       defaultOptions: { queries: { retry: false } },
     });
     const hosts = hostIds.map((hostId) => ({ hostId, connectable: true }));
-    const hook = renderHook(() => useRegisteredHostEnvironmentStatuses(hosts), {
-      wrapper: ({ children }: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>
-          {children}
-        </QueryClientProvider>
-      ),
-    });
+    const hook = renderHook(
+      () => useRegisteredHostEnvironmentStatuses(hosts).statuses,
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
     const keyOf = (hostId: string) =>
       queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
         hostId,

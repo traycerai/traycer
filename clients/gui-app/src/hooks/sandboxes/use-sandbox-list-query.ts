@@ -201,9 +201,19 @@ export function useSandboxReadsEnabled(): boolean {
  * "none are burst".
  */
 export function useSandboxList(
-  active: boolean | void,
+  active: boolean | void | "history",
 ): UseQueryResult<SandboxListResponse | null> {
-  return useQuery(useSignedInSandboxList(active !== false));
+  return useQuery({
+    ...useSignedInSandboxList(active !== false),
+    ...(active === "history"
+      ? {
+          retry: false,
+          refetchOnMount: false,
+          refetchOnReconnect: false,
+          refetchOnWindowFocus: false,
+        }
+      : {}),
+  });
 }
 
 /**

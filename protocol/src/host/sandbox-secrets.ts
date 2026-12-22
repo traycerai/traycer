@@ -15,6 +15,18 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
+// Scoped to the authorized host and environment. Never carry policy content
+// or a raw host identifier in the diagnostic stream.
+export const sandboxPolicyTargetSchema = lazySchema(() =>
+  z.strictObject({
+    policyRevision: z.number().int().min(0).max(2147483646),
+    bindingGeneration: z.number().int().min(0).max(2147483647),
+    sharingGeneration: z.number().int().min(0).max(2147483647),
+    registrationGen: z.number().int().positive().max(2147483647),
+  }),
+);
+export type SandboxPolicyTarget = z.infer<typeof sandboxPolicyTargetSchema>;
+
 // ─── `GET /api/v3/environments/:environmentId/secrets/hosts/:hostId/grants` ─
 
 /**
@@ -174,6 +186,7 @@ export const sandboxGitHubAccessSchema: z.ZodType<SandboxGitHubAccess> =
   );
 
 export interface SandboxGrantsSummary {
+  readonly policyTarget?: SandboxPolicyTarget | undefined;
   /** The grant set's version; moves on every grant change. */
   readonly version: number;
   readonly grants: readonly SandboxGrant[];
@@ -185,6 +198,7 @@ export const sandboxGrantsSummarySchema: z.ZodType<SandboxGrantsSummary> =
   lazySchema(() =>
     z.object({
       version: z.number(),
+      policyTarget: sandboxPolicyTargetSchema.optional(),
       grants: z.array(sandboxGrantSchema),
       github: sandboxGitHubAccessSchema.nullable().default(null),
     }),

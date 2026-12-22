@@ -18,6 +18,7 @@ export const RunnerHostInvoke = {
   connectorAttemptSave: "runnerHost:connectorAttempt:save",
   connectorAttemptRemove: "runnerHost:connectorAttempt:remove",
   connectorAttemptRestore: "runnerHost:connectorAttempt:restore",
+  verifyHostKey: "runnerHost:hostKeyPin:verify",
   hostPqKeySignalsSnapshot: "runnerHost:hostKeyPin:pqSignalsSnapshot",
   sandboxArtifactRegister: "runnerHost:sandboxArtifact:register",
   sandboxArtifactUnregister: "runnerHost:sandboxArtifact:unregister",

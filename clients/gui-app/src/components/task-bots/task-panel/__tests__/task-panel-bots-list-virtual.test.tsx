@@ -170,6 +170,48 @@ function settingsBots(): ChatProjection[] {
   );
 }
 
+it("reads the coarse-pointer rule for the row menus once per list", () => {
+  const countFor = (rowCount: number): number => {
+    const originalMatchMedia = window.matchMedia.bind(window);
+    let subscriptions = 0;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string): MediaQueryList => {
+        const media = originalMatchMedia(query);
+        if (query !== "(pointer: coarse)") return media;
+        const addEventListener = media.addEventListener.bind(media);
+        Object.defineProperty(media, "addEventListener", {
+          configurable: true,
+          value: (
+            type: string,
+            listener: EventListenerOrEventListenerObject,
+            options: boolean | AddEventListenerOptions | undefined,
+          ): void => {
+            if (type === "change") subscriptions += 1;
+            addEventListener(type, listener, options);
+          },
+        });
+        return media;
+      },
+    });
+    try {
+      mountBotsList(settingsBots().slice(0, rowCount));
+      expect(botRowIds()).toHaveLength(rowCount);
+      return subscriptions;
+    } finally {
+      cleanupBotsListAfterEach();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  };
+
+  // One list read plus one `useDragSourceDisabled` read per row: 3 and 13.
+  expect(countFor(2)).toBe(3);
+  expect(countFor(12)).toBe(13);
+});
+
 beforeEach(() => {
   viewport.phone = false;
   capturedPins.stores.length = 0;

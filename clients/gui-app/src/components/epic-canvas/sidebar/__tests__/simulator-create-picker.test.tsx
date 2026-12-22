@@ -29,6 +29,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -51,6 +52,7 @@ const world = vi.hoisted(() => ({
   readHosts: vi.fn<() => readonly HostScopeOption[]>(),
   openTile: vi.fn(),
   toastError: vi.fn(),
+  hostErrorToast: vi.fn(),
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
@@ -103,7 +105,9 @@ vi.mock("@/lib/host/binding-host-client", () => ({
 vi.mock("@traycer-clients/shared/host-transport/remote/index", () => ({
   hasReadyRemoteSession: () => false,
 }));
-vi.mock("@/lib/host-error-toast", () => ({ toastFromHostError: vi.fn() }));
+vi.mock("@/lib/host-error-toast", () => ({
+  toastFromHostError: world.hostErrorToast,
+}));
 vi.mock("sonner", () => ({ toast: { error: world.toastError } }));
 
 import { useSimulatorInstanceOpen } from "@/hooks/simulator/use-simulator-instance-open";
@@ -233,6 +237,7 @@ const configurations: unknown[] = [];
 const instancesFail = { on: false };
 /** Whether it never answers at all, which is its own first frame. */
 const instancesOwed = { on: false };
+const openRefused = { on: false };
 /** Whether the picker reached the host at all: the read that handshakes it. */
 const reads = { list: 0 };
 
@@ -400,6 +405,7 @@ describe("SimulatorCreatePicker", () => {
     configurations.length = 0;
     instancesFail.on = false;
     instancesOwed.on = false;
+    openRefused.on = false;
     reads.list = 0;
     resetBootState();
     pack.state = READY_PACK;
@@ -416,6 +422,7 @@ describe("SimulatorCreatePicker", () => {
     world.negotiated = { major: 1, minor: 1 };
     world.openTile.mockReset();
     world.toastError.mockReset();
+    world.hostErrorToast.mockReset();
     const messenger = new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "request",
@@ -439,6 +446,7 @@ describe("SimulatorCreatePicker", () => {
         },
         "simulator.open": (params) => {
           opens.push(params);
+          if (openRefused.on) throw new Error("simulator open refused");
           // The host boots the device the open names, so both reads move.
           booted.add(params.simulatorId);
           return answer();
@@ -520,6 +528,46 @@ describe("SimulatorCreatePicker", () => {
       expect(typeof requestId).toBe("string");
     }
     expect(new Set(requestIds).size).toBe(3);
+  });
+
+  it("closes the drawer only after the picked simulator is placed", async () => {
+    const user = userEvent.setup();
+    const closeDrawer = vi.fn();
+    render(
+      <TaskPanelDrawerContext value={closeDrawer}>
+        {wrap(
+          <SimulatorCreatePicker
+            epicId={EPIC}
+            tabId="tab-1"
+            onOpened={null}
+            testId="add"
+          />,
+        )}
+      </TaskPanelDrawerContext>,
+    );
+    await user.click(screen.getByTestId("add"));
+    await screen.findByTestId("simulator-create-picker");
+    await user.click(
+      within(
+        await screen.findByTestId("simulator-picker-running-udid-1"),
+      ).getByRole("button", { name: "Watch" }),
+    );
+    await waitFor(() => expect(world.openTile).toHaveBeenCalledTimes(1));
+    expect(closeDrawer).toHaveBeenCalledTimes(1);
+    closeDrawer.mockClear();
+    world.openTile.mockClear();
+    openRefused.on = true;
+    await user.click(screen.getByTestId("add"));
+    await screen.findByTestId("simulator-create-picker");
+    await user.click(
+      within(
+        await screen.findByTestId("simulator-picker-cold-udid-cold"),
+      ).getByRole("button", { name: "Boot" }),
+    );
+    await waitFor(() => expect(world.hostErrorToast).toHaveBeenCalledTimes(1));
+    expect(opens).toHaveLength(2);
+    expect(closeDrawer).not.toHaveBeenCalled();
+    expect(world.openTile).not.toHaveBeenCalled();
   });
 
   it("keeps device search and the outer picker open while choosing a machine through Browse", async () => {
@@ -950,6 +998,7 @@ describe("useSimulatorInstanceOpen toward a 1.0 host", () => {
     shutdowns.length = 0;
     instancesFail.on = false;
     instancesOwed.on = false;
+    openRefused.on = false;
     reads.list = 0;
     resetBootState();
     pack.state = READY_PACK;

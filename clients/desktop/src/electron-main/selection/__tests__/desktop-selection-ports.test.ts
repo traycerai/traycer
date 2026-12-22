@@ -4666,6 +4666,66 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     identity.dispose();
   });
 
+  it("reports a changed personal key on the joined sign-in read without publishing it to the fleet", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const registry = recordingRegistryFetch();
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host: new FakeHostLifecycle(),
+      listRegisteredHosts: registry.fetch,
+    });
+    installHostKeyPinStore({
+      store: {
+        read: async () => staticKeyHex("original"),
+        pin: async (_hostId, key) => key,
+        readPq: async () => null,
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+      const session = authSession.get();
+      if (!session.verified) throw new Error("expected verified");
+      await registry.started(0);
+      const joined = fleet.joinPendingVerificationRead(session);
+      const remote = {
+        ...buildHostListItem("replaced"),
+        publicKey: staticKeyHex("new"),
+        owner: { kind: "user" as const, id: "user-a" },
+      };
+      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [remote] } });
+      await expect(joined).resolves.toEqual({
+        kind: "result",
+        result: {
+          kind: "ok",
+          response: {
+            hosts: [],
+            blockedHosts: [
+              {
+                hostId: "replaced",
+                displayName: null,
+                staging: false,
+                canVerify: true,
+              },
+            ],
+          },
+        },
+        adoptedInFleetRevision: 1,
+      });
+      expect(published.at(-1)?.response).toEqual({ hosts: [] });
+    } finally {
+      fleet.dispose();
+      identity.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
   it("lets one post-verification claim adopt a just-completed verification read within the claim window, then requires a fresh fetch", async () => {
     const authSession = new DesktopAuthSession();
     authSession.set(signedInSnapshot("user-a", "token-1"));

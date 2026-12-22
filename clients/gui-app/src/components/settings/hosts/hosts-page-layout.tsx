@@ -16,6 +16,7 @@ export function HostsPageLayout(props: {
   readonly unresolved: boolean;
   readonly title: string;
   readonly description: ReactNode;
+  readonly notices?: ReactNode;
   readonly headerAction: ReactNode | undefined;
   readonly mobileListNotice: ReactNode;
   readonly listPane: ReactNode;
@@ -28,6 +29,7 @@ export function HostsPageLayout(props: {
       <SettingsPanelShell
         title={props.title}
         description={props.description}
+        scopeControl={props.notices}
         headerAction={props.headerAction}
         fillHeight={pinned}
         // An environment's page shows one pane until it lists a second host,
@@ -48,6 +50,7 @@ export function HostsPageLayout(props: {
       <SettingsPanelShell
         title={props.title}
         description={props.description}
+        scopeControl={props.notices}
         headerAction={props.headerAction}
         fillHeight={false}
         bodyClassName={
@@ -86,6 +89,7 @@ export function HostsPageLayout(props: {
     <SettingsPanelShell
       title={props.title}
       description={props.description}
+      scopeControl={props.notices}
       headerAction={props.headerAction}
       fillHeight
       wide

@@ -72,7 +72,14 @@ function renderSavedPersonalMac(
 }
 
 describe("Settings after the window's computer moved out of a team", () => {
-  it("previews a reachable Local computer without leaving Personal until Open", async () => {
+  function refuseInitialStatusReads(): void {
+    // Bound the outage so repeatedly mounting a live preview fails the Retry
+    // assertion instead of exhausting the worker.
+    let failures = 0;
+    machine.failStatus = () => ++failures <= 2;
+  }
+
+  async function renderPersonalWithLocalMac(): Promise<void> {
     machine.place = { kind: "local" };
     const { tree } = mountShell(undefined);
     members.set(TEAM_ID, []);
@@ -99,10 +106,45 @@ describe("Settings after the window's computer moved out of a team", () => {
       }),
     );
     render(tree());
-    const search = await findSettingsElement("hosts-search-input");
     await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`);
+  }
+
+  async function searchForLocalMac(): Promise<number> {
+    await renderPersonalWithLocalMac();
+    const search = await findSettingsElement("hosts-search-input");
     const acts = useSettingsEnvironmentPickStore.getState().acts;
     fireEvent.change(search, { target: { value: MAC_NAME } });
+    return acts;
+  }
+
+  it("keeps an explicit open pending when the requested computer only has an account row", async () => {
+    refuseInitialStatusReads();
+    await renderPersonalWithLocalMac();
+    await findSettingsElement(`hosts-list-row-${OTHER_HOST_ID}`);
+    act(() => {
+      useSettingsHostScopeStore.getState().requestHost(WINDOW_HOST_ID);
+    });
+    await findSettingsElement("host-overview-offline-retry");
+    expect(shownHostName()).toBe(MAC_NAME);
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+      WINDOW_HOST_ID,
+    );
+  });
+
+  it("keeps a failed Local preview offline until Retry without replacing the saved Personal computer", async () => {
+    refuseInitialStatusReads();
+    await searchForLocalMac();
+    const retry = await findSettingsElement("host-overview-offline-retry");
+    expect(shownHostName()).toBe(MAC_NAME);
+    expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
+    machine.failStatus = () => false;
+    fireEvent.click(retry);
+    await findSettingsElement("host-identity-open-local-settings");
+    expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
+  });
+
+  it("previews a reachable Local computer without leaving Personal until Open", async () => {
+    const acts = await searchForLocalMac();
     await showsMac("Still local preview");
     const open = await findSettingsElement("host-identity-open-local-settings");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
@@ -574,18 +616,20 @@ describe("Settings after the window's computer moved out of a team", () => {
 
   it("keeps the saved Personal Mac and offers Retry when its first status read fails, then restores it", async () => {
     machine.place = { kind: "personal" };
-    let refusing = true;
-    machine.failStatus = () => refusing;
+    refuseInitialStatusReads();
     const frames = watchPage();
     renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID], false);
     const retry = await findSettingsElement("host-overview-offline-retry");
+    expect(
+      screen.getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`).textContent,
+    ).toContain("Can't reach");
     expect(shownHostName()).toBe(MAC_NAME);
     expect(
       useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
     ).toBe(WINDOW_HOST_ID);
     expect(savedHost()).toMatchObject({ hostId: WINDOW_HOST_ID });
     expectNoDeadEnd();
-    refusing = false;
+    machine.failStatus = () => false;
     fireEvent.click(retry);
     await waitFor(() =>
       expect(screen.queryByTestId("host-overview-offline-retry")).toBeNull(),
