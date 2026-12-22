@@ -6892,8 +6892,15 @@ set-state-in-effect` forbids the effect form, and an effect would also
   `openMoveDialog`. The Move button is hidden on a local host while
   `useLocalUpgradeCardShown` is true. An offline computer that is not a
   sandbox shows **Move when online** (disabled), except a team computer,
-  which still offers **Move to…**. A sandbox draws the row with no Move
-  button. Remote access is the sentence under that row ("Reach {host} from
+  which still offers **Move to…**. On an awake personal sandbox, the verified
+  owner sees Personal with **Stop** (opening the Stop & Keep review), Local
+  with **Move to Personal…** (opening the Personal move sheet), or live setup
+  and move progress with inline **Retry** and **View progress** recovery; the
+  general destination picker and team transfers stay unavailable on sandboxes.
+  While stopped onto Local (`hosts.environment_id` null), the owner's sandbox
+  stays in Personal's Hosts scope and Sandboxes list with Personal override
+  links withheld until it rejoins Personal. Remote access is the sentence under
+  that row ("Reach {host} from
   your other devices", or the team members sentence), not a switch. There is
   no Name row; the host header keeps the name.
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate

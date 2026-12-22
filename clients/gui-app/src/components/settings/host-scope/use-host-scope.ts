@@ -45,6 +45,7 @@ import {
 } from "@/stores/settings/settings-environment-pick-store";
 import { useHostReadRefusal } from "@/components/settings/host-scope/use-host-read-refusal";
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
+import { isOwnerPersonalSandbox } from "@/components/settings/host-scope/host-choice-consequence";
 import { hostRowHealth } from "@/components/settings/host-scope/host-health";
 import {
   findHostOption,
@@ -53,6 +54,7 @@ import {
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useServedByCloud } from "@/lib/host/serving-decision";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 export interface HostScope {
   /** The surface's options, with the global host facts preserved. */
@@ -178,6 +180,7 @@ export function useHostScope(): SettingsHostScope {
     subscribeViewerGeneration,
     currentViewerGeneration,
   );
+  const viewerId = useAuthStore(signedInUserId);
   const entry = useSettingsHostEntry();
   const configuration = configurationOf(pick);
   const membership = useHostsRunningConfiguration(
@@ -193,8 +196,12 @@ export function useHostScope(): SettingsHostScope {
         ? [pick.hostId]
         : membership.hosts.map((host) => host.hostId),
     );
-    return options.hosts.filter((host) => memberIds.has(host.hostId));
-  }, [ready, pick, membership.hosts, options.hosts]);
+    return options.hosts.filter(
+      (host) =>
+        memberIds.has(host.hostId) ||
+        (pick.kind === "personal" && isOwnerPersonalSandbox(host, viewerId)),
+    );
+  }, [ready, pick, membership.hosts, options.hosts, viewerId]);
   const waitingPersonalHost = unreadSavedPersonalHostId(
     pick,
     selection,
@@ -289,13 +296,19 @@ export function useHostScope(): SettingsHostScope {
         selection?.hostId
     )
       return null;
+    const current = liveHost(hostId);
+    if (current === null) return null;
+    const ownerPersonalSandbox =
+      pick.kind === "personal" &&
+      isOwnerPersonalSandbox(current, signedInUserId(useAuthStore.getState()));
     if (
       hostId !== fromRow?.hostId &&
       configuration !== null &&
+      !ownerPersonalSandbox &&
       !membership.isMemberAtDispatch(hostId)
     )
       return null;
-    return liveHost(hostId);
+    return current;
   };
   const setScopedHostId = (hostId: string | null): boolean | void => {
     if (hostId === null) {

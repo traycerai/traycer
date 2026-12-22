@@ -14,6 +14,7 @@ import { useHostsRunningConfigurationRead } from "@/components/settings/environm
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import { isEnvironmentComputer } from "@/components/settings/environment/environment-picker-model";
+import { isOwnerPersonalSandbox } from "@/components/settings/host-scope/host-choice-consequence";
 import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
@@ -26,6 +27,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -53,6 +55,7 @@ export function useSettingsHostEntry(): {
   const targetAct = useSettingsHostScopeStore((s) => s.pendingAct);
   const statusAbsent = useTargetStatusAbsent(targetHostId);
   const options = useHostOptions();
+  const viewerId = useAuthStore(signedInUserId);
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const status = useEnvironmentStatusModel(scope);
   const local = status.picker.localRows.find(
@@ -122,6 +125,11 @@ export function useSettingsHostEntry(): {
     candidate,
     bindingResolved: binding !== undefined,
     membership,
+    ownerPersonalSandbox: ownerPersonalSandboxEntry(
+      target,
+      candidate,
+      viewerId,
+    ),
   });
   // Host status, binding and membership arrive independently. The target
   // stays pending until they identify its environment or prove it cannot be
@@ -279,6 +287,21 @@ function settingsHostEntryUnread(
   );
 }
 
+function ownerPersonalSandboxEntry(
+  target: HostScopeOption | undefined,
+  candidate: EnvironmentPick,
+  viewerId: string | null,
+): { readonly hostId: string; readonly name: string } | null {
+  if (
+    target === undefined ||
+    candidate.kind !== "personal" ||
+    !isOwnerPersonalSandbox(target, viewerId)
+  ) {
+    return null;
+  }
+  return { hostId: target.hostId, name: target.name };
+}
+
 function resolveSettingsHostEntry(input: {
   readonly targetHostId: string | null;
   readonly targetMissing: boolean;
@@ -287,6 +310,10 @@ function resolveSettingsHostEntry(input: {
   readonly candidate: EnvironmentPick;
   readonly bindingResolved: boolean;
   readonly membership: HostsRunningConfiguration;
+  readonly ownerPersonalSandbox: {
+    readonly hostId: string;
+    readonly name: string;
+  } | null;
 }):
   | {
       readonly kind: "complete";
@@ -312,10 +339,10 @@ function resolveSettingsHostEntry(input: {
     };
   }
   if (!input.bindingResolved || input.membership.state !== "ready") return null;
-  const member = input.membership.hosts.find(
-    (host) => host.hostId === input.targetHostId,
-  );
-  return member === undefined
+  const member =
+    input.membership.hosts.find((host) => host.hostId === input.targetHostId) ??
+    input.ownerPersonalSandbox;
+  return member === null
     ? { kind: "abandon", hostId: input.targetHostId }
     : {
         kind: "complete",

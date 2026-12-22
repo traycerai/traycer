@@ -1,5 +1,49 @@
-import type { ComponentProps, ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
+import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
+import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
+import {
+  SETUP_STEPS,
+  setupView,
+  type SetupView,
+} from "@/components/settings/host-scope/host-access-model";
+import { hostChoiceOwner } from "@/components/settings/host-scope/host-choice-consequence";
+import {
+  MoveProgressLine,
+  MoveRetryButton,
+  type MoveProgress,
+} from "@/components/settings/move/move-progress-line";
+import { statusPlanesSupported } from "@/components/settings/move/status-planes-supported";
+import { planesOfferStopSharing } from "@/components/settings/move/status-planes";
+import { STOP_SHARING_CONFIRM } from "@/components/settings/move/stop-sharing-copy";
+import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
+import { moveItemCounts } from "@/components/settings/panels/host-overview-settings-card-model";
+import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import {
+  moveAttemptUnderWay,
+  moveAwaitsConsent,
+  moveHasStopped,
+  moveIsPastTheAccept,
+  moveStoppedReason,
+} from "@/lib/environment/move-in-progress";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
+import {
+  useMoveSheetStore,
+  type MoveSheetTarget,
+} from "@/stores/settings/move-sheet-store";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   Cloud,
@@ -270,6 +314,15 @@ function HostOverviewCoreCard(props: {
             hostId={props.hostId}
             hostName={props.hostName}
             isSandbox={props.sandbox !== null}
+            sandboxScope={
+              props.sandbox !== null &&
+              props.usable &&
+              !props.shownFromRow &&
+              !props.isTeamEnvironment &&
+              props.canEdit
+                ? props.scope
+                : null
+            }
             isLocalSettingsHost={props.isLocalSettingsHost}
             isTeamEnvironment={props.isTeamEnvironment}
             environmentName={props.environmentName}
@@ -455,7 +508,507 @@ function renderEnvironmentIcon(
   );
 }
 
+function activePersonalSandbox(
+  sandbox: HostScopeSandbox,
+  hostId: string,
+): boolean {
+  if (
+    sandbox.ownerKind !== "user" ||
+    sandbox.teamOwned ||
+    sandbox.state !== "awake" ||
+    sandbox.frozen ||
+    sandbox.cachedListOnly ||
+    sandbox.lifecycleFromRegistry
+  )
+    return false;
+  const { summary } = sandbox;
+  return (
+    summary?.hostId === hostId &&
+    summary.kind === "agent" &&
+    !summary.burst &&
+    !summary.setupBuild &&
+    summary.createdBy === null &&
+    summary.wakePayer === null
+  );
+}
+
+function canManageSandbox(
+  scope: HostScope,
+  hostId: string,
+  viewer: string | null,
+): boolean {
+  const host = scope.host;
+  if (
+    host === null ||
+    host.hostId !== hostId ||
+    scope.hostId !== hostId ||
+    host.sandbox === null
+  )
+    return false;
+  const owner = hostChoiceOwner(host);
+  return (
+    viewer !== null &&
+    owner.kind === "user" &&
+    owner.id === viewer &&
+    activePersonalSandbox(host.sandbox, hostId)
+  );
+}
+
+interface SandboxMoveCapabilities {
+  readonly statusSupported: boolean;
+  readonly canRejoinMethods: boolean;
+  readonly canStopMethods: boolean;
+}
+
+// The general Move executor refuses sandboxes. Only the reviewed Stop and
+// the fixed Personal plan/stage/start path are supported for their owner.
+function useSandboxMoveCapabilities(
+  client: NonNullable<HostScope["client"]>,
+  hostId: string,
+): SandboxMoveCapabilities {
+  const version = useHostNegotiatedMethodVersion(client, "environment.status");
+  const plan = useHostSupportsMethod(hostId, "environment.move.plan");
+  const stage = useHostSupportsMethod(hostId, "environment.move.stage");
+  const start = useHostSupportsMethod(hostId, "environment.move.start");
+  const preview = useHostSupportsMethod(hostId, "environment.move.stopPreview");
+  const stop = useHostSupportsMethod(hostId, "environment.move.stop");
+  const statusSupported = statusPlanesSupported(version);
+  const canRejoinMethods = statusSupported && plan && stage && start;
+  return {
+    statusSupported,
+    canRejoinMethods,
+    canStopMethods: canRejoinMethods && preview && stop,
+  };
+}
+
+type SandboxEnvironmentReading =
+  | { readonly kind: "fallback"; readonly keepRejoinSheet: boolean }
+  | { readonly kind: "stop"; readonly keepRejoinSheet: false }
+  | {
+      readonly kind: "personal";
+      readonly canReopenProgress: boolean;
+      readonly keepRejoinSheet: boolean;
+    }
+  | {
+      readonly kind: "local";
+      readonly canRejoin: boolean;
+      readonly canReopenProgress: boolean;
+      readonly keepRejoinSheet: boolean;
+    }
+  | {
+      readonly kind: "progress";
+      readonly status: EnvironmentStatusResponseV14;
+      readonly progress: MoveProgress;
+      readonly isLocal: boolean;
+      readonly keepRejoinSheet: true;
+    }
+  | {
+      readonly kind: "setup";
+      readonly status: EnvironmentStatusResponseV14;
+      readonly setup: SetupView;
+      readonly isLocal: boolean;
+      readonly canReopenProgress: boolean;
+      readonly keepRejoinSheet: true;
+    };
+
+function progressReadingFromStatus(
+  status: EnvironmentStatusResponseV14,
+  isLocal: boolean,
+): SandboxEnvironmentReading {
+  const { applied, total } = moveItemCounts(status);
+  const progress: MoveProgress = moveHasStopped(status)
+    ? {
+        kind: "move_stopped",
+        reason:
+          moveStoppedReason(status.setup?.state ?? "") ?? "it couldn't finish",
+        left: total - applied,
+      }
+    : { kind: "moving", applied, total };
+  return {
+    kind: "progress",
+    status,
+    progress,
+    isLocal,
+    keepRejoinSheet: true,
+  };
+}
+
+function localOrPersonalReadingFromStatus(
+  status: EnvironmentStatusResponseV14,
+  capabilities: SandboxMoveCapabilities,
+  isLocalCohort: boolean,
+): SandboxEnvironmentReading {
+  const underWay = moveAttemptUnderWay(status);
+  const personalAttemptUnderWay =
+    underWay && status.move?.target?.kind === "personal";
+  if (isLocalCohort || status.principal === null) {
+    const canRejoin =
+      capabilities.canRejoinMethods &&
+      !underWay &&
+      (isLocalCohort || moveAwaitsConsent(status));
+    return {
+      kind: "local",
+      canRejoin,
+      canReopenProgress: personalAttemptUnderWay,
+      keepRejoinSheet: canRejoin || underWay,
+    };
+  }
+  if (
+    capabilities.canStopMethods &&
+    !underWay &&
+    planesOfferStopSharing(status.planes)
+  ) {
+    return { kind: "stop", keepRejoinSheet: false };
+  }
+  return {
+    kind: "personal",
+    canReopenProgress: personalAttemptUnderWay,
+    keepRejoinSheet: personalAttemptUnderWay,
+  };
+}
+
+function sandboxEnvironmentReadingFromStatus(
+  status: EnvironmentStatusResponseV14,
+  capabilities: SandboxMoveCapabilities,
+): SandboxEnvironmentReading {
+  if (status.principal?.kind === "team") {
+    return { kind: "fallback", keepRejoinSheet: false };
+  }
+  const isLocalCohort = localRowCohort(status).kind === "local";
+  const isLocal = isLocalCohort || status.principal === null;
+  if (moveIsPastTheAccept(status)) {
+    return progressReadingFromStatus(status, isLocal);
+  }
+  const setup = setupView(status.setup);
+  if (setup !== null) {
+    const canReopenProgress =
+      moveAttemptUnderWay(status) && status.move?.target?.kind === "personal";
+    return {
+      kind: "setup",
+      status,
+      setup,
+      isLocal,
+      canReopenProgress,
+      keepRejoinSheet: true,
+    };
+  }
+  return localOrPersonalReadingFromStatus(status, capabilities, isLocalCohort);
+}
+
+function useSandboxEnvironmentReading(
+  client: NonNullable<HostScope["client"]>,
+  hostId: string,
+): SandboxEnvironmentReading {
+  const capabilities = useSandboxMoveCapabilities(client, hostId);
+  const read = useEnvironmentStatusRead(
+    client,
+    hostId,
+    capabilities.statusSupported,
+  );
+  if (!capabilities.statusSupported || !read.supported) {
+    return { kind: "fallback", keepRejoinSheet: false };
+  }
+  if (read.isError || read.data === null) {
+    return { kind: "fallback", keepRejoinSheet: true };
+  }
+  return sandboxEnvironmentReadingFromStatus(read.data, capabilities);
+}
+
+function closeOwnedMoveSheet(openedTargetRef: {
+  current: MoveSheetTarget | null;
+}): void {
+  const opened = openedTargetRef.current;
+  if (opened === null) return;
+  openedTargetRef.current = null;
+  const sheet = useMoveSheetStore.getState();
+  if (sheet.target === opened) sheet.closeSheet();
+}
+
+function PersonalSandboxStopRow(props: {
+  readonly client: NonNullable<HostScope["client"]>;
+  readonly hostId: string;
+  readonly hostName: string;
+}): ReactNode {
+  const { client, hostId, hostName } = props;
+  const [open, setOpen] = useState(false);
+  const canEditNow = useCanEditConfigurationNow();
+  return (
+    <>
+      <EnvironmentSourceRow
+        local={false}
+        team={false}
+        text="Personal"
+        control={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="overview-stop-sharing"
+            onClick={() => {
+              if (canEditNow()) setOpen(true);
+            }}
+          >
+            {STOP_SHARING_CONFIRM}
+          </Button>
+        }
+      />
+      <StopSharingSession
+        client={client}
+        hostId={hostId}
+        hostName={hostName}
+        open={open}
+        onOpenChange={setOpen}
+      />
+    </>
+  );
+}
+
+function ReopenProgressButton(props: {
+  readonly shown: boolean;
+  readonly onReopen: () => void;
+}): ReactNode {
+  if (!props.shown) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      data-testid="host-environment-move-progress"
+      onClick={props.onReopen}
+    >
+      View progress
+    </Button>
+  );
+}
+
+function PersonalSandboxProgressRow(props: {
+  readonly client: NonNullable<HostScope["client"]>;
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly status: EnvironmentStatusResponseV14;
+  readonly progress: MoveProgress;
+  readonly isLocal: boolean;
+  readonly showReopen: boolean;
+  readonly onReopenProgress: () => void;
+}): ReactNode {
+  const statusForLine =
+    props.progress.kind === "moving" && props.status.moveDestination === null
+      ? { ...props.status, moveDestination: { kind: "personal" as const } }
+      : props.status;
+  return (
+    <div className="shrink-0" data-testid="host-settings-source">
+      <SettingsRow
+        row={HOST_OVERVIEW.definitions.settingsRow}
+        status={
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {renderEnvironmentIcon(props.isLocal, false)}
+            <MoveProgressLine
+              client={props.client}
+              hostId={props.hostId}
+              hostName={props.hostName}
+              status={statusForLine}
+              progress={props.progress}
+            />
+            {props.progress.kind === "move_stopped" ? (
+              <OverviewCardDetailsLine
+                client={props.client}
+                hostId={props.hostId}
+                hostName={props.hostName}
+                status={props.status}
+              />
+            ) : null}
+          </div>
+        }
+        control={
+          <ReopenProgressButton
+            shown={props.showReopen}
+            onReopen={props.onReopenProgress}
+          />
+        }
+      />
+    </div>
+  );
+}
+
+function PersonalSandboxSetupRow(props: {
+  readonly client: NonNullable<HostScope["client"]>;
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly status: EnvironmentStatusResponseV14;
+  readonly setup: SetupView;
+  readonly isLocal: boolean;
+  readonly showReopen: boolean;
+  readonly onReopenProgress: () => void;
+}): ReactNode {
+  const runningLabel =
+    SETUP_STEPS[props.setup.stepIndex]?.label ?? "Setting up this host";
+  return (
+    <div className="shrink-0" data-testid="host-settings-source">
+      <SettingsRow
+        row={HOST_OVERVIEW.definitions.settingsRow}
+        status={
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {renderEnvironmentIcon(props.isLocal, false)}
+            {props.setup.kind === "stopped" ? (
+              <>
+                <span
+                  className="text-warning-foreground"
+                  data-testid="host-settings-card-setup-stopped"
+                >
+                  {props.setup.text}
+                </span>
+                <MoveRetryButton
+                  client={props.client}
+                  hostId={props.hostId}
+                  variant="ghost"
+                />
+              </>
+            ) : (
+              <span data-testid="host-settings-card-setup-running">
+                {runningLabel}
+              </span>
+            )}
+            <OverviewCardDetailsLine
+              client={props.client}
+              hostId={props.hostId}
+              hostName={props.hostName}
+              status={props.status}
+            />
+          </div>
+        }
+        control={
+          <ReopenProgressButton
+            shown={props.showReopen}
+            onReopen={props.onReopenProgress}
+          />
+        }
+      />
+    </div>
+  );
+}
+
+function PersonalSandboxEnvironment(props: {
+  readonly client: NonNullable<HostScope["client"]>;
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly fallback: ReactNode;
+}): ReactNode {
+  const { client, hostId, hostName } = props;
+  const queryClient = useQueryClient();
+  const canEditNow = useCanEditConfigurationNow();
+  const reading = useSandboxEnvironmentReading(client, hostId);
+  const progressOpen = useMoveProgressDialogStore(
+    (state) => state.target?.hostId === hostId,
+  );
+  const openedTargetRef = useRef<MoveSheetTarget | null>(null);
+  // The Personal sheet lives above Settings. Retire just this opening if the
+  // owner, selection, permission or rejoin eligibility ends while reviewing it.
+  useLayoutEffect(() => {
+    if (!reading.keepRejoinSheet) closeOwnedMoveSheet(openedTargetRef);
+  }, [reading.keepRejoinSheet]);
+  useLayoutEffect(
+    () => () => {
+      closeOwnedMoveSheet(openedTargetRef);
+    },
+    [],
+  );
+  const reopenProgress = (): void => {
+    if (!canEditNow()) return;
+    useMoveProgressDialogStore.getState().openDialog({ hostId, hostName });
+    queueMicrotask(() => {
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(hostId, "environment.status"),
+      });
+    });
+  };
+  switch (reading.kind) {
+    case "fallback":
+      return props.fallback;
+    case "stop":
+      return (
+        <PersonalSandboxStopRow
+          client={client}
+          hostId={hostId}
+          hostName={hostName}
+        />
+      );
+    case "personal": {
+      const canReopen = reading.canReopenProgress && !progressOpen;
+      return (
+        <EnvironmentSourceRow
+          local={false}
+          team={false}
+          text="Personal"
+          control={
+            <ReopenProgressButton shown={canReopen} onReopen={reopenProgress} />
+          }
+        />
+      );
+    }
+    case "progress":
+      return (
+        <PersonalSandboxProgressRow
+          client={client}
+          hostId={hostId}
+          hostName={hostName}
+          status={reading.status}
+          progress={reading.progress}
+          isLocal={reading.isLocal}
+          showReopen={!progressOpen}
+          onReopenProgress={reopenProgress}
+        />
+      );
+    case "setup": {
+      const showReopen = reading.canReopenProgress && !progressOpen;
+      return (
+        <PersonalSandboxSetupRow
+          client={client}
+          hostId={hostId}
+          hostName={hostName}
+          status={reading.status}
+          setup={reading.setup}
+          isLocal={reading.isLocal}
+          showReopen={showReopen}
+          onReopenProgress={reopenProgress}
+        />
+      );
+    }
+    case "local": {
+      let control: ReactNode = null;
+      if (reading.canRejoin) {
+        control = (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="host-environment-move-personal"
+            onClick={() => {
+              if (!canEditNow()) return;
+              const target: MoveSheetTarget = { hostId, hostName };
+              openedTargetRef.current = target;
+              useMoveSheetStore.getState().openSheet(target);
+            }}
+          >
+            Move to Personal…
+          </Button>
+        );
+      } else if (reading.canReopenProgress && !progressOpen) {
+        control = <ReopenProgressButton shown onReopen={reopenProgress} />;
+      }
+      return (
+        <EnvironmentSourceRow
+          local
+          team={false}
+          text={`Local · settings stay on ${hostName}`}
+          control={control}
+        />
+      );
+    }
+  }
+}
+
 function HostEnvironmentOfflineOrSandboxRow(props: {
+  readonly sandboxScope: HostScope | null;
   readonly hostId: string;
   readonly hostName: string;
   readonly isSandbox: boolean;
@@ -465,10 +1018,7 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
   readonly canEdit: boolean;
 }): ReactNode {
   const upgradeCardShown = useLocalUpgradeCardShown(props.hostId);
-  const icon = renderEnvironmentIcon(
-    props.isLocalSettingsHost,
-    props.isTeamEnvironment,
-  );
+  const viewer = useAuthStore(signedInUserId);
   const statusText = props.isLocalSettingsHost
     ? `Local · settings stay on ${props.hostName}`
     : props.environmentName;
@@ -524,17 +1074,49 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
     }
   }
 
+  const row = (
+    <EnvironmentSourceRow
+      local={props.isLocalSettingsHost}
+      team={props.isTeamEnvironment}
+      text={statusText}
+      control={control}
+    />
+  );
+  const scope = props.sandboxScope;
+  if (
+    scope === null ||
+    scope.client === null ||
+    !canManageSandbox(scope, props.hostId, viewer)
+  )
+    return row;
+  return (
+    <PersonalSandboxEnvironment
+      key={props.hostId}
+      client={scope.client}
+      hostId={props.hostId}
+      hostName={props.hostName}
+      fallback={row}
+    />
+  );
+}
+
+function EnvironmentSourceRow(props: {
+  readonly local: boolean;
+  readonly team: boolean;
+  readonly text: string;
+  readonly control: ReactNode;
+}): ReactNode {
   return (
     <div className="shrink-0" data-testid="host-settings-source">
       <SettingsRow
         row={HOST_OVERVIEW.definitions.settingsRow}
         status={
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            {icon}
-            <span>{statusText}</span>
+            {renderEnvironmentIcon(props.local, props.team)}
+            <span>{props.text}</span>
           </div>
         }
-        control={control}
+        control={props.control}
       />
     </div>
   );

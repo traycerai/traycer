@@ -21,7 +21,9 @@ import { useConfigurationName } from "@/components/settings/environment/team-pic
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { SandboxRemoveOfflineDialog } from "@/components/hosts/sandbox-confirm-dialogs";
+import { isOwnerPersonalSandbox } from "@/components/settings/host-scope/host-choice-consequence";
 import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
   useHostScope,
   useHostScopeFor,
@@ -65,6 +67,7 @@ import {
   resolveHostOverviewRow,
   summaryByHostIdFromAnswer,
   SUSPENDED_SANDBOXES_INITIAL_LIMIT,
+  type BuildHostsPageRowsInput,
   type HostListRowItem,
   type HostsListPresentation,
 } from "@/components/settings/hosts/hosts-page-model";
@@ -92,7 +95,7 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
   readNotedDetailHostId,
@@ -232,6 +235,7 @@ interface HostsPageInventoryData {
   readonly envName: string;
   readonly envHosts: readonly HostListRowItem[];
   readonly stillLocalHosts: readonly HostListRowItem[];
+  readonly ownerLocalSandboxIds: ReadonlySet<string>;
   readonly latestVersion: string | null;
   readonly knownHostIds: readonly string[];
   readonly knownNames: ReadonlyMap<string, string>;
@@ -285,9 +289,94 @@ function shouldShowHostsListPane(
   );
 }
 
+const EMPTY_HOST_ID_SET: ReadonlySet<string> = new Set();
+
+function resolvePersonalSandboxInventory(input: {
+  readonly isPersonalPick: boolean;
+  readonly membershipReady: boolean;
+  readonly membershipHosts: BuildHostsPageRowsInput["fallbackMembers"];
+  readonly envRecords: BuildHostsPageRowsInput["envRecords"];
+  readonly scopeHosts: readonly HostScopeOption[];
+  readonly viewerId: string | null;
+  readonly summaryByHostId: ReadonlyMap<
+    string,
+    readonly HostOverrideSummaryEntry[]
+  > | null;
+}): {
+  readonly fallbackMembers: BuildHostsPageRowsInput["fallbackMembers"];
+  readonly ownerLocalSandboxIds: ReadonlySet<string>;
+  readonly effectiveSummaryByHostId: ReadonlyMap<
+    string,
+    readonly HostOverrideSummaryEntry[]
+  > | null;
+} {
+  if (!input.isPersonalPick) {
+    return {
+      fallbackMembers: [],
+      ownerLocalSandboxIds: EMPTY_HOST_ID_SET,
+      effectiveSummaryByHostId: input.summaryByHostId,
+    };
+  }
+  if (!input.membershipReady) {
+    return {
+      fallbackMembers: input.membershipHosts,
+      ownerLocalSandboxIds: EMPTY_HOST_ID_SET,
+      effectiveSummaryByHostId: input.summaryByHostId,
+    };
+  }
+  const activeRecords = input.envRecords.filter(
+    (record) => record.hasLocalRow !== true,
+  );
+  const personalIds = new Set<string>([
+    ...input.membershipHosts.map((host) => host.hostId),
+    ...activeRecords.map((record) => record.hostId),
+  ]);
+  const ownerLocalSandboxes = input.scopeHosts.filter(
+    (host) =>
+      !personalIds.has(host.hostId) &&
+      isOwnerPersonalSandbox(host, input.viewerId),
+  );
+  if (ownerLocalSandboxes.length === 0) {
+    return {
+      fallbackMembers: input.membershipHosts,
+      ownerLocalSandboxIds: EMPTY_HOST_ID_SET,
+      effectiveSummaryByHostId: input.summaryByHostId,
+    };
+  }
+  const ownerLocalSandboxIds = new Set(
+    ownerLocalSandboxes.map((host) => host.hostId),
+  );
+  const baseMembers: BuildHostsPageRowsInput["fallbackMembers"] =
+    input.membershipHosts.length > 0
+      ? input.membershipHosts
+      : activeRecords.map((record) => ({
+          hostId: record.hostId,
+          name: record.hostLabel ?? record.hostId,
+          isThisComputer: false,
+          kind: record.kind === "sandbox" ? "sandbox" : "personal",
+        }));
+  const fallbackMembers: BuildHostsPageRowsInput["fallbackMembers"] = [
+    ...baseMembers,
+    ...ownerLocalSandboxes.map((host) => ({
+      hostId: host.hostId,
+      name: host.name,
+      isThisComputer: false,
+      kind: "sandbox" as const,
+    })),
+  ];
+  let effectiveSummaryByHostId = input.summaryByHostId;
+  if (input.summaryByHostId !== null) {
+    const filtered = new Map(input.summaryByHostId);
+    for (const hostId of ownerLocalSandboxIds) filtered.delete(hostId);
+    effectiveSummaryByHostId = filtered;
+  }
+  return { fallbackMembers, ownerLocalSandboxIds, effectiveSummaryByHostId };
+}
+
 function useHostsPageInventory(
   scope: SettingsHostScope,
 ): HostsPageInventoryData {
+  const viewerId = useAuthStore(signedInUserId);
   const pick = useEnvironmentPick();
   const configSource = useConfigurationSource();
   const configEnvId = useConfigurationEnvironmentId();
@@ -345,6 +434,28 @@ function useHostsPageInventory(
     () => (isPersonalPick ? pickerModel.picker.localRows : []),
     [isPersonalPick, pickerModel.picker.localRows],
   );
+  const { fallbackMembers, ownerLocalSandboxIds, effectiveSummaryByHostId } =
+    useMemo(
+      () =>
+        resolvePersonalSandboxInventory({
+          isPersonalPick,
+          membershipReady: membership.state === "ready",
+          membershipHosts: membership.hosts,
+          envRecords: listedHosts?.hosts ?? [],
+          scopeHosts: globalScope.hosts,
+          viewerId,
+          summaryByHostId,
+        }),
+      [
+        globalScope.hosts,
+        isPersonalPick,
+        listedHosts?.hosts,
+        membership.hosts,
+        membership.state,
+        summaryByHostId,
+        viewerId,
+      ],
+    );
 
   const { envHosts, stillLocalHosts, latestVersion } = useMemo(
     () =>
@@ -353,22 +464,21 @@ function useHostsPageInventory(
         : buildHostsPageRows({
             isTeamEnvironment: isTeamPick,
             envRecords: listedHosts?.hosts ?? [],
-            fallbackMembers: isPersonalPick ? membership.hosts : [],
+            fallbackMembers,
             stillLocalRows,
             scopeHosts: globalScope.hosts,
             listedSandboxes,
-            summaryByHostId,
+            summaryByHostId: effectiveSummaryByHostId,
           }),
     [
+      effectiveSummaryByHostId,
+      fallbackMembers,
       globalScope.hosts,
       listedHosts?.hosts,
       isLocalPick,
-      isPersonalPick,
       isTeamPick,
       listedSandboxes,
-      membership.hosts,
       stillLocalRows,
-      summaryByHostId,
     ],
   );
 
@@ -413,9 +523,10 @@ function useHostsPageInventory(
     envName,
     envHosts,
     stillLocalHosts,
+    ownerLocalSandboxIds,
     latestVersion,
     knownHostIds,
-    summaryByHostId,
+    summaryByHostId: effectiveSummaryByHostId,
     hostOsById,
   };
 }
@@ -1080,9 +1191,13 @@ function buildOverviewPageContext(input: {
 }): HostOverviewPageContextValue {
   const { inventory, selectedRow } = input;
   const isSelectedStillLocal = selectedRow?.isStillLocal === true;
+  const isSelectedLocalSandbox =
+    selectedRow !== null &&
+    inventory.ownerLocalSandboxIds.has(selectedRow.hostId);
   const isLocalSettingsHost =
     inventory.isLocalPick ||
     isSelectedStillLocal ||
+    isSelectedLocalSandbox ||
     (!inventory.isPersonalPick &&
       !inventory.isTeamPick &&
       inventory.resolvedEnvironmentId === null);
@@ -1551,6 +1666,28 @@ function HostsPageBody(props: {
     [inventory.latestVersion, presentation.isFiltered, updatableHosts],
   );
 
+  const runningEnvHosts = useMemo(
+    () =>
+      inventory.ownerLocalSandboxIds.size === 0
+        ? inventory.envHosts
+        : inventory.envHosts.filter(
+            (row) => !inventory.ownerLocalSandboxIds.has(row.hostId),
+          ),
+    [inventory.envHosts, inventory.ownerLocalSandboxIds],
+  );
+  const editableHostIds = useMemo(
+    () =>
+      inventory.canEdit
+        ? presentation.settableFilteredHostIds.filter(
+            (hostId) => !inventory.ownerLocalSandboxIds.has(hostId),
+          )
+        : [],
+    [
+      inventory.canEdit,
+      inventory.ownerLocalSandboxIds,
+      presentation.settableFilteredHostIds,
+    ],
+  );
   const title = inventory.isLocalPick ? "Host" : "Hosts";
   const subtitleText = resolveHostsSubtitleText({
     isLocalPick: inventory.isLocalPick,
@@ -1558,7 +1695,7 @@ function HostsPageBody(props: {
     isTeamPick: inventory.isTeamPick,
     totalRows,
     envName: inventory.envName,
-    envHosts: inventory.envHosts,
+    envHosts: runningEnvHosts,
     canEdit: inventory.canEdit,
     detailHostName: detailScope.host?.name ?? null,
   });
@@ -1594,9 +1731,7 @@ function HostsPageBody(props: {
       listNavigation={listNavigation}
       detailContainer={detailContainer}
       envItems={envItems}
-      editableHostIds={
-        inventory.canEdit ? presentation.settableFilteredHostIds : []
-      }
+      editableHostIds={editableHostIds}
       hostOsById={inventory.hostOsById}
       summaryByHostId={inventory.summaryByHostId}
       prepareArrival={prepareArrival}

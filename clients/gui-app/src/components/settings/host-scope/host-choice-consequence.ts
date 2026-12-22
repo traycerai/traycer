@@ -4,6 +4,7 @@ import type {
   HostScopeOption,
   HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
+import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import {
   awakeHourlyRate,
   formatSandboxCost,
@@ -174,4 +175,63 @@ export function hostChoiceWakeTermsKey(host: HostScopeOption): string | null {
     price?.offer?.startAwakeMc,
     price?.offer?.ceilingAwakeMc,
   ]);
+}
+
+function matchesPersonalAgentSandboxSummary(
+  summary: HostScopeSandbox["summary"],
+  hostId: string,
+): boolean {
+  if (summary === null) return true;
+  return (
+    summary.hostId === hostId &&
+    summary.kind === "agent" &&
+    !summary.burst &&
+    summary.setupBuild !== true &&
+    summary.createdBy === null &&
+    summary.wakePayer === null
+  );
+}
+
+function isActiveSandboxRecord(
+  host: HostScopeOption,
+  sandbox: HostScopeSandbox,
+): boolean {
+  if (
+    host.health.state === "removed" ||
+    sandbox.state === "destroyed" ||
+    sandbox.state === "destroying" ||
+    sandbox.cachedListOnly === true ||
+    host.item?.profile === "automation"
+  )
+    return false;
+  const answered = answeredDestroyState(host.hostId);
+  return (
+    answered === null ||
+    (sandbox.summary !== null && sandbox.summary.state !== answered)
+  );
+}
+
+/**
+ * Whether `host` is the signed-in person's own non-destroyed personal agent
+ * sandbox, including while `Stop` has set `hosts.environment_id` to `null`.
+ */
+export function isOwnerPersonalSandbox(
+  host: HostScopeOption,
+  viewerId: string | null,
+): boolean {
+  const { sandbox } = host;
+  if (
+    viewerId === null ||
+    sandbox === null ||
+    sandbox.ownerKind !== "user" ||
+    sandbox.teamOwned ||
+    !isActiveSandboxRecord(host, sandbox)
+  )
+    return false;
+  const owner = hostChoiceOwner(host);
+  return (
+    owner.kind === "user" &&
+    owner.id === viewerId &&
+    matchesPersonalAgentSandboxSummary(sandbox.summary, host.hostId)
+  );
 }
