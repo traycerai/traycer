@@ -99,6 +99,16 @@ describe("sharedInUseFromItems naming", () => {
     ]);
   });
 
+  it("counts a Claude Code env override once when both claude: and claude-code: forms are applied", () => {
+    const rows = sharedInUseFromItems([
+      item("env_override", "claude:ANTHROPIC_BASE_URL", "applied"),
+      item("env_override", "claude-code:ANTHROPIC_BASE_URL", "applied"),
+    ]);
+    expect(rows.map((row) => [row.label, row.names])).toEqual([
+      ["1 Claude Code env setting", ["ANTHROPIC_BASE_URL"]],
+    ]);
+  });
+
   it("keeps variables counted, with their names", () => {
     const [row] = sharedInUseFromItems([
       item("variable", "LOG_LEVEL", "applied"),

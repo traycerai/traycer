@@ -2236,6 +2236,15 @@ describe("one press creates then connects", () => {
         hostServers: [],
       }),
     );
+    harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers:
+          created && input.createStatus === 201
+            ? [oauthAuthnServer(declaration, "DISCONNECTED", false)]
+            : [],
+      }),
+    }));
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
       const serverId = servicesServerId(input.services);
       const show = created && serverId !== null;

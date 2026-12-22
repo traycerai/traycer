@@ -60,8 +60,10 @@ import {
 import {
   type ConnectorPress,
   type ReturnView,
+  connectorKey,
   dismissFailedReturn,
   returnView,
+  selectConnectorReturn,
   settingsCancellations,
   subscribeReturns,
   withdrawGithubRelink,
@@ -647,11 +649,17 @@ function ListedConnectorRow(props: {
   readonly difference: ConnectorDifference | undefined;
 }): ReactNode {
   const { model } = props;
-  const attempt = useConnectorReturn(
+  const byService = useConnectorReturn(
     props.environmentId,
     model.service?.catalogueId ?? null,
+    null,
+  );
+  const byServer = useConnectorReturn(
+    props.environmentId,
+    null,
     props.server.serverId,
   );
+  const attempt = selectConnectorReturn(byService, byServer);
   const row = listedConnectorPresentation(
     model,
     attempt,
@@ -838,6 +846,66 @@ function ConnectorWriteDialogs(props: {
   );
 }
 
+function isOAuthCatalogueServer(
+  server: ConfigurationConnectorServer,
+  entry: ConnectorCatalogueEntry | undefined,
+): entry is ConnectorCatalogueEntry {
+  return (
+    entry !== undefined &&
+    entry.id !== "github" &&
+    entry.id !== "square" &&
+    entry.signIn !== "none" &&
+    server.authType === "OAUTH" &&
+    !server.ownCredential
+  );
+}
+
+function foldedConnectorEntry(
+  server: ConfigurationConnectorServer,
+  allServers: readonly ConfigurationConnectorServer[],
+  serviceRows: RenderedConnectorRows["rows"],
+  environmentId: string | null,
+): ConnectorCatalogueEntry | null {
+  const entry = catalogueEntry(server.url);
+  if (
+    environmentId === null ||
+    server.oauthConnected ||
+    !isOAuthCatalogueServer(server, entry)
+  ) {
+    return null;
+  }
+  const service = serviceRows.find((row) => row.catalogueId === entry.id);
+  if (
+    service === undefined ||
+    service.tools?.status === "connected" ||
+    service.events?.status === "connected"
+  ) {
+    return null;
+  }
+  const namedServerId = service.tools === null ? null : service.tools.serverId;
+  if (namedServerId !== null) {
+    return namedServerId === server.serverId ? entry : null;
+  }
+  const sameKind = allServers.filter(
+    (candidate) =>
+      sameConnectorUrl(candidate.url, entry.url) &&
+      isOAuthCatalogueServer(candidate, entry),
+  );
+  return sameKind.length === 1 ? entry : null;
+}
+
+function dismissFailedEntryAttempt(
+  environmentId: string,
+  service: RenderedConnectorRows["rows"][number],
+  folded: ReadonlyMap<string, ConfigurationConnectorServer>,
+): void {
+  const entryId =
+    service.tools?.serverId ?? folded.get(service.catalogueId)?.serverId;
+  if (entryId === undefined) return;
+  const attempt = returnView(connectorKey(environmentId, null, entryId));
+  if (attempt !== null) dismissFailedReturn(attempt);
+}
+
 function filterEnvironmentConnectors(
   allServers: readonly ConfigurationConnectorServer[],
   serviceRows: RenderedConnectorRows["rows"],
@@ -847,7 +915,19 @@ function filterEnvironmentConnectors(
   const needle = search.trim().toLowerCase();
   const matches = (text: string): boolean =>
     text.toLowerCase().includes(needle);
-  const servers = allServers.filter(
+  const folded = new Map<string, ConfigurationConnectorServer>();
+  const unfolded: ConfigurationConnectorServer[] = [];
+  for (const server of allServers) {
+    const entry = foldedConnectorEntry(
+      server,
+      allServers,
+      serviceRows,
+      environmentId,
+    );
+    if (entry !== null) folded.set(entry.id, server);
+    else unfolded.push(server);
+  }
+  const servers = unfolded.filter(
     (server) =>
       matches(server.name) ||
       matches(
@@ -857,30 +937,31 @@ function filterEnvironmentConnectors(
       matches(connectorDisplayName(server)) ||
       (server.url !== null && matches(server.url)),
   );
-  const available = CONNECTOR_CATALOGUE.filter(
-    (entry) =>
-      matches(entry.name) ||
-      matches(entry.category) ||
-      matches(
-        serviceRows.find((row) => row.catalogueId === entry.id)?.events
-          ?.installs[0]?.vendorAccountLabel ?? "",
-      ),
-  ).filter((entry) => {
+  const available = CONNECTOR_CATALOGUE.filter((entry) => {
     const service = serviceRows.find((row) => row.catalogueId === entry.id);
     if (entry.id === "github") return false;
     if (environmentId !== null) {
       return (
         service !== undefined &&
-        !allServers.some(
-          (server) => server.serverId === service.tools?.serverId,
-        )
+        !unfolded.some((server) => server.serverId === service.tools?.serverId)
       );
     }
-    return !allServers.some((server) =>
-      sameConnectorUrl(server.url, entry.url),
+    return !unfolded.some((server) => sameConnectorUrl(server.url, entry.url));
+  }).filter((entry) => {
+    const foldedServer = folded.get(entry.id);
+    return (
+      matches(entry.name) ||
+      matches(entry.category) ||
+      matches(
+        serviceRows.find((row) => row.catalogueId === entry.id)?.events
+          ?.installs[0]?.vendorAccountLabel ?? "",
+      ) ||
+      (foldedServer !== undefined &&
+        (matches(foldedServer.name) ||
+          (foldedServer.url !== null && matches(foldedServer.url))))
     );
   });
-  return { servers, available, matches };
+  return { servers, available, folded, matches };
 }
 
 function resolveConnectorUsageEnvironmentId(
@@ -1145,7 +1226,7 @@ function EnvironmentMcpServers({
     combinedUnavailable,
     genericServers,
   );
-  const { servers, available, matches } = filterEnvironmentConnectors(
+  const { servers, available, folded, matches } = filterEnvironmentConnectors(
     genericServers,
     combined.rows,
     environmentId,
@@ -1212,6 +1293,8 @@ function EnvironmentMcpServers({
       setIssue({ kind: "refused", line: CONNECT_FAILED });
       return;
     }
+    if (target.kind === "service")
+      dismissFailedEntryAttempt(environmentId, target.row, folded);
     setIssue(null);
     void connectFromSettings({
       environmentId,
@@ -1495,7 +1578,7 @@ function EnvironmentMcpServers({
           }}
         />
         <EmptyConnectorHostLine
-          empty={query.data.length === 0}
+          empty={query.data.length === folded.size}
           providers={providers}
         />
         <ConnectorCatalogueList
@@ -1546,6 +1629,7 @@ function EnvironmentMcpServers({
                 ]
               : []),
             ...available.map((entry) => {
+              const foldedServer = folded.get(entry.id);
               const service = combined.rows.find(
                 (row) => row.catalogueId === entry.id,
               );
@@ -1565,6 +1649,8 @@ function EnvironmentMcpServers({
                     environmentId={environmentId}
                     name={entry.name}
                     catalogueId={entry.id}
+                    serverId={foldedServer?.serverId ?? null}
+                    canEdit={canEdit}
                     connected={connected}
                     subtitle={!canEdit && !connected ? "Not connected" : null}
                     service={service}
@@ -1576,7 +1662,10 @@ function EnvironmentMcpServers({
                           size="sm"
                           disabled={
                             actionsHeld ||
-                            serviceActionUnavailable(ownedService, undefined) ||
+                            serviceActionUnavailable(
+                              ownedService,
+                              foldedServer,
+                            ) ||
                             query.data.some(
                               (server) =>
                                 catalogueEntry(server.url)?.id === entry.id &&
@@ -1638,6 +1727,8 @@ function EnvironmentMcpServers({
                       environmentId={environmentId}
                       name={entry.name}
                       catalogueId={entry.id}
+                      serverId={null}
+                      canEdit={canEdit}
                       connected={connected}
                       subtitle={!canEdit && !connected ? "Not connected" : null}
                       service={service}

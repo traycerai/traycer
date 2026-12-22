@@ -455,6 +455,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly appIconBadge: null = null;
   readonly systemBack: null = null;
   readonly statusBarTap: null = null;
+  readonly haptics: null = null;
   readonly deviceFlow: MockDeviceFlowHost = new MockDeviceFlowHost();
 
   /**

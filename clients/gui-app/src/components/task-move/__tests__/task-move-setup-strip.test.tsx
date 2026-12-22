@@ -25,6 +25,8 @@ const harness = vi.hoisted(() => ({
     servers: { status: "ok", servers: [] },
   } as DestinationConnectorsRead,
   liveMove: null as TaskMove | null,
+  envListCalls: 0,
+  destinationSetupCalls: 0,
   navigate: vi.fn(),
   openBotSettings: vi.fn(),
   openTile: vi.fn(),
@@ -34,34 +36,40 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({
-    data: {
-      environments: [
-        {
-          environmentId: "env-acme",
-          ownerKind: "organization",
-          kind: "team",
-          label: "Acme",
-          effectiveRole: "viewer",
-        },
-        {
-          environmentId: "env-personal",
-          ownerKind: "user",
-          kind: "personal",
-          label: "Personal",
-          effectiveRole: "owner",
-        },
-      ],
-    },
-  }),
+  useEnvironmentListQuery: () => {
+    harness.envListCalls += 1;
+    return {
+      data: {
+        environments: [
+          {
+            environmentId: "env-acme",
+            ownerKind: "organization",
+            kind: "team",
+            label: "Acme",
+            effectiveRole: "viewer",
+          },
+          {
+            environmentId: "env-personal",
+            ownerKind: "user",
+            kind: "personal",
+            label: "Personal",
+            effectiveRole: "owner",
+          },
+        ],
+      },
+    };
+  },
 }));
 vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
-  useTaskMoveDestinationSetup: () => ({
-    access: harness.access,
-    secrets: harness.secrets,
-    connectors: harness.connectors,
-    refresh: vi.fn(),
-  }),
+  useTaskMoveDestinationSetup: () => {
+    harness.destinationSetupCalls += 1;
+    return {
+      access: harness.access,
+      secrets: harness.secrets,
+      connectors: harness.connectors,
+      refresh: vi.fn(),
+    };
+  },
 }));
 vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
   useTaskMoveQuery: () => ({
@@ -166,6 +174,8 @@ beforeEach(() => {
     servers: { status: "ok", servers: [] },
   };
   harness.liveMove = null;
+  harness.envListCalls = 0;
+  harness.destinationSetupCalls = 0;
   harness.navigate.mockReset();
   harness.openBotSettings.mockReset();
   harness.openTile.mockReset();
@@ -411,5 +421,12 @@ describe("TaskMoveSetupStrip", () => {
       "channels",
       expect.any(HTMLElement),
     );
+  });
+
+  it("mounts no environment or destination setup reads when no landed setup candidate exists", () => {
+    mount();
+    expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
+    expect(harness.envListCalls).toBe(0);
+    expect(harness.destinationSetupCalls).toBe(0);
   });
 });

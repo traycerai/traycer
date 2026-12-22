@@ -637,9 +637,7 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     });
     const row = taskChatRowOf(bot(CHAT_ID, HOST_A), {});
     const readState = useThreadReadStore.getState();
-    expect(botActivityParts(state, row, readState, Date.now()).word).toBe(
-      "Idle",
-    );
+    expect(botActivityParts(state, row, false, Date.now()).word).toBe("Idle");
     expect(botStateWord(state, row, readState, Date.now())).toMatch(/^Idle/);
   });
 

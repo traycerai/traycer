@@ -47,7 +47,7 @@ import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
-import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 
 /** Who opens the open-tabs menu, where its trigger does not on its own. */
 export interface OpenTabsMenuControl {
@@ -255,7 +255,7 @@ function TaskTabRow(props: {
             ) : (
               <span className="min-w-0 flex-1 truncate">{label.title}</span>
             )}
-            <TaskTabState state={props.state} />
+            <TaskTabState state={props.state} epicId={props.epicId} />
           </DropdownMenuRadioItem>
           <Button
             type="button"
@@ -280,8 +280,15 @@ function TaskTabRow(props: {
  * then Needs you and Failed), or whether a thread failed, needs the person,
  * is working or waiting; nothing for a thread at rest.
  */
-function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
-  const byChatId = useThreadReadStore((state) => state.byChatId);
+function TaskTabState(props: {
+  readonly epicId: string;
+  readonly state: TabState | null;
+}): ReactNode {
+  const bot = props.state?.kind === "bot" ? props.state.bot : null;
+  const unread = useUnreadReply(
+    { epicId: props.epicId, chatId: bot?.id },
+    bot?.hostId ?? null,
+  );
   const now = useSampledNow();
   const { state } = props;
   if (state === null) return null;
@@ -289,7 +296,7 @@ function TaskTabState(props: { readonly state: TabState | null }): ReactNode {
     return (
       <BotStateMarks
         state={state.state}
-        activity={botActivityParts(state.state, state.bot, { byChatId }, now)}
+        activity={botActivityParts(state.state, state.bot, unread, now)}
         className="flex-1 justify-end"
       />
     );

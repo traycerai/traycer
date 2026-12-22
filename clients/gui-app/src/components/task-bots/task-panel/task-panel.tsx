@@ -83,6 +83,7 @@ import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
 } from "./use-teammate-task-bots";
+import { TaskAttentionScope } from "./task-attention-scope";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   TaskPanelCanvasScreenProvider,
@@ -104,7 +105,9 @@ export function TaskPanel(props: {
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
       <TaskPanelCanvasScreenProvider>
-        <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+        <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
+          <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+        </TaskAttentionScope>
       </TaskPanelCanvasScreenProvider>
     </TaskChatIndicatorScope>
   );
@@ -574,6 +577,7 @@ function TaskPanelMoreMenuBody(props: {
         <>
           {dialog === "dashboard" ? (
             <TaskDashboardMenuDialog
+              viewTabId={tabId}
               epicId={epicId}
               open
               onOpenChange={closeDialog}

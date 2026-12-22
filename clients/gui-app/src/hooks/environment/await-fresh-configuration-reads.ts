@@ -1,6 +1,9 @@
 import type { Query, QueryCache, QueryClient } from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
-import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
+import {
+  hostOverrideQueryKeys,
+  matchesConnectorNamesRead,
+} from "@/lib/query-keys/host-override-keys";
 
 const ITEMS_METHOD = "environment.configuration.items";
 
@@ -47,13 +50,19 @@ export async function awaitFreshReads(
   return countsAdvanced(cache, asked);
 }
 
-/** Host-override reads for one environment, under any viewer or host. */
+/**
+ * Host-override reads for one environment, under any viewer or host. The
+ * connector names are left out: no override or provider item write changes them.
+ */
 export function matchesHostOverrideRead(
   queryKey: readonly unknown[],
   environmentId: string,
 ): boolean {
   const prefix = hostOverrideQueryKeys.environment(environmentId);
-  return prefix.every((part, index) => queryKey[index] === part);
+  return (
+    prefix.every((part, index) => queryKey[index] === part) &&
+    !matchesConnectorNamesRead(queryKey, environmentId)
+  );
 }
 
 /** `environment.configuration.items` for one environment, on any host scope. */

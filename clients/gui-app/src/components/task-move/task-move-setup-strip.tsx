@@ -447,10 +447,10 @@ function buildActiveSetupSource(
   };
 }
 
-function useActiveSetupSource(
+function useSetupCandidate(
   epicId: string,
   viewerId: string,
-): ActiveSetupSource | null {
+): SetupCandidate | null {
   const frozen = useTaskMoveFreeze(epicId);
   const request = useTaskMoveDialogStore(
     (state) => state.requests.get(epicId) ?? null,
@@ -461,7 +461,7 @@ function useActiveSetupSource(
   const records = useTaskMoveSetupStore((state) => state.records);
   const dismissedKeys = useTaskMoveSetupStore((state) => state.dismissedKeys);
 
-  const candidate = resolveSetupCandidate({
+  return resolveSetupCandidate({
     epicId,
     viewerId,
     frozen,
@@ -470,9 +470,10 @@ function useActiveSetupSource(
     records,
     dismissedKeys,
   });
-  const envList = useEnvironmentListQuery(candidate !== null);
-  if (candidate === null) return null;
+}
 
+function useActiveSetupSource(candidate: SetupCandidate): ActiveSetupSource {
+  const envList = useEnvironmentListQuery(true);
   const personalEnvId =
     envList.data?.environments.find((entry) => entry.ownerKind === "user")
       ?.environmentId ?? null;
@@ -601,14 +602,13 @@ function hasCapturedDependencies(record: TaskMoveSetupRecord | null): boolean {
 function useLivePausedThreads(
   epicId: string,
   viewerId: string,
-  source: ActiveSetupSource | null,
+  source: ActiveSetupSource,
 ): ReadonlyArray<CompletedTaskMove["pausedThreads"][number]> {
   const queryClient = useQueryClient();
   const markLanded = useTaskMoveSetupStore((state) => state.markLanded);
   const hasPaused =
-    source !== null &&
-    (source.pausedThreads.length > 0 ||
-      (source.record?.pausedThreads.length ?? 0) > 0);
+    source.pausedThreads.length > 0 ||
+    (source.record?.pausedThreads.length ?? 0) > 0;
   const moveQuery = useTaskMoveQuery(hasPaused ? epicId : null, false);
   const botSettingsOpenForTask = useBotSettingsDialogStore(
     (state) => state.target?.taskId === epicId,
@@ -629,7 +629,6 @@ function useLivePausedThreads(
   }, [botSettingsOpenForTask, epicId, hasPaused, queryClient, viewerId]);
 
   const liveMove =
-    source !== null &&
     moveQuery.data?.kind === "move" &&
     moveQuery.data.move?.moveId === source.moveId &&
     moveQuery.data.move.state === "done"
@@ -637,12 +636,7 @@ function useLivePausedThreads(
       : null;
 
   useEffect(() => {
-    if (
-      liveMove === null ||
-      source?.record === null ||
-      source === null ||
-      viewerId.length === 0
-    ) {
+    if (liveMove === null || source.record === null || viewerId.length === 0) {
       return;
     }
     if (
@@ -657,7 +651,7 @@ function useLivePausedThreads(
     }
   }, [epicId, liveMove, markLanded, source, viewerId]);
 
-  return liveMove?.pausedThreads ?? source?.pausedThreads ?? [];
+  return liveMove?.pausedThreads ?? source.pausedThreads;
 }
 
 /** Persistent post-move setup strip mounted above the task's tabs. */
@@ -666,19 +660,35 @@ export function TaskMoveSetupStrip(props: {
 }): ReactNode {
   const { epicId } = props;
   const viewerId = useCloudChatViewerId();
+  const candidate = useSetupCandidate(epicId, viewerId);
+  if (candidate === null) return null;
+  return (
+    <TaskMoveSetupStripActive
+      epicId={epicId}
+      viewerId={viewerId}
+      candidate={candidate}
+    />
+  );
+}
+
+function TaskMoveSetupStripActive(props: {
+  readonly epicId: string;
+  readonly viewerId: string;
+  readonly candidate: SetupCandidate;
+}): ReactNode {
+  const { epicId, viewerId, candidate } = props;
   const dismissRecord = useTaskMoveSetupStore((state) => state.dismiss);
-  const source = useActiveSetupSource(epicId, viewerId);
+  const source = useActiveSetupSource(candidate);
   const livePausedThreads = useLivePausedThreads(epicId, viewerId, source);
 
   const destinationSetup = useTaskMoveDestinationSetup({
-    environmentId: source?.destinationEnvironmentId ?? null,
-    destinationKind: source?.destinationKind ?? "team",
-    enabled: source !== null && hasCapturedDependencies(source.record),
+    environmentId: source.destinationEnvironmentId,
+    destinationKind: source.destinationKind,
+    enabled: hasCapturedDependencies(source.record),
   });
 
   const projectedChats = useMaybeEpicStore((state) => state.chats.byId, null);
-  const completed = source?.completed ?? null;
-  const record = source?.record ?? null;
+  const { completed, record } = source;
   const botLookup = useMemo(
     () => buildBotLookupMap(completed, projectedChats),
     [completed, projectedChats],
@@ -688,7 +698,6 @@ export function TaskMoveSetupStrip(props: {
 
   const openDestinationSettings = useCallback(
     (section: "secrets" | "mcp-servers") => {
-      if (source === null) return;
       useSettingsEnvironmentPickStore
         .getState()
         .setPick(
@@ -699,7 +708,7 @@ export function TaskMoveSetupStrip(props: {
         );
       navigateToSettingsSection(section);
     },
-    [source],
+    [source.destinationEnvironmentId, source.destinationKind],
   );
 
   const openBot = useCallback(
@@ -733,8 +742,6 @@ export function TaskMoveSetupStrip(props: {
     },
     [completed, epicId, record],
   );
-
-  if (source === null) return null;
 
   const model = buildPostMoveSetup({
     snapshot: source.record?.snapshot ?? null,

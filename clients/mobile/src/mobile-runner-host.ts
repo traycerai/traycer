@@ -154,6 +154,7 @@ import type {
   IPushPermissionHost,
   IRunnerHost,
   ISecureStorage,
+  IHapticsHost,
   IStatusBarTapHost,
   ISystemBackHost,
   AccountCredentialDeletion,
@@ -468,6 +469,8 @@ export interface MobileRunnerHostOptions {
    * `IRunnerHost.statusBarTap`. Decided by the entry point, like `systemBack`.
    */
   readonly statusBarTap: IStatusBarTapHost | null;
+  /** The selection tick - see `IRunnerHost.haptics`. */
+  readonly haptics: IHapticsHost | null;
   /**
    * The microphone permission, its settings page and a live voice session's
    * interruptions (see `voice-audio.ts`), or `null` where there is no OS to
@@ -590,6 +593,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly deliveredNotifications: MobileDeliveredNotifications | null;
   readonly systemBack: ISystemBackHost | null;
   readonly statusBarTap: IStatusBarTapHost | null;
+  readonly haptics: IHapticsHost | null;
   private retainedStepUpCredential: RetainedStepUpCredential | null = null;
   // One evidence pair per platform - see `resumeEvidenceModeFor` and the
   // MobileSystemResume class doc for why the same Capacitor event names mean
@@ -664,6 +668,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.canCopyImages = options.canCopyImages;
     this.systemBack = options.systemBack;
     this.statusBarTap = options.statusBarTap;
+    this.haptics = options.haptics;
     this.authSheet = options.authSheet;
     this.voiceAudio = options.voiceAudio;
     this.deviceDictation = options.deviceDictation;

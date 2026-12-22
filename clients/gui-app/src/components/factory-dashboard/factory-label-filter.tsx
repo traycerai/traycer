@@ -32,7 +32,7 @@ export function FactoryLabelFilter(props: {
       data-testid="factory-label-filter"
     >
       <form
-        className="flex min-w-0 max-w-xs flex-1"
+        className="flex min-w-0 flex-1"
         onSubmit={(event) => {
           event.preventDefault();
           const label = parseWorkLabel(draft);
