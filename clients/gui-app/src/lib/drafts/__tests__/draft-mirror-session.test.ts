@@ -972,6 +972,61 @@ describe("DraftMirrorSession", () => {
     });
   });
 
+  it("ignores a previous store's late write acknowledgement before ordering new stream rows", async () => {
+    const stream = createStreamHarness();
+    const list = vi
+      .fn<DraftsHostRpc["list"]>()
+      .mockResolvedValueOnce({
+        ...listResponse([], 1, []),
+        storeId: crypto.randomUUID(),
+      })
+      .mockResolvedValue({
+        ...listResponse([], 0, []),
+        storeId: crypto.randomUUID(),
+      });
+    const sent = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const dirty = new Set<string>();
+    const writes: DraftDirtyWrite[] = [];
+    const sink = createSink({ dirty, writes });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      streamClient: stream.client,
+      sink,
+      timing: undefined,
+      now: undefined,
+      rpc: createRpc({
+        list,
+        upsert: async () => {
+          sent.resolve();
+          await release.promise;
+          return { draft: landingDocument({ draftId: "d", revision: 9 }) };
+        },
+        delete: () => Promise.reject(new Error("Unexpected delete")),
+      }),
+    });
+    onTestFinished(() => session.close());
+    await session.refresh();
+    dirty.add("d");
+    writes.push({ write: landingWrite("d", 0), generation: 1 });
+    const flush = session.flush(["d"]);
+    await sent.promise;
+    dirty.clear();
+    writes.length = 0;
+    await session.refresh();
+    release.resolve();
+    await flush;
+    expect(sink.synced).toEqual([]);
+    stream.emit({
+      kind: "delete",
+      hasBinaryPayload: false,
+      draftId: "d",
+      revision: 1,
+      storeSeq: 1,
+    });
+    expect(sink.deletes).toEqual(["d"]);
+  });
+
   it("drops a delayed stream install and its acknowledgement when the host replaces its store", async () => {
     const stream = createStreamHarness();
     const entered = Promise.withResolvers<void>();

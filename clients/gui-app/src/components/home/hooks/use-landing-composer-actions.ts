@@ -2251,8 +2251,10 @@ export function useLandingComposerActions(
                     useInitialChatHandoffStore.getState(),
                     scope,
                   );
-                  if (held !== null && held.clientActionId !== clientActionId)
+                  if (held !== null && held.clientActionId !== clientActionId) {
+                    stopUnissued(reportMessageNotSaved);
                     return false;
+                  }
                   if (!currentOpeningPress()) {
                     keepUnanswered();
                     return false;

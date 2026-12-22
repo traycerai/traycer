@@ -770,6 +770,8 @@ export class DraftMirrorSession {
     const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
     const pendingDelete = deliveryAccountId === null && press === null;
+    const stillSelected = () =>
+      (this.sink.composerReceipt?.(draftId) ?? null) === selection;
     // An upsert may already have passed its send-time fence. Serialize the
     // tombstone behind it so the host can never observe create-after-delete.
     await this.sendChain.get(draftId)?.promise;
@@ -777,8 +779,7 @@ export class DraftMirrorSession {
       !draftMirrorWriteIsCurrent(signal) ||
       this.closed ||
       deletePressEnded(press) ||
-      (pendingDelete &&
-        (this.sink.composerReceipt?.(draftId) ?? null) !== selection) ||
+      (pendingDelete && !stillSelected()) ||
       (deliveryAccountId !== null && this.sessionOwnerChanged())
     )
       return "failed";
@@ -787,37 +788,62 @@ export class DraftMirrorSession {
       const outcome = await this.sink.dispatchPendingDelete(
         draftId,
         this.hostId,
-        () =>
-          this.isCurrentWrite(signal) &&
-          (this.sink.composerReceipt?.(draftId) ?? null) === selection,
+        () => this.isCurrentWrite(signal) && stillSelected(),
         {
           send: () => this.sendHostDelete(draftId, signal, null),
-          sendChecked: (command) => {
-            if (
-              this.listedStoreId !== command.storeId ||
-              this.hostId !== command.hostId ||
-              !this.rpc.deleteChecked
-            )
-              return Promise.resolve<CheckedDeleteResult>("failed");
-            return this.rpc.deleteChecked(command, signal);
-          },
+          sendChecked: (command) => this.sendSelectedDelete(command, signal),
         },
       );
       if (outcome !== "conflict") return outcome;
-      await this.reconcileConflict(selection, signal);
+      if (selection?.checked)
+        await this.reconcileConflict(
+          selection.checked,
+          this.listedStoreId,
+          signal,
+        );
       return "failed";
     }
     return this.sendHostDelete(draftId, signal, press);
   }
 
+  private async sendSelectedDelete(
+    command: CheckedDraftCommand,
+    signal: AbortSignal,
+  ): Promise<CheckedDeleteResult> {
+    const storeId = this.listedStoreId;
+    if (!storeId || this.hostId !== command.hostId || !this.rpc.deleteChecked)
+      return "failed";
+    if (storeId === command.storeId)
+      return this.rpc.deleteChecked(command, signal);
+
+    // The operation belongs to the previous store. Confirm the replacement
+    // before releasing the selection, without sending it to the new store.
+    const scope = this.listedScopeId;
+    if (!canCheckDraftDelete(this.hostId, command.draftId)) return "failed";
+    try {
+      const listed = await this.rpc.list(new Set([command.draftId]));
+      return this.isCurrentWrite(signal) &&
+        this.listedStoreId === storeId &&
+        listed.storeId === storeId &&
+        this.listedScopeId === scope &&
+        (listed.scopeId ?? null) === scope &&
+        listed.snapshotSeq >= this.snapshotSeq
+        ? "conflict"
+        : "failed";
+    } catch {
+      return "failed";
+    }
+  }
+
   // The newer host frame may already have arrived while the receipt
   // fenced its install. A conflict does not cause another stream event.
   private async reconcileConflict(
-    selection: PendingSubmittedDraftDelete | null,
+    command: CheckedDraftCommand,
+    storeId: string | null,
     signal: AbortSignal,
   ): Promise<void> {
-    if (!selection?.checked) return;
-    const { draftId, storeId, expectedRevision } = selection.checked;
+    if (!storeId) return;
+    const { draftId, expectedRevision } = command;
     if ((await pendingPhoneDraftWrite(draftId)) === false) return;
     const prior = this.held.get(draftId);
     const current = () =>
@@ -836,7 +862,8 @@ export class DraftMirrorSession {
       )
         return;
       const floor = Math.max(
-        expectedRevision + 1,
+        // A replacement store has its own revision sequence.
+        storeId === command.storeId ? expectedRevision + 1 : 1,
         this.revisionOfHeld(draftId),
       );
       const row = this.listedOwnComposer(listed, draftId);
@@ -1522,6 +1549,10 @@ export class DraftMirrorSession {
     storeId: string | null,
   ): Promise<void> {
     const draftId = ready.write.draftId;
+    if (storeId !== this.listedStoreId) {
+      if (this.sink.isDirty(draftId)) this.noteDirty(draftId);
+      return;
+    }
     // A committed write still advances the host frontier after retirement.
     // Deletion derives its tombstone from this frontier, and another stream
     // may already have delivered a newer row or tombstone while RPC awaited.
@@ -1535,7 +1566,11 @@ export class DraftMirrorSession {
     if (ready.changed.has(draftId)) {
       const same = await this.sameCommittedEdit(ready);
       if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
-      if (!same || ready.changed.has(draftId)) {
+      if (
+        storeId !== this.listedStoreId ||
+        !same ||
+        ready.changed.has(draftId)
+      ) {
         this.noteDirty(draftId);
         return;
       }

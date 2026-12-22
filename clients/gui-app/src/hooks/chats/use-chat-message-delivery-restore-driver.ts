@@ -12,7 +12,10 @@ import {
   useDraftRestoreRetryRevision,
   type ChatRestoreDraftTarget,
 } from "@/hooks/chats/use-chat-restore-draft-target";
-import { queueEditOpenForChat } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  queueEditOpenForChat,
+  useWorktreeIntentStagingStore,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import {
   consumeWithdrawnOpening,
   taskFollowUpBlocks,
@@ -146,10 +149,21 @@ export function useChatMessageDeliveryRestoreDriver(
     readDraftOwnerLifetimeSnapshot,
   );
   const retryRevision = useDraftRestoreRetryRevision();
+  // Closing the last editor changes staging without a delivery frame.
+  const editing = useWorktreeIntentStagingStore(() => {
+    if (messageDelivery?.state.phase !== "withdrawn") return false;
+    const claim = handle.store
+      .getState()
+      .draftRestoreClaim("message-delivery", messageDelivery.messageId);
+    return (
+      claim !== null &&
+      queueEditOpenForChat(claim.hostId, claim.epicId, claim.chatId)
+    );
+  });
 
+  const waiting = editing || waitingForFollowUps;
   useEffect(() => {
-    if (waitingForFollowUps || messageDelivery?.state.phase !== "withdrawn")
-      return;
+    if (waiting || messageDelivery?.state.phase !== "withdrawn") return;
     if (connectionStatus !== "open" || !canAct || profileUserId === null) {
       return;
     }
@@ -276,7 +290,7 @@ export function useChatMessageDeliveryRestoreDriver(
     profileUserId,
     replaceDraft,
     retryRevision,
-    waitingForFollowUps,
+    waiting,
   ]);
 }
 

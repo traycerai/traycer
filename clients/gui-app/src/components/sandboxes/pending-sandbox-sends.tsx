@@ -331,8 +331,12 @@ import {
   type StagedSandboxFailure,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { AlertCircle, Check } from "lucide-react";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   registerInitialChatHandoff,
@@ -3965,86 +3969,242 @@ function PendingDispatchItem(props: {
   );
   if (capacityWaitSummary !== null)
     return (
-      <div
-        className="flex w-full flex-col gap-2"
-        data-testid="pending-sandbox-send"
-      >
-        <SandboxCapacityWait summary={capacityWaitSummary} />
-        <PendingSendMessage send={send} />
-      </div>
+      <PendingDispatchCapacityWait
+        displayName={row.row?.displayName ?? null}
+        summary={capacityWaitSummary}
+        send={send}
+      />
     );
   if (stage !== null && (line === "waiting" || line === "creating"))
     return <PendingStagedSendItem send={send} tabId={props.tabId} />;
-  const principal = settings.data?.principal;
-  let title: ReactNode;
-  if (captureNeedsUpdate) title = CAPTURE_HOST_UPDATE_LINE;
-  else if (line === "settings")
-    title = pendingSettingsTitle(row.row, principal, settings.failure);
-  else
-    title = (
-      <PendingDispatchLine
-        kind={send.request.kind}
-        line={line}
-        row={row.row}
-        wakeRefusal={
-          stagedWakeRefusalMessage(stage, row.row) ??
-          wakeRefusalMessage(props.dispatch.wakeFailureCode, row.row)
-        }
-      />
-    );
+  return (
+    <PendingDispatchStatus
+      id={props.id}
+      userId={props.userId}
+      sandboxId={props.dispatch.delivery.sandboxId}
+      send={send}
+      line={line}
+      retryable={retryable}
+      captureNeedsUpdate={captureNeedsUpdate}
+      row={row.row}
+      stage={stage}
+      wakeFailureCode={props.dispatch.wakeFailureCode}
+      principal={settings.data?.principal}
+      settingsFailure={settings.failure}
+    />
+  );
+}
+
+function PendingDispatchCapacityWait(props: {
+  readonly displayName: string | null;
+  readonly summary: SandboxSummary;
+  readonly send: PendingSandboxSend;
+}): ReactNode {
+  return (
+    <div
+      className="flex w-full flex-col gap-2"
+      data-testid="pending-sandbox-send"
+    >
+      <div className="flex w-full min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 items-center gap-3">
+          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+          <div
+            role="status"
+            className="flex items-center gap-2 text-ui-xs text-muted-foreground"
+          >
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+            {props.displayName === null ? null : (
+              <span className="text-foreground/85">{props.displayName}</span>
+            )}
+          </div>
+          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        </div>
+        {/* muted-fill-ok: the line renders on the chat canvas, not a raised surface */}
+        <div className="mx-auto w-full min-w-0 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+          <SandboxCapacityWait summary={props.summary} />
+        </div>
+      </div>
+      <PendingSendMessage send={props.send} />
+    </div>
+  );
+}
+
+function PendingDispatchStatus(props: {
+  readonly id: string;
+  readonly userId: string | null;
+  readonly sandboxId: string;
+  readonly send: PendingSandboxSend;
+  readonly line: PendingSendView["line"];
+  readonly retryable: boolean;
+  readonly captureNeedsUpdate: boolean;
+  readonly row: SandboxSummary | null;
+  readonly stage: StagedSandbox | null;
+  readonly wakeFailureCode: string | undefined;
+  readonly principal: SandboxConfigurationCopy | null | undefined;
+  readonly settingsFailure: SandboxSettingsSteps | null;
+}): ReactNode {
+  const { line, retryable, row, principal, settingsFailure, send } = props;
+  const title = pendingDispatchTitle({
+    captureNeedsUpdate: props.captureNeedsUpdate,
+    line,
+    row,
+    principal,
+    settingsFailure,
+    kind: send.request.kind,
+    stage: props.stage,
+    wakeFailureCode: props.wakeFailureCode,
+  });
+  const hasSettingsDetail = line === "settings" && settingsFailure !== null;
+  const hasRemedy = line === "credits" || line === "settings";
+  const hasDrawer = hasSettingsDetail || hasRemedy || retryable;
   return (
     <div
       className="flex w-full flex-col gap-2"
       data-testid="pending-sandbox-send"
     >
       <div
-        className="flex flex-wrap items-center gap-2 text-ui-xs"
+        className="flex w-full min-w-0 flex-col gap-1 text-ui-xs"
         data-testid="pending-sandbox-dispatch"
       >
-        {STATIONARY_DISPATCH_LINES.has(line) ? null : (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        )}
-        <span>{title}</span>
-        {line === "settings" && settings.failure ? (
-          <PendingDispatchSettingsDetail
-            steps={settings.failure}
-            row={row.row}
-            principal={principal}
-          />
-        ) : null}
-        {line === "credits" || line === "settings" ? (
-          <PendingDispatchRemedy
-            id={props.dispatch.delivery.sandboxId}
-            userId={props.userId}
-            row={row.row}
-            failure={line}
-          />
-        ) : null}
-        {retryable ? (
-          <Button
-            type="button"
-            variant="link"
-            size="inline-xs"
-            data-testid="pending-sandbox-dispatch-retry"
-            onClick={() => {
-              if (
-                usePendingSandboxSendStore
-                  .getState()
-                  .requestDispatchRetry(props.id) === null
-              )
-                toast.error("Couldn't retry this message.");
-            }}
+        <div className="flex min-w-0 items-center gap-3">
+          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+          <div
+            role="status"
+            className="flex min-w-0 flex-wrap items-center justify-center gap-2 text-ui-xs text-muted-foreground wrap-anywhere"
           >
-            Retry
-          </Button>
+            {pendingDispatchMarkerIcon(line)}
+            <span className="text-foreground/85">{title}</span>
+          </div>
+          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        </div>
+        {hasDrawer ? (
+          <PendingDispatchDrawer
+            id={props.id}
+            userId={props.userId}
+            sandboxId={props.sandboxId}
+            line={line}
+            retryable={retryable}
+            row={row}
+            principal={principal}
+            settingsFailure={settingsFailure}
+          />
         ) : null}
       </div>
       <PendingSendMessage send={send} />
     </div>
+  );
+}
+
+function pendingDispatchTitle(input: {
+  readonly captureNeedsUpdate: boolean;
+  readonly line: PendingSendView["line"];
+  readonly row: SandboxSummary | null;
+  readonly principal: SandboxConfigurationCopy | null | undefined;
+  readonly settingsFailure: SandboxSettingsSteps | null;
+  readonly kind: PendingSandboxSendRequest["kind"];
+  readonly stage: StagedSandbox | null;
+  readonly wakeFailureCode: string | undefined;
+}): ReactNode {
+  if (input.captureNeedsUpdate) return CAPTURE_HOST_UPDATE_LINE;
+  if (input.line === "settings")
+    return pendingSettingsTitle(
+      input.row,
+      input.principal,
+      input.settingsFailure,
+    );
+  return (
+    <PendingDispatchLine
+      kind={input.kind}
+      line={input.line}
+      row={input.row}
+      wakeRefusal={
+        stagedWakeRefusalMessage(input.stage, input.row) ??
+        wakeRefusalMessage(input.wakeFailureCode, input.row)
+      }
+    />
+  );
+}
+
+function PendingDispatchDrawer(props: {
+  readonly id: string;
+  readonly userId: string | null;
+  readonly sandboxId: string;
+  readonly line: PendingSendView["line"];
+  readonly retryable: boolean;
+  readonly row: SandboxSummary | null;
+  readonly principal: SandboxConfigurationCopy | null | undefined;
+  readonly settingsFailure: SandboxSettingsSteps | null;
+}): ReactNode {
+  const { line, retryable, row, principal, settingsFailure } = props;
+  const hasRemedy = line === "credits" || line === "settings";
+  return (
+    // muted-fill-ok: the line renders on the chat canvas, not a raised surface
+    <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+      {line === "settings" && settingsFailure !== null ? (
+        <PendingDispatchSettingsDetail
+          steps={settingsFailure}
+          row={row}
+          principal={principal}
+        />
+      ) : null}
+      {hasRemedy || retryable ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {hasRemedy ? (
+            <PendingDispatchRemedy
+              id={props.sandboxId}
+              userId={props.userId}
+              row={row}
+              failure={line}
+            />
+          ) : null}
+          {retryable ? (
+            <Button
+              type="button"
+              variant="link"
+              size="inline-xs"
+              data-testid="pending-sandbox-dispatch-retry"
+              onClick={() => {
+                if (
+                  usePendingSandboxSendStore
+                    .getState()
+                    .requestDispatchRetry(props.id) === null
+                )
+                  toast.error("Couldn't retry this message.");
+              }}
+            >
+              Retry
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function pendingDispatchMarkerIcon(line: PendingSendView["line"]): ReactNode {
+  if (line === "delivered") {
+    return (
+      <Check
+        aria-hidden
+        className="size-3.5 shrink-0 text-success-foreground"
+      />
+    );
+  }
+  if (STATIONARY_DISPATCH_LINES.has(line)) {
+    return (
+      <AlertCircle aria-hidden className="size-3.5 shrink-0 text-destructive" />
+    );
+  }
+  return (
+    <AgentSpinningDots
+      className={undefined}
+      testId={undefined}
+      variant={undefined}
+    />
   );
 }
 
@@ -4223,6 +4383,7 @@ export function PendingSandboxSendStrip(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const ids = usePendingSandboxSendStore(
     useShallow((state) =>
@@ -4248,7 +4409,12 @@ export function PendingSandboxSendStrip(props: {
         <RestedTaskMessageLine epicId={props.epicId} tabId={props.tabId} />
       ) : (
         <div
-          className="flex w-full flex-col gap-3 px-4 py-3"
+          className={cn(
+            CHAT_TRANSCRIPT_COLUMN_CLASS,
+            "flex flex-col gap-3 py-3",
+            readingWidth.className,
+          )}
+          style={{ maxWidth: readingWidth.maxWidth }}
           data-testid="pending-sandbox-sends"
         >
           {ids.map((id) => (
@@ -4266,6 +4432,7 @@ export function PendingSandboxSendForChat(props: {
   readonly chatId: string;
   readonly tabId: string;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const ids = usePendingSandboxSendStore(
     useShallow((state) =>
@@ -4288,9 +4455,20 @@ export function PendingSandboxSendForChat(props: {
         tabId={props.tabId}
         chatId={props.chatId}
       />
-      {ids.map((id) => (
-        <PendingSendItem key={id} id={id} tabId={props.tabId} />
-      ))}
+      {ids.length === 0 ? null : (
+        <div
+          className={cn(
+            CHAT_TRANSCRIPT_COLUMN_CLASS,
+            "flex flex-col gap-3 py-2",
+            readingWidth.className,
+          )}
+          style={{ maxWidth: readingWidth.maxWidth }}
+        >
+          {ids.map((id) => (
+            <PendingSendItem key={id} id={id} tabId={props.tabId} />
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -4595,24 +4773,42 @@ function PendingMessageReturnItem(props: {
       className="flex w-full flex-col gap-2"
       data-testid="pending-sandbox-send"
     >
-      <p role="status" className="text-ui-xs text-muted-foreground">
-        {failed
-          ? "Couldn't return your message. It is still kept here."
-          : "Returning your message…"}
-      </p>
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        aria-busy={!failed}
-        disabled={!failed}
-        onClick={() => {
-          setFailed(false);
-          setAttempt((value) => value + 1);
-        }}
-      >
-        Cancel the message
-      </Button>
+      <div className="flex w-full min-w-0 items-center gap-3 text-ui-xs text-muted-foreground">
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        <div className="flex min-w-0 flex-wrap items-center justify-center gap-2 wrap-anywhere">
+          {failed ? (
+            <AlertCircle
+              aria-hidden
+              className="size-3.5 shrink-0 text-destructive"
+            />
+          ) : (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          )}
+          <p role="status" className="m-0 text-foreground/85">
+            {failed
+              ? "Couldn't return your message. It is still kept here."
+              : "Returning your message…"}
+          </p>
+          <Button
+            type="button"
+            variant="link"
+            size="inline-xs"
+            aria-busy={!failed}
+            disabled={!failed}
+            onClick={() => {
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Cancel the message
+          </Button>
+        </div>
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      </div>
       <PendingSendMessage send={send} />
     </div>
   );
@@ -4869,35 +5065,79 @@ function PendingStopLine(props: {
     operation?.kind === "failed" && operation.verb === "stop" && !props.pending
       ? operation
       : null;
+  const showError = failure !== null || (props.failed && !props.pending);
+  const headerText = pendingStopHeaderText(
+    props.name,
+    failure !== null,
+    props.failed,
+    props.pending,
+  );
   return (
-    <div data-testid="sandbox-setup-line" className="flex flex-col gap-2">
-      <p className="m-0">{props.costLine}</p>
-      {failure !== null ? (
-        <SandboxOperationFailure
-          sandboxId={props.sandboxId}
-          name={props.name}
-          configuration={props.configuration}
-          operation={failure}
-          busy={props.pending}
-          onRetry={props.canWithdraw ? props.stop : null}
-        />
-      ) : (
-        <PendingStopFallback
-          name={props.name}
-          sandboxId={props.sandboxId}
-          pending={props.pending}
-          failed={props.failed}
-          canWithdraw={props.canWithdraw}
-          stop={props.stop}
-        />
-      )}
+    <div
+      data-testid="sandbox-setup-line"
+      className="flex w-full min-w-0 flex-col gap-1"
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        <div
+          role="status"
+          className="flex min-w-0 flex-wrap items-center justify-center gap-2 text-ui-xs text-muted-foreground wrap-anywhere"
+        >
+          {showError ? (
+            <AlertCircle
+              aria-hidden
+              className="size-3.5 shrink-0 text-destructive"
+            />
+          ) : (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          )}
+          <span className="text-foreground/85">{headerText}</span>
+        </div>
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      </div>
+      {/* muted-fill-ok: the line renders on the chat canvas, not a raised surface */}
+      <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+        <p className="m-0">{props.costLine}</p>
+        {failure !== null ? (
+          <SandboxOperationFailure
+            sandboxId={props.sandboxId}
+            name={props.name}
+            configuration={props.configuration}
+            operation={failure}
+            busy={props.pending}
+            onRetry={props.canWithdraw ? props.stop : null}
+          />
+        ) : (
+          <PendingStopFallback
+            sandboxId={props.sandboxId}
+            pending={props.pending}
+            failed={props.failed}
+            canWithdraw={props.canWithdraw}
+            stop={props.stop}
+          />
+        )}
+      </div>
     </div>
   );
 }
 
+function pendingStopHeaderText(
+  name: string,
+  hasOperationFailure: boolean,
+  failed: boolean,
+  pending: boolean,
+): string {
+  if (hasOperationFailure) return name;
+  if (!failed || pending) return stoppingSandboxLine(name);
+  return `${couldntStopLine(name)} · ${sandboxSupportReference("stop")}`;
+}
+
 /** A held Stop stays readable while its outcome is pending or no longer cached. */
 function PendingStopFallback(props: {
-  readonly name: string;
   readonly sandboxId: string;
   readonly pending: boolean;
   readonly failed: boolean;
@@ -4905,37 +5145,30 @@ function PendingStopFallback(props: {
   readonly stop: () => void;
 }): ReactNode {
   return (
-    <>
-      <span>
-        {!props.failed || props.pending
-          ? stoppingSandboxLine(props.name)
-          : `${couldntStopLine(props.name)} · ${sandboxSupportReference("stop")}`}
-      </span>
-      <div className="flex flex-wrap gap-2">
-        {props.canWithdraw ? (
-          <Button
-            type="button"
-            variant="link"
-            size="inline-xs"
-            data-testid="sandbox-setup-stop"
-            disabled={props.pending}
-            onClick={props.stop}
-          >
-            {props.pending ? STOP : RETRY}
-          </Button>
-        ) : null}
-        {props.failed && !props.pending ? (
-          <Button
-            type="button"
-            variant="link"
-            size="inline-xs"
-            onClick={() => openSandboxDetails(props.sandboxId)}
-          >
-            {DETAILS}
-          </Button>
-        ) : null}
-      </div>
-    </>
+    <div className="flex flex-wrap gap-2">
+      {props.canWithdraw ? (
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          data-testid="sandbox-setup-stop"
+          disabled={props.pending}
+          onClick={props.stop}
+        >
+          {props.pending ? STOP : RETRY}
+        </Button>
+      ) : null}
+      {props.failed && !props.pending ? (
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          onClick={() => openSandboxDetails(props.sandboxId)}
+        >
+          {DETAILS}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 

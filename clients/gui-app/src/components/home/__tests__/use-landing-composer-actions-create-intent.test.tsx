@@ -1566,6 +1566,7 @@ describe("useLandingComposerActions durable create intent", () => {
             },
             restartConfirmed: false,
           },
+          false,
         );
       const delivered = (): void => {
         act(() => {
@@ -1850,6 +1851,52 @@ describe("useLandingComposerActions durable create intent", () => {
       expect(epicCreateCalls()[1][1]).toEqual(firstCall[1]);
     },
   );
+
+  it("reports an unsaved message instead of an unanswered create when another action takes the opening", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    const draftId = "draft-opening-replaced";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const reserved = taskReservationsSnapshot().get(draftId);
+    if (!reserved) throw new Error("Missing reserved task");
+    const pressed = handoffOf(reserved.epicId);
+    if (!pressed?.unsent) throw new Error("Missing opening at press");
+    const other = crypto.randomUUID();
+    act(() => {
+      useInitialChatHandoffStore.getState().register({
+        hostId: reserved.hostId,
+        epicId: reserved.epicId,
+        userId: reserved.userId,
+        chatId: crypto.randomUUID(),
+        content: jsonContentForPrompt("Other chat"),
+        settings: pressed.settings,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: false,
+        messageId: crypto.randomUUID(),
+        clientActionId: other,
+        createdAt: Date.now(),
+      });
+    });
+    const settled = submitUntilSettled(result.current.actions, draftId);
+    await act(async () => {
+      await settled;
+    });
+    expect(epicCreateCalls()).toHaveLength(0);
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't create task.",
+      expect.objectContaining({
+        description: "Your message couldn't be saved. Try again.",
+      }),
+    );
+    expect(handoffOf(reserved.epicId)?.clientActionId).toBe(other);
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(draftId);
+  });
 
   it("keeps the draft and sends nothing when the create cannot be saved before dispatch", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {

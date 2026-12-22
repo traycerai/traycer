@@ -594,10 +594,13 @@ export function renderChatTileWithSession(
 }
 
 /** The tile drawn as a new task's opening chat. */
-export function renderChatTileOpening(opening: OpeningBot): {
+export function renderChatTileOpening(
+  opening: OpeningBot,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+): {
   rerender: () => void;
 } {
-  return renderChatTileIn(undefined, null, opening);
+  return renderChatTileIn(undefined, session, opening);
 }
 
 function renderChatTileIn(

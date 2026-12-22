@@ -46,6 +46,7 @@ import {
   readUndeliveredSend,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 
 export type InitialChatHandoffStatus =
@@ -89,12 +90,21 @@ export interface TaskOpening {
   readonly committed: boolean;
 }
 
+export type OpeningFollowUpDeliveryPolicy = "after_turn" | "after_safe_point";
+
 export interface TaskFollowUp {
   readonly content?: JsonContent;
   /** Older queues used the opening message's billing choice. */
   readonly accountContext?: AccountContext;
   /** Main holds this draft under the queued message and action ids. */
   readonly desktopDraft?: true;
+  /**
+   * Delivery policy captured when queued (`"after_safe_point"` in Focused
+   * view so the follow-up steers into the opening turn; `"after_turn"` in
+   * Detailed view). Absent on older persisted records, which wait after the
+   * turn.
+   */
+  readonly deliveryPolicy?: OpeningFollowUpDeliveryPolicy;
   readonly text: string;
   readonly messageId: string;
   readonly clientActionId: string;
@@ -195,6 +205,18 @@ interface NewTaskOpening {
 interface InitialChatHandoffStore {
   /** Local to the window that sent the task. Only the delivery record is persisted. */
   readonly newTaskOpenings: ReadonlyMap<string, NewTaskOpening>;
+  /**
+   * Follow-up `clientActionId`s already dispatched or restored for an opening
+   * handoff while its persisted clear (`attachFollowUps([])` / `consume`) is
+   * still owed. Local to memory so a failed desktop write/readback retries the
+   * clear without resending or blocking newer submits behind already-sent items.
+   */
+  readonly settledFollowUpIds: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * Openings whose final `consume()` already ran in this window while desktop
+   * deletion failed or conflicted. Eligible only for cleanup, never re-send.
+   */
+  readonly pendingConsumeKeys: ReadonlySet<string>;
   readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
   register: (input: RegisterInitialChatHandoffInput) => void;
   recordOpeningAnswer: (
@@ -208,6 +230,10 @@ interface InitialChatHandoffStore {
     messageId: string,
     followUps: readonly TaskFollowUp[],
   ) => boolean;
+  markFollowUpsSettled: (
+    handoff: InitialChatHandoff,
+    clientActionIds: readonly string[],
+  ) => void;
   markChatCreated: (scope: InitialChatHandoffScope, chatId: string) => boolean;
   markWaitingChat: (scope: InitialChatHandoffScope) => boolean;
   markSending: (
@@ -233,7 +259,7 @@ interface InitialChatHandoffStore {
     clientActionId: string,
     reason: string,
   ) => boolean;
-  consume: (scope: InitialChatHandoffScope) => void;
+  consume: (scope: InitialChatHandoffScope) => boolean;
   finishImportedPending: (handoff: InitialChatHandoff, landed: boolean) => void;
   resetForTests: () => void;
 }
@@ -405,6 +431,61 @@ function withUnsentHandoffs(
   return { ...stored, ...kept };
 }
 
+function settledFollowUpKey(
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId">,
+): string | null {
+  if (handoff.chatId === null || handoff.messageId === null) return null;
+  return JSON.stringify([handoff.key, handoff.chatId, handoff.messageId]);
+}
+
+function withoutSettledEntry(
+  settled: ReadonlyMap<string, ReadonlySet<string>>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId"> | null,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  if (key === null || !settled.has(key)) return settled;
+  const next = new Map(settled);
+  next.delete(key);
+  return next;
+}
+
+function pruneSettledEntry(
+  settled: ReadonlyMap<string, ReadonlySet<string>>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId">,
+  remaining: readonly TaskFollowUp[],
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const key = settledFollowUpKey(handoff);
+  const existing = key === null ? undefined : settled.get(key);
+  if (key === null || existing === undefined) return settled;
+  const kept = remaining.filter((item) => existing.has(item.clientActionId));
+  const next = new Map(settled);
+  if (kept.length === 0) next.delete(key);
+  else next.set(key, new Set(kept.map((item) => item.clientActionId)));
+  return next;
+}
+
+function withoutPendingConsumeKey(
+  pending: ReadonlySet<string>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId"> | null,
+): ReadonlySet<string> {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  if (key === null || !pending.has(key)) return pending;
+  const next = new Set(pending);
+  next.delete(key);
+  return next;
+}
+
+function withPendingConsumeKey(
+  pending: ReadonlySet<string>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId">,
+): ReadonlySet<string> {
+  const key = settledFollowUpKey(handoff);
+  if (key === null || pending.has(key)) return pending;
+  const next = new Set(pending);
+  next.add(key);
+  return next;
+}
+
 let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
 
 const handoffState: StateCreator<
@@ -422,63 +503,79 @@ const handoffState: StateCreator<
     (set) => ({
       handoffs: {},
       newTaskOpenings: new Map(),
+      settledFollowUpIds: new Map(),
+      pendingConsumeKeys: new Set(),
       register: (input) => {
         const key = initialChatHandoffKey(input);
-        set((state) => ({
-          handoffs: {
-            ...state.handoffs,
-            [key]: {
-              key,
-              hostId: input.hostId,
-              userId: input.userId,
-              epicId: input.epicId,
-              chatId: input.chatId,
-              status: "pending",
-              content: input.content,
-              ...(input.opening === undefined
-                ? {}
-                : { opening: input.opening }),
-              ...(input.browserAnnotations === undefined
-                ? {}
-                : { browserAnnotations: input.browserAnnotations }),
-              ...(input.accountContext === undefined
-                ? {}
-                : { accountContext: input.accountContext }),
-              settings: input.settings,
-              worktreeIntent: input.worktreeIntent,
-              ...(input.workspaceBindings === undefined
-                ? {}
-                : { workspaceBindings: input.workspaceBindings }),
-              // A record already kept in storage stays kept: leaving it out
-              // would delete it there.
-              ...(input.unsent === true &&
-              (!Object.hasOwn(state.handoffs, key) ||
-                state.handoffs[key].unsent === true)
-                ? { unsent: true }
-                : {}),
-              placement: input.placement,
-              opensNewTask: input.opensNewTask,
-              ...(input.taskEnvironment === undefined
-                ? {}
-                : { taskEnvironment: input.taskEnvironment }),
-              clientActionId: input.clientActionId,
-              messageId: input.messageId,
-              failureReason: null,
-              createdAt: input.createdAt,
-              updatedAt: input.createdAt,
-              // The same message registered again (a new task's record is
-              // saved at its press and again at its create) keeps the
-              // follow-ups queued behind it meanwhile, and its first date.
-              ...sameMessageCarryOver(
-                Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null,
-                input,
-              ),
-              ...(input.draftDeliveries === undefined
-                ? {}
-                : { draftDeliveries: input.draftDeliveries }),
+        set((state) => {
+          const existing = Object.hasOwn(state.handoffs, key)
+            ? state.handoffs[key]
+            : null;
+          const replaced =
+            existing !== null &&
+            (existing.chatId !== input.chatId ||
+              existing.messageId !== input.messageId);
+          const settledFollowUpIds = replaced
+            ? withoutSettledEntry(state.settledFollowUpIds, existing)
+            : state.settledFollowUpIds;
+          const pendingConsumeKeys = replaced
+            ? withoutPendingConsumeKey(state.pendingConsumeKeys, existing)
+            : state.pendingConsumeKeys;
+          return {
+            settledFollowUpIds,
+            pendingConsumeKeys,
+            handoffs: {
+              ...state.handoffs,
+              [key]: {
+                key,
+                hostId: input.hostId,
+                userId: input.userId,
+                epicId: input.epicId,
+                chatId: input.chatId,
+                status: "pending",
+                content: input.content,
+                ...(input.opening === undefined
+                  ? {}
+                  : { opening: input.opening }),
+                ...(input.browserAnnotations === undefined
+                  ? {}
+                  : { browserAnnotations: input.browserAnnotations }),
+                ...(input.accountContext === undefined
+                  ? {}
+                  : { accountContext: input.accountContext }),
+                settings: input.settings,
+                worktreeIntent: input.worktreeIntent,
+                ...(input.workspaceBindings === undefined
+                  ? {}
+                  : { workspaceBindings: input.workspaceBindings }),
+                // A record already kept in storage stays kept: leaving it out
+                // would delete it there.
+                ...(input.unsent === true &&
+                (!Object.hasOwn(state.handoffs, key) ||
+                  state.handoffs[key].unsent === true)
+                  ? { unsent: true }
+                  : {}),
+                placement: input.placement,
+                opensNewTask: input.opensNewTask,
+                ...(input.taskEnvironment === undefined
+                  ? {}
+                  : { taskEnvironment: input.taskEnvironment }),
+                clientActionId: input.clientActionId,
+                messageId: input.messageId,
+                failureReason: null,
+                createdAt: input.createdAt,
+                updatedAt: input.createdAt,
+                // The same message registered again (a new task's record is
+                // saved at its press and again at its create) keeps the
+                // follow-ups queued behind it meanwhile, and its first date.
+                ...sameMessageCarryOver(existing, input),
+                ...(input.draftDeliveries === undefined
+                  ? {}
+                  : { draftDeliveries: input.draftDeliveries }),
+              },
             },
-          },
-        }));
+          };
+        });
       },
       recordOpeningAnswer: (scope, actionId, response) => {
         const row = selectInitialChatHandoff(get(), scope);
@@ -522,16 +619,30 @@ const handoffState: StateCreator<
           (previous.status === "failed" && followUps.length > 0)
         )
           return false;
-        try {
+        const persistCommitted = (): boolean => {
           updateHandoff(set, scope, (row) => ({ ...row, followUps }));
           if (previous.unsent === true) return true;
           const stored = readStoredHandoff(scope);
-          if (
+          return (
             stored?.chatId === chatId &&
             stored.messageId === messageId &&
             JSON.stringify(stored.followUps) === JSON.stringify(followUps)
-          )
+          );
+        };
+        try {
+          if (persistCommitted()) {
+            setHandoffMemory((state) => {
+              const settledFollowUpIds = pruneSettledEntry(
+                state.settledFollowUpIds,
+                previous,
+                followUps,
+              );
+              return settledFollowUpIds === state.settledFollowUpIds
+                ? state
+                : { settledFollowUpIds };
+            });
             return true;
+          }
         } catch {
           // Persist updates memory first. Only the draft may own a rejected queue.
         }
@@ -539,6 +650,23 @@ const handoffState: StateCreator<
           row.followUps === followUps ? previous : null,
         );
         return false;
+      },
+      markFollowUpsSettled: (handoff, clientActionIds) => {
+        const key = settledFollowUpKey(handoff);
+        if (key === null || clientActionIds.length === 0) return;
+        setHandoffMemory((state) => {
+          const existing = state.settledFollowUpIds.get(key);
+          if (
+            existing !== undefined &&
+            clientActionIds.every((id) => existing.has(id))
+          )
+            return state;
+          const nextIds = new Set(existing);
+          for (const id of clientActionIds) nextIds.add(id);
+          const next = new Map(state.settledFollowUpIds);
+          next.set(key, nextIds);
+          return { settledFollowUpIds: next };
+        });
       },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
@@ -621,13 +749,69 @@ const handoffState: StateCreator<
           };
         }),
       consume: (scope) => {
-        set((state) => {
-          const key = initialChatHandoffKey(scope);
-          if (!Object.hasOwn(state.handoffs, key)) return state;
-          const next = { ...state.handoffs };
-          delete next[key];
-          return { handoffs: next };
+        const key = initialChatHandoffKey(scope);
+        const state = get();
+        if (!Object.hasOwn(state.handoffs, key)) return true;
+        const previous = state.handoffs[key];
+        const deleteCommitted = (): boolean => {
+          set((current) => {
+            if (!Object.hasOwn(current.handoffs, key)) return current;
+            const next = { ...current.handoffs };
+            delete next[key];
+            return { handoffs: next };
+          });
+          if (!desktopUndeliveredSends() || previous.unsent === true)
+            return true;
+          const raw = readUndeliveredSend(
+            recordMapStorageKey(persistKey(STORE_KEYS.initialChatHandoff), key),
+          );
+          if (raw === null || raw === UNDELIVERED_SEND_TOMBSTONE) return true;
+          const parsed: unknown = JSON.parse(raw);
+          const stored = isPersistedHandoff(parsed) ? parsed : null;
+          return (
+            stored === null ||
+            stored.chatId !== previous.chatId ||
+            stored.messageId !== previous.messageId
+          );
+        };
+        try {
+          if (deleteCommitted()) {
+            setHandoffMemory((current) => {
+              const settledFollowUpIds = withoutSettledEntry(
+                current.settledFollowUpIds,
+                previous,
+              );
+              const pendingConsumeKeys = withoutPendingConsumeKey(
+                current.pendingConsumeKeys,
+                previous,
+              );
+              return settledFollowUpIds === current.settledFollowUpIds &&
+                pendingConsumeKeys === current.pendingConsumeKeys
+                ? current
+                : { settledFollowUpIds, pendingConsumeKeys };
+            });
+            return true;
+          }
+        } catch {
+          // Persist updates memory first; keep the record and settled IDs until
+          // desktop storage confirms the same opening is gone.
+        }
+        setHandoffMemory((current) => {
+          const pendingConsumeKeys = withPendingConsumeKey(
+            current.pendingConsumeKeys,
+            previous,
+          );
+          if (Object.hasOwn(current.handoffs, key)) {
+            return pendingConsumeKeys === current.pendingConsumeKeys
+              ? current
+              : { pendingConsumeKeys };
+          }
+          return {
+            handoffs: { ...current.handoffs, [key]: previous },
+            pendingConsumeKeys,
+          };
         });
+        return false;
       },
       finishImportedPending: (handoff, landed) => {
         set((state) => {
@@ -644,11 +828,24 @@ const handoffState: StateCreator<
               updatedAt: Date.now(),
             };
           } else delete next[handoff.key];
-          return { handoffs: next };
+          return {
+            handoffs: next,
+            settledFollowUpIds: landed
+              ? state.settledFollowUpIds
+              : withoutSettledEntry(state.settledFollowUpIds, current),
+            pendingConsumeKeys: landed
+              ? state.pendingConsumeKeys
+              : withoutPendingConsumeKey(state.pendingConsumeKeys, current),
+          };
         });
       },
       resetForTests: () => {
-        set({ handoffs: {}, newTaskOpenings: new Map() });
+        set({
+          handoffs: {},
+          newTaskOpenings: new Map(),
+          settledFollowUpIds: new Map(),
+          pendingConsumeKeys: new Set(),
+        });
         if (!desktopUndeliveredSends())
           useInitialChatHandoffStore.persist.clearStorage();
       },
@@ -782,6 +979,33 @@ function previousForRegistration(
     : undefined;
 }
 
+export function selectSettledFollowUpIds(
+  state: Pick<InitialChatHandoffStore, "settledFollowUpIds">,
+  handoff: InitialChatHandoff | null,
+): ReadonlySet<string> | undefined {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  return key === null ? undefined : state.settledFollowUpIds.get(key);
+}
+
+export function selectUnsettledFollowUps(
+  state: Pick<InitialChatHandoffStore, "settledFollowUpIds">,
+  handoff: InitialChatHandoff | null,
+): readonly TaskFollowUp[] {
+  const followUps = handoff?.followUps;
+  if (followUps === undefined || followUps.length === 0) return [];
+  const settled = selectSettledFollowUpIds(state, handoff);
+  if (settled === undefined || settled.size === 0) return followUps;
+  return followUps.filter((item) => !settled.has(item.clientActionId));
+}
+
+export function isOpeningPendingConsume(
+  state: Pick<InitialChatHandoffStore, "pendingConsumeKeys">,
+  handoff: InitialChatHandoff | null,
+): boolean {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  return key !== null && state.pendingConsumeKeys.has(key);
+}
+
 /**
  * Registers a handoff and answers whether it was saved; a caller sends no
  * create for one that was not, and keeps its draft. On the desktop main may
@@ -794,11 +1018,21 @@ export function registerInitialChatHandoff(
 ): boolean {
   const previous = previousForRegistration(input);
   if (previous === undefined) return false;
+  const beforeState = useInitialChatHandoffStore.getState();
+  const previousSettlement: PreviousOpeningSettlement = {
+    key: previous === null ? null : settledFollowUpKey(previous),
+    followUpIds: selectSettledFollowUpIds(beforeState, previous),
+    pendingConsume: isOpeningPendingConsume(beforeState, previous),
+  };
+  const previousUnsettledFollowUps = selectUnsettledFollowUps(
+    beforeState,
+    previous,
+  );
   const desktop = desktopUndeliveredSends();
   try {
     useInitialChatHandoffStore.getState().register(input);
   } catch (error) {
-    forgetUnsavedHandoff(input, previous);
+    forgetUnsavedHandoff(input, previous, previousSettlement);
     if (!desktop) throw error;
     return false;
   }
@@ -813,7 +1047,7 @@ export function registerInitialChatHandoff(
       stored.clientActionId !== input.clientActionId ||
       !savedOpeningMatches(stored, input)
     ) {
-      forgetUnsavedHandoff(input, stored ?? previous);
+      forgetUnsavedHandoff(input, stored ?? previous, previousSettlement);
       return false;
     }
   }
@@ -821,16 +1055,17 @@ export function registerInitialChatHandoff(
   // A task has one opening slot. When a second chat takes it, the old
   // queue belongs in its original chat, ahead of any newer typing.
   if (
-    previous?.followUps?.length &&
+    previous !== null &&
+    previousUnsettledFollowUps.length > 0 &&
     previous.chatId !== null &&
     previous.clientActionId !== input.clientActionId
   ) {
     restoreTaskFollowUps(
       { epicId: previous.epicId, chatId: previous.chatId },
-      previous.followUps,
+      previousUnsettledFollowUps,
       null,
     );
-    releaseRestoredFollowUps(previous, previous.followUps);
+    releaseRestoredFollowUps(previous, previousUnsettledFollowUps);
   }
   return true;
 }
@@ -1029,11 +1264,18 @@ function readStoredHandoff(
   }
 }
 
+interface PreviousOpeningSettlement {
+  readonly key: string | null;
+  readonly followUpIds: ReadonlySet<string> | undefined;
+  readonly pendingConsume: boolean;
+}
+
 /** Roll back only the optimistic registration. Writing the rollback to
  * desktop could delete the previous queue or replace a newer window's row. */
 function forgetUnsavedHandoff(
   input: RegisterInitialChatHandoffInput,
   previous: InitialChatHandoff | null,
+  previousSettlement: PreviousOpeningSettlement,
 ): void {
   const key = initialChatHandoffKey(input);
   try {
@@ -1047,7 +1289,26 @@ function forgetUnsavedHandoff(
       const next = { ...state.handoffs };
       if (previous === null) delete next[key];
       else next[key] = previous;
-      return { handoffs: next };
+      const settledKey =
+        previous === null ? null : settledFollowUpKey(previous);
+      if (settledKey === null || settledKey !== previousSettlement.key) {
+        return { handoffs: next };
+      }
+      const nextSettled =
+        previousSettlement.followUpIds === undefined
+          ? state.settledFollowUpIds
+          : new Map(state.settledFollowUpIds).set(
+              settledKey,
+              previousSettlement.followUpIds,
+            );
+      const nextPendingConsume = previousSettlement.pendingConsume
+        ? new Set(state.pendingConsumeKeys).add(settledKey)
+        : state.pendingConsumeKeys;
+      return {
+        handoffs: next,
+        settledFollowUpIds: nextSettled,
+        pendingConsumeKeys: nextPendingConsume,
+      };
     };
     setHandoffMemory(rollback);
   } catch {

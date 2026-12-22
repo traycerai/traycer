@@ -1,4 +1,9 @@
 import {
+  queueEditStagingKey,
+  openQueueEditStaging,
+  closeQueueEditStaging,
+} from "@/stores/worktree/worktree-intent-staging-store";
+import {
   act,
   cleanup,
   renderHook,
@@ -349,6 +354,33 @@ afterEach(async () => {
 });
 
 describe("useChatMessageDeliveryRestoreDriver: merges with the composer draft", () => {
+  it("returns a withdrawn message when the last editor closes without another host event", async () => {
+    const harness = createHarness();
+    handles.push(harness.handle);
+    const first = queueEditStagingKey(HOST_ID, EPIC_ID, CHAT_ID, {
+      queueItemId: "item-1",
+      sessionId: "left",
+    });
+    const second = queueEditStagingKey(HOST_ID, EPIC_ID, CHAT_ID, {
+      queueItemId: "item-2",
+      sessionId: "right",
+    });
+    openQueueEditStaging(first);
+    openQueueEditStaging(second);
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, { restore: RESTORED }),
+    });
+    mountDriver(harness.handle, CHAT_ID, OWNER_ID);
+    await settleRestore();
+    act(() => closeQueueEditStaging(first));
+    await settleRestore();
+    expect(harness.sent).toEqual([]);
+    act(() => closeQueueEditStaging(second));
+    await settleRestore();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(firstSentFrame(harness).messageId).toBe("message-1");
+  });
+
   it("merges the restored prompt FIRST, the existing draft after", async () => {
     const harness = createHarness();
     handles.push(harness.handle);
