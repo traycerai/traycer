@@ -31,7 +31,13 @@ interface Scene {
       readonly end: Region;
       readonly editable: boolean;
     } | null;
-    readonly drag: null;
+    readonly drag: {
+      readonly target: "link" | "image";
+      readonly label: string | null;
+      readonly src: string | null;
+      readonly x: number;
+      readonly y: number;
+    } | null;
   };
   readonly fieldCaret: Region | null;
 }
@@ -40,6 +46,9 @@ declare global {
   interface Window {
     __touchBarScene?: (scene: Scene | null) => void;
     __touchBarUpdate?: (scene: Scene | null) => void;
+    __touchBarResizeHandles?: () => void;
+    __touchBarCompactToolbar?: () => void;
+    __touchBarReadOnlyToolbar?: () => void;
     __touchBarHandleBegins?: {
       readonly which: "start" | "end";
       readonly clientX: number;
@@ -872,4 +881,197 @@ test("iOS short mid-page selection keeps full dot hit reach on both handles", as
     () => window.__touchBarHandleBegins ?? [],
   );
   expect(endBegins.at(-1)?.which).toBe("end");
+});
+
+function hasCoarsePointer(page: Page): Promise<boolean> {
+  return page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+}
+
+/** Draws a piece of the tile's chrome, which no scene includes. */
+async function showChrome(
+  page: Page,
+  piece:
+    | "__touchBarResizeHandles"
+    | "__touchBarCompactToolbar"
+    | "__touchBarReadOnlyToolbar",
+): Promise<void> {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+  await page.goto(fixture("browser-touch-bar-placement"));
+  await page.waitForFunction((name) => window[name] !== undefined, piece);
+  await page.evaluate((name) => {
+    window[name]?.();
+  }, piece);
+}
+
+/**
+ * `surface` itself, and everything in it that takes the pointer, keeps the
+ * phone from selecting text under a resting finger.
+ */
+async function expectUnselectable(
+  surface: Locator,
+  what: string,
+): Promise<void> {
+  await expect(surface, what).toHaveCount(1);
+  const selectable = await surface.evaluate((root) =>
+    [root, ...root.querySelectorAll("*")]
+      .filter(
+        (element) =>
+          element === root ||
+          getComputedStyle(element).pointerEvents !== "none",
+      )
+      .filter((element) => getComputedStyle(element).userSelect !== "none")
+      .map((element) => element.outerHTML.slice(0, 120)),
+  );
+  expect.soft(selectable, `${what}: selectable elements`).toEqual([]);
+}
+
+test.describe("on a touch screen, nothing a finger can rest on selects text", () => {
+  test.use({ isMobile: true, hasTouch: true });
+
+  for (const platform of ["android", "ios"] as const) {
+    test(`${platform}'s selection handles and bar`, async ({ page }) => {
+      const start = { x: 100, y: 400, width: 2, height: 20 };
+      const end = { ...start, x: 300 };
+      const scene = selectionScene(platform, start, end);
+      await show(page, {
+        ...scene,
+        gestures: {
+          ...scene.gestures,
+          selection: { start, end, editable: true },
+        },
+      });
+      expect(await hasCoarsePointer(page)).toBe(true);
+      const bar = page.getByRole("toolbar");
+      // The bar waits for the layer's size, as the handles' placement does.
+      await placed(page, bar);
+
+      for (const which of ["start", "end"] as const) {
+        await expectUnselectable(
+          page.locator(`[data-selection-handle="${which}"]`),
+          `${which} handle`,
+        );
+      }
+      // iOS rules its four actions apart; the dividers take the pointer too.
+      await expect(bar.locator(":scope > span")).toHaveCount(
+        platform === "ios" ? 3 : 0,
+      );
+      await expectUnselectable(bar, "selection bar");
+    });
+
+    test(`${platform}'s drag shadow chip`, async ({ page }) => {
+      await show(page, {
+        platform,
+        gestures: {
+          gesture: 1,
+          menu: null,
+          selection: null,
+          drag: {
+            target: "link",
+            label: "A dragged story",
+            src: null,
+            x: 260,
+            y: 400,
+          },
+        },
+        fieldCaret: null,
+      });
+      expect(await hasCoarsePointer(page)).toBe(true);
+      const chip = page.locator("[data-drag-shadow] > div");
+      await expect(chip).toHaveText("A dragged story");
+
+      await expectUnselectable(chip, "drag shadow chip");
+    });
+  }
+
+  test("android's link dialog and its scrim", async ({ page }) => {
+    await show(page, ANDROID_LINK_MENU_SCENE);
+    expect(await hasCoarsePointer(page)).toBe(true);
+    const dialog = page.getByRole("dialog", { name: "Docs" });
+    await expect(dialog.getByText("Docs", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("https://example.com/docs")).toBeVisible();
+    await expect(dialog.getByRole("menuitem")).toHaveCount(3);
+
+    await expectUnselectable(dialog, "link dialog");
+    await expectUnselectable(
+      page.locator('[data-slot="dialog-overlay"]'),
+      "scrim",
+    );
+  });
+
+  test("ios's link menu", async ({ page }) => {
+    await show(page, {
+      ...ANDROID_LINK_MENU_SCENE,
+      platform: "ios",
+    });
+    expect(await hasCoarsePointer(page)).toBe(true);
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem")).toHaveCount(3);
+
+    await expectUnselectable(menu, "link menu");
+  });
+
+  test("the viewport's resize handles", async ({ page }) => {
+    await showChrome(page, "__touchBarResizeHandles");
+    expect(await hasCoarsePointer(page)).toBe(true);
+
+    for (const { role, name } of [
+      { role: "separator", name: "Resize viewport width from left" },
+      { role: "separator", name: "Resize viewport width" },
+      { role: "separator", name: "Resize viewport height" },
+      { role: "button", name: "Resize viewport from bottom left" },
+      { role: "button", name: "Resize viewport from bottom right" },
+    ] as const) {
+      const handle = page.getByRole(role, { name, exact: true });
+      await expect(handle).toBeVisible();
+      await expectUnselectable(handle, name);
+    }
+  });
+
+  test("the compact toolbar, with its address field left selectable", async ({
+    page,
+  }) => {
+    await showChrome(page, "__touchBarCompactToolbar");
+    expect(await hasCoarsePointer(page)).toBe(true);
+    const toolbar = page.getByTestId("browser-tile-toolbar-compact");
+
+    await expect(toolbar).toHaveCSS("user-select", "none");
+    await expect(
+      toolbar.getByRole("textbox", { name: "Browser address" }),
+    ).not.toHaveCSS("user-select", "none");
+  });
+
+  test("the compact toolbar, with its read-only address left selectable", async ({
+    page,
+  }) => {
+    await showChrome(page, "__touchBarReadOnlyToolbar");
+    expect(await hasCoarsePointer(page)).toBe(true);
+    const toolbar = page.getByTestId("browser-tile-toolbar-compact");
+
+    await expect(toolbar).toHaveCSS("user-select", "none");
+    await expect(
+      toolbar.getByText("https://example.com/", { exact: true }),
+    ).not.toHaveCSS("user-select", "none");
+  });
+});
+
+test("with a mouse a selection handle is left selectable: the rule is for touch", async ({
+  page,
+}) => {
+  await show(
+    page,
+    selectionScene(
+      "ios",
+      { x: 100, y: 400, width: 2, height: 20 },
+      { x: 300, y: 400, width: 2, height: 20 },
+    ),
+  );
+  expect(await hasCoarsePointer(page)).toBe(false);
+  await placed(page, page.getByRole("toolbar"));
+
+  await expect(page.locator('[data-selection-handle="start"]')).not.toHaveCSS(
+    "user-select",
+    "none",
+  );
 });
