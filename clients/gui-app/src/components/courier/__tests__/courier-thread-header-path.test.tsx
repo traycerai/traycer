@@ -699,7 +699,7 @@ describe("the projected header path", () => {
     expect(source?.instanceId).toBe(after.instanceId);
 
     useEpicCanvasStore.setState(startingCanvas, true);
-    openThread("task-1", "ancestor-a");
+    openThread("task-1", "ancestor-a", null);
     expect(activePaneAndInstance(tabId)).toEqual(after);
   });
 

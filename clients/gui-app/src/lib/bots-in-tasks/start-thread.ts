@@ -399,7 +399,7 @@ export function createBotThreadWithDraft(
         ? null
         : viewersThreadAt(chats, botChatId, anchor.messageId);
     if (existing !== null) {
-      openThread(taskId, existing.id);
+      openThread(taskId, existing.id, null);
       return;
     }
   }

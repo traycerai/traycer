@@ -13,16 +13,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import { MobileEmptyPaneLevel2 } from "@/components/epic-canvas/mobile/mobile-empty-pane-level2";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
-import {
-  PaneSurfaceActivityContext,
-  PaneVisibilityContext,
-} from "@/components/epic-tabs/pane-visibility-context";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  PaneSurfaceActivityContext,
+  PaneVisibilityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useSurfaceSyncStore } from "@/stores/sync/surface-sync-store";
 import { useTileMinimapStore } from "@/stores/tile-minimap";
@@ -86,6 +86,7 @@ vi.mock("@/components/epic-canvas/canvas/tab-strip", () => ({
   TabIcon: () => <span data-testid="tab-icon" />,
   WorkerTabIcon: () => <span data-testid="tab-icon" />,
   TabStrip: () => null,
+  DetailedViewMenuItem: () => null,
 }));
 vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
   useThreadTabTitle: () => null,
@@ -452,47 +453,42 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
   });
 
   describe("the pane header", () => {
-    it("opens the sheet from Switch tab with the categories, and a row changes the tile and closes it", async () => {
+    it("opens the task drawer from Switch tab", async () => {
       const user = userEvent.setup();
       presentEpicTab();
       renderView();
       const header = screen.getByTestId("mobile-tile-pane-header");
-      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
       expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
       await user.click(
         within(header).getByRole("button", { name: "Switch tab" }),
       );
-      const sheet = await screen.findByTestId("mobile-tab-switcher-sheet");
-      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
-      expect(categoryTabs(sheet)).toEqual(CATEGORY_TABS);
-
-      await user.click(
-        within(sheet).getByRole("button", { name: "Open Spec 2" }),
-      );
-
-      expect(screen.getByTestId("tile-spec-2")).not.toBeNull();
-      expect(screen.queryByTestId("tile-spec-1")).toBeNull();
-      expect(sheetOpen()).toBe(false);
+      expect(
+        await screen.findByTestId("mobile-task-panel-drawer"),
+      ).not.toBeNull();
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBe("primary");
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
     });
 
-    it("opens the sheet from the tile's name too", async () => {
+    it("opens the task drawer from the tile's name too", async () => {
       const user = userEvent.setup();
+      presentEpicTab();
       renderView();
       await user.click(screen.getByTestId("mobile-tile-title-trigger"));
-      expect(sheetOpen()).toBe(true);
       expect(
-        categoryTabs(await screen.findByTestId("mobile-tab-switcher-sheet")),
-      ).toEqual(CATEGORY_TABS);
+        await screen.findByTestId("mobile-task-panel-drawer"),
+      ).not.toBeNull();
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBe("primary");
     });
 
-    it("closes the sheet when a tile from an embedded panel is shown, and keeps it when a chat opens in the background", async () => {
+    it("closes the task drawer with Escape", async () => {
       const user = userEvent.setup();
+      presentEpicTab();
       renderView();
       await user.click(screen.getByRole("button", { name: "Switch tab" }));
-      showTile("inst-chat");
-      expect(sheetOpen()).toBe(true);
-      showTile("inst-file");
-      expect(sheetOpen()).toBe(false);
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBeNull();
     });
 
     it("offers no Split where a second tile has no room", () => {
@@ -587,37 +583,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
     });
 
-    it("closes for the pane header's Switch tab sheet", async () => {
-      presentEpicTab();
-      renderView();
-      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
-      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
-
-      fireEvent.click(screen.getByTestId("mobile-tile-switch-button"));
-
-      expect(
-        await screen.findByTestId("mobile-tab-switcher-sheet"),
-      ).not.toBeNull();
-      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
-    });
-
-    it("closes the pane sheet when the task drawer opens", async () => {
-      const user = userEvent.setup();
-      presentEpicTab();
-      renderView();
-      await user.click(screen.getByRole("button", { name: "Switch tab" }));
-      expect(
-        await screen.findByTestId("mobile-tab-switcher-sheet"),
-      ).not.toBeNull();
-
-      act(() => showTaskPanel(EPIC_ID, "bots", null));
-
-      expect(sheetOpen()).toBe(false);
-      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
-      expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
-    });
-
-    it("hides the second pane's sheet while the task drawer is open", async () => {
+    it("opens from the tile button with its pane recorded as the source", async () => {
       const user = userEvent.setup();
       presentEpicTab();
       shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
@@ -630,17 +596,130 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       );
       const second = screen.getByTestId("mobile-epic-second-tile");
       await user.click(within(second).getByTestId("mobile-tile-switch-button"));
-      expect(
-        await screen.findByTestId("mobile-tab-switcher-sheet"),
-      ).not.toBeNull();
-
-      act(() => showTaskPanel(EPIC_ID, "bots", null));
-
-      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
       expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBe("secondary");
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
     });
 
-    it("keeps the background task's sheet from covering the focused task's drawer after rotation", async () => {
+    it("keeps the right pane's drawer through a left tile change and closes it when the right tile changes", async () => {
+      const user = userEvent.setup();
+      presentEpicTab();
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      renderView();
+      await user.click(screen.getByTestId("mobile-tile-split"));
+      await user.click(
+        within(screen.getByTestId("mobile-tile-chooser")).getByRole("button", {
+          name: "Open Spec 2",
+        }),
+      );
+      await user.click(
+        within(screen.getByTestId("mobile-epic-second-tile")).getByTestId(
+          "mobile-tile-switch-button",
+        ),
+      );
+
+      showTile("inst-chat");
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBe("secondary");
+
+      act(() => {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
+          instanceId: "inst-file",
+          transient: false,
+        });
+      });
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBeNull();
+    });
+
+    it("clears the second pane target when the drawer closes", async () => {
+      const user = userEvent.setup();
+      presentEpicTab();
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      renderView();
+      await user.click(screen.getByTestId("mobile-tile-split"));
+      await user.click(
+        within(screen.getByTestId("mobile-tile-chooser")).getByRole("button", {
+          name: "Open Spec 2",
+        }),
+      );
+      const second = screen.getByTestId("mobile-epic-second-tile");
+      await user.click(within(second).getByTestId("mobile-tile-switch-button"));
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBeNull();
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+    });
+
+    it("clears the right pane target on rotation and does not restore the drawer when landscape returns", async () => {
+      const user = userEvent.setup();
+      presentEpicTab();
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      renderView();
+      await user.click(screen.getByTestId("mobile-tile-split"));
+      await user.click(
+        within(screen.getByTestId("mobile-tile-chooser")).getByRole("button", {
+          name: "Open Spec 2",
+        }),
+      );
+      await user.click(
+        within(screen.getByTestId("mobile-epic-second-tile")).getByTestId(
+          "mobile-tile-switch-button",
+        ),
+      );
+      expect(useMobileTaskPanelStore.getState()).toMatchObject({
+        openTabId: TAB_ID,
+        openedFrom: "secondary",
+      });
+
+      shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
+
+      expect(useMobileTaskPanelStore.getState()).toMatchObject({
+        openTabId: null,
+        openedFrom: null,
+      });
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+      expect(useMobileTaskPanelStore.getState()).toMatchObject({
+        openTabId: null,
+        openedFrom: null,
+      });
+    });
+
+    it("clears the right pane target when that pane closes", async () => {
+      const user = userEvent.setup();
+      presentEpicTab();
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      renderView();
+      await user.click(screen.getByTestId("mobile-tile-split"));
+      await user.click(
+        within(screen.getByTestId("mobile-tile-chooser")).getByRole("button", {
+          name: "Open Spec 2",
+        }),
+      );
+      await user.click(
+        within(screen.getByTestId("mobile-epic-second-tile")).getByTestId(
+          "mobile-tile-switch-button",
+        ),
+      );
+
+      act(() => {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, null);
+      });
+
+      expect(useMobileTaskPanelStore.getState()).toMatchObject({
+        openTabId: null,
+        openedFrom: null,
+      });
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+    });
+
+    it("clears the previous task's target and opens the next task from a swipe", async () => {
       const user = userEvent.setup();
       const otherTabId = "other-level2-tab";
       const otherEpicId = "epic-2";
@@ -708,34 +787,40 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
         );
       };
       const { rerender } = render(taskViews(TAB_ID));
-
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      await user.click(screen.getByTestId("mobile-tile-split"));
+      const firstChooser = screen.getAllByTestId("mobile-tile-chooser")[0];
       await user.click(
-        within(screen.getByTestId("mobile-epic-tile-view")).getByTestId(
+        within(firstChooser).getByRole("button", { name: "Open Spec 2" }),
+      );
+      await user.click(
+        within(screen.getByTestId("mobile-epic-second-tile")).getByTestId(
           "mobile-tile-switch-button",
         ),
       );
-      expect(
-        await screen.findByTestId("mobile-tab-switcher-sheet"),
-      ).not.toBeNull();
-      shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
-      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
-      expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
+      expect(useMobileTaskPanelStore.getState()).toMatchObject({
+        openTabId: TAB_ID,
+        openedFrom: "secondary",
+      });
 
       act(() => {
         useTabsStore.setState({ activeItemId: otherItemId });
       });
       rerender(taskViews(otherTabId));
+
+      expect(useMobileTaskPanelStore.getState()).toMatchObject({
+        openTabId: null,
+        openedFrom: null,
+      });
       act(() =>
         useMobileSwitcherStore.getState().swipeOpenByTabId[otherTabId]?.(),
       );
-      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
 
-      shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: false });
-
-      expect(useMobileTaskPanelStore.getState().openTabId).toBe(otherTabId);
-      expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
+      expect(useMobileTaskPanelStore.getState()).toMatchObject({
+        openTabId: otherTabId,
+        openedFrom: null,
+      });
       expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
-      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
     });
   });
 

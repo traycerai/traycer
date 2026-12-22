@@ -5,6 +5,13 @@ import { fixture } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __mobileHistoryPath?: () => string;
+    __threadPathPhoneProbe?: {
+      readonly ready: true;
+      readonly frontTileId: () => string | null;
+      readonly frontInstanceId: () => string | null;
+      readonly tileCount: (chatId: string) => number;
+      readonly setActiveTileTab: (instanceId: string) => void;
+    };
   }
 }
 
@@ -78,36 +85,23 @@ test("the right-edge swipe opens the task drawer with one tile showing", async (
   await expect(page.getByTestId("mobile-tab-switcher-sheet")).toHaveCount(0);
 });
 
-test("the drawer and the Switch tab sheet open in turn, the sheet within its width cap, and release their body locks", async ({
+test("the Switch tab button opens the task drawer in landscape and releases its body lock", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 844, height: 390 });
-  await page.goto(fixture("mobile-swipe-split"));
-  await expect(page.getByTestId("mobile-epic-second-tile")).toBeVisible();
+  await page.goto(`${fixture("thread-path-phone")}?split=1&picks=1`);
+  await page.waitForFunction(
+    () => window.__threadPathPhoneProbe?.ready === true,
+  );
 
   const drawer = page.getByTestId("mobile-task-panel-drawer");
-  const sheet = page.getByTestId("mobile-tab-switcher-sheet");
-  await swipeHorizontally(page, 836, 734, 15);
-  await expect(drawer).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(drawer).toBeHidden();
-
   await page
-    .getByTestId("mobile-epic-tile-view")
+    .getByTestId("mobile-epic-second-tile")
     .getByRole("button", { name: "Switch tab" })
     .click();
-  await expect(sheet).toBeVisible();
-  await expect(drawer).toBeHidden();
-  const sheetBox = await sheet.boundingBox();
-  if (sheetBox === null) throw new Error("sheet has no box");
-  const maxWidth = await page.evaluate(
-    () =>
-      24 *
-      Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
-  );
-  expect(sheetBox.width).toBeLessThanOrEqual(maxWidth);
+  await expect(drawer).toBeVisible();
+  await expect(page.getByTestId("mobile-tab-switcher-sheet")).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await expect(sheet).toBeHidden();
   await expect(drawer).toBeHidden();
   await expect
     .poll(() =>
@@ -119,39 +113,41 @@ test("the drawer and the Switch tab sheet open in turn, the sheet within its wid
     .toBeNull();
 });
 
-test("Bots picked in the drawer leaves the wider sheet on one selected tab and one body, and the drawer shows it again", async ({
+test("the Switch tab button opens the task drawer at 720 by 540", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(fixture("mobile-swipe-split"));
-  const drawer = page.getByTestId("mobile-task-panel-drawer");
-  const drawerTab = page.getByRole("tab", { name: "Bots", exact: true });
-  await expect(page.getByTestId("mobile-epic-tile-view")).toBeVisible();
-  await swipeHorizontally(page, 382, 290, 400);
-  await expect(drawer).toBeVisible();
-  await drawerTab.scrollIntoViewIfNeeded();
-  await drawerTab.click();
-  await expect(drawerTab).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press("Escape");
-  await expect(drawer).toBeHidden();
-
-  await page.setViewportSize({ width: 900, height: 400 });
-  await expect(page.getByTestId("mobile-epic-second-tile")).toBeVisible();
+  await page.setViewportSize({ width: 720, height: 540 });
+  await page.goto(`${fixture("thread-path-phone")}?picks=1`);
+  await page.waitForFunction(
+    () => window.__threadPathPhoneProbe?.ready === true,
+  );
   await page
     .getByTestId("mobile-epic-tile-view")
-    .getByRole("button", { name: "Switch tab" })
+    .getByRole("button", {
+      name: "Switch tab",
+    })
     .click();
-  const sheet = page.getByTestId("mobile-tab-switcher-sheet");
-  await expect(sheet).toBeVisible();
-  await expect(sheet.getByRole("tab", { selected: true })).toHaveCount(1);
-  await expect(sheet.getByRole("tabpanel")).toHaveCount(1);
-  await page.keyboard.press("Escape");
-  await expect(sheet).toBeHidden();
+  await expect(page.getByTestId("mobile-task-panel-drawer")).toBeVisible();
+  await expect(page.getByTestId("mobile-tab-switcher-sheet")).toHaveCount(0);
+});
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  await swipeHorizontally(page, 382, 290, 400);
+test("a task drawer pick from the right pane replaces only that pane", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto(`${fixture("thread-path-phone")}?split=1&picks=1`);
+  await page.waitForFunction(
+    () => window.__threadPathPhoneProbe?.ready === true,
+  );
+  const drawer = page.getByTestId("mobile-task-panel-drawer");
+  const left = page.getByTestId("mobile-epic-tile-view");
+  const right = page.getByTestId("mobile-epic-second-tile");
+  await expect(left).toContainText("Phone bot");
+  await expect(right).toContainText("Nested thread T");
+  await right.getByRole("button", { name: "Switch tab" }).click();
   await expect(drawer).toBeVisible();
-  await expect(
-    page.getByRole("tab", { name: "Bots", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+  await drawer.getByRole("button", { name: "Docs bot", exact: true }).click();
+  await expect(right).toContainText("Docs bot");
+  await expect(left).toContainText("Phone bot");
+  await expect(drawer).toBeHidden();
 });

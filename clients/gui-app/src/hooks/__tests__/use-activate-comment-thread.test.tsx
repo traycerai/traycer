@@ -101,15 +101,16 @@ describe("useActivateCommentThread", () => {
     );
   });
 
-  it("closes the drawer and opens the tile's own sheet in the pane form", () => {
+  it("opens the task drawer from Comments in the pane form", () => {
     const shell = installShellForm(SHELL_WIDTH_COLUMN_256);
     try {
       useMobileTaskPanelStore.getState().setOpen(TAB_ID, true);
 
       activate(undefined, null);
 
-      expect(useMobileSwitcherStore.getState().openTabId).toBe(TAB_ID);
-      expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
+      expect(useMobileTaskPanelStore.getState().openedFrom).toBeNull();
+      expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
       expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
         "comments",
       );

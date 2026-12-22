@@ -26,6 +26,7 @@ export function MobileEmptyPaneLevel2(props: {
         <MobileTaskPanelDrawer
           epicId={epicId}
           tabId={tabId}
+          slot="primary"
           frontInstanceId={null}
           frontChat={null}
         />
@@ -46,6 +47,7 @@ export function MobileEmptyPaneLevel2(props: {
       <MobileTaskPanelDrawer
         epicId={epicId}
         tabId={tabId}
+        slot="primary"
         frontInstanceId={null}
         frontChat={null}
       />

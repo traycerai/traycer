@@ -6,7 +6,7 @@ import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store
 /**
  * Binds the edge swipe to the task's drawer for one epic tab, in every form,
  * and, in the `bar` form, the header's list trigger too; in the `pane` form
- * each tile's own header opens its Switch tab sheet, which the swipe does not.
+ * each tile's own header opens the drawer for that tile.
  *
  * This mounts inside the canvas tree, while the trigger lives in the app
  * header. That is a strictly smaller subtree than the trigger's: the canvas

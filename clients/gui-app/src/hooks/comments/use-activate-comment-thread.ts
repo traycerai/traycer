@@ -7,9 +7,7 @@ import {
 } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
-import { useMobileTileListForm } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 
 export interface ActivateCommentThreadTarget {
   readonly epicId: string;
@@ -28,12 +26,10 @@ export interface ActivateCommentThreadTarget {
  * comments panel in different places. A desktop viewport has the left sidebar
  * beside the canvas, so selecting the panel and expanding the sidebar is enough.
  * A narrow viewport has no sidebar mounted at all - the panel lives in the
- * task drawer's Comments tab on a phone, and in the tab-switcher sheet's
- * Comments category where each tile has its own header - so that has to be
- * opened too; selecting the panel alone would write a selection nothing on
- * screen reads, and the tap would look like it did nothing. Every branch
- * selects through the same left-panel store the drawer and the sheet read
- * their tab from, so there is one selection either way.
+ * task drawer's Comments tab - so that has to be opened too; selecting the
+ * panel alone would write a selection nothing on screen reads, and the tap
+ * would look like it did nothing. Both select through the same left-panel
+ * store the drawer reads its tab from, so there is one selection either way.
  */
 export function useActivateCommentThread(
   target: ActivateCommentThreadTarget,
@@ -74,26 +70,19 @@ function useOpenArtifactComments(
 ): () => void {
   const { epicId, artifactId, viewTabId } = target;
   const mobile = useIsMobileViewport();
-  const form = useMobileTileListForm(viewTabId);
   return useCallback(() => {
     useCommentThreadsStore.getState().setCurrentArtifact(epicId, artifactId);
     const panels = useLeftPanelStore.getState();
     panels.revealCommentsPanel(viewTabId);
-    // The sheet layers over everything the tile shows, a fullscreen board
+    // The drawer layers over everything the tile shows, a fullscreen board
     // included - the sidebar panel alone is not mounted on a narrow
-    // viewport, so selecting it without the sheet would look like nothing
+    // viewport, so selecting it without the drawer would look like nothing
     // happened.
     if (!mobile) {
       panels.setActivePanelIdAndExpand(viewTabId, "comments");
       return;
     }
     panels.setActivePanelId(viewTabId, "comments");
-    if (form === "bar") {
-      useMobileTaskPanelStore.getState().setOpen(viewTabId, true);
-      return;
-    }
-    // The sheet and the task's drawer are never open together.
-    useMobileTaskPanelStore.getState().setOpen(viewTabId, false);
-    useMobileSwitcherStore.getState().setOpen(viewTabId, true);
-  }, [epicId, artifactId, viewTabId, mobile, form]);
+    useMobileTaskPanelStore.getState().setOpen(viewTabId, true);
+  }, [epicId, artifactId, viewTabId, mobile]);
 }

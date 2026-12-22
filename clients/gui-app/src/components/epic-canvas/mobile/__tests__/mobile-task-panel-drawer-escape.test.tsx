@@ -174,6 +174,7 @@ function renderOpenDrawer(
     <MobileTaskPanelDrawer
       epicId={EPIC_ID}
       tabId={tabId}
+      slot="primary"
       frontInstanceId={null}
       frontChat={frontChat}
     />,
@@ -389,6 +390,7 @@ describe("the phone's task drawer while its task reconnects", () => {
         <MobileTaskPanelDrawer
           epicId={EPIC_ID}
           tabId={tabId}
+          slot="primary"
           frontInstanceId={null}
           frontChat={null}
         />
@@ -473,6 +475,7 @@ function renderDrawerBeforeSession(): void {
               <MobileTaskPanelDrawer
                 epicId={EPIC_ID}
                 tabId={tabId}
+                slot="primary"
                 frontInstanceId={null}
                 frontChat={null}
               />
