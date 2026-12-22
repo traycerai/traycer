@@ -1,12 +1,26 @@
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { railEntryDegraded } from "@/components/home/pickers/harness-rail-providers";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
+
+/** The providers whose local sign-in is signed out. */
+export function ambientSignedOutHarnessIds(
+  providers: ReadonlyArray<ProviderCliState>,
+): ReadonlySet<GuiHarnessId> {
+  return new Set(
+    providers.flatMap((provider) =>
+      provider.enabled && isProviderAmbientSignedOut(provider)
+        ? [providerIdToGuiHarnessId(provider.providerId)]
+        : [],
+    ),
+  );
+}
 
 /**
  * The enabled providers on `client`'s computer with at least one account
@@ -23,13 +37,7 @@ export function useSignedInHarnesses(
   return useMemo(() => {
     if (client === null || harnesses === undefined || providers === undefined)
       return null;
-    const ambientSignedOut = new Set(
-      providers.providers.flatMap((provider) =>
-        provider.enabled && isProviderAmbientSignedOut(provider)
-          ? [providerIdToGuiHarnessId(provider.providerId)]
-          : [],
-      ),
-    );
+    const ambientSignedOut = ambientSignedOutHarnessIds(providers.providers);
     return new Set(
       harnesses.harnesses.flatMap((harness) => {
         const profiles =
