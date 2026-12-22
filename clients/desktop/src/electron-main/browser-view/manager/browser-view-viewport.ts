@@ -17,6 +17,7 @@ import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import { applyEntryZoom } from "./browser-view-entry-factory";
+import type { BrowserViewDebugSessions } from "./debug-session-for";
 
 const DENSITY_EPSILON = 1e-6;
 const DPR_READBACK_TOLERANCE = 1e-3;
@@ -34,6 +35,7 @@ interface ViewportEntry {
   densityScale: number;
   densityDpr: number | null;
   densityLease: BrowserDebugLease | null;
+  touchLease: BrowserDebugLease | null;
   work: Promise<void>;
 }
 
@@ -55,6 +57,7 @@ export class BrowserViewViewport {
   private readonly states = new Map<BrowserViewEntry, ViewportEntry>();
   private readonly pending = new Map<string, PendingPresentation>();
   private phoneDensity: BrowserViewPhoneDensityOptions | null = null;
+  private debugSessions: BrowserViewDebugSessions | null = null;
 
   constructor(
     private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>,
@@ -69,6 +72,60 @@ export class BrowserViewViewport {
 
   configurePhoneDensity(options: BrowserViewPhoneDensityOptions): void {
     this.phoneDensity = options;
+  }
+
+  attachDebugSessions(debugSessions: BrowserViewDebugSessions): void {
+    this.debugSessions = debugSessions;
+  }
+
+  isTouchConfirmed(entry: BrowserViewEntry): boolean {
+    const state = this.states.get(entry);
+    return (
+      state?.confirmed?.touch === true &&
+      entry.debugSession?.isTouchApplied() === true
+    );
+  }
+
+  private resolveDebugSession(
+    entry: BrowserViewEntry,
+    create: boolean,
+  ): BrowserDebugSession | null {
+    if (entry.debugSession !== null) return entry.debugSession;
+    if (!create) return null;
+    if (this.debugSessions !== null) return this.debugSessions.ensure(entry);
+    if (this.phoneDensity !== null)
+      return this.phoneDensity.ensureDebugSession(entry);
+    return null;
+  }
+
+  private async applyTouchMode(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+    input: BrowserViewElectronViewport,
+    enabled: boolean,
+    checkCurrent: boolean,
+  ): Promise<boolean> {
+    if (enabled) {
+      const debug = this.resolveDebugSession(entry, true);
+      if (debug === null) return false;
+      state.touchLease ??= debug.acquireBare();
+      await state.touchLease.ready();
+      if (checkCurrent) this.requireCurrent(entry, state, input);
+      await debug.setTouchEmulation(true);
+      if (checkCurrent) this.requireCurrent(entry, state, input);
+      await entry.webContents.setVisualZoomLevelLimits(1, 5);
+      if (checkCurrent) this.requireCurrent(entry, state, input);
+      return debug.isTouchApplied();
+    }
+    const debug = this.resolveDebugSession(entry, false);
+    if (debug !== null) {
+      await debug.resetTouchViewport();
+      if (checkCurrent) this.requireCurrent(entry, state, input);
+    }
+    await entry.webContents.setVisualZoomLevelLimits(1, 1);
+    state.touchLease?.release();
+    state.touchLease = null;
+    return false;
   }
 
   /** Effective guest surface scale: k while phone-density held, else user zoom. */
@@ -156,6 +213,7 @@ export class BrowserViewViewport {
       densityScale: 1,
       densityDpr: null,
       densityLease: null,
+      touchLease: null,
       work: Promise.resolve(),
     };
     if (
@@ -189,11 +247,23 @@ export class BrowserViewViewport {
       try {
         const geometry = await this.land(entry, state, input);
         this.requireCurrent(entry, state, input);
-        if (input.touch === true || state.confirmed?.touch === true)
-          await entry.debugSession?.setTouchEmulation(input.touch === true);
+        let appliedTouch = false;
+        if (
+          input.touch === true ||
+          state.confirmed?.touch === true ||
+          state.touchLease !== null
+        ) {
+          appliedTouch = await this.applyTouchMode(
+            entry,
+            state,
+            input,
+            input.touch === true,
+            true,
+          );
+        }
         this.releaseUnusedDensityLease(state);
         this.requireCurrent(entry, state, input);
-        state.confirmed = { ...input, geometry };
+        state.confirmed = { ...input, geometry, touch: appliedTouch };
         state.unconfirmedAfterFailure = false;
         state.confirmedZoom = entry.webContents.getZoomFactor();
         return geometry;
@@ -214,8 +284,15 @@ export class BrowserViewViewport {
               ...before,
               revision: input.revision,
             });
-            if (input.touch || before.touch)
-              await entry.debugSession?.setTouchEmulation(before.touch);
+            if (input.touch || before.touch || state.touchLease !== null) {
+              await this.applyTouchMode(
+                entry,
+                state,
+                input,
+                before.touch,
+                false,
+              );
+            }
             this.releaseUnusedDensityLease(state);
           } catch (rollbackError) {
             await this.teardownDensityState(entry, state);
@@ -369,6 +446,8 @@ export class BrowserViewViewport {
           .catch(() => undefined);
         lease.release();
       }
+      state.touchLease?.release();
+      state.touchLease = null;
     }
     for (const [requestId, pending] of this.pending) {
       if (pending.entry !== entry) continue;

@@ -35,7 +35,10 @@
  */
 import { z } from "zod";
 import { browserDocumentTextFocusSchema } from "./document-observer";
-import { browserFieldReaderSampleSchema } from "./field-reader";
+import {
+  browserFieldRectSchema,
+  browserFieldReaderSampleSchema,
+} from "./field-reader";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -156,7 +159,7 @@ export const nativeCaptureClientFrameV11Schema = lazySchema(() =>
   ]),
 );
 
-export const nativeCaptureClientFrameSchema = lazySchema(() =>
+export const nativeCaptureClientFrameV12Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...nativeCaptureClientFrameV11Schema.options,
     z
@@ -174,6 +177,101 @@ export const nativeCaptureClientFrameSchema = lazySchema(() =>
         captureGeneration: captureGenerationSchema,
         observationGeneration: z.number().int().positive(),
         ...browserFieldReaderSampleSchema.shape,
+      })
+      .strict(),
+  ]),
+);
+export type NativeCaptureClientFrameV12 = z.infer<
+  typeof nativeCaptureClientFrameV12Schema
+>;
+
+export const nativeCaptureTouchGestureReportSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("touchContextMenu"),
+        menu: z
+          .object({
+            target: z.enum(["link", "image", "text", "editable"]),
+            href: z.string().nullable(),
+            linkText: z.string().nullable(),
+            src: z.string().nullable(),
+            rect: browserFieldRectSchema,
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchSelection"),
+        selection: z
+          .object({
+            start: browserFieldRectSchema,
+            end: browserFieldRectSchema,
+            editable: z.boolean(),
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchDrag"),
+        drag: z
+          .object({
+            phase: z.enum(["start", "move", "end"]),
+            target: z.enum(["link", "image"]),
+            label: z.string().nullable(),
+            src: z.string().nullable(),
+            x: z.number(),
+            y: z.number(),
+          })
+          .strict(),
+      })
+      .strict(),
+  ]),
+);
+export type NativeCaptureTouchGestureReport = z.infer<
+  typeof nativeCaptureTouchGestureReportSchema
+>;
+
+export const nativeCaptureClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...nativeCaptureClientFrameV12Schema.options,
+    z
+      .object({
+        kind: z.literal("pageScale"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
+        pageScaleFactor: z.number().positive(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchGesture"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
+        report: nativeCaptureTouchGestureReportSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("touchGlide"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
+        active: z.boolean(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("tapSettled"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        navigationGeneration: z.number().int().nonnegative(),
       })
       .strict(),
   ]),
@@ -200,7 +298,7 @@ export const nativeCaptureServerFrameV11Schema = lazySchema(() =>
       .strict(),
   ]),
 );
-export const nativeCaptureServerFrameSchema = lazySchema(() =>
+export const nativeCaptureServerFrameV12Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...nativeCaptureServerFrameV11Schema.options,
     z
@@ -213,6 +311,7 @@ export const nativeCaptureServerFrameSchema = lazySchema(() =>
       .strict(),
   ]),
 );
+export const nativeCaptureServerFrameSchema = nativeCaptureServerFrameV12Schema;
 export type NativeCaptureServerFrame = z.infer<
   typeof nativeCaptureServerFrameSchema
 >;
@@ -243,6 +342,18 @@ export const nativeCaptureOpenV12 = defineStreamRpcContract({
   schemaVersion: {
     major: 1,
     minor: NATIVE_CAPTURE_FIELD_MIRROR_MINOR,
+  } as const,
+  openRequestSchema: nativeCaptureOpenRequestSchema,
+  serverFrameSchema: nativeCaptureServerFrameV12Schema,
+  clientFrameSchema: nativeCaptureClientFrameV12Schema,
+});
+
+export const NATIVE_CAPTURE_TOUCH_GESTURES_MINOR = 3;
+export const nativeCaptureOpenV13 = defineStreamRpcContract({
+  method: NATIVE_CAPTURE_OPEN_METHOD,
+  schemaVersion: {
+    major: 1,
+    minor: NATIVE_CAPTURE_TOUCH_GESTURES_MINOR,
   } as const,
   openRequestSchema: nativeCaptureOpenRequestSchema,
   serverFrameSchema: nativeCaptureServerFrameSchema,

@@ -1,4 +1,7 @@
-import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
+import type {
+  NativeCaptureFocusObservation,
+  NativeCaptureTouchGestureReport,
+} from "@traycer/protocol/host/browser/native-capture";
 import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import { log } from "../../app/logger";
 import type {
@@ -48,6 +51,7 @@ export interface NativeCaptureStreamHandlers {
   readonly onOpened: () => void;
   readonly onTextFocusEnabled?: () => void;
   readonly onTextFieldEnabled?: () => void;
+  readonly onTouchGesturesEnabled?: () => void;
   readonly onTextFieldObservation?: (
     enabled: boolean,
     observationGeneration: number,
@@ -73,6 +77,19 @@ export interface NativeCaptureStream extends NativeCaptureOutput {
     sample: BrowserFieldReaderSample,
     observationGeneration: number,
   ) => void;
+  readonly sendPageScale?: (
+    navigationGeneration: number,
+    pageScaleFactor: number,
+  ) => void;
+  readonly sendTouchGesture?: (
+    navigationGeneration: number,
+    report: NativeCaptureTouchGestureReport,
+  ) => void;
+  readonly sendTouchGlide?: (
+    navigationGeneration: number,
+    active: boolean,
+  ) => void;
+  readonly sendTapSettled?: (navigationGeneration: number) => void;
 }
 
 export interface NativeCaptureCoordinatorDeps {
@@ -235,6 +252,33 @@ export class NativeCaptureCoordinator {
       onTextFieldObservation: (enabled, observationGeneration) => {
         if (current())
           source.setTextFieldObservation?.(enabled, observationGeneration);
+      },
+      onTouchGesturesEnabled: () => {
+        if (!current()) return;
+        source.enableTouchGestures?.({
+          pageScale: (navigationGeneration, pageScaleFactor) => {
+            if (current())
+              active?.stream?.sendPageScale?.(
+                navigationGeneration,
+                pageScaleFactor,
+              );
+          },
+          touchGesture: (navigationGeneration, report) => {
+            if (current())
+              active?.stream?.sendTouchGesture?.(navigationGeneration, report);
+          },
+          touchGlide: (navigationGeneration, activeGlide) => {
+            if (current())
+              active?.stream?.sendTouchGlide?.(
+                navigationGeneration,
+                activeGlide,
+              );
+          },
+          tapSettled: (navigationGeneration) => {
+            if (current())
+              active?.stream?.sendTapSettled?.(navigationGeneration);
+          },
+        });
       },
       onOpened: () => {
         if (current()) producer.start();

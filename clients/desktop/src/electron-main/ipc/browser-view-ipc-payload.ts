@@ -187,6 +187,17 @@ const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
         kind: z.literal("bracketOpened"),
         bracketId: nonEmptyStringSchema,
         guestScale: z.number().finite().catch(1).optional(),
+        guestBounds: z
+          .object({
+            left: z.number().finite(),
+            top: z.number().finite(),
+            width: z.number().finite().nonnegative(),
+            height: z.number().finite().nonnegative(),
+            perspectiveX: z.number().finite(),
+            perspectiveY: z.number().finite(),
+          })
+          .strict()
+          .optional(),
       })
       .strict(),
     z

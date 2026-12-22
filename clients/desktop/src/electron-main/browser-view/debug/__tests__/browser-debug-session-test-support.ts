@@ -402,6 +402,13 @@ export class FakeWebContents
 
   setZoomFactor(_factor: number): void {}
 
+  setVisualZoomLevelLimits(
+    _minimumLevel: number,
+    _maximumLevel: number,
+  ): Promise<void> {
+    return Promise.resolve();
+  }
+
   setBackgroundThrottling(_allowed: boolean): void {}
 
   setDevToolsWebContents(_webContents: BrowserViewDevToolsWebContents): void {}

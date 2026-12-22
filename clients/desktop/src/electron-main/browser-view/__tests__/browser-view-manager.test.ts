@@ -780,6 +780,13 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     this.zoomFactor = factor;
   }
 
+  setVisualZoomLevelLimits(
+    _minimumLevel: number,
+    _maximumLevel: number,
+  ): Promise<void> {
+    return Promise.resolve();
+  }
+
   setBackgroundThrottling(allowed: boolean): void {
     this.backgroundThrottlingStates.push(allowed);
   }

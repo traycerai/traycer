@@ -315,6 +315,9 @@ vi.mock("electron", async () => {
       return 1;
     }
     setZoomFactor(): void {}
+    setVisualZoomLevelLimits(): Promise<void> {
+      return Promise.resolve();
+    }
     setBackgroundThrottling(): void {}
     setDevToolsWebContents(): void {}
     openDevTools(): void {}

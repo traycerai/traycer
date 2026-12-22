@@ -478,6 +478,73 @@ export class BrowserViewManager {
           ),
         ),
       pageZoom: (entry) => this.viewport.effectiveSurfaceScale(entry),
+      triggerLongPressContextMenu: async (entry, clientX, clientY) => {
+        if (!this.entries.isCurrent(entry) || entry.webContents.isDestroyed()) {
+          return;
+        }
+        const debugSession = this.debugSessions.ensure(entry);
+        const suppressNativePopup = (event: unknown): void => {
+          if (
+            typeof event === "object" &&
+            event !== null &&
+            "preventDefault" in event &&
+            typeof event.preventDefault === "function"
+          ) {
+            event.preventDefault();
+          }
+        };
+        entry.webContents.on("context-menu", suppressNativePopup);
+        try {
+          await this.userActivation.whileDriven(entry, "command", async () => {
+            const pressCmd: BrowserCdpInputCommand = {
+              kind: "cdpDispatchPointerEvent",
+              frameDocument: null,
+              type: "mousePressed",
+              x: clientX,
+              y: clientY,
+              button: "right",
+              buttons: 2,
+              clickCount: 1,
+              deltaX: null,
+              deltaY: null,
+              modifiers: 0,
+            };
+            const releaseCmd: BrowserCdpInputCommand = {
+              kind: "cdpDispatchPointerEvent",
+              frameDocument: null,
+              type: "mouseReleased",
+              x: clientX,
+              y: clientY,
+              button: "right",
+              buttons: 0,
+              clickCount: 1,
+              deltaX: null,
+              deltaY: null,
+              modifiers: 0,
+            };
+            await this.agentFocus.dispatchInput(
+              entry,
+              debugSession,
+              { kind: "root" },
+              pressCmd,
+              debugSession.inputResetCount(),
+              () => null,
+            );
+            await this.agentFocus.dispatchInput(
+              entry,
+              debugSession,
+              { kind: "root" },
+              releaseCmd,
+              debugSession.inputResetCount(),
+              () => null,
+            );
+          });
+        } finally {
+          if (!entry.webContents.isDestroyed()) {
+            entry.webContents.off("context-menu", suppressNativePopup);
+          }
+        }
+      },
       now: Date.now,
     });
     this.agentFocus = new BrowserViewAgentFocus({
@@ -505,6 +572,7 @@ export class BrowserViewManager {
       ensureDebugSession: (entry) => this.debugSessions.ensure(entry),
       displayScaleFactor: options.displayScaleFactor,
     });
+    this.viewport.attachDebugSessions(this.debugSessions);
     this.find = new BrowserViewFind({
       entries: this.entries,
       send: options.send,
@@ -985,6 +1053,11 @@ export class BrowserViewManager {
         return applied;
       }),
     );
+  }
+
+  isElectronTabTouchConfirmed(input: BrowserViewNativeTabCapability): boolean {
+    const entry = this.findExactNativeEntry(input);
+    return entry !== null && this.viewport.isTouchConfirmed(entry);
   }
 
   canTrustCertificateError(

@@ -1,7 +1,9 @@
 import {
   NATIVE_CAPTURE_OPEN_METHOD,
   NATIVE_CAPTURE_FIELD_MIRROR_MINOR,
+  NATIVE_CAPTURE_TOUCH_GESTURES_MINOR,
   nativeCaptureServerFrameSchema,
+  type NativeCaptureTouchGestureReport,
 } from "@traycer/protocol/host/browser/native-capture";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -105,6 +107,11 @@ export function openNativeCaptureStream(
         version.minor >= NATIVE_CAPTURE_FIELD_MIRROR_MINOR
       )
         handlers.onTextFieldEnabled?.();
+      if (
+        version?.major === 1 &&
+        version.minor >= NATIVE_CAPTURE_TOUCH_GESTURES_MINOR
+      )
+        handlers.onTouchGesturesEnabled?.();
       handlers.onOpened();
       return;
     }
@@ -181,6 +188,84 @@ export function openNativeCaptureStream(
           captureGeneration: start.captureGeneration,
           observationGeneration,
           ...sample,
+        },
+        null,
+      );
+    },
+    sendPageScale: (navigationGeneration, pageScaleFactor) => {
+      const version = session.getNegotiatedSchemaVersion();
+      if (
+        ended ||
+        version?.major !== 1 ||
+        version.minor < NATIVE_CAPTURE_TOUCH_GESTURES_MINOR
+      )
+        return;
+      session.sendClientFrame(
+        {
+          kind: "pageScale",
+          hasBinaryPayload: false,
+          captureGeneration: start.captureGeneration,
+          navigationGeneration,
+          pageScaleFactor,
+        },
+        null,
+      );
+    },
+    sendTouchGesture: (
+      navigationGeneration,
+      report: NativeCaptureTouchGestureReport,
+    ) => {
+      const version = session.getNegotiatedSchemaVersion();
+      if (
+        ended ||
+        version?.major !== 1 ||
+        version.minor < NATIVE_CAPTURE_TOUCH_GESTURES_MINOR
+      )
+        return;
+      session.sendClientFrame(
+        {
+          kind: "touchGesture",
+          hasBinaryPayload: false,
+          captureGeneration: start.captureGeneration,
+          navigationGeneration,
+          report,
+        },
+        null,
+      );
+    },
+    sendTouchGlide: (navigationGeneration, active) => {
+      const version = session.getNegotiatedSchemaVersion();
+      if (
+        ended ||
+        version?.major !== 1 ||
+        version.minor < NATIVE_CAPTURE_TOUCH_GESTURES_MINOR
+      )
+        return;
+      session.sendClientFrame(
+        {
+          kind: "touchGlide",
+          hasBinaryPayload: false,
+          captureGeneration: start.captureGeneration,
+          navigationGeneration,
+          active,
+        },
+        null,
+      );
+    },
+    sendTapSettled: (navigationGeneration) => {
+      const version = session.getNegotiatedSchemaVersion();
+      if (
+        ended ||
+        version?.major !== 1 ||
+        version.minor < NATIVE_CAPTURE_TOUCH_GESTURES_MINOR
+      )
+        return;
+      session.sendClientFrame(
+        {
+          kind: "tapSettled",
+          hasBinaryPayload: false,
+          captureGeneration: start.captureGeneration,
+          navigationGeneration,
         },
         null,
       );

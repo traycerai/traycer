@@ -559,6 +559,10 @@ describe("browser.sessions@2.11 phone density", () => {
     });
 
     const v210Projected = projectBrowserSessionsServerFrameToV210(parsed);
+    expect(v210Projected).not.toBeNull();
+    if (v210Projected === null) {
+      throw new Error("expected electronViewportRequest to project to 2.10");
+    }
     expect(v210Projected).toEqual({
       kind: "electronViewportRequest",
       hasBinaryPayload: false,

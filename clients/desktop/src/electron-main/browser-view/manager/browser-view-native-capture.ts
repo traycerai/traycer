@@ -16,6 +16,7 @@ import type {
   NativeCaptureNavigationEvent,
   NativeCaptureSource,
   NativeCaptureSourceSink,
+  NativeCaptureTouchGestureSink,
 } from "../capture/native-capture-source";
 import {
   NativeDialogRelay,
@@ -108,6 +109,11 @@ export interface BrowserViewNativeCaptureOptions {
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly pageZoom?: (entry: BrowserViewEntry) => number;
+  readonly triggerLongPressContextMenu?: (
+    entry: BrowserViewEntry,
+    clientX: number,
+    clientY: number,
+  ) => Promise<void>;
   readonly now: () => number;
 }
 
@@ -247,7 +253,40 @@ export class BrowserViewNativeCapture {
     let started = false;
     let stopped = false;
     let fieldSubscription: BrowserFieldSubscription | null = null;
+    let releaseTouchZoom: (() => void) | null = null;
+    let releaseTouchGestures: (() => void) | null = null;
     return {
+      enableTouchGestures: (sink: NativeCaptureTouchGestureSink) => {
+        if (stopped || releaseTouchZoom !== null) return;
+        const debugSession = this.options.debugSessions.ensure(entry);
+        if (this.options.triggerLongPressContextMenu !== undefined) {
+          const trigger = this.options.triggerLongPressContextMenu;
+          debugSession.setLongPressContextMenuDispatcher((clientX, clientY) =>
+            trigger(entry, clientX, clientY),
+          );
+        }
+        releaseTouchZoom = debugSession.subscribeTouchZoom({
+          pageScale: (pageScaleFactor, ended) => {
+            this.observeGuestScroll(entry, ended ? "end" : "update");
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.pageScale(navGen, pageScaleFactor);
+          },
+          tapSettled: () => {
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.tapSettled(navGen);
+          },
+        });
+        releaseTouchGestures = debugSession.subscribeTouchGestures({
+          touchGesture: (report) => {
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.touchGesture(navGen, report);
+          },
+          touchGlide: (active) => {
+            const navGen = source.settledNavigationGeneration();
+            if (navGen !== null) sink.touchGlide(navGen, active);
+          },
+        });
+      },
       enableTextFocus: (report, ready) => source.enableTextFocus(report, ready),
       enableTextField: (report, ready) => {
         fieldSubscription ??= this.fieldObserverFor(entry).subscribe(
@@ -270,6 +309,10 @@ export class BrowserViewNativeCapture {
       stop: () => {
         if (stopped) return;
         stopped = true;
+        releaseTouchZoom?.();
+        releaseTouchZoom = null;
+        releaseTouchGestures?.();
+        releaseTouchGestures = null;
         fieldSubscription?.release();
         fieldSubscription = null;
         source.stop();
@@ -377,7 +420,10 @@ export class BrowserViewNativeCapture {
     const field = this.fieldObservers.get(entry);
     const state = this.navigationFor(entry);
     const hadOutstanding = state.outstanding > 0;
-    if (event === "start") field?.navigationStarted();
+    if (event === "start") {
+      field?.navigationStarted();
+      entry.debugSession?.notifyTouchNavigationStarted();
+    }
     if (event === "start") state.outstanding += 1;
     if (event === "commit") {
       state.outstanding = Math.max(0, state.outstanding - 1);
@@ -387,8 +433,10 @@ export class BrowserViewNativeCapture {
     if (
       (event === "commit" && state.outstanding === 0) ||
       (event === "stop" && hadOutstanding)
-    )
+    ) {
       field?.navigationSettled();
+      entry.debugSession?.notifyTouchNavigationSettled();
+    }
     for (const listener of Array.from(state.listeners)) listener(event);
   }
 

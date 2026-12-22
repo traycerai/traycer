@@ -33,7 +33,7 @@ const fieldSample = {
 describe("nativeCapture.open@1.2 field mirror contract", () => {
   it("registers 1.2 after the frozen 1.0 and 1.1 lines", () => {
     const line = hostStreamRpcRegistry["nativeCapture.open"][1];
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(line.versions[0]?.contract).toBe(nativeCaptureOpenV10);
     expect(line.versions[1]?.contract).toBe(nativeCaptureOpenV11);
     expect(line.versions[2]?.contract).toBe(nativeCaptureOpenV12);

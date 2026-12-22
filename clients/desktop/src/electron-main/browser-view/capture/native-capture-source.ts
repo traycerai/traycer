@@ -1,4 +1,7 @@
-import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
+import type {
+  NativeCaptureFocusObservation,
+  NativeCaptureTouchGestureReport,
+} from "@traycer/protocol/host/browser/native-capture";
 import type {
   BrowserScreencastMetadata,
   NativeCaptureParams,
@@ -46,7 +49,21 @@ export interface NativeCaptureSourceSink {
 }
 
 /** One way of reading a guest's pixels. Started once, stopped once. */
+export interface NativeCaptureTouchGestureSink {
+  readonly pageScale: (
+    navigationGeneration: number,
+    pageScaleFactor: number,
+  ) => void;
+  readonly touchGesture: (
+    navigationGeneration: number,
+    report: NativeCaptureTouchGestureReport,
+  ) => void;
+  readonly touchGlide: (navigationGeneration: number, active: boolean) => void;
+  readonly tapSettled: (navigationGeneration: number) => void;
+}
+
 export interface NativeCaptureSource {
+  enableTouchGestures?(sink: NativeCaptureTouchGestureSink): void;
   enableTextFocus?(
     report: (observation: NativeCaptureFocusObservation | null) => void,
     ready: (supported: boolean) => void,
