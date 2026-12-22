@@ -231,12 +231,6 @@ export interface EpicLaneUnaries {
 }
 
 export interface EpicReplicaRuntime {
-  /**
-   * Bumped every time the client asks for a fresh snapshot and drops what it
-   * holds.
-   */
-  replicaGeneration(): number;
-
   /** Attach the projector and open the stream. Called once, after the consumer is live. */
   start(): void;
 
@@ -488,11 +482,6 @@ export function createEpicReplicaRuntime(
    */
   let unservedCause: PoolTaskUnserved | null = null;
   let permissionTransition = false;
-  /**
-   * Named apart from the accessor it backs, so a reader is never asking whether
-   * the method shadows the binding inside its own body.
-   */
-  let replicaGenerationCounter = 0;
   /**
    * The authority TRANSITION this replica was last rebuilt for.
    *
@@ -1612,9 +1601,6 @@ export function createEpicReplicaRuntime(
    * stayed without bodies, indefinitely, while the state lane restored exactly
    * the one plane that was actually stale.
    *
-   * No generation bump either, for the same reason. The generation asks every
-   * consumer to rebuild, and a body that is still valid must not be.
-   *
    * Defined as {@link resetAllPlanes} MINUS exactly two steps, and the two it
    * keeps that look droppable are the point:
    *
@@ -1689,7 +1675,6 @@ export function createEpicReplicaRuntime(
     }
     delivery.batch(() => {
       resetAllPlanes({ origin: "authority", reason });
-      replicaGenerationCounter += 1;
     });
   }
 
@@ -1916,7 +1901,6 @@ export function createEpicReplicaRuntime(
       // nothing downstream could tell it from a real one.
       rooms.reset({ origin: "client", intent: "fresh-snapshot-requested" });
       records.publishFreshCycle();
-      replicaGenerationCounter += 1;
     });
     laneArm.openTransport();
   }
@@ -1939,8 +1923,6 @@ export function createEpicReplicaRuntime(
   }
 
   return {
-    replicaGeneration: () => replicaGenerationCounter,
-
     start(): void {
       applySelection();
       unsubscribeLaneSupport = laneSelection.subscribeSupport(applySelection);
