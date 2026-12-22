@@ -339,8 +339,8 @@ export function mountRootsPanel(
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   act(() => {
+    handle.store.getState().requestChatListCoverage(options.coverage, HOST);
     handle.store.setState({
-      chatListCoverage: options.coverage,
       chatRecordListAuthoritative: true,
       hostTransportStatus: "open",
     });

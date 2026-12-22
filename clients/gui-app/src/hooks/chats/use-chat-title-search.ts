@@ -78,6 +78,8 @@ export interface ChatTitleSearchRequest {
    * host or another, is a different search, so no answer outlives it.
    */
   readonly sessionFence: number | null;
+  /** Surfaces tied to a list must wait for its coverage and drop pages across changes. */
+  readonly coverage?: { readonly epoch: number; readonly pending: boolean };
   /** As typed. Surrounding spaces do not narrow the search. */
   readonly text: string;
   /** Whether empty `text` lists every row in scope; otherwise it asks nothing. */
@@ -260,7 +262,9 @@ export function useChatTitleSearch(
     request.opening,
   ]);
   const hold = useHoldWhileRefused(query, access);
-  const search = JSON.stringify([query, access.refusals]);
+  // A coverage change retires cached pages without lifting an access refusal.
+  const epoch = request.coverage?.epoch ?? 0;
+  const search = JSON.stringify([query, access.refusals, epoch]);
   const [chain, setChain] = useState<SearchChain>(() => freshChain(search));
   const current = chain.search === search ? chain : freshChain(search);
   const pages: ReadonlyArray<PageCursor> =
@@ -298,6 +302,7 @@ export function useChatTitleSearch(
       versionKey,
       access.refusals,
       current.restarts,
+      epoch,
     ]),
     options,
     requiredHostMethodVersion: () => SELECT_FLOOR,
@@ -504,6 +509,7 @@ function searchAsks(request: ChatTitleSearchRequest, text: string): boolean {
   return (
     request.epicId.length > 0 &&
     request.viewerUserId.length > 0 &&
+    !request.coverage?.pending &&
     request.scopes.length > 0 &&
     (text.length > 0 || request.listsEmptyText)
   );

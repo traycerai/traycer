@@ -147,6 +147,20 @@ afterEach(() => {
   useLeftPanelStore.setState({ chatArchiveVisibilityByEpicId: {} });
 });
 
+function serveListVersion(minor: number): void {
+  resetNegotiatedManifests();
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.search": { major: 1, minor: 0 },
+    "epic.listChatRecords": { major: 1, minor },
+  });
+  if (minor < 13) {
+    handleOfTask().store.setState({
+      requestedChatListCoverage: "whole",
+      chatListCoverage: "whole",
+    });
+  }
+}
+
 function showArchive(visibility: ChatArchiveVisibility): void {
   useLeftPanelStore.getState().setChatArchiveVisibility(EPIC_ID, visibility);
 }
@@ -297,11 +311,7 @@ describe("what the panel asks the host for titles", () => {
   });
 
   it("asks nothing and matches the held titles itself on a host without title search", async () => {
-    resetNegotiatedManifests();
-    recordNegotiatedHostManifest(HOST_ID, {
-      "chat.search": { major: 1, minor: 0 },
-      "epic.listChatRecords": { major: 1, minor: 12 },
-    });
+    serveListVersion(12);
 
     await search("needle");
 
@@ -1427,11 +1437,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
     });
 
     it("opens a legacy host's result pressed after its held row came back carried", async () => {
-      resetNegotiatedManifests();
-      recordNegotiatedHostManifest(HOST_ID, {
-        "chat.search": { major: 1, minor: 0 },
-        "epic.listChatRecords": { major: 1, minor: 12 },
-      });
+      serveListVersion(12);
       holdChat(
         chatProjection("drawn-bot", {
           title: "Needle drawn",
@@ -1785,11 +1791,7 @@ describe("a held chat that names neither computer nor owner", () => {
 
 describe("a held chat a replaced session carried, found on a host without title search", () => {
   it("still matches by its title, as the panel matches held titles itself", async () => {
-    resetNegotiatedManifests();
-    recordNegotiatedHostManifest(HOST_ID, {
-      "chat.search": { major: 1, minor: 0 },
-      "epic.listChatRecords": { major: 1, minor: 12 },
-    });
+    serveListVersion(12);
     holdChat(
       chatProjection("legacy-carried", {
         title: "Needle carried",
@@ -1852,11 +1854,7 @@ describe("a served message hit in a held bot, pressed after the bot's row came b
 
 describe("a legacy host's result of a held chat that names no computer, pressed after the session moved to another host", () => {
   it("opens nothing, as the chat is now on the new host's", async () => {
-    resetNegotiatedManifests();
-    recordNegotiatedHostManifest(HOST_ID, {
-      "chat.search": { major: 1, minor: 0 },
-      "epic.listChatRecords": { major: 1, minor: 12 },
-    });
+    serveListVersion(12);
     holdChat(
       chatProjection("nameless-bot", {
         title: "Needle nameless",
@@ -2141,11 +2139,7 @@ describe("no verdict while a message page is on its way", () => {
     { host: "serving title search", minor: 13 },
     { host: "legacy", minor: 12 },
   ])("on a $host host", async ({ minor }) => {
-    resetNegotiatedManifests();
-    recordNegotiatedHostManifest(HOST_ID, {
-      "chat.search": { major: 1, minor: 0 },
-      "epic.listChatRecords": { major: 1, minor },
-    });
+    serveListVersion(minor);
     const gate = Promise.withResolvers<void>();
     serveMessagePages([[ownHit("task-search-agent", "worker words")], []]);
     const pages = panel.searchHandler;
@@ -2360,11 +2354,7 @@ describe("a teammate's chat the host's titles name before the cloud list answers
 
 describe("a title-only result of a host without title search", () => {
   it("goes the hit route, which opens no tile of its own here, and not the open-as route that opens the held chat's tile", async () => {
-    resetNegotiatedManifests();
-    recordNegotiatedHostManifest(HOST_ID, {
-      "chat.search": { major: 1, minor: 0 },
-      "epic.listChatRecords": { major: 1, minor: 12 },
-    });
+    serveListVersion(12);
     holdChat(
       chatProjection("orphan-thread", {
         title: "Needle orphan",
@@ -2443,5 +2433,65 @@ describe("a host without title search while the list is widening to the whole on
       expect(names()).toEqual(["Bot: Needle helper", "Bot: Needle archived"]);
     });
     expect(screen.queryByTestId(LOADING)).toBeNull();
+  });
+});
+
+describe("a displayed host title page while the list widens to the whole one", () => {
+  it("withdraws stale titles on version loss and waits for the whole list before matching locally", async () => {
+    serveTitles([ownRow("unheld-needle", "Needle unheld", {})], 25);
+    await search("needle");
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle unheld"]);
+    });
+
+    // The version is lost while the list is still partial, before any widening.
+    act(() => {
+      resetNegotiatedManifests();
+      recordNegotiatedHostManifest(HOST_ID, {
+        "chat.search": { major: 1, minor: 0 },
+      });
+    });
+    await waitFor(() => {
+      expect(names()).toEqual([]);
+    });
+    expect(screen.getByTestId(LOADING)).toBeTruthy();
+    expect(screen.queryByTestId(EMPTY)).toBeNull();
+
+    act(() => {
+      handleOfTask().store.getState().requestChatListCoverage("whole", HOST_ID);
+    });
+    expect(names()).toEqual([]);
+    expect(screen.getByTestId(LOADING)).toBeTruthy();
+    expect(screen.queryByTestId(EMPTY)).toBeNull();
+
+    act(() => {
+      handleOfTask().store.setState({ chatListCoverage: "whole" });
+    });
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle helper"]);
+    });
+    expect(screen.queryByTestId(LOADING)).toBeNull();
+    expect(screen.queryByTestId(EMPTY)).toBeNull();
+  });
+
+  it("starts the same query afresh after coverage changes twice in one render", async () => {
+    serveTitles([ownRow("first-answer", "Needle first", {})], 25);
+    await search("needle");
+    await titlesAsked(1);
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle first"]);
+    });
+
+    serveTitles([ownRow("second-answer", "Needle second", {})], 25);
+    act(() => {
+      const state = handleOfTask().store.getState();
+      state.requestChatListCoverage("whole", HOST_ID);
+      state.requestChatListCoverage("unarchived", HOST_ID);
+    });
+
+    await titlesAsked(2);
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle second"]);
+    });
   });
 });

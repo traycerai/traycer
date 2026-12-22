@@ -168,7 +168,17 @@ export function useTaskBotsSearch(input: {
   const client = useEpicSessionHostClient();
   const viewerUserId = useCloudChatViewerId();
   const { store } = useOpenEpicHandle();
+  const readsUnheld = useEpicStore(
+    (state) => state.chatListCoverage !== "whole",
+  );
+  const widening = useEpicStore(
+    (state) =>
+      state.requestedChatListCoverage === "whole" &&
+      state.chatListCoverage === "unarchived",
+  );
+  const epoch = useEpicStore((state) => state.chatListCoverageEpoch);
   const titles = useChatTitleSearch({
+    coverage: { epoch, pending: widening },
     client,
     epicId,
     viewerUserId,
@@ -215,18 +225,13 @@ export function useTaskBotsSearch(input: {
   const provisional = useEpicStore(
     (state) => state.recordStandIns.provisionalChatSourceHosts,
   );
-  // Where the task lists only unarchived chats, it reads a chat it does not
-  // hold by id, and so can open one the host names.
-  const readsUnheld = useEpicStore(
-    (state) => state.chatListCoverage !== "whole",
-  );
-  // While the task waits for a list wider than the one it holds, what it
-  // holds is not a list it can match titles in: archived chats held from
-  // before may be gone, and the rest are yet to come.
-  const coverageSettling = useEpicStore(
-    (state) => state.requestedChatListCoverage !== state.chatListCoverage,
-  );
-  const ownMatches = readyMatches(ownWords.status);
+  // A lost offer can precede the whole-list request. Held titles alone
+  // cannot prove a match or an empty result until that list arrives.
+  const served = titles.kind !== "unserved";
+  const waitingForList = widening || (!served && readsUnheld);
+  const ownMatches = waitingForList
+    ? NO_MESSAGES
+    : readyMatches(ownWords.status);
   // A hit in a chat the task does not hold, such as one in an archived
   // thread, is read by id, and draws once held, as a held chat's hit does.
   const unheldHitIds = useStableValue(
@@ -234,7 +239,6 @@ export function useTaskBotsSearch(input: {
     shallow,
   );
   useReadChatsById(store, unheldHitIds);
-  const served = titles.kind !== "unserved";
   // Whether a served hit's chat may yet draw ({@link hitAwaitsPlacement}):
   // until it does, or cannot be shown, the hit says nothing of whether
   // anything matches.
@@ -281,10 +285,10 @@ export function useTaskBotsSearch(input: {
     [chats, chatsSlice],
   );
   const { results, pending } = useMemo(() => {
+    if (waitingForList) {
+      return { results: NO_RESULTS, pending: NOTHING_PENDING };
+    }
     if (titles.kind === "unserved") {
-      if (coverageSettling) {
-        return { results: NO_RESULTS, pending: NOTHING_PENDING };
-      }
       return {
         results: taskSearchResults(index, {
           query,
@@ -323,7 +327,6 @@ export function useTaskBotsSearch(input: {
   }, [
     anchored,
     chats,
-    coverageSettling,
     deleted,
     epicId,
     index,
@@ -337,6 +340,7 @@ export function useTaskBotsSearch(input: {
     teammates,
     titles,
     viewerUserId,
+    waitingForList,
   ]);
   const messages = useMemo(
     () => messageSearchOf(ownWords.status),
@@ -363,9 +367,9 @@ export function useTaskBotsSearch(input: {
     titlesPending:
       (pending.awaitsTeammates && teammatesLate) ||
       ownWaiting ||
-      (!served && coverageSettling),
+      waitingForList,
     titlesUnshown: ownWaitOver,
-    messages,
+    messages: waitingForList ? { kind: "loading" } : messages,
     expansionBases: { "own-words": expansionBaseOf(ownWords.status) },
     messagesUnsupported: ownWords.unsupported,
     client,

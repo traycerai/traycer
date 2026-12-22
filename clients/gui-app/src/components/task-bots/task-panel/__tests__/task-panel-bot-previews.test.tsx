@@ -7,14 +7,26 @@
  */
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  archived,
   bot,
   botRowIds,
   cleanupBotsListAfterEach,
+  EPIC_ID,
   HOST,
   OWNER,
   resetBotsListBeforeEach,
+  setShowArchived,
+  thread,
 } from "./task-panel-bots-list-test-fixture";
 import {
   overflowFirstPage,
@@ -32,7 +44,9 @@ import {
   type PreviewHost,
 } from "./task-panel-thread-previews-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
@@ -529,5 +543,155 @@ describe("a second visible pane while the first one searches", () => {
     const rejoined = host.roots.requests.slice(joined);
     expect(rejoined).toHaveLength(1);
     expect(rejoined[0]).toMatchObject({ kind: "first", view: ROOT_VIEW });
+  });
+});
+
+describe("a task whose list coverage is being widened", () => {
+  function store() {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    return handle.store;
+  }
+
+  function loading(): boolean {
+    return screen
+      .queryAllByRole("status")
+      .some(
+        (status) => status.textContent === "Loading archived bots and threads…",
+      );
+  }
+
+  function heldThreadIds(): string[] {
+    return screen
+      .queryAllByTestId("task-panel-archived-thread-row")
+      .map((row) => row.getAttribute("data-chat-id") ?? "");
+  }
+
+  async function holdContinuation(): Promise<PreviewHost> {
+    const user = userEvent.setup();
+    taskPanelLayout.setViewport(10_000);
+    const host = mountRootsPanel(
+      [
+        bot("b00", 1_000),
+        archived(bot("held-bot", 800)),
+        archived(thread("held-thread", "b00", 700)),
+      ],
+      { b00: previewThreads("b00", 9) },
+      SHOWN,
+      { ...BOTH, rows: roots(2, 2) },
+    );
+    await waitFor(() => {
+      expect(archivedIds()).toEqual(["ab00", "ab01"]);
+    });
+    const more = await screen.findByRole("button", {
+      name: "Show more threads for Bot b00",
+    });
+    await queryIdle(host);
+    host.hold = true;
+    onTestFinished(host.release);
+    await user.click(more);
+    await waitFor(() => {
+      expect(host.requests.at(-1)).toMatchObject({
+        kind: "continue",
+        cursor: "c3",
+      });
+    });
+    return host;
+  }
+
+  it("withdraws previews on offer loss and waits for whole coverage before showing held archives", async () => {
+    const host = await holdContinuation();
+    const rootReads = host.roots.requests.length;
+    const threadReads = host.requests.length;
+    act(() => {
+      recordNegotiatedHostManifest(HOST, {
+        "epic.listChatRecords": { major: 1, minor: 13 },
+        "epic.previewArchivedBots": { major: 1, minor: 0 },
+      });
+    });
+    expect(archivedIds()).toEqual([]);
+    expect(heldThreadIds()).toEqual([]);
+    expect(previewIds()).toEqual([]);
+
+    act(() => {
+      store().getState().requestChatListCoverage("whole", HOST);
+    });
+    host.release();
+    await waitFor(() => {
+      expect(loading()).toBe(true);
+    });
+    expect(botRowIds()).toContain("b00");
+    expect(archivedIds()).toEqual([]);
+    expect(heldThreadIds()).toEqual([]);
+    expect(previewIds()).toEqual([]);
+    expect(
+      screen.queryByRole("button", { name: /^(Show more threads|Retry)/ }),
+    ).toBeNull();
+    await queryIdle(host);
+    expect(host.roots.requests).toHaveLength(rootReads);
+    expect(host.requests).toHaveLength(threadReads);
+
+    setShowArchived(false);
+    await waitFor(() => {
+      expect(loading()).toBe(false);
+    });
+    setShowArchived(true);
+    await waitFor(() => {
+      expect(loading()).toBe(true);
+    });
+    expect(archivedIds()).toEqual([]);
+    expect(previewIds()).toEqual([]);
+
+    act(() => {
+      store().setState({ chatListCoverage: "whole" });
+    });
+    await waitFor(() => {
+      expect(loading()).toBe(false);
+    });
+    expect(archivedIds()).toEqual(["held-bot"]);
+    expect(heldThreadIds()).toEqual(["held-thread"]);
+    expect(previewIds()).toEqual([]);
+    await queryIdle(host);
+    expect(host.roots.requests).toHaveLength(rootReads);
+    expect(host.requests).toHaveLength(threadReads);
+  });
+
+  it("drops a late continuation and restarts both previews after a coverage round trip", async () => {
+    const host = await holdContinuation();
+    const rootReads = host.roots.requests.length;
+    const threadReads = host.requests.length;
+
+    act(() => {
+      const { requestChatListCoverage } = store().getState();
+      requestChatListCoverage("whole", HOST);
+      requestChatListCoverage("unarchived", HOST);
+    });
+    host.release();
+    await waitFor(() => {
+      expect(host.roots.requests.length).toBeGreaterThan(rootReads);
+    });
+    expect(host.roots.requests[rootReads]).toMatchObject({
+      kind: "first",
+      view: null,
+    });
+    await waitFor(() => {
+      expect(
+        host.requests
+          .slice(threadReads)
+          .some((request) => request.kind === "first" && request.view === null),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(previewIds()).toContain("b00-t0");
+    });
+    const threadQuery = {
+      queryKey: hostQueryKeys.methodScope(HOST, "epic.previewArchivedThreads"),
+    };
+    await waitFor(() => {
+      expect(host.queryClient.isFetching(rootQuery)).toBe(0);
+      expect(host.queryClient.isFetching(threadQuery)).toBe(0);
+    });
+    expect(previewIds()).not.toContain("b00-t3");
+    expect(archivedIds()).toEqual(["ab00", "ab01"]);
   });
 });
