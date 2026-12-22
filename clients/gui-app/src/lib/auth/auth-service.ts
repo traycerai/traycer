@@ -166,6 +166,7 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import {
   DefaultRequestContextProvider,
   type AuthEra,
@@ -1261,6 +1262,8 @@ export class AuthService
   private currentRevalidation: Promise<LiveRevalidationOutcome | null> | null =
     null;
   private currentRevalidationBearer: OpenFrameBearerSource | null = null;
+  private currentProvisionalPostRotateRevalidation: Promise<LiveRevalidationOutcome | null> | null =
+    null;
   private pendingInvalidationRevalidation: {
     readonly expected: OpenFrameBearerSource;
     readonly generation: number;
@@ -1270,6 +1273,7 @@ export class AuthService
   // scheduler can't stack overlapping `/api/v3/auth/refresh` rotations.
   private currentForceRefresh: Promise<void> | null = null;
   private currentForceRefreshAuthority: LiveSessionAuthority | null = null;
+  private currentForceRefreshSignals: Array<AbortSignal | null> = [];
   // The bearer `fetchUserSessions()` already spent a repair refresh on without
   // reaching an identified current session. Skips repeating that rotation on
   // every 30s poll/focus refetch for an unchanging bearer; a bearer change
@@ -3159,9 +3163,13 @@ export class AuthService
         this.currentRevalidation = null;
         this.currentRevalidationBearer = null;
       }
+      if (this.currentProvisionalPostRotateRevalidation === tracked) {
+        this.currentProvisionalPostRotateRevalidation = null;
+      }
     });
     this.currentRevalidation = tracked;
     this.currentRevalidationBearer = expected;
+    this.currentProvisionalPostRotateRevalidation = tracked;
     void tracked.catch((error: unknown) => {
       appLogger.warn(logMessage, {
         error: describeLogError(error),
@@ -3229,6 +3237,12 @@ export class AuthService
   private clearProvisionalValidationRetry(): void {
     this.provisionalValidationRunId += 1;
     this.provisionalValidationInFlightRunId = null;
+    const invalidated = this.currentProvisionalPostRotateRevalidation;
+    this.currentProvisionalPostRotateRevalidation = null;
+    if (invalidated !== null && this.currentRevalidation === invalidated) {
+      this.currentRevalidation = null;
+      this.currentRevalidationBearer = null;
+    }
     if (this.provisionalValidationTimer !== null) {
       AuthService.cancelTimeout(this.provisionalValidationTimer);
       this.provisionalValidationTimer = null;
@@ -3484,6 +3498,27 @@ export class AuthService
       !ctx.credentials.isReleased &&
       this.currentBearer === expected.bearer
     );
+  }
+
+  private isCloudAuthorizedAuthority(expected: LiveSessionAuthority): boolean {
+    const ctx = this.contextProvider.current();
+    return (
+      this.isLiveSessionAuthority(expected) &&
+      this.hasVerifiedSession() &&
+      ctx?.cloudAuthorized === true
+    );
+  }
+
+  private captureCloudAuthorizedSessionAuthority(
+    expected: SessionPrincipal,
+  ): LiveSessionAuthority | null {
+    if (
+      !this.hasVerifiedSession() ||
+      this.contextProvider.current()?.cloudAuthorized !== true
+    ) {
+      return null;
+    }
+    return this.captureUpdatedSessionAuthority(expected);
   }
 
   private captureUpdatedSessionAuthority(
@@ -4706,7 +4741,7 @@ export class AuthService
     // `network-error`; the desktop bridge rejects). Checking here makes both
     // reach the caller as the same cancellation.
     signal.throwIfAborted();
-    if (!this.isLiveSessionAuthority(initialAuthority)) {
+    if (!this.isCloudAuthorizedAuthority(initialAuthority)) {
       return null;
     }
     if (initial.kind === "network-error") {
@@ -4740,9 +4775,12 @@ export class AuthService
     // empty/unknown UI. One locked refresh lets authn create or enrich the row;
     // then read again with the rotated bearer. The existing single-flight +
     // cross-process credential lock keeps this from double-spending a refresh.
-    const repairedAuthority =
-      await this.forceRefreshExpectedSession(initialAuthority);
-    if (repairedAuthority === null) {
+    const repairedAuthority = await untilAborted(
+      this.forceRefreshExpectedSession(initialAuthority, signal),
+      signal,
+    );
+    signal.throwIfAborted();
+    if (repairedAuthority === null || this.cloudBearer() === null) {
       return null;
     }
 
@@ -4751,7 +4789,7 @@ export class AuthService
       signal,
     );
     signal.throwIfAborted();
-    if (!this.isLiveSessionAuthority(repairedAuthority)) {
+    if (!this.isCloudAuthorizedAuthority(repairedAuthority)) {
       return null;
     }
     if (repaired.kind === "network-error") {
@@ -6640,7 +6678,9 @@ export class AuthService
     if (expected === null) {
       return Promise.resolve();
     }
-    return this.forceRefreshExpectedSession(expected).then(() => undefined);
+    return this.forceRefreshExpectedSession(expected, null).then(
+      () => undefined,
+    );
   }
 
   /**
@@ -6650,8 +6690,12 @@ export class AuthService
    */
   private async forceRefreshExpectedSession(
     expected: LiveSessionAuthority,
+    signal: AbortSignal | null,
   ): Promise<LiveSessionAuthority | null> {
-    if (!this.isLiveSessionAuthority(expected)) {
+    if (
+      !this.isCloudAuthorizedAuthority(expected) ||
+      signal?.aborted === true
+    ) {
       return null;
     }
     if (this.currentForceRefresh !== null) {
@@ -6664,25 +6708,32 @@ export class AuthService
       ) {
         return null;
       }
+      this.currentForceRefreshSignals.push(signal);
       await this.currentForceRefresh;
-      return this.captureUpdatedSessionAuthority(expected);
+      return this.captureCloudAuthorizedSessionAuthority(expected);
     }
-    const op = this.forceRefreshOnce(expected).finally(() => {
+    const signals: Array<AbortSignal | null> = [signal];
+    this.currentForceRefreshSignals = signals;
+    const op = this.forceRefreshOnce(expected, () =>
+      signals.every((entry) => entry !== null && entry.aborted),
+    ).finally(() => {
       if (this.currentForceRefresh === op) {
         this.currentForceRefresh = null;
         this.currentForceRefreshAuthority = null;
+        this.currentForceRefreshSignals = [];
       }
     });
     this.currentForceRefresh = op;
     this.currentForceRefreshAuthority = expected;
     await op;
-    return this.captureUpdatedSessionAuthority(expected);
+    return this.captureCloudAuthorizedSessionAuthority(expected);
   }
 
   private async forceRefreshOnce(
     expected: LiveSessionAuthority,
+    allCancelled: () => boolean,
   ): Promise<void> {
-    if (!this.isLiveSessionAuthority(expected)) {
+    if (!this.isCloudAuthorizedAuthority(expected) || allCancelled()) {
       return;
     }
     // Defer to an in-flight reactive revalidation. Both paths drive the locked
@@ -6691,7 +6742,7 @@ export class AuthService
     // most one process ever spends a given refresh token.
     if (this.currentRevalidation !== null) {
       await this.currentRevalidation;
-      if (!this.isLiveSessionAuthority(expected)) {
+      if (!this.isCloudAuthorizedAuthority(expected) || allCancelled()) {
         return;
       }
     }
